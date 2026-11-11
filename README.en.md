@@ -8,22 +8,29 @@ Nora Tavern is an open-source, World-centered AI role-playing application that c
 
 Nora runs in Hermes Agent and uses Nora MCP to read and manage Tavern with the user's authorization.
 
+This core repository primarily develops, updates, and recovers existing Nora Tavern instances on the maintainer's Linux cloud server. It also supports users who install Hermes and Tavern directly on their own machines. The desktop launcher is maintained in a separate repository; core maintenance and direct installation have independent entry points.
+
 ## Features
 
 - **Agent management:** Nora can work with Worlds, sessions, characters, memory, Story Profile, and application state.
 - **World-centered stories:** characters, chats, resources, and persistent story state belong to a World.
 - **SillyTavern compatibility:** support for the existing card, lorebook, Regex, script, and extension ecosystem, within the documented [compatibility boundaries (Chinese)](docs/product/tavern.md#plugins).
 - **Long-running role-play:** Story Ledger and Story Profile organize story context and preferences.
-- **Local deployment:** installation, updates, backups, and migration separate application code from user data.
+- **Cloud and local deployment:** installation, updates, backups, and migration separate application code from user data on the actual host.
 
-## Installation
+<a id="installation"></a>
+## Use, updates, and direct installation
 
-- **Full edition, Nora + Tavern:** deploy Tavern, Nora in Hermes Agent, and Nora MCP. Prepare the required environment and instance directories, configure a model, and connect a supported IM platform. [Core installation guide (Chinese)](docs/install-nora-tavern.md).
-- **Light edition, Tavern only:** play locally without Nora's Agent management. [Source installation guide (Chinese)](docs/install-tavern.md).
+| Your situation | Entry point |
+| --- | --- |
+| Use an existing cloud instance | Use its configured ClawChat conversation and Tavern / Story Profile entry. The device used to access it does not need Hermes or Tavern installed. |
+| Maintain an existing cloud or local instance | [Core update and recovery guide (Chinese)](docs/update-nora-tavern.md); use the [legacy entry guide](docs/update-standalone-tavern.md) only when the installed updater requires it. |
+| Install Nora + Tavern on your machine | Install Hermes and the required environment, then Tavern, Nora content, and Nora MCP. Configure models and pair ClawChat using the [direct installation guide (Chinese)](docs/install-nora-tavern.md). |
+| Install Tavern without Nora | Follow the [source installation guide (Chinese)](docs/install-tavern.md); Hermes and ClawChat are not required. |
 
-Bring your own model API key. External model calls follow your provider's pricing and data-handling rules; local deployment does not mean fully offline operation. Local services must remain running for remote conversation and application access.
+For a new deployment, configure your own model account and the credentials required by its authentication method. External model calls follow the configured provider's pricing and data-handling rules. Services run on the deployment host: the server for cloud deployments, or your machine for local deployments. Phones and browsers provide access; they do not run the instance.
 
-For an existing installation, follow the [core update and recovery guide](docs/update-nora-tavern.md). Authorize Nora/Tavern core updates in a Nora conversation, or use the appropriate explicit maintenance entry. Preserve instance configuration, Worlds, and sessions; do not delete user data to work around an uncertain maintenance state.
+Authorize core updates in the Nora conversation for the intended instance, retain the task ID, and query that same task through completion. Core updates preserve configuration, Worlds, and sessions and do not automatically upgrade the entire Hermes runtime. The current Linux core release workflow and manual installation instructions describe different scopes; manual local installation does not imply a newly qualified three-platform installer.
 
 ## Repository
 

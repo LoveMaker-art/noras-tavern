@@ -1,13 +1,17 @@
 # 核心文档入口
 
+本仓定位见[产品组成与部署场景](product/README.md#repository-scope)：主要维护已有云端实例的核心更新，同时提供本机直接安装 Hermes 与酒馆的路径。使用已部署实例的人从该实例的对话和应用入口进入；维护者与自行安装者按下表选择。
+
 | 阅读目的 | 唯一入口 |
 | --- | --- |
+| 更新已有云端或本机实例 | [核心更新与恢复](update-nora-tavern.md) |
+| 本机直接安装 Hermes＋诺拉＋酒馆 | [完整核心直装](install-nora-tavern.md) |
+| 只安装酒馆 | [酒馆源码安装](install-tavern.md) |
+| 旧实例缺少独立核心更新入口 | [旧版本接入及平台步骤](update-standalone-tavern.md) |
 | 产品规则 | [共同约定](product/README.md)、[诺拉](product/nora.md)、[酒馆](product/tavern.md) |
 | 行为变更 | [变更模板](product/change-request-template.md) |
 | 文件结构与作者归属 | [仓库结构](REPOSITORY.md) |
 | 开发、测试、构造 | [CONTRIBUTING](../CONTRIBUTING.md) |
-| 安装 | [只安装酒馆](install-tavern.md)、[完整核心](install-nora-tavern.md) |
-| 更新与恢复 | [核心入口](update-nora-tavern.md)、[旧入口接入及平台步骤](update-standalone-tavern.md) |
 | 核心维护与交付 | [维护合同](core-maintenance.md)、[发布流程](release-process.md) |
 | 世界资源实现 | [隔离与绑定](design/world-data-isolation.md) |
 | MVU诊断 | [诊断采集](design/mvu-test-diagnostics.md) |

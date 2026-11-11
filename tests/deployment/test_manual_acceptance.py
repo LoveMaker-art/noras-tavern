@@ -31,7 +31,7 @@ class ManualSampleAdmissionTests(unittest.TestCase):
         self.server.write_text('admission-only MCP fixture')
         self.instance = {'schema': 1, 'noraHome': str(self.root), 'hermesHome': str(self.home),
                          'installRoot': str(self.tavern), 'port': 18899}
-        self.report = {'schema': 'nora-launcher-products-smoke/1', 'outcome': 'passed',
+        self.report = {'schema': 'nora-core-products-smoke/1', 'outcome': 'passed',
                        'root': str(self.root), 'port': 18899, 'retained': True}
         self.config = {'command': str(self.command), 'args': [str(self.server)], 'env': {
             'NORA_MCP_BASE_URL': 'http://127.0.0.1:18899',
@@ -60,11 +60,14 @@ class ManualSampleAdmissionTests(unittest.TestCase):
         self.assertEqual(after, before)
 
     def test_matching_retained_product_fixture_is_admitted_without_executing_mcp(self):
-        with patch.object(MANUAL.subprocess, 'run') as run:
-            home, tavern, config = MANUAL.verify_fixture(self.root, self.environ)
-            self.assertEqual((home, tavern), (self.home, self.tavern))
-            self.assertEqual(config, self.config)
-            run.assert_not_called()
+        for schema in ('nora-core-products-smoke/1', 'nora-launcher-products-smoke/1'):
+            with self.subTest(schema=schema), patch.object(MANUAL.subprocess, 'run') as run:
+                self.report['schema'] = schema
+                self.save()
+                home, tavern, config = MANUAL.verify_fixture(self.root, self.environ)
+                self.assertEqual((home, tavern), (self.home, self.tavern))
+                self.assertEqual(config, self.config)
+                run.assert_not_called()
 
     def test_unreserved_product_name_does_not_authorize_a_user_directory(self):
         outside = self.reserved.parent / 'products-smoke-Ab1234'

@@ -2,9 +2,10 @@
 
 [返回更新方式选择](update-nora-tavern.md#先选择你的安装方式) · [项目首页](../README.md)
 
-**适用于已经安装酒馆及配套 Hermes 环境的更新。** 不要求桌面启动器打开，也可核验带桌面安装标记的原目录。不是空白电脑的首次安装流程，也不用于绕过损坏或未知的安装归属。
+**适用于已经安装酒馆及配套Hermes环境的云端或本机实例。** 能通过当前诺拉正常更新时，优先按[核心更新说明](update-nora-tavern.md)操作；本页处理独立部署接入和旧技能兼容。新建实例按[直接安装](install-nora-tavern.md)操作，不能用本页绕过损坏或未知的安装归属。
 
 - 通过 `git clone` 安装的用户，请使用[源码更新](install-tavern.md#更新源码版)。
+- Linux／macOS独立部署从[独立部署入口](#standalone-core-entry)开始；已有Windows／Mac启动器目录只有在需要兼容旧布局时使用下文对应说明。保留旧目录支持不代表启动器重新成为当前安装前提。
 
 ## 更新前
 
@@ -149,6 +150,7 @@ PY
 
 </details>
 
+<a id="standalone-core-entry"></a>
 ## 独立部署的通用入口（Linux／macOS）
 
 本节保留已有独立部署的最新稳定核心入口，**不是 Mac 桌面默认目录的命令**。在原部署主机执行，确认实际 `HERMES_HOME`、酒馆根目录和可用 Python；Windows 不运行此 shell 脚本。更新器不要求桌面 APP 在线。

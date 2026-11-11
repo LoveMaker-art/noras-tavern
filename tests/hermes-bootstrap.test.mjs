@@ -226,7 +226,7 @@ test('an unknown Hermes source is refused without modifying it', t => {
     assert.equal(fs.readFileSync(file,'utf8'),bedrockImportFixture);
 });
 
-test('core delivery restores the fixed sealed runtime and gates acceptance on the real cold initializer', () => {
+test('Linux component delivery stays separate from the retained native cold-initialization gate', () => {
     const workflow=fs.readFileSync(new URL('../.github/workflows/core-build.yml',import.meta.url),'utf8');
     assert.ok(!workflow.includes('runtime-inputs.mjs fetch'));
     assert.ok(!workflow.includes('build-core.mjs'));

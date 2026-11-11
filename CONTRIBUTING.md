@@ -2,6 +2,8 @@
 
 Edit authored core source in this repository. `tooling/source-layout.json` maps it to the established installed layout; generated views and installed resources are not additional author copies. The core runtime depends on a fixed shared maintenance input declared in `tooling/maintenance-input.lock.json`.
 
+Prioritize maintenance of existing Linux cloud instances while retaining direct local Hermes/Tavern installation. The desktop launcher has a separate author repository. Deployment and support scope is defined in the [product overview](docs/product/README.md#repository-scope); the current release workflow qualifies Linux core components. Development commands for other hosts do not establish installer acceptance on those platforms.
+
 ## Prepare
 
 Use real Node.js 24 with npm, Python 3.11+ and tar. The root npm lock is for core development tools; production maintenance dependencies come from the fixed external input and are not regenerated from development dependencies.

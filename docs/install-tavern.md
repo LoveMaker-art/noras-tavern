@@ -2,14 +2,15 @@
 
 [返回项目首页](../README.md) · [安装诺拉与酒馆](install-nora-tavern.md) · [更新已有源码安装](#更新源码版)
 
-这是精简版：只安装酒馆本体，可以配置模型、导入角色卡并开始故事，不包含诺拉的 Agent 管理能力。
+这是独立酒馆的源码安装路径：只安装酒馆本体，可以配置模型、导入角色卡并开始故事，不包含诺拉的 Agent 管理能力。它是[完整核心直装](install-nora-tavern.md)之外的可选形态；已有云端或本机核心实例的维护走[核心更新](update-nora-tavern.md)，不按本页重新安装。
 
-**本页需要使用终端和本地开发环境。** 需要诺拉管理能力时，参阅[诺拉与酒馆核心安装](install-nora-tavern.md)。以下命令适用于 Windows x64 和 macOS。
+**本页需要使用终端，并在实际运行酒馆的主机操作。** 下文包含Windows x64、macOS和Linux的环境准备；macOS／Linux共用后续shell命令。支持方向与本次平台验收分别按[部署范围](product/README.md#deployment-support)和实际结果记录。
 
 ## 第一步：打开终端
 
 - **Windows**：打开开始菜单，搜索 **PowerShell**，打开 Windows PowerShell 或 Windows Terminal。
 - **Mac**：打开“访达 → 应用程序 → 实用工具 → 终端”。
+- **Linux**：打开本机终端；在服务器部署时使用该服务器的终端。
 
 命令按顺序执行，上一条没有报错再继续。Windows 下使用 `npm.cmd`，避免 PowerShell 的脚本策略拦截 `npm.ps1`；不需要修改系统执行策略。
 
@@ -44,7 +45,17 @@ node -v
 npm -v
 ```
 
-三条命令都显示版本号后再继续。npm 随 Node.js 安装，不需要再找一个 npm 安装包。若显示“找不到命令”，先确认安装完成并重新打开终端。
+### Linux
+
+在目标主机准备Git与Node.js 24；Node的安装方式可从[官方安装入口](https://nodejs.org/en/download)选择当前系统适用方案。确认以下命令成功，且Node主版本为24；不要为套用示例替换其他应用正在使用的系统环境。
+
+```sh
+git --version
+node -v
+npm -v
+```
+
+各平台三条命令都显示版本号后再继续。npm 随 Node.js 安装，不需要再找一个 npm 安装包。若显示“找不到命令”，先确认安装完成并重新打开终端。
 
 ## 第三步：下载源码
 
@@ -57,7 +68,7 @@ git -c core.longpaths=true clone --config core.longpaths=true https://github.com
 Set-Location "noras-tavern\app\engine\sillytavern"
 ```
 
-### macOS
+### macOS／Linux
 
 ```sh
 mkdir -p "$HOME/Projects"
@@ -80,7 +91,7 @@ npm.cmd run build:nora
 npm.cmd start
 ```
 
-macOS：
+macOS／Linux：
 
 ```sh
 npm ci
@@ -88,7 +99,7 @@ npm run build:nora
 npm start
 ```
 
-看到终端输出本地访问地址后，在浏览器打开 [http://127.0.0.1:8000/](http://127.0.0.1:8000/)；若你改过端口，以终端显示的地址为准。不要双击源码中的 HTML 文件。
+看到终端输出访问地址后，本机浏览器可打开 [http://127.0.0.1:8000/](http://127.0.0.1:8000/)；若你改过端口，以终端显示的地址为准。服务器上的 `127.0.0.1` 指服务器自身，外部访问需要该部署已经配置好的入口，不能直接把回环地址当作手机地址。不要双击源码中的 HTML 文件。
 
 ## 第五步：配置模型并开始故事
 
@@ -109,7 +120,7 @@ Set-Location "$HOME\Projects\noras-tavern\app\engine\sillytavern"
 npm.cmd start
 ```
 
-macOS：
+macOS／Linux：
 
 ```sh
 cd "$HOME/Projects/noras-tavern/app/engine/sillytavern"
@@ -118,11 +129,11 @@ npm start
 
 然后打开终端显示的本地地址，不需要重复下载或安装依赖。
 
-> 保持运行终端开启。电脑关机、休眠或终端中的服务停止后，酒馆无法继续提供服务；调用外部模型还需要网络。数据默认保存在应用目录的 `data/` 中，修改过 `dataRoot` 时以实际配置为准。
+> 前台运行时保持终端开启；已有服务管理器的部署沿用原管理器，不另起第二个实例。实际运行主机关机、休眠或相应服务停止后，酒馆无法继续提供服务；调用外部模型还需要网络。数据默认保存在应用目录的 `data/` 中，修改过 `dataRoot` 时以实际配置为准。
 
 ## 更新源码版
 
-只适用于本页通过 `git clone` 安装的酒馆。[已有诺拉与酒馆核心安装请按核心更新流程操作](update-nora-tavern.md#desktop-edition)。
+只适用于本页通过 `git clone` 安装的酒馆。[已有诺拉与酒馆核心安装请按核心更新流程操作](update-nora-tavern.md#先选择你的安装方式)。
 
 1. 在运行终端按 **Ctrl+C** 停止酒馆。
 2. 备份应用目录下的 `data/` 和 `config.yaml`；如果改过数据路径，备份实际目录。备份可能包含密钥，不要公开上传。
@@ -135,7 +146,7 @@ Set-Location "$HOME\Projects\noras-tavern"
 git status --short
 ```
 
-macOS：
+macOS／Linux：
 
 ```sh
 cd "$HOME/Projects/noras-tavern"
@@ -163,7 +174,7 @@ npm.cmd run build:nora
 npm.cmd start
 ```
 
-macOS：
+macOS／Linux：
 
 ```sh
 cd app/engine/sillytavern
@@ -177,7 +188,7 @@ npm start
 ## 遇到问题
 
 - **依赖安装失败**：确认 `node -v` 显示 Node.js 24，并检查网络和终端第一处错误。不要重复执行后面的启动命令。
-- **8000 端口被占用**：Windows 执行 `npm.cmd start -- --port 8010`，Mac 执行 `npm start -- --port 8010`，然后打开 [http://127.0.0.1:8010/](http://127.0.0.1:8010/)。
+- **8000 端口被占用**：Windows 执行 `npm.cmd start -- --port 8010`，macOS／Linux 执行 `npm start -- --port 8010`，然后在运行主机打开 [http://127.0.0.1:8010/](http://127.0.0.1:8010/)。
 - **网页打不开**：检查终端内的服务是否还在运行，使用终端实际显示的地址。
 - **想改用完整版**：可另行[安装 Nora + Tavern](install-nora-tavern.md)。它使用自己的安装目录，不承诺自动迁移当前源码版的数据；不要先删除原目录。
 

@@ -15,8 +15,8 @@
 
 `checks/core-source-gate.mjs` 串行运行备份安全、固定输入/发行合同、全部保留的核心消费者及酒馆工作流。源码环境与实际Hermes环境分别验证；`checks/verify-core.mjs --native` 必须选择已恢复的实际解释器及只读Hermes源码，不能以小型源码venv替代。
 
-`release/build-core.mjs` 要求干净提交及通过的同提交源码记录，消费 `runtime/runtime-inputs.lock.json` 的固定运行环境，完成实际隔离首装、配置、服务和原生执行者验收。失败保留原始原因；确认停止和执行者关闭后才清理测试目录。
+当前 `core-build.yml` 在Ubuntu运行源码门禁，再调用 `release/build-core-components.mjs`，从干净提交构建Linux核心组件并校验固定兼容资产。它不下载Hermes运行环境，不生成三平台整合安装包。`release/build-core.mjs` 与 `assemble-core.mjs` 保留原生验收／组装实现，不是当前云端组件发布的默认入口。
 
-`release/assemble-core.mjs` 只组装同提交、同输入且全部平台通过的原字节；`release/publish-release.mjs` 再校验这些字节及包内实际核心消费者。发布状态与不可变文件摘要独立封存，恢复不能换来源、换实物或盲目覆盖未知上传结果。
+`release/publish-release.mjs` 消费已验收的同批文件，再校验来源、摘要和实际核心消费者。发布状态与不可变文件摘要独立封存，恢复不能换来源、换实物或盲目覆盖未知上传结果。失败保留原始原因；确认停止和执行者关闭后才清理测试目录。
 
 自动化定义见 `.github/workflows/core-ci.yml`、`core-build.yml`、`core-publish.yml`；授权、实际平台/历史迁移补验及发布重试见[核心发布流程](../docs/release-process.md)。源码、原生、远端工作流与实际发布分别举证。

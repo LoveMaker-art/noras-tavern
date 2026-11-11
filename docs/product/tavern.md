@@ -1,6 +1,6 @@
 # 酒馆产品设计
 
-产品设计版本：**1.52**。核对日期：2026-11-04。与[项目总览](README.md)共同构成现行设计。酒馆单独使用及诺拉＋酒馆完整版均以Linux云端／服务器为正式部署目标，平台与实例边界见[共同规则](README.md#deployment-support)。保留全部世界、会话、资料库、插件、阅读和数据保护规则；部分模型与恢复路径已有隔离实测，完整云端业务仍有未验项，统一见[N-D04](nora.md#differences)与本地整合记录（原始出处：`09b9895:docs/launcher-reliability-plan.md#cloud-core-main-integration-20261101`），不将源码合并记为部署或全平台验收。
+产品设计版本：**1.54**。核对日期：2026-11-12。与[项目总览](README.md)共同构成现行设计。酒馆的首要维护目标是已有Linux云端实例，同时支持用户本机直装完整版或单独酒馆；平台、实例及交付范围见[共同规则](README.md#deployment-support)。保留全部世界、会话、资料库、插件、阅读和数据保护规则；部分模型与恢复路径已有隔离实测，完整云端业务仍有未验项，统一见[N-D04](nora.md#differences)与本地整合记录（原始出处：`09b9895:docs/launcher-reliability-plan.md#cloud-core-main-integration-20261101`），不将源码合并或文档整理记为部署或全平台验收。
 
 本轮界面文案撤回按[总览最新指令](README.md#copy-rollback)执行；不据此前1.20的说明要求重新添加已撤回文字。
 
