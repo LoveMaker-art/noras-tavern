@@ -442,6 +442,90 @@ class NativeOwnershipRecoveryTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'candidate process inspection failed'):
                 processes.find_processes(self.current['script'], strict=True)
 
+    def test_pinned_scan_preserves_uncertainty_for_local_or_unknown_accounts(self):
+        processes = self.processes
+        psutil = processes.psutil
+        self.assertIsNotNone(psutil, 'requires psutil')
+        for field in ('create_time', 'cmdline', 'cwd'):
+            for account in ('local', 'foreign', 'unknown'):
+                with self.subTest(field=field, account=account):
+                    candidate = mock.Mock()
+                    candidate.name.side_effect = AssertionError('process name is not an ownership identity')
+                    candidate.create_time.return_value = 200.5
+                    candidate.cmdline.return_value = self.current['argv']
+                    candidate.cwd.return_value = str(self.runtime.engine_root)
+                    candidate.status.return_value = psutil.STATUS_RUNNING
+                    candidate.uids.return_value = types.SimpleNamespace(real=2000 if account == 'foreign' else 1000)
+                    if account == 'unknown':
+                        candidate.uids.side_effect = psutil.AccessDenied(200)
+                    getattr(candidate, field).side_effect = psutil.AccessDenied(200)
+                    with mock.patch.object(psutil, 'pids', return_value=[200]), \
+                         mock.patch.object(psutil, 'Process', return_value=candidate), \
+                         mock.patch.object(processes, 'os', types.SimpleNamespace(getuid=lambda: 1000)):
+                        if account == 'foreign':
+                            self.assertEqual(processes.find_processes(
+                                self.current['script'], strict=True, executable=str(self.node)), [])
+                        else:
+                            with self.assertRaisesRegex(RuntimeError, 'candidate process inspection failed'):
+                                processes.find_processes(self.current['script'], strict=True, executable=str(self.node))
+                    candidate.name.assert_not_called()
+
+    def test_pinned_lifecycle_cannot_report_offline_or_start_when_scan_is_denied(self):
+        processes = self.processes
+        psutil = processes.psutil
+        self.assertIsNotNone(psutil, 'requires psutil')
+        candidate = mock.Mock()
+        candidate.create_time.return_value = 200.5
+        candidate.cmdline.side_effect = psutil.AccessDenied(200)
+        candidate.uids.return_value = types.SimpleNamespace(real=1000)
+        self.runtime.process_module.return_value = processes
+        with mock.patch.object(psutil, 'pids', return_value=[200]), \
+             mock.patch.object(psutil, 'Process', return_value=candidate), \
+             mock.patch.object(processes, 'os', types.SimpleNamespace(getuid=lambda: 1000)), \
+             mock.patch.object(processes, 'port_open', return_value=False):
+            status = self.runtime.status()
+            self.assertIsNone(status['process_running'])
+            self.assertIn('candidate process inspection failed', status['inspection_error'])
+            for action in (self.runtime.stop_run, self.start):
+                with self.assertRaisesRegex(RuntimeError, 'candidate process inspection failed'):
+                    action()
+            self.assert_unchanged()
+        candidate.terminate.assert_not_called()
+        candidate.kill.assert_not_called()
+
+    def test_pinned_scan_excludes_only_confirmed_linux_kernel_threads_with_empty_commands(self):
+        processes = self.processes
+        psutil = processes.psutil
+        self.assertIsNotNone(psutil, 'requires psutil')
+        proc = self.fixture_root / 'proc'
+        entry = proc / '200'
+        entry.mkdir(parents=True)
+        candidate = mock.Mock()
+        candidate.name.side_effect = AssertionError('process name is not an ownership identity')
+        candidate.create_time.return_value = 200.5
+        candidate.cmdline.return_value = []
+        candidate.status.return_value = psutil.STATUS_RUNNING
+        candidate.uids.return_value = types.SimpleNamespace(real=0)
+        with mock.patch.object(psutil, 'pids', return_value=[200]), \
+             mock.patch.object(psutil, 'Process', return_value=candidate), \
+             mock.patch.object(psutil, 'PROCFS_PATH', str(proc), create=True), \
+             mock.patch.object(processes, 'sys', types.SimpleNamespace(platform='linux'), create=True), \
+             mock.patch.object(processes, 'os', types.SimpleNamespace(getuid=lambda: 0)):
+            for flags in (2097152, 0):
+                with self.subTest(flags=flags):
+                    # Linux stat field 9 is task flags; PF_KTHREAD=0x00200000.
+                    (entry / 'stat').write_text(f'200 (kernel worker) S 0 0 0 0 0 {flags} ' + '0 ' * 14)
+                    if flags:
+                        self.assertEqual(processes.find_processes(
+                            self.current['script'], strict=True, executable=str(self.node)), [])
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, 'candidate process inspection failed'):
+                            processes.find_processes(self.current['script'], strict=True, executable=str(self.node))
+            with mock.patch.object(processes.Path, 'read_text', side_effect=PermissionError('stat denied')):
+                with self.assertRaisesRegex(RuntimeError, 'candidate process inspection failed'):
+                    processes.find_processes(self.current['script'], strict=True, executable=str(self.node))
+        candidate.name.assert_not_called()
+
     def test_stop_rechecks_birth_and_waits_after_force_signal(self):
         processes = self.processes
         psutil = processes.psutil

@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import signal
 import socket
+import sys
 import time
 
 try:
@@ -82,7 +83,9 @@ def find_processes(script, *, strict=False, hint=None, executable=None):
     names = {'node', 'node.exe', 'nodejs', 'nodejs.exe', 'bun', 'bun.exe'}
     result = []
     for pid in pids:
-        relevant = pid == hint
+        # A fixed executable removes the name filter. Until inspection
+        # proves otherwise, every PID can be an unrecorded Tavern process.
+        relevant = bool(executable) or pid == hint
         try:
             candidate = _candidate(pid)
             if not executable:
@@ -92,7 +95,7 @@ def find_processes(script, *, strict=False, hint=None, executable=None):
                     continue
             birth = _birth(candidate)
             argv = _command(candidate)
-            if not argv and not _process_gone(candidate):
+            if not argv and not _process_gone(candidate) and not _kernel_thread(candidate, pid):
                 raise RuntimeError('Tavern candidate command cannot be inspected')
             if record := _script_record(candidate, pid, expected, argv, birth):
                 result.append(record)
@@ -146,6 +149,15 @@ def port_open(port):
     if result not in (0, errno.ECONNREFUSED, 10061):  # Winsock WSAECONNREFUSED
         raise OSError(result, 'Tavern listener state could not be confirmed')
     return result == 0
+
+
+def _kernel_thread(candidate, pid):
+    if sys.platform != 'linux':
+        return False
+    entry = Path(psutil.PROCFS_PATH) / str(pid) if psutil is not None else candidate
+    fields = (entry / 'stat').read_text().rsplit(')', 1)[1].split()
+    # Linux task flags (stat field 9): PF_KTHREAD is not writable by userland.
+    return bool(int(fields[6]) & 0x00200000)
 
 
 def _proc_stat(entry):
