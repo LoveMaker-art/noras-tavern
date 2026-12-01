@@ -1,0 +1,85 @@
+# 棕地 SDD 接管验证
+
+本文件是本次接管验证结果的唯一状态记录；阶段计划和用户决定见 [plan.md](plan.md)。当前只有迁移前基线，尚未完成 SDD 升级验收。
+
+## 源码与证据身份
+
+- 日期：2026-12-01。
+- 分支：`chore/sdd-adoption`；基点：`931975f24fa1cfd0afdd27262e793ae3a83d4399`。
+- 基线命令开始前工作区干净；共冻结 1,799 个受管文件的内容、模式和链接指纹。
+- 完整门禁结束后，原 1,799 个文件内容均未改变，未忽略的工作区状态仍干净。
+- 基线源码摘要：`82715b3abe2811fa608a4ec71c3f8d09d0d3099bf52e3a53b4270a7853dc1e81`。
+- 私有原始证据：`/Users/sorrymakerx/.codex/sdd-adoption-evidence/nora-tavern-20261201T091930Z-nhohx4n0/`。原始日志、用例输出、回执、文件指纹和 SOP 全文不入 Git。
+- 原始门禁日志 SHA256：`de4fc1df982edf21a9abd7685007e15bb51c21196d39ba05a8f1eb2d791b74c9`。
+
+## 环境与固定输入
+
+macOS arm64；真实 Node `24.22.2`、npm `11.19.1`、Python `3.11.15`。
+
+本树使用三处 Node 依赖的独立实拷副本及独立固定输入缓存；未共享旧树的可写依赖目录，也未执行 npm/pip 安装。新建本树 Python venv，仅复制已锁定 site-packages，实际解释器和 prefix 均在本树 `.cache/test-venv`。
+
+Python 实际模块：`psutil 7.0.0`、`PyYAML 6.0.2`、`python-dotenv 1.2.2`、`requests 2.33.0`。门禁实际环境探测及原生锁检查成功。
+
+| 输入 | SHA256 |
+| --- | --- |
+| 根 package-lock | `8039aaa8cdf4b694f37344799595ec2dd536ecea73e4947d90b3e97545d7e0ed` |
+| engine package-lock | `c7da3b58f7696570bae030b34ac41c8d551c1fc04d186888599eba384b3fcd57` |
+| MCP npm-shrinkwrap | `30b5d51be79e1621a0a3519827c70a279a7382400c7ab86bb988f7a37a736cca` |
+| maintenance-input.lock | `ed602cb6fd1b5eea023b4d169c8cad8db12c7f6fe9bd18da827f5c3a4b83246b` |
+| requirements-core-test | `1907525b861bc08955791986c113f3984b9e6d2082d53f36b9621fad5c5c91c5` |
+
+## Step 0 原命令与结果
+
+从本工作树根执行：`node tooling/checks/core-source-gate.mjs`。
+
+显式设置 `NORA_TEST_PYTHON` 为本树 `.cache/test-venv/bin/python`、`NORA_MAINTENANCE_CACHE` 为本树 `.cache/maintenance-input`，并设 `GIT_OPTIONAL_LOCKS=0`、`PYTHONDONTWRITEBYTECODE=1`。
+
+运行开始时间为 `2026-12-01T09:20:58.761320+00:00`，耗时 **375.640 秒**，退出 **0**。原门禁七阶段全部返回 0：backup-safety、repository-and-delivery、core-consumers、mcp-unit、mcp-integration、story-profile、tavern-workflows。源码身份未改变，也未出现输入混用。
+
+| 原用例集／执行轮次 | 总数 | 通过 | 失败 | 跳过 | 用例集耗时（秒） |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 备份安全／engine | 191 | 190 | 0 | 1 | 62.651 |
+| 备份安全／MCP | 5 | 5 | 0 | 0 | 1.103 |
+| 仓库与交付合同 | 195 | 195 | 0 | 0 | 26.797 |
+| 部署消费者／JavaScript | 437 | 437 | 0 | 0 | 34.288 |
+| 部署消费者／Python | 1050 | 949 | 0 | 101 | 65.102 |
+| MCP 单元 | 36 | 36 | 0 | 0 | 0.319 |
+| MCP 集成 | 2 | 2 | 0 | 0 | 1.514 |
+| Story Profile／Python | 87 | 87 | 0 | 0 | 9.358 |
+| Tavern／Node | 1560 | 1543 | 0 | 17 | 154.101 |
+
+备份阶段另有原生 TypeScript 编译成功；Tavern 的 webpack 构建与 27 项架构合同成功。上表存在原套件重复执行，不应合计为唯一测试数量。默认串行参数、超时和重试设置未改：部署及 Tavern 的 Node 文件并发为 1；门禁阶段超时 1,800,000ms，部署内外层为 840,000/860,000ms；没有新增重试。
+
+各轮合计 119 次条件跳过，不能计为通过。原因包括缺少相应 Hermes／MVU 固定源码、真实模型、Windows／Linux 特定能力、第二可写文件系统及既有显式 skip；完整名称和原因保存在 `baseline-test-summary.json` 与原始日志中。没有执行 `--native`、真实模型账号调用、远端部署或发行验收。
+
+## 文档与结构基线
+
+静态扫描 101 份 Git 受管 Markdown：769 个链接，其中本地 739、外部或特殊协议 30；扫描范围内本地目标及锚点全部可解析。
+
+扫描器读取行内链接与引用定义，排除代码围栏和行内代码，核对本地文件、显式 id 与 ATX 标题锚点；不声称覆盖 Setext 标题或完整 Markdown 解析。后续必须用相同扫描器比较，并额外核对新增文档和被改章节的入链。扫描器 SHA256：`6b44c585ac8f0c7be94df58b75d9d3aace105d1d4fad42326826df45dd32af6e`；原始清单为 `baseline-links.json`。
+
+新树原有目录：product 4 文件、architecture 3、design 2、reports 7、verification 7、releases 5、adr 15；原来没有 handoffs、artifacts 或 specs。CONTEXT 为 103 行术语表；ADR 0001–0014 及 README 原样保留。
+
+根 AGENTS 为 7 行永久工程规则，没有产品树的单轮职责段。原来无 `.githooks/pre-commit`、CLAUDE 或有效 core.hooksPath；已启用 extensions.worktreeConfig，后续 hook 如获准应按工作树配置。
+
+## 产品 1.65 冻结参考
+
+本树原产品文档为 1.54，不能据此撤销原产品树已确认的 1.65 决定。以下原始文档已冻结在私有证据目录的 `product-tree-reference/` 中，目前未替换本树对应文件。
+
+| 文档 | 冻结内容 SHA256 |
+| --- | --- |
+| docs/product/README.md | `699eb5e5f669ebf64907a5025bbbbf293725dc822423bfd4f2ee8e34c55884c2` |
+| docs/product/nora.md | `5110ab687cbbc122e2aa3536e171b31fbcdf1710a9c439c35a47432dcbcdd04e` |
+| docs/product/tavern.md | `0844778ab1de07c73d1a3da40e05c4b273b553d2aaba108ebb2c80abea96885e` |
+
+## 后续验收状态
+
+Step 0 状态记录仅新增本目录两份文件；原 1,799 个文件仍逐字节不变，暂存空白检查通过。新增记录后同一扫描器覆盖 103 份 Markdown、741 个本地链接，新增两处互链均可解析，没有新增断链。这是本阶段记录检查，不代替 Step 5 的最终验收。
+
+- [x] Step 0：源码、输入、环境、原命令、用例集、跳过原因、链接和目录基线已保存。
+- [ ] 本次工程／手册重构的明确白名单和条款映射获确认。
+- [ ] 原业务实现、测试、配置、锁和历史资产零改动。
+- [ ] 同环境、同默认配置下复跑原命令，用例集合无退化；新增工程检查单列。
+- [ ] 新增与改动文档无新增断链，被改标题的既有入链有效。
+- [ ] 根 AGENTS 达标、已确认旧规矩处置和读取优先级完整。
+- [ ] 达到收口条件后再归档、终版提交和按授权合并；当前未执行。
