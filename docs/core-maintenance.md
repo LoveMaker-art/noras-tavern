@@ -1,16 +1,16 @@
 # 核心维护合同
 
-产品维护与恢复的目标行为唯一维护于[维护规格](../specs/product/core/maintenance/spec.md)，数据保护见[共同数据规格](../specs/product/core/data-safety/spec.md)。本页负责工程执行输入、实际执行者及验证层次；实际更新步骤见[核心更新指南](update-nora-tavern.md)。工程流程按[根入口](../AGENTS.md)，不由本页另设产品要求或扩大操作授权。
+产品维护与恢复的目标行为唯一维护于[维护规格](../specs/product/core/maintenance/spec.md)，数据保护见[共同数据规格](../specs/product/core/data-safety/spec.md)。本页负责工程执行输入、实际执行者及验证层次；实际更新、运行和恢复步骤见[核心维护指南](operations/maintain-core.md)。工程流程按[根入口](../AGENTS.md)，不由本页另设产品要求或扩大操作授权。
 
 本仓维护诺拉智能体、酒馆、MCP、核心首装、服务控制与核心更新。首要维护对象是已有Linux云服务器实例，同时服务本机直接安装的实例；职责范围见[产品总览](product/README.md#repository-scope)。核心任务由诺拉对话中的授权或原部署的明确维护命令提交，保存固定目标、实例身份、操作记录、首次原因及真实执行与恢复结果。
 
-已有实例按[更新说明](update-nora-tavern.md)维护，新实例按[核心直装](install-nora-tavern.md)先准备兼容Hermes再安装核心。这里的核心维护不自动升级整个Hermes运行时，也不替换独立仓库维护的启动器；访问实例不等于获得维护授权。
+已有实例按[维护指南](operations/maintain-core.md)核对原任务，新实例按[核心首装](operations/install-core.md)先准备兼容 Hermes 再安装核心；Git 源码酒馆按[独立源码指南](operations/source-tavern.md)更新，不能混用发行资产入口。这里的核心维护不自动升级整个Hermes运行时，也不替换独立仓库维护的启动器；访问实例不等于获得维护授权。
 
 ## 共享执行输入
 
-`tooling/maintenance-input.lock.json` 固定外部源码作者、已发布资产来源、大小、SHA256、186份输入文件与生产依赖锁。57份共享源码与外部作者修订逐文件一致；桌面应用的package.json不进入核心输入；现有执行协议需要的原始依赖锁仅作为只读来源证据进入临时交付。输入约3MiB，封存依赖只有 fs-native-extensions 和 semver，不安装 Electron。
+`tooling/maintenance-input.lock.json` 是外部作者修订、正式资产来源、大小、SHA256、成员清单和生产依赖锁的唯一事实来源。共享源码须与该固定修订逐文件一致；桌面应用 package.json 不进入核心输入。现有协议需要的原始依赖锁只作为只读来源证据进入临时交付，封存维护依赖不引入 Electron；不在指南中另维护一份易过期的成员数量和包大小。
 
-首次运行 `node tooling/maintenance-input.mjs fetch`；验证用 `verify`。源码投影只使用固定缓存，缺失、损坏、非普通文件或成员冲突明确失败。重新固定版本要复核协议、文件摘要、实际原生依赖及跨语言消费者，不以版本号相同代替兼容性。
+准备和验证命令唯一见[CONTRIBUTING](../CONTRIBUTING.md#prepare)。源码投影只使用固定缓存，缺失、损坏、非普通文件或成员冲突明确失败。重新固定版本要复核协议、文件摘要、实际原生依赖及跨语言消费者，不以版本号相同代替兼容性。
 
 ## 数据与恢复
 

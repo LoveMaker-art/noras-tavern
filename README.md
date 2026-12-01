@@ -8,7 +8,7 @@
 <p>
   <a href="CONTRIBUTING.md"><img src="https://img.shields.io/badge/Contributions-welcome-777777" alt="欢迎参与贡献"></a>
 </p>
-<p><strong><a href="docs/update-nora-tavern.md">已有实例更新</a> · <a href="docs/install-nora-tavern.md">本机直装</a></strong> · <a href="#使用入口">使用入口</a> · <a href="#参与共建">参与共建</a> · <a href="README.en.md">English</a></p>
+<p><strong><a href="docs/operations/maintain-core.md">已有实例更新</a> · <a href="docs/operations/install-core.md">本机直装</a></strong> · <a href="#使用入口">使用入口</a> · <a href="#参与共建">参与共建</a> · <a href="README.en.md">English</a></p>
 
 </div>
 
@@ -92,21 +92,21 @@ Nora Tavern 是一个以世界为核心、可以被 Agent 管理的开源 AI 角
 | 你的情况 | 从这里开始 |
 | --- | --- |
 | 使用已经部署好的云端诺拉酒馆 | 使用该实例已提供的 ClawChat 对话和 Tavern／Story Profile 应用入口；访问设备无需安装 Hermes 和酒馆 |
-| 维护已有云端或本机实例 | [核心更新与恢复](docs/update-nora-tavern.md)，旧技能缺少独立更新入口时按[旧版本接入](docs/update-standalone-tavern.md)核对 |
-| 希望在本机安装诺拉＋酒馆 | [直接安装 Hermes 与完整核心](docs/install-nora-tavern.md) |
-| 只想安装酒馆游玩 | [单独酒馆源码安装](docs/install-tavern.md)，不需要 Hermes 或诺拉 |
+| 维护已有云端或本机实例 | [核心更新与恢复](docs/operations/maintain-core.md)，旧技能缺少独立更新入口时按[旧版本接入](docs/operations/maintain-core.md#legacy-core-entry)核对 |
+| 希望在本机安装诺拉＋酒馆 | [直接安装 Hermes 与完整核心](docs/operations/install-core.md) |
+| 只想安装酒馆游玩 | [单独酒馆源码安装](docs/operations/source-tavern.md)，不需要 Hermes 或诺拉 |
 
 ### 已有云端实例：使用与维护
 
 用户通过已配置的 ClawChat 与诺拉对话，通过浏览器或平台应用入口进入酒馆。首次部署、服务管理和核心更新在运行该实例的服务器上完成，不要求每个访问者重复安装。
 
-维护已有实例时，先检查适用核心版本，再由有权维护该实例的用户在诺拉对话中授权一次，保存任务编号并查询同一结果。更新保留原配置、世界和会话；更新核心不附带升级整个 Hermes 环境。详细步骤以[更新说明](docs/update-nora-tavern.md)为准。
+维护已有实例时，先检查适用核心版本，再由有权维护该实例的用户在诺拉对话中授权一次，保存任务编号并查询同一结果。更新保留原配置、世界和会话；更新核心不附带升级整个 Hermes 环境。详细步骤以[更新说明](docs/operations/maintain-core.md)为准。
 
 ### 本机直装：Nora + Tavern
 
 **安装 Hermes 与必要环境 → 安装核心 → 配置模型 → 配对 ClawChat → 打开酒馆并开始故事。**
 
-完整核心包含酒馆、运行在 Hermes 中的诺拉，以及连接两者的 Nora MCP。按[本机直装说明](docs/install-nora-tavern.md)准备实际环境与独立实例目录，使用自己的模型服务账号和相应凭据，再验证对话及酒馆入口。本机直装沿用手工安装路径，当前 Linux 核心发布不等于重新提供三平台整合安装包。
+完整核心包含酒馆、运行在 Hermes 中的诺拉，以及连接两者的 Nora MCP。按[本机直装说明](docs/operations/install-core.md)准备实际环境与独立实例目录，使用自己的模型服务账号和相应凭据，再验证对话及酒馆入口。本机直装沿用手工安装路径，当前 Linux 核心发布不等于重新提供三平台整合安装包。
 
 > **运行位置**：云端部署依赖服务器服务，本机部署依赖本机服务。运行主机关机、休眠、断网或服务停止时，相应对话及应用入口可能不可用；手机和浏览器只是访问入口。
 
@@ -115,7 +115,7 @@ Nora Tavern 是一个以世界为核心、可以被 Agent 管理的开源 AI 角
 
 - Hermes 与酒馆按本实例的安装目录管理，先核对已有独立环境，避免覆盖无关安装。
 - 项目不包含你的模型密钥；密钥在配置时由你填写，不要提交到源码仓或公开反馈中。
-- 日常使用不用重新安装。需要更新时，可在诺拉对话中授权本实例的核心更新；不同安装方式分别按[更新指南](docs/update-nora-tavern.md)操作。
+- 日常使用不用重新安装。需要更新时，可在诺拉对话中授权本实例的核心更新；不同安装方式分别按[更新指南](docs/operations/maintain-core.md)操作。
 - 程序资产与用户配置、世界、会话分开管理。更新或恢复前核对实例，不要通过删除数据目录来绕过失败或未知状态。
 
 </details>
@@ -124,14 +124,14 @@ Nora Tavern 是一个以世界为核心、可以被 Agent 管理的开源 AI 角
 
 通过源码安装 AI 角色扮演应用本体，可以正常游玩，但不包含 Nora / Agent 管理能力。不需要安装 Hermes 或连接 IM 平台；需自行准备 Git、Node.js，文档包含获取方式和完整命令。
 
-**[查看精简版源码安装步骤](docs/install-tavern.md)**
+**[查看精简版源码安装步骤](docs/operations/source-tavern.md)**
 
 ## 文档导航
 
 | 我想了解…… | 从这里开始 |
 | :--- | :--- |
-| 如何更新已有云端或本机实例 | [先选择更新方式](docs/update-nora-tavern.md#先选择你的安装方式) |
-| 如何在本机直接安装 Hermes 与酒馆 | [Nora + Tavern 安装指南](docs/install-nora-tavern.md) |
+| 如何更新已有云端或本机实例 | [先选择更新方式](docs/operations/maintain-core.md#update-route) |
+| 如何在本机直接安装 Hermes 与酒馆 | [Nora + Tavern 安装指南](docs/operations/install-core.md) |
 | 产品规则与其他文档 | [产品设计](docs/product/README.md) · [分类文档入口](docs/README.md) |
 | 源码在哪里、各部分做什么 | [仓库导航](docs/REPOSITORY.md) |
 | 诺拉的人格、规则和技能 | [诺拉系统](nora/README.md) |

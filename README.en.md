@@ -24,9 +24,9 @@ This core repository primarily develops, updates, and recovers existing Nora Tav
 | Your situation | Entry point |
 | --- | --- |
 | Use an existing cloud instance | Use its configured ClawChat conversation and Tavern / Story Profile entry. The device used to access it does not need Hermes or Tavern installed. |
-| Maintain an existing cloud or local instance | [Core update and recovery guide (Chinese)](docs/update-nora-tavern.md); use the [legacy entry guide](docs/update-standalone-tavern.md) only when the installed updater requires it. |
-| Install Nora + Tavern on your machine | Install Hermes and the required environment, then Tavern, Nora content, and Nora MCP. Configure models and pair ClawChat using the [direct installation guide (Chinese)](docs/install-nora-tavern.md). |
-| Install Tavern without Nora | Follow the [source installation guide (Chinese)](docs/install-tavern.md); Hermes and ClawChat are not required. |
+| Maintain an existing cloud or local instance | [Core update and recovery guide (Chinese)](docs/operations/maintain-core.md); use the [legacy entry guide](docs/operations/maintain-core.md#legacy-core-entry) only when the installed updater requires it. |
+| Install Nora + Tavern on your machine | Install Hermes and the required environment, then Tavern, Nora content, and Nora MCP. Configure models and pair ClawChat using the [direct installation guide (Chinese)](docs/operations/install-core.md). |
+| Install Tavern without Nora | Follow the [source installation guide (Chinese)](docs/operations/source-tavern.md); Hermes and ClawChat are not required. |
 
 For a new deployment, configure your own model account and the credentials required by its authentication method. External model calls follow the configured provider's pricing and data-handling rules. Services run on the deployment host: the server for cloud deployments, or your machine for local deployments. Phones and browsers provide access; they do not run the instance.
 

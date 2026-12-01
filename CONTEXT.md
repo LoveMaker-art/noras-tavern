@@ -123,12 +123,18 @@ _Avoid_: retry import, reconcile, provisional merge
 
 原产品手册成为兼容路由，完整原文在 [历史来源](docs/product/history/README.md) 冻结。BATCH-001、DEV-009 等 [外部在研任务](specs/external-work.md) 留原树收尾；其状态和用户验收不由本次迁移改写。
 
+## 当前专项规则与实现说明
+
+- 世界与库资源的归属、物化和旧资源写入保护：[资源隔离实现](docs/architecture/world-resources.md)。
+- 备份预算、合法操作和恢复警告：[现行结果合同](docs/operations/chat-backups.md#accepted-outcome)、[失败与清理边界](docs/operations/chat-backups.md#behavioral-changes)、[验证门槛](docs/operations/chat-backups.md#release-gate)。历史备份记录只保存原始依据，不再是当前参数的日常入口。
+- MVU 采集及 Liveware 注册、问候与入口投递：[诊断指南](docs/operations/diagnostics.md)。
+- 安装和维护正文统一在[文档首页](docs/README.md)选取；旧四个安装／更新路径仅保留兼容定位。
+
 ## 历史目录的章节例外
 
-以下只在对应任务需要核对合同或证据时读取，不放开整目录，也不延用旧部署授权：
+只在当前问题需要核对原始合同来源、失败反例或验收身份时，从[历史主题索引](docs/history/README.md)定向打开相应记录，不通读整目录，也不延用旧部署授权：
 
-- 备份安全行为及发布门槛：[Accepted Outcome](docs/verification/chat-backup-retention-safety-20261008.md#accepted-outcome)、[Behavioral Changes](docs/verification/chat-backup-retention-safety-20261008.md#behavioral-changes)、[Release Gate](docs/verification/chat-backup-retention-safety-20261008.md#release-gate)。
-- 创建、删除和导入修复追溯：[酒馆覆盖记录](docs/reports/20261020-tavern-design-coverage.md#create-delete-fix)、[导入与告知](docs/reports/20261020-tavern-design-coverage.md#import-model-consent-fix)、[撤回文案](docs/reports/20261020-tavern-design-coverage.md#copy-revert)。
-- Nora接口与能力一致性追溯：[一致性闭合](docs/reports/20261020-nora-design-coverage.md#consistency-closure)。
-- Story Profile各阶段原始结果：从[架构证据索引](docs/architecture/README.md#互补的验收证据)读取被当前问题点名的记录；不同源码与阶段结果不能互相代替。
-- ST边界：[兼容机器合同](docs/architecture/ST-COMPATIBILITY-INTERFACE-MANIFEST.json)为现行合同，保留原字节。
+- 创建／删除／导入修复、Nora 一致性、Linux 更新权限和 Windows 文件锁问题，查[故障与历史依据](docs/history/README.md#架构与故障复盘)选定原章节。
+- Story Profile 默认选择、审查发现、修复及最终整合身份，查[互补验收证据](docs/history/README.md#互补的验收证据)，不同阶段与源码结果不能互相替代。
+- 旧记录的固定 Git 来源、已退役说明和版本状态，按[追溯方法](docs/history/README.md#如何读取更细的原始过程)查阅。
+- [ST 兼容机器合同](docs/architecture/ST-COMPATIBILITY-INTERFACE-MANIFEST.json)仍为现行合同，保留原路径和字节。

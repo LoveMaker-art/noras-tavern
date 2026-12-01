@@ -1,24 +1,34 @@
-# 核心文档入口
+<a id="核心文档入口"></a>
+# 文档入口
 
-本仓定位见[项目使命](../specs/mission.md)：主要维护已有云端实例的核心更新，同时提供本机直接安装 Hermes 与酒馆的路径。工程任务从[SDD入口](../specs/README.md)开始；使用已部署实例的人从该实例的对话和应用入口进入，维护者与自行安装者按下表选择。
+使用已部署实例的人直接打开该实例的对话和应用入口；安装者、维护者和开发者按下表选择当前指南。产品定位见[项目使命](../specs/mission.md)，行为合同和新任务从[SDD 入口](../specs/README.md)进入。
 
-| 阅读目的 | 唯一入口 |
+## 安装与运维
+
+| 你的任务 | 当前唯一指南 |
 | --- | --- |
-| 更新已有云端或本机实例 | [核心更新与恢复](update-nora-tavern.md) |
-| 本机直接安装 Hermes＋诺拉＋酒馆 | [完整核心直装](install-nora-tavern.md) |
-| 只安装酒馆 | [酒馆源码安装](install-tavern.md) |
-| 旧实例缺少独立核心更新入口 | [旧版本接入及平台步骤](update-standalone-tavern.md) |
-| 产品规则 | [按能力维护的现行规格](../specs/product/README.md)；旧产品路径仅作兼容跳转 |
-| 行为变更 | [SDD任务与规格演进](../specs/README.md#新任务与规格演进)、[需求字段参考](product/change-request-template.md) |
-| 文件结构与作者归属 | [仓库结构](REPOSITORY.md) |
-| 开发、测试、构造 | [CONTRIBUTING](../CONTRIBUTING.md) |
-| 核心维护与交付 | [维护合同](core-maintenance.md)、[发布流程](release-process.md) |
-| 世界资源实现 | [隔离与绑定](design/world-data-isolation.md) |
-| MVU诊断 | [诊断采集](design/mvu-test-diagnostics.md) |
-| 注册与问候时序 | [Liveware技术说明](liveware-first-greeting-order.md) |
-| 架构决策 | [ADR状态与索引](adr/README.md) |
-| 当前架构、演进与重要依据 | [架构入口](architecture/README.md) |
-| 历史版本变化 | [版本记录](releases/README.md) |
-| 备份安全合同 | [保留及失败边界](verification/chat-backup-retention-safety-20261008.md) |
+| 首次安装 Hermes＋Nora＋Tavern | [完整核心首装](operations/install-core.md) |
+| 正常更新、旧版接入、启停与恢复检查 | [核心维护](operations/maintain-core.md) |
+| 只运行源码 Tavern、使用 Git 更新 | [独立源码酒馆](operations/source-tavern.md) |
+| 聊天备份、容量、手动保留与恢复 | [备份维护](operations/chat-backups.md) |
+| MVU 采集、Liveware 注册与投递排查 | [诊断指南](operations/diagnostics.md) |
 
-人格、技能及Hook属于`nora/`产品运行输入；第三方声明、实际测试合同和生成运行快照按各自职责保留。新文档必须有现有文件无法承担的独立维护目的；相同规则修改唯一原文，其他位置只引用；保留判断依据是独立信息和读者用途：重要架构、严重故障及仍支撑承诺的验收证据直接保留并在历史入口提供链接；过时草稿、重复导航与逐次构建过程固定来源后退出当前树。不能只凭旧日期或已有Git副本决定移除。
+四个原安装／更新路径只保留兼容跳转，不再维护第二份正文。固定版本首装、旧布局桥接、独立核心更新和源码 Git 更新有各自适用条件，不能互相代替。
+
+## 工程与架构
+
+| 你的任务 | 当前唯一入口 |
+| --- | --- |
+| 理解文件结构、生成视图和唯一作者 | [仓库地图](REPOSITORY.md) |
+| 开发环境、测试与构建命令 | [CONTRIBUTING](../CONTRIBUTING.md) |
+| 维护执行者、固定输入及验证边界 | [维护工程合同](core-maintenance.md) |
+| Linux 核心交付、发布与失败重试 | [发布流程](release-process.md) |
+| 模块协作、世界资源和技术说明 | [当前架构](architecture/README.md) |
+| 长期架构取舍 | [ADR 状态与索引](adr/README.md) |
+| 产品行为和变更需求 | [能力规格](../specs/product/README.md)、[需求与验收字段](../specs/README.md#需求与验收字段) |
+
+## 历史与阅读边界
+
+从[历史主题索引](history/README.md)按问题查架构演进、故障复盘、验收证据和版本记录。它们保持原来源、失败／跳过及未验范围，不作为当前产品状态。
+
+人格、技能和 Hook 属于 nora 产品运行输入。现行说明只在唯一职责位置维护；新文档应有现有文件不能承担的读者用途。重要原始证据保留字节，重复正文和被承接的旧过程退出当前阅读路径；不能只凭日期或已有 Git 副本删除独立证据。

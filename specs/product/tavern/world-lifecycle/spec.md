@@ -126,7 +126,7 @@
 
 ### Requirement: T-06-02 同一后端承担归属核验
 
-系统 SHALL 让资料库保存、复用及应用通过同一业务后端，网页和 Nora MCP 均核验原件、世界副本及会话归属。引用不明或读取失败时保留对象并报告缺口，不猜路径或直接改文件绕过核验。世界身份及隔离依据沿用 [ADR 0007](../../../../docs/adr/0007-make-world-manifest-authoritative.md)与[隔离契约](../../../../docs/design/world-data-isolation.md)，不引入新数据模型。
+系统 SHALL 让资料库保存、复用及应用通过同一业务后端，网页和 Nora MCP 均核验原件、世界副本及会话归属。引用不明或读取失败时保留对象并报告缺口，不猜路径或直接改文件绕过核验。世界身份及隔离依据沿用 [ADR 0007](../../../../docs/adr/0007-make-world-manifest-authoritative.md)与[隔离契约](../../../../docs/architecture/world-resources.md)，不引入新数据模型。
 
 #### Scenario: MCP 无法读取资源引用
 - **WHEN** 诺拉操作的对象归属或引用读取失败
