@@ -14,7 +14,7 @@
 
 新增文档、改动模块边界或阅读入口时维护 CONTEXT 地图；修改术语时维护其原词条，不另建竞争词表。难以逆转的架构决定按 `docs/adr/TEMPLATE.md` 新增 ADR，保留旧编号和取代关系。
 
-`docs/product/README.md`、`nora.md`、`tavern.md` 是旧链接兼容入口；冻结原文只作追溯。新行为变化写入当前任务，验收后同步唯一能力规格。外部在研任务按 `specs/external-work.md` 留原树收尾，不复制一份执行真值。
+`docs/product/README.md`、`docs/product/nora.md`、`docs/product/tavern.md` 是旧链接兼容入口；冻结原文只作追溯。新行为变化写入当前任务，验收后同步唯一能力规格。外部在研任务按 `specs/external-work.md` 留原树收尾，不复制一份执行真值。
 
 ## 优先级与工程红线
 
