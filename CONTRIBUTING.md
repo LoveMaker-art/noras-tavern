@@ -4,7 +4,7 @@ Start with [AGENTS.md](AGENTS.md) and the [SDD entry](specs/README.md). Product 
 
 Edit authored core source in this repository. `tooling/source-layout.json` maps it to the established installed layout; generated views and installed resources are not additional author copies. The core runtime depends on a fixed shared maintenance input declared in `tooling/maintenance-input.lock.json`.
 
-Prioritize maintenance of existing Linux cloud instances while retaining direct local Hermes/Tavern installation. The desktop launcher has a separate author repository. Deployment and support scope is defined in the [product overview](docs/product/README.md#repository-scope); the current release workflow qualifies Linux core components. Development commands for other hosts do not establish installer acceptance on those platforms.
+Prioritize maintenance of existing Linux cloud instances while retaining direct local Hermes/Tavern installation. The desktop launcher has a separate author repository. Deployment and support scope is defined in the [product overview](specs/product/core/scope/spec.md#pb-02-01); the current release workflow qualifies Linux core components. Development commands for other hosts do not establish installer acceptance on those platforms.
 
 ## Prepare
 
@@ -53,7 +53,7 @@ PowerShell does not turn every native program's nonzero exit into an exception.
 To build and run the authored Tavern checkout, use a private test data directory
 and free port. The example below uses `.cache/dev-tavern-data` and port 18899;
 change the port if occupied. User installation is documented separately in the
-[source installation guide](docs/install-tavern.md). From the repository root:
+[source installation guide](docs/operations/source-tavern.md). From the repository root:
 
 ```sh
 npm --prefix app/engine/sillytavern run build:nora
@@ -114,7 +114,7 @@ node .githooks/verify-specs.mjs
 sh .githooks/pre-commit
 ```
 
-最后一条读取实际暂存快照；四个旧操作路径仍由原文档合同检查。初次接管的 `verify-migration.mjs` 只适用于其固定迁移白名单，不作为后续文档或业务任务的永久门禁。
+最后一条读取实际暂存快照。文档契约核对当前入口及全仓Markdown文件/锚点；一次性接管脚本已退役，原代码按 `9f6d8a65:.githooks/verify-migration.mjs` 追溯，后续任务继续使用永久规格和暂存守卫。
 
 ### Liveware 启动与入口投递
 
@@ -138,6 +138,12 @@ node tooling/checks/verify-backup-safety.mjs
 现有备份开发回归目标为两秒：采集性能取 P95，大清单读取取三次样本的中位数；最大采集耗时和全部清单样本仍须记录。测试应先建立已完成快照，再核对一秒前台截止及过期任务不得晚提交／清理的保护，超时警告不计创建成功。这是现行测试口径，不表示本次文档整理重新运行了该性能验收。
 
 世界资源隔离与 MVU 采集回归属于上方 Tavern 工作流入口；诊断事件、资源权限和真实页面／模型分别核对，不能只看源码测试通过。
+
+## 工程门禁配置
+
+仓库启用 `extensions.worktreeConfig`；在选定工作树执行 `git config --worktree core.hooksPath .githooks`，避免common/local配置影响并行任务。新克隆先核对worktreeConfig条件再显式启用；hook入Git，配置不随提交传播。
+
+最小hook只用Git、POSIX shell和Node内置模块读取暂存快照，不安装依赖、不自动修复、不跑全量业务回归。文档及入链、工程JSON/脚本、规格和冻结来源由永久守卫检查，命令见[文档与规格](#文档与规格)；一次性接管校验不再作为后续门禁。
 
 ## 源码索引
 

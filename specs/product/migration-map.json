@@ -159,7 +159,7 @@
         {
           "sourceHeading": "十 已确认、已取消与待确认事项",
           "disposition": "index",
-          "target": "docs/product/history/README.md",
+          "target": "specs/product/README.md#来源与追溯",
           "segmentIndexes": [
             56,
             57,
@@ -596,14 +596,14 @@
           "startLine": 430,
           "endLine": 431,
           "disposition": "index",
-          "target": "docs/product/history/README.md"
+          "target": "specs/product/README.md#来源与追溯"
         },
         {
           "sourceHeading": "十 已确认、已取消与待确认事项",
           "startLine": 432,
           "endLine": 437,
           "disposition": "index",
-          "target": "docs/product/history/README.md"
+          "target": "specs/product/README.md#来源与追溯"
         },
         {
           "sourceHeading": "十 已确认、已取消与待确认事项",
@@ -785,7 +785,7 @@
           "startLine": 539,
           "endLine": 540,
           "disposition": "index",
-          "target": "docs/product/history/README.md"
+          "target": "specs/product/README.md#来源与追溯"
         },
         {
           "sourceHeading": "十 已确认、已取消与待确认事项",
@@ -835,8 +835,8 @@
         "pr-12": "specs/product/core/maintenance/spec.md#pr-12",
         "pr-14": "specs/product/core/delivery/spec.md#pr-14",
         "change-control": "CONTRIBUTING.md",
-        "decisions": "docs/product/history/README.md",
-        "tavern-policy-decisions": "docs/product/history/README.md",
+        "decisions": "specs/product/README.md#来源与追溯",
+        "tavern-policy-decisions": "specs/product/README.md#来源与追溯",
         "pending-update-recovery": "specs/product/core/maintenance/spec.md#pb-06-13",
         "诺拉酒馆核心产品设计总览与共同约定": "specs/product/core/scope/spec.md",
         "一-效力与阅读入口": "specs/product/core/scope/spec.md",
@@ -864,17 +864,17 @@
         "八-共同品质隐私与验收要求": "specs/product/core/delivery/spec.md",
         "跨模块验收要求": "specs/product/core/delivery/spec.md#pb-09-14",
         "九-开发执行与设计变更控制": "CONTRIBUTING.md",
-        "十-已确认已取消与待确认事项": "docs/product/history/README.md",
+        "十-已确认已取消与待确认事项": "specs/product/README.md#来源与追溯",
         "本轮更新技能需求记录2026-11-12": "docs/product/history/20261201-product-1.65/README.md.txt",
         "本轮-tavern-操作技能需求记录2026-11-12": "docs/product/history/20261201-product-1.65/README.md.txt",
         "本轮-tavern-ops-结论与修正记录2026-11-12": "docs/product/history/20261201-product-1.65/README.md.txt",
         "本轮-cardforge-默认定位适配目标与本体优化记录2026-11-12": "docs/product/history/20261201-product-1.65/README.md.txt",
-        "本轮酒馆设计四项已确认选择": "docs/product/history/README.md",
+        "本轮酒馆设计四项已确认选择": "specs/product/README.md#来源与追溯",
         "无法对话时的核心运行核验": "specs/product/core/maintenance/spec.md#pb-06-13",
         "产品设计修订历史原时点记录": "docs/product/history/20261201-product-1.65/README.md.txt",
         "版本与追溯": "docs/product/history/20261201-product-1.65/README.md.txt",
-        "本轮--操作技能需求记录2026-11-12": "docs/product/history/README.md",
-        "本轮--结论与修正记录2026-11-12": "docs/product/history/README.md"
+        "本轮--操作技能需求记录2026-11-12": "specs/product/README.md#来源与追溯",
+        "本轮--结论与修正记录2026-11-12": "specs/product/README.md#来源与追溯"
       }
     },
     {
@@ -2793,7 +2793,7 @@
           "sourceStartLine": 456,
           "sourceEndLine": 468,
           "disposition": "status",
-          "target": "docs/product/history/README.md"
+          "target": "specs/product/README.md#来源与追溯"
         },
         {
           "sourceHeading": "设计修订历史（原时点记录）",
@@ -2834,7 +2834,7 @@
         "acceptance": "specs/product/tavern/interface-maintenance/spec.md#acceptance",
         "pr-03": "specs/product/tavern/world-lifecycle/spec.md#pr-03",
         "pr-04": "specs/product/tavern/world-lifecycle/spec.md#pr-04",
-        "differences": "docs/product/history/README.md",
+        "differences": "specs/product/README.md#来源与追溯",
         "酒馆产品设计": "specs/product/tavern/world-lifecycle/spec.md#tavern-scope",
         "一-目标组成与使用形态": "specs/product/tavern/world-lifecycle/spec.md#tavern-scope",
         "二-页面结构首次进入与续接t-01t-02": "specs/product/tavern/interface-maintenance/spec.md#interface",
@@ -2869,7 +2869,7 @@
         "二十四-世界删除旧数据与恢复边界t-27": "specs/product/tavern/world-lifecycle/spec.md#deletion",
         "二十五-验收与技术入口": "specs/product/tavern/interface-maintenance/spec.md#acceptance",
         "全能力验收目录": "specs/product/tavern/interface-maintenance/spec.md#acceptance",
-        "二十六-本次核对差异与未验范围": "docs/product/history/README.md",
+        "二十六-本次核对差异与未验范围": "specs/product/README.md#来源与追溯",
         "设计修订历史原时点记录": "docs/product/history/20261201-product-1.65/tavern.md.txt"
       }
     }

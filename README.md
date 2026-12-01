@@ -79,7 +79,7 @@ Nora Tavern 是一个以世界为核心、可以被 Agent 管理的开源 AI 角
 
 ### 延续 SillyTavern 生态
 
-保留复杂角色卡、世界书、Regex、Tavern Helper、MVU 等兼容能力，在已有创作生态上继续开发。不同卡片与扩展的适配范围见[插件与扩展说明](docs/product/tavern.md#plugins)。
+保留复杂角色卡、世界书、Regex、Tavern Helper、MVU 等兼容能力，在已有创作生态上继续开发。不同卡片与扩展的适配范围见[插件与扩展说明](specs/product/tavern/extensions/spec.md#plugins)。
 
 ### 支持长线角色扮演
 
@@ -132,7 +132,7 @@ Nora Tavern 是一个以世界为核心、可以被 Agent 管理的开源 AI 角
 | :--- | :--- |
 | 如何更新已有云端或本机实例 | [先选择更新方式](docs/operations/maintain-core.md#update-route) |
 | 如何在本机直接安装 Hermes 与酒馆 | [Nora + Tavern 安装指南](docs/operations/install-core.md) |
-| 产品规则与其他文档 | [产品设计](docs/product/README.md) · [分类文档入口](docs/README.md) |
+| 产品规则与其他文档 | [产品设计](specs/product/README.md#共同规则) · [分类文档入口](docs/README.md) |
 | 源码在哪里、各部分做什么 | [仓库导航](docs/REPOSITORY.md) |
 | 诺拉的人格、规则和技能 | [诺拉系统](nora/README.md) |
 | 如何开发、测试和打包 | [贡献指南](CONTRIBUTING.md) |

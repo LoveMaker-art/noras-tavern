@@ -121,18 +121,18 @@ _Avoid_: retry import, reconcile, provisional merge
 
 现行规则按 [产品规格索引](specs/product/README.md) 定位，不全量加载。安装、更新、发布和操作步骤从 [文档入口](docs/README.md) 按任务查阅；架构原因和当前模块关系见 [架构入口](docs/architecture/README.md)。新架构决定使用 [ADR模板](docs/adr/TEMPLATE.md)，不重排已有0001–0014；旧编号的取代关系按现有ADR索引理解。
 
-原产品手册成为兼容路由，完整原文在 [历史来源](docs/product/history/README.md) 冻结。BATCH-001、DEV-009 等 [外部在研任务](specs/external-work.md) 留原树收尾；其状态和用户验收不由本次迁移改写。
+原产品手册成为兼容路由，完整原文在 [历史来源](specs/product/README.md#来源与追溯) 冻结。BATCH-001、DEV-009 等 [外部在研任务](specs/external-work.md) 留原树收尾；其状态和用户验收不由本次迁移改写。
 
 ## 当前专项规则与实现说明
 
 - 世界与库资源的归属、物化和旧资源写入保护：[资源隔离实现](docs/architecture/world-resources.md)。
 - 备份预算、合法操作和恢复警告：[现行结果合同](docs/operations/chat-backups.md#accepted-outcome)、[失败与清理边界](docs/operations/chat-backups.md#behavioral-changes)、[验证门槛](docs/operations/chat-backups.md#release-gate)。历史备份记录只保存原始依据，不再是当前参数的日常入口。
 - MVU 采集及 Liveware 注册、问候与入口投递：[诊断指南](docs/operations/diagnostics.md)。
-- 安装和维护正文统一在[文档首页](docs/README.md)选取；旧四个安装／更新路径仅保留兼容定位。
+- 安装和维护正文统一在[文档首页](docs/README.md)选取；旧安装／更新入口已删除，仅保留受保护诺拉说明实际引用的更新跳转页。
 
-## 历史目录的章节例外
+## 历史追溯与保留证据
 
-只在当前问题需要核对原始合同来源、失败反例或验收身份时，从[历史主题索引](docs/history/README.md)定向打开相应记录，不通读整目录，也不延用旧部署授权：
+历史阶段全文和无活消费的批次产物已退出当前树。只在当前问题需要核对原始合同来源、失败反例或验收身份时，从[历史主题索引](docs/history/README.md)定向打开相应记录，不通读整目录，也不延用旧部署授权：
 
 - 创建／删除／导入修复、Nora 一致性、Linux 更新权限和 Windows 文件锁问题，查[故障与历史依据](docs/history/README.md#架构与故障复盘)选定原章节。
 - Story Profile 默认选择、审查发现、修复及最终整合身份，查[互补验收证据](docs/history/README.md#互补的验收证据)，不同阶段与源码结果不能互相替代。

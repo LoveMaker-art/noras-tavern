@@ -10,11 +10,11 @@
 
 - 默认读取：`specs/mission.md`、`specs/tech.md`、`CONTEXT.md`；有当前任务时读取其 `specs/active/<feature>/`。按任务需要读取 `CONTRIBUTING.md` 的实际命令和 `docs/REPOSITORY.md` 的作者边界。
 - 按需读取：从 `specs/product/README.md` 定位相关能力的 `spec.md`；规划或调整优先级时读 `specs/roadmap.md`；安装、更新、发布或架构任务从 `docs/README.md` 进入对应指南。先读主题和章节，不通读所有规格或大文档。
-- 默认不读：`specs/archive/`、`docs/product/history/`、`docs/reports/`、`docs/verification/`、`docs/releases/`、架构历史长文以及本地 `artifacts/`。排障或追溯时按明确问题定向读取；仍有效的章节例外见 `CONTEXT.md`，例外不放开整目录。
+- 默认不读：`specs/archive/`、`docs/product/history/`、`docs/history/`、原始验收证据以及本地 `artifacts/`。排障或追溯时按明确问题定向读取；仍有效的章节例外见 `CONTEXT.md`，例外不放开整目录。
 
 新增文档、改动模块边界或阅读入口时维护 CONTEXT 地图；修改术语时维护其原词条，不另建竞争词表。难以逆转的架构决定按 `docs/adr/TEMPLATE.md` 新增 ADR，保留旧编号和取代关系。
 
-`docs/product/README.md`、`docs/product/nora.md`、`docs/product/tavern.md` 是旧链接兼容入口；冻结原文只作追溯。新行为变化写入当前任务，验收后同步唯一能力规格。外部在研任务按 `specs/external-work.md` 留原树收尾，不复制一份执行真值。
+`docs/product/README.md`、`docs/product/nora.md`、`docs/product/tavern.md` 只承接受保护模块／ADR的必要旧引用；其余历史入口已退役，冻结原文只作追溯。新行为变化写入当前任务，验收后同步唯一能力规格。外部在研任务按 `specs/external-work.md` 留原树收尾，不复制一份执行真值。
 
 ## 优先级与工程红线
 

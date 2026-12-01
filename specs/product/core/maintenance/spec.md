@@ -2,7 +2,7 @@
 
 ## Purpose
 
-承接产品设计1.65中PB-06、PB-07、PR-09、PR-12的现行行为。它规定用户应得到的结果和操作限制，不要求新增页面、状态系统、任务管理器或更新执行器。程序与数据保护见[数据安全](../data-safety/spec.md)，执行入口及现有协议见[核心维护合同](../../../../docs/core-maintenance.md)、[更新说明](../../../../docs/update-nora-tavern.md)和[历史接入](../../../../docs/update-standalone-tavern.md)。
+承接产品设计1.65中PB-06、PB-07、PR-09、PR-12的现行行为。它规定用户应得到的结果和操作限制，不要求新增页面、状态系统、任务管理器或更新执行器。程序与数据保护见[数据安全](../data-safety/spec.md)，执行入口及现有协议见[核心维护合同](../../../../docs/core-maintenance.md)、[更新说明](../../../../docs/operations/maintain-core.md)和[历史接入](../../../../docs/operations/maintain-core.md#legacy-core-entry)。
 
 ## Requirements
 

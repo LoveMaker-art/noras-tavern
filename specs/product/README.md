@@ -44,4 +44,10 @@
 
 ## 来源与追溯
 
-原三份产品路径仅作兼容跳转：[共同入口](README.md#共同规则)、[诺拉入口](nora/README.md)、[酒馆入口](README.md#酒馆)。[迁移映射](migration-map.json)保存原章节、段落分类和新去向；[冻结原文](../../docs/product/history/README.md)保持字节身份，历史内容不参与当前规则优先级。
+[迁移映射](migration-map.json)保存1.65来源SHA、章节分类及新去向。三个原字节文本由永久守卫校验，只供追溯，不是第二份可编辑规范：
+
+- [共同原文](../../docs/product/history/20261201-product-1.65/README.md.txt)
+- [诺拉原文](../../docs/product/history/20261201-product-1.65/nora.md.txt)
+- [酒馆原文](../../docs/product/history/20261201-product-1.65/tavern.md.txt)
+
+原main的1.54固定于 `931975f24fa1cfd0afdd27262e793ae3a83d4399`。原文相对路径按原工作树及[固定历史来源](../../docs/history/README.md)追溯；旧方案、授权和实施状态不扩大为当前验收。`anchorTargets`记录历史迁移去向，当前只保留被受保护模块/ADR实际消费的少量旧入口，其余旧锚点已退役。

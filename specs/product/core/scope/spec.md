@@ -49,12 +49,12 @@ SHALL 区分默认诺拉＋酒馆、诺拉＋独立ST、诺拉＋多个游玩产
 
 #### Scenario: 本机安装单独酒馆
 - WHEN 用户选择在本机只安装酒馆
-- THEN 沿用[单独酒馆说明](../../../../docs/install-tavern.md)，不强加诺拉或桌面启动器，不据此声称三平台整合包已交付。
+- THEN 沿用[单独酒馆说明](../../../../docs/operations/source-tavern.md)，不强加诺拉或桌面启动器，不据此声称三平台整合包已交付。
 
 <a id="pb-03-01"></a>
 ### Requirement: PB-03-01 完整版首次配置与配对
 
-SHALL 在完整版首次使用中要求配置诺拉并完成ClawChat配对；单独酒馆的存在不取消这个选择。已部署实例继续走现有入口，新实例按[核心直装](../../../../docs/install-nora-tavern.md)准备Hermes、酒馆及MCP，已有实例按[更新说明](../../../../docs/update-nora-tavern.md)维护。
+SHALL 在完整版首次使用中要求配置诺拉并完成ClawChat配对；单独酒馆的存在不取消这个选择。已部署实例继续走现有入口，新实例按[核心直装](../../../../docs/operations/install-core.md)准备Hermes、酒馆及MCP，已有实例按[更新说明](../../../../docs/operations/maintain-core.md)维护。
 
 #### Scenario: 完整版尚未配对
 - WHEN 核心程序已安装但首次模型配置或配对尚未完成

@@ -14,7 +14,7 @@ This core repository primarily develops, updates, and recovers existing Nora Tav
 
 - **Agent management:** Nora can work with Worlds, sessions, characters, memory, Story Profile, and application state.
 - **World-centered stories:** characters, chats, resources, and persistent story state belong to a World.
-- **SillyTavern compatibility:** support for the existing card, lorebook, Regex, script, and extension ecosystem, within the documented [compatibility boundaries (Chinese)](docs/product/tavern.md#plugins).
+- **SillyTavern compatibility:** support for the existing card, lorebook, Regex, script, and extension ecosystem, within the documented [compatibility boundaries (Chinese)](specs/product/tavern/extensions/spec.md#plugins).
 - **Long-running role-play:** Story Ledger and Story Profile organize story context and preferences.
 - **Cloud and local deployment:** installation, updates, backups, and migration separate application code from user data on the actual host.
 

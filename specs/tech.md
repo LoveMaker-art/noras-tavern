@@ -20,7 +20,7 @@
 | 跨模块或本次迁移最终回归 | `tooling/checks/core-source-gate.mjs` |
 | 实际原生事务、Hermes、真实模型、外部入口 | 按目标环境另取得证据；默认源码门禁不能替代 |
 
-最小 hook 使用 Git、POSIX shell 和 Node 内置模块，检查暂存内容，不安装依赖或自动修复。独立工程检查见 [.githooks](../.githooks/README.md)。
+最小 hook 使用 Git、POSIX shell 和 Node 内置模块，检查暂存内容，不安装依赖或自动修复。独立工程检查见 [.githooks](../CONTRIBUTING.md#工程门禁配置)。
 
 ## 执行约束
 
