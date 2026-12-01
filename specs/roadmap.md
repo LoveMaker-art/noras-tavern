@@ -14,7 +14,7 @@
 
 ## 工程与维护
 
-- [x] 完成存量操作、技术和历史文档整合，退役重复正文、保留兼容入口与原始证据，已合入本地 main（[验收记录](archive/2026-12-01-documentation-consolidation/validation.md)）。
+- [ ] 在上一轮正文整合基础上全面删除过期阶段记录、旧批次产物及多余入口 **[进行中]**（[本轮任务](active/documentation-consolidation/requirements.md)）。
 
 - [x] 核心／桌面作者分离、固定共享输入与核心验证入口已存在；原发行与平台验收范围保留。
 - [x] 在独立分支完成产品规格、SDD控制层、历史兼容与最小门禁迁移并验证（[接管验收](archive/2026-12-01-brownfield-sdd/validation.md)）。
