@@ -14,6 +14,8 @@
 
 ## 工程与维护
 
+- [ ] 清理整合存量操作、技术和历史文档，退出重复入口并核对内容保全 **[进行中]**（[任务](active/documentation-consolidation/requirements.md)）。
+
 - [x] 核心／桌面作者分离、固定共享输入与核心验证入口已存在；原发行与平台验收范围保留。
 - [x] 在独立分支完成产品规格、SDD控制层、历史兼容与最小门禁迁移并验证（[接管验收](archive/2026-12-01-brownfield-sdd/validation.md)）。
 - [x] 用户最终签收 SDD 迁移，已整合到本地 main 并在该工作树启用最小门禁。
