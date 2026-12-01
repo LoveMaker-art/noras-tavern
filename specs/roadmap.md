@@ -14,7 +14,7 @@
 
 ## 工程与维护
 
-- [ ] 在上一轮正文整合基础上全面删除过期阶段记录、旧批次产物及多余入口 **[进行中]**（[本轮任务](active/documentation-consolidation/requirements.md)）。
+- [x] 完成全面文档清理：实际删除24份过期/冗余文件，4必要兼容页仅保留8个活ID，已验证并合入本地main（[删除清单](archive/2026-12-01-documentation-consolidation/plan.md)、[验收](archive/2026-12-01-documentation-consolidation/validation.md)）。
 
 - [x] 核心／桌面作者分离、固定共享输入与核心验证入口已存在；原发行与平台验收范围保留。
 - [x] 在独立分支完成产品规格、SDD控制层、历史兼容与最小门禁迁移并验证（[接管验收](archive/2026-12-01-brownfield-sdd/validation.md)）。
