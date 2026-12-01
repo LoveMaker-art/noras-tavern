@@ -1,5 +1,7 @@
 # 核心维护合同
 
+产品维护与恢复的目标行为唯一维护于[维护规格](../specs/product/core/maintenance/spec.md)，数据保护见[共同数据规格](../specs/product/core/data-safety/spec.md)。本页负责工程执行输入、实际执行者及验证层次；实际更新步骤见[核心更新指南](update-nora-tavern.md)。工程流程按[根入口](../AGENTS.md)，不由本页另设产品要求或扩大操作授权。
+
 本仓维护诺拉智能体、酒馆、MCP、核心首装、服务控制与核心更新。首要维护对象是已有Linux云服务器实例，同时服务本机直接安装的实例；职责范围见[产品总览](product/README.md#repository-scope)。核心任务由诺拉对话中的授权或原部署的明确维护命令提交，保存固定目标、实例身份、操作记录、首次原因及真实执行与恢复结果。
 
 已有实例按[更新说明](update-nora-tavern.md)维护，新实例按[核心直装](install-nora-tavern.md)先准备兼容Hermes再安装核心。这里的核心维护不自动升级整个Hermes运行时，也不替换独立仓库维护的启动器；访问实例不等于获得维护授权。

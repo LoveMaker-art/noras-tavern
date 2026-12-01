@@ -1,5 +1,7 @@
 # 直接安装 Hermes 与诺拉酒馆核心
 
+本页维护实际操作步骤。产品支持范围与保护边界见[现行规格](../specs/product/README.md)，工程任务流程见[SDD入口](../specs/README.md)；安装、服务健康、模型验证和目标环境验收分别确认。
+
 <a id="安装配置和运行诺拉与酒馆核心"></a>
 
 [项目首页](../README.md) · [已有实例更新与恢复](update-nora-tavern.md) · [只安装酒馆](install-tavern.md)

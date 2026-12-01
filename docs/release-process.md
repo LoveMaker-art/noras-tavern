@@ -1,5 +1,7 @@
 # Linux 核心构建与交付
 
+产品版本、交付及验收要求见[交付规格](../specs/product/core/delivery/spec.md)。本页只维护对应的工程步骤、制品身份与发布恢复流程；开发命令仍以[CONTRIBUTING](../CONTRIBUTING.md)为唯一维护位置。
+
 本页负责 **已有Linux云服务器实例的核心构建与交付**，本仓维护Nora、Tavern、MCP及核心部署工具，Hermes由既有实例提供。已有实例使用发布的核心资产按[更新说明](update-nora-tavern.md)维护。
 
 用户在本机直接安装Hermes与酒馆的路径见[核心直装](install-nora-tavern.md)和[单独酒馆](install-tavern.md)。这与当前发布流水线的Linux验收范围分别记录；手工安装文档不等于三平台整合安装包验收。桌面启动器独立维护，当前流水线不重建启动器，也不运行Windows／macOS原生构建。

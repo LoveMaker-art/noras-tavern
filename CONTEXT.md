@@ -101,3 +101,34 @@ _Avoid_: ST binding, Runtime Card locator, manifest
 **World Repair Check**:
 A durable, non-destructive backend revalidation of compatibility resources, Story Session identity and binding conflicts. It restores `READY` only with positive evidence and does not recreate or silently delete the World.
 _Avoid_: retry import, reconcile, provisional merge
+
+
+## SDD 代码地图与主题入口
+
+上面的既有领域术语原样复用。工程入口为 [AGENTS](AGENTS.md)，项目定位见 [mission](specs/mission.md)，技术约束见 [tech](specs/tech.md)；规划和排序时读取 [roadmap](specs/roadmap.md)。
+
+| 需要处理的对象 | 源码／权威入口 | 读取条件 |
+| --- | --- | --- |
+| Nora人格、技能和Hook | `nora/`；[Nora规格](specs/product/README.md#诺拉) | 变化涉及对话、创作、管理、记忆或运行能力 |
+| 世界、故事与内容资源 | `app/engine/sillytavern/`、`app/native-extensions/`；[Tavern规格](specs/product/README.md#酒馆) | 变化涉及用户故事和网页流程 |
+| MCP工具与实例绑定 | `nora-mcp/`；[接口说明](nora-mcp/README.md) | 变化涉及Nora调用或业务交接 |
+| 偏好、剧情账本与档案 | `story-profile/`；[作者模块](story-profile/README.md) | 变化涉及档案来源、投影或写入策略 |
+| 核心安装、维护与恢复 | `deployment/`；[维护工程入口](docs/core-maintenance.md) | 变化涉及执行者、实例、事务或恢复 |
+| 固定输入、投影与校验 | `tooling/`；[开发命令](CONTRIBUTING.md) | 变化涉及源码执行或构造 |
+| 作者与安装布局 | [REPOSITORY](docs/REPOSITORY.md) | 需要确定唯一作者或生成视图边界 |
+
+## 产品规格与专项指南
+
+现行规则按 [产品规格索引](specs/product/README.md) 定位，不全量加载。安装、更新、发布和操作步骤从 [文档入口](docs/README.md) 按任务查阅；架构原因和当前模块关系见 [架构入口](docs/architecture/README.md)。新架构决定使用 [ADR模板](docs/adr/TEMPLATE.md)，不重排已有0001–0014；旧编号的取代关系按现有ADR索引理解。
+
+原产品手册成为兼容路由，完整原文在 [历史来源](docs/product/history/README.md) 冻结。BATCH-001、DEV-009 等 [外部在研任务](specs/external-work.md) 留原树收尾；其状态和用户验收不由本次迁移改写。
+
+## 历史目录的章节例外
+
+以下只在对应任务需要核对合同或证据时读取，不放开整目录，也不延用旧部署授权：
+
+- 备份安全行为及发布门槛：[Accepted Outcome](docs/verification/chat-backup-retention-safety-20261008.md#accepted-outcome)、[Behavioral Changes](docs/verification/chat-backup-retention-safety-20261008.md#behavioral-changes)、[Release Gate](docs/verification/chat-backup-retention-safety-20261008.md#release-gate)。
+- 创建、删除和导入修复追溯：[酒馆覆盖记录](docs/reports/20261020-tavern-design-coverage.md#create-delete-fix)、[导入与告知](docs/reports/20261020-tavern-design-coverage.md#import-model-consent-fix)、[撤回文案](docs/reports/20261020-tavern-design-coverage.md#copy-revert)。
+- Nora接口与能力一致性追溯：[一致性闭合](docs/reports/20261020-nora-design-coverage.md#consistency-closure)。
+- Story Profile各阶段原始结果：从[架构证据索引](docs/architecture/README.md#互补的验收证据)读取被当前问题点名的记录；不同源码与阶段结果不能互相代替。
+- ST边界：[兼容机器合同](docs/architecture/ST-COMPATIBILITY-INTERFACE-MANIFEST.json)为现行合同，保留原字节。

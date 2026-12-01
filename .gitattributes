@@ -1,2 +1,4 @@
 *.patch whitespace=-blank-at-eol
 app/native-extensions/ST-Prompt-Template/** whitespace=-blank-at-eol
+.githooks/** text eol=lf
+docs/product/history/**/*.md.txt -text

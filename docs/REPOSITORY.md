@@ -15,6 +15,7 @@
 | `tooling/` | 固定维护输入消费、源码投影、核心构建与校验 |
 | `tests/` | 核心业务、安装、更新、数据保护与共享执行消费者合同 |
 | `docs/` | 核心产品、使用、开发、技术和保留历史依据 |
+| `specs/` | 轻量使命／技术／路线图、按能力维护的现行产品规格与任务生命周期 |
 
 <a id="shared-implementation-boundaries"></a>
 ## 实现归属
@@ -36,7 +37,7 @@
 
 ## 维护与演进
 
-开发命令唯一维护于[CONTRIBUTING](../CONTRIBUTING.md)，文档阅读入口唯一维护于[文档首页](README.md)，架构原因与原始证据在[演进记录](architecture/README.md)。本页只维护当前路径和作者归属，不维护另一份逐文件清单或验收统计。
+开发命令唯一维护于[CONTRIBUTING](../CONTRIBUTING.md)，现行产品规则在[能力规格](../specs/product/README.md)，操作指南在[文档首页](README.md)，架构原因与原始证据在[架构入口](architecture/README.md)。本页只维护当前路径和作者归属，不维护另一份逐文件清单或验收统计。
 
 ### 拆分返修边界（2026-11-10）
 

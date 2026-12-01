@@ -1,5 +1,7 @@
 # Core development
 
+Start with [AGENTS.md](AGENTS.md) and the [SDD entry](specs/README.md). Product behavior has one source in [capability specifications](specs/product/README.md); old product paths retain links for compatibility. This document remains the sole maintenance location for development and validation commands. New task requirements, plans and evidence use the active SDD task; installation and release procedures remain in their dedicated guides.
+
 Edit authored core source in this repository. `tooling/source-layout.json` maps it to the established installed layout; generated views and installed resources are not additional author copies. The core runtime depends on a fixed shared maintenance input declared in `tooling/maintenance-input.lock.json`.
 
 Prioritize maintenance of existing Linux cloud instances while retaining direct local Hermes/Tavern installation. The desktop launcher has a separate author repository. Deployment and support scope is defined in the [product overview](docs/product/README.md#repository-scope); the current release workflow qualifies Linux core components. Development commands for other hosts do not establish installer acceptance on those platforms.

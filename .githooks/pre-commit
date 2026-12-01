@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+git diff --cached --check
+exec node "$(git rev-parse --show-toplevel)/.githooks/check-staged.mjs"
