@@ -50,14 +50,16 @@
 macOS／Linux：
 
 ```sh
-"$TAVERN_PYTHON" -B "$HERMES_HOME/skills/system/tavern-updater/scripts/update.py" --check-environment
+"$TAVERN_PYTHON" -B "$HERMES_HOME/skills/system/nora-updater/scripts/update.py" --check-environment
 ```
 
 Windows PowerShell：
 
 ```powershell
-& $env:TAVERN_PYTHON -B (Join-Path $env:HERMES_HOME 'skills\system\tavern-updater\scripts\update.py') --check-environment
+& $env:TAVERN_PYTHON -B (Join-Path $env:HERMES_HOME 'skills\system\nora-updater\scripts\update.py') --check-environment
 ```
+
+（未迁移或旧版脚本调用 `skills/system/tavern-updater/scripts/update.py` 时仍由兼容委托脚本转交同一入口。）
 
 环境核验成功后，后续使用返回的绝对 `python` 路径，保留虚拟环境路径，不改用裸 `python3`。同一技能入口的 `--check` 只检查版本，`--status` 读取最近独立任务及其规范结果；每次只执行一条状态查询，核对返回编号是否等于原编号，不新增参数来猜测查询接口。
 
