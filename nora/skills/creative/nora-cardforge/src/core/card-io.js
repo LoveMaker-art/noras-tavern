@@ -15,6 +15,7 @@ function readCard(inputPath) {
     const raw = JSON.parse(buffer.toString('utf8'));
     return {
       card: normalizeCard(raw),
+      rawCard: raw,
       source: { path: abs, type: 'json' }
     };
   }
@@ -22,6 +23,7 @@ function readCard(inputPath) {
     const extracted = readPngCardData(buffer);
     return {
       card: normalizeCard(extracted.card),
+      rawCard: extracted.card,
       source: {
         path: abs,
         type: 'png',

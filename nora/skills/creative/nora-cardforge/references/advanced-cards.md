@@ -7,7 +7,7 @@
 
 - `features/mvu.json`：字段、真实初值、类型约束与玩法说明的唯一来源。
 - 生成器：产生 Zod 注册脚本、初始化条目、当前状态宏、逐字段规则和显示过滤规则。
-- 启用的主世界书规则声明 `[mvu_update][nora_mvu/1]`。
+- NT启用的主世界书规则声明 `[mvu_update][nora_mvu/1]`；ST编译为基线规则与JSONPatch格式，不声明NT增强协议。
 - 生成器附带固定版本的原 MVU 加载器、Zod helper 和独立的基础格式条目。
   `[nora_mvu_fallback/1]` 只标记这条格式说明，不标记玩法或人物设定。
 - 在 Nora 中，现有适配器停用卡内远程 MVU、使用本地 helper；请求组装移除明确标记
@@ -15,11 +15,13 @@
   内联/额外模型由用户设置决定；这些底层 MVU 接入不改变世界卡的字段分工。
 - MVU 解析更新，Zod 校验状态，保存确认后才判定持久化成功。
 
-wire 操作为 set、increment、append、insert、delete、move；路径为相对 stat_data
+NT增强wire操作为 set、increment、append、insert、delete、move；路径为相对 stat_data
 的数组。move 当前只支持对象属性；卡中的必填字段不能被随意移除。
-这些由运行程序统一说明，制卡时不复制另一份格式提示。
+这些由NT运行程序统一说明；ST按[ST制作参考](sillytavern-authoring.md)使用生成器的基线格式，制卡时不复制另一份格式提示。
 
 ## 状态模板：声明式显示与自定义交互
+
+作品需要整体外观时，按[前端设计](frontend-design.md)选取视觉参考；其中完整阅读页示例把实际正文和状态放在同一呈现中。下列基础模板继续适用于只需分组状态显示的任务，按作品需要选择。
 
 ### 可选基础模板
 

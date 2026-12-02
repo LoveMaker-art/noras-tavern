@@ -30,6 +30,6 @@
 
 ## [待确认差异]
 
-main 已于 2026-12-02 合入 BATCH-001 系统技能与部署改造（`nora-updater`、`tavern`、`tavern-ops` 等）；`nora-cardforge` 复杂制卡交付（DEV-009）仍留原开发树 `2ddb` 收尾，未导入本树。产品要求不等于当前所有实现与实机验收均已满足。
+main 已于 2026-12-02 依次合入 BATCH-001（`nora-updater`、`tavern`、`tavern-ops` 及部署改造）与 DEV-009（`nora-cardforge` 统一 ST／NT 制卡与 MVU 结算引擎）的作者源码并通过本机自动化回归。产品规格要求不等于远端云端实机、真实模型长线游玩与用户审美均已签收。
 
 本次基线为 macOS arm64。Linux 核心发行、Windows 原生行为、实际 Hermes／MVU 和真实模型的缺证据项不能由本机检查补称通过。来源和本次验证只在当前迁移任务的 validation 中登记。

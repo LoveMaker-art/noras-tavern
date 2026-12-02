@@ -27,10 +27,19 @@ The program rejects project paths that escape the project root. `init` and
 `format` must remain `nora-card-project/v1`. `slug` is lowercase ASCII letters,
 digits, and hyphens. Feature paths are relative to the project root.
 
+Top-level `target` selects the product: `st` or `nt`. Use `init --target` after
+the user's choice. Missing target retains old-project behavior: new World
+projects remain NT, imported projects preserve their original tooling path.
+ST projects omit `world`; they author Description/Personality/Scenario normally.
+NT projects retain the world structure and reader-summary rules below.
+Changing a target requires reviewing the content and rebuilding, not renaming
+an artifact. `build.target` is an output-container label, not this selection.
+
 ```json
 {
   "format": "nora-card-project/v1",
   "slug": "example-card",
+  "target": "nt",
   "world": {
     "persona": { "name": "", "description": "" },
     "characters": []
@@ -76,13 +85,18 @@ Other configuration fields:
 | `build.target` | Current generated label `v2-json+v3-png`; the builder does not branch on this field. Changing the string does not select another exporter. |
 | `build.cover` | Cover path. Without an available cover or original PNG, the build emits JSON only. |
 | `mvu.keepFloors` | Integer 0..1000, default 3; emits a prompt-filter Regex with `minDepth = keepFloors * 2`. It is not a stored-state retention policy. |
-| `mvu.protocol` | New projects require `nora-mvu/1` (also the default) and carry an upstream JSONPatch baseline. Retained imported-project tooling defaults to `legacy`. The enabled worldbook comment opts into Nora enhancements; its explicitly marked fallback format stays available in upstream MVU. Inline/extra-model remains a program setting. This applies only to feature compilation, not original-file import. |
+| `mvu.protocol` | New NT projects require `nora-mvu/1` and carry an upstream JSONPatch baseline; new ST projects require `legacy` (default per target). Cross-target protocols are rejected. Retained imported-project tooling defaults to `legacy`. Inline/extra-model remains a program setting. This applies only to feature compilation, not original-file import. |
 | `statusbar.mode` | New field-contract UI requires `mvu` (default). The placeholder hosts HTML/CSS and custom scripts; literal field bindings optionally add a generated reader. Retained legacy tooling has a `text` mode; it is not the new-card authoring standard. |
 
 MVU build options other than `protocol` and `keepFloors` are rejected. Do not use
 the former, ineffective `injectMode` option. Variable files must follow
 [nora-mvu-fields/v1](variable-reference.md); status templates must follow
 [typed bindings](advanced-cards.md). These are authoring inputs, not model wire envelopes.
+
+The build manifest records the product target and required Helper/MVU
+dependencies. `runtimeVerified: false` records a dependency declaration, not a
+claim that plugins ran. ST delivery produces a character-import handoff; NT
+delivery retains its World Core MCP request. Both verify source/artifact hashes.
 `project-inspect` parses the prose, World cast and passthrough base without compiling
 MVU/statusbar feature files. Its summary is not the final build's feature inventory.
 

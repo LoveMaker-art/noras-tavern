@@ -1,7 +1,7 @@
 interface:
   display_name: "Nora CardForge"
-  short_description: "Create World cards; assess, polish and import cards"
-  default_prompt: "Use $nora-cardforge to create a Nora World card from my brief and report what has been checked and what still needs runtime testing."
+  short_description: "Create ST and Nora Tavern cards; assess and polish originals"
+  default_prompt: "Use $nora-cardforge to create a character card from my brief. Ask whether I want ST or NT if I have not specified a target, then deliver the target's actual files and report checks and remaining runtime tests."
 
 policy:
   allow_implicit_invocation: true

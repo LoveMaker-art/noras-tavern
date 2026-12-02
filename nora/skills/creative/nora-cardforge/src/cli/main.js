@@ -70,13 +70,14 @@ async function commandProjectInit(args) {
   const result = initProject(requireArg(args, 'project'), {
     name: requireArg(args, 'name'),
     slug: args.slug,
-    creator: args.creator
+    creator: args.creator,
+    target: args.target
   });
   writeJsonOutput(result, args.output);
 }
 
 async function commandProjectIngest(args) {
-  const result = ingestProject(requireArg(args, 'input'), requireArg(args, 'project'), { slug: args.slug });
+  const result = ingestProject(requireArg(args, 'input'), requireArg(args, 'project'), { slug: args.slug, target: args.target });
   writeJsonOutput(result, args.output);
 }
 
@@ -96,14 +97,14 @@ async function commandPrepareImport(args) {
   const result = prepareImport(requireArg(args, 'project'), {
     dryRun: !!args['dry-run'],
     uploadRoot: requireArg(args, 'upload-root'),
-    idempotencyKey: requireArg(args, 'idempotency-key')
+    idempotencyKey: args['idempotency-key']
   });
   writeJsonOutput(result, args.output);
 }
 
 async function commandDiagnose(args) {
   const loaded = readCard(requireArg(args, 'input'));
-  const report = runDiagnostics(loaded.card, { profile: args.profile || 'nora' });
+  const report = runDiagnostics(args.target === 'st' ? loaded.rawCard : loaded.card, { profile: args.profile || (args.target === 'st' ? 'st' : 'nora'), target: args.target });
   writeJsonOutput({ ok: true, report }, args.output);
 }
 
@@ -151,14 +152,14 @@ function printHelp() {
   process.stdout.write(`nora-cardforge <command> [options]
 
 Commands:
-  init --project DIR --name NAME [--slug SLUG] [--creator CREATOR]
-  ingest --input card.png|card.json --project DIR [--slug SLUG]
+  init --project DIR --name NAME [--target nt|st] [--slug SLUG] [--creator CREATOR]
+  ingest --input card.png|card.json --project DIR [--target nt|st] [--slug SLUG]
   project-inspect --project DIR [--output report.json]
   build --project DIR [--profile release|release-strict] [--score-writing] [--output report.json]
-  prepare-import --project DIR --upload-root DIR --idempotency-key KEY [--dry-run] [--output report.json]
-  verify-import --prepared handoff.json --inspection world-inspect.json [--output report.json]
+  prepare-import --project DIR --upload-root DIR [--idempotency-key KEY (required for NT)] [--dry-run] [--output report.json]
+  verify-import --prepared handoff.json --inspection product-readback.json [--output report.json]
   inspect --input card.png|card.json [--output report.json]
-  diagnose --input card.png|card.json [--profile nora] [--output report.json]
+  diagnose --input card.png|card.json [--target nt|st] [--profile nora] [--output report.json]
   prose-edit --input card.png|card.json --edits prose.json --output NEW.png|json [--dry-run]
   statusbar-validate --input card.png|card.json --html statusbar.html [--output report.json]
   statusbar-template --vars features/mvu.json --output NEW.html [--title TITLE]

@@ -1,0 +1,518 @@
+{
+  "format": "nora-mvu-fields/v1",
+  "variables": [
+    {
+      "group": "行动",
+      "field": "请求",
+      "type": "object",
+      "default": {
+        "seq": 0,
+        "action": "无行动"
+      },
+      "description": "模型唯一可写字段：明确发生的单项玩家行动；seq为上次提交加一。无行动保持不变。",
+      "properties": {
+        "seq": {
+          "type": "number",
+          "integer": true,
+          "min": 0
+        },
+        "action": {
+          "type": "enum",
+          "enumValues": [
+            "无行动",
+            "查验水尺",
+            "核对航图",
+            "约定渡河",
+            "购买灯油",
+            "领取绳索",
+            "准备登船",
+            "正式启航",
+            "留在驿站"
+          ]
+        }
+      }
+    },
+    {
+      "group": "驿站",
+      "field": "阶段",
+      "type": "enum",
+      "default": "未议定",
+      "description": "程序按前提转换阶段；玩家可以拒绝渡河并留下。",
+      "enumValues": [
+        "未议定",
+        "待筹备",
+        "待出发",
+        "已渡河",
+        "留下"
+      ]
+    },
+    {
+      "group": "玩家",
+      "field": "铜钱",
+      "type": "number",
+      "default": 6,
+      "description": "程序按购买与领绳行动结算；单位枚，不按消息数收费。",
+      "integer": true,
+      "min": 0,
+      "max": 6
+    },
+    {
+      "group": "物资",
+      "field": "灯油",
+      "type": "number",
+      "default": 0,
+      "description": "程序按实际购买增加，正式启航消耗一份；每次行程至多购买一份。",
+      "integer": true,
+      "min": 0,
+      "max": 1
+    },
+    {
+      "group": "物资",
+      "field": "绳索",
+      "type": "number",
+      "default": 0,
+      "description": "程序领绳扣一枚铜钱，准备登船需要一束，启航带走而不重复扣除。",
+      "integer": true,
+      "min": 0,
+      "max": 1
+    },
+    {
+      "group": "调查",
+      "field": "水尺已查",
+      "type": "boolean",
+      "default": false,
+      "description": "完成水尺调查后由程序确认，作为阿岚信任变化的唯一依据。"
+    },
+    {
+      "group": "调查",
+      "field": "航图已核",
+      "type": "boolean",
+      "default": false,
+      "description": "完成航图调查后由程序确认，作为沈砚信任变化的唯一依据。"
+    },
+    {
+      "group": "关系",
+      "field": "阿岚",
+      "type": "number",
+      "default": 0,
+      "description": "程序在首次查验水尺后加一；阿岚只在取得核实依据后愿意带路。",
+      "integer": true,
+      "min": 0,
+      "max": 1
+    },
+    {
+      "group": "关系",
+      "field": "沈砚",
+      "type": "number",
+      "default": 0,
+      "description": "程序在首次核对航图后加一；沈砚据此愿意一起筹备。",
+      "integer": true,
+      "min": 0,
+      "max": 1
+    },
+    {
+      "group": "结算",
+      "field": "互信",
+      "type": "number",
+      "default": 0,
+      "description": "程序派生：两位同伴信任值的较小值；用于解释为何仍不能议定出发。",
+      "integer": true,
+      "min": 0,
+      "max": 1
+    },
+    {
+      "group": "结算",
+      "field": "备航物资",
+      "type": "number",
+      "default": 0,
+      "description": "程序派生：当前灯油份数加绳索束数；启航后灯油已消耗，保留绳索。",
+      "integer": true,
+      "min": 0,
+      "max": 2
+    }
+  ],
+  "mechanics": {
+    "command": [
+      "行动",
+      "请求"
+    ],
+    "actions": [
+      {
+        "name": "查验水尺",
+        "requires": [
+          {
+            "path": [
+              "驿站",
+              "阶段"
+            ],
+            "op": "eq",
+            "value": "未议定"
+          },
+          {
+            "path": [
+              "调查",
+              "水尺已查"
+            ],
+            "op": "eq",
+            "value": false
+          }
+        ],
+        "effects": [
+          {
+            "path": [
+              "调查",
+              "水尺已查"
+            ],
+            "op": "set",
+            "value": true
+          },
+          {
+            "path": [
+              "关系",
+              "阿岚"
+            ],
+            "op": "add",
+            "value": 1
+          }
+        ]
+      },
+      {
+        "name": "核对航图",
+        "requires": [
+          {
+            "path": [
+              "驿站",
+              "阶段"
+            ],
+            "op": "eq",
+            "value": "未议定"
+          },
+          {
+            "path": [
+              "调查",
+              "航图已核"
+            ],
+            "op": "eq",
+            "value": false
+          }
+        ],
+        "effects": [
+          {
+            "path": [
+              "调查",
+              "航图已核"
+            ],
+            "op": "set",
+            "value": true
+          },
+          {
+            "path": [
+              "关系",
+              "沈砚"
+            ],
+            "op": "add",
+            "value": 1
+          }
+        ]
+      },
+      {
+        "name": "约定渡河",
+        "requires": [
+          {
+            "path": [
+              "驿站",
+              "阶段"
+            ],
+            "op": "eq",
+            "value": "未议定"
+          },
+          {
+            "path": [
+              "关系",
+              "阿岚"
+            ],
+            "op": "gte",
+            "value": 1
+          },
+          {
+            "path": [
+              "关系",
+              "沈砚"
+            ],
+            "op": "gte",
+            "value": 1
+          }
+        ],
+        "effects": [
+          {
+            "path": [
+              "驿站",
+              "阶段"
+            ],
+            "op": "set",
+            "value": "待筹备"
+          }
+        ]
+      },
+      {
+        "name": "购买灯油",
+        "requires": [
+          {
+            "path": [
+              "驿站",
+              "阶段"
+            ],
+            "op": "eq",
+            "value": "待筹备"
+          },
+          {
+            "path": [
+              "玩家",
+              "铜钱"
+            ],
+            "op": "gte",
+            "value": 2
+          },
+          {
+            "path": [
+              "物资",
+              "灯油"
+            ],
+            "op": "eq",
+            "value": 0
+          }
+        ],
+        "effects": [
+          {
+            "path": [
+              "玩家",
+              "铜钱"
+            ],
+            "op": "add",
+            "value": -2
+          },
+          {
+            "path": [
+              "物资",
+              "灯油"
+            ],
+            "op": "add",
+            "value": 1
+          }
+        ]
+      },
+      {
+        "name": "领取绳索",
+        "requires": [
+          {
+            "path": [
+              "驿站",
+              "阶段"
+            ],
+            "op": "eq",
+            "value": "待筹备"
+          },
+          {
+            "path": [
+              "玩家",
+              "铜钱"
+            ],
+            "op": "gte",
+            "value": 1
+          },
+          {
+            "path": [
+              "物资",
+              "绳索"
+            ],
+            "op": "eq",
+            "value": 0
+          },
+          {
+            "path": [
+              "关系",
+              "沈砚"
+            ],
+            "op": "gte",
+            "value": 1
+          }
+        ],
+        "effects": [
+          {
+            "path": [
+              "玩家",
+              "铜钱"
+            ],
+            "op": "add",
+            "value": -1
+          },
+          {
+            "path": [
+              "物资",
+              "绳索"
+            ],
+            "op": "add",
+            "value": 1
+          }
+        ]
+      },
+      {
+        "name": "准备登船",
+        "requires": [
+          {
+            "path": [
+              "驿站",
+              "阶段"
+            ],
+            "op": "eq",
+            "value": "待筹备"
+          },
+          {
+            "path": [
+              "物资",
+              "灯油"
+            ],
+            "op": "eq",
+            "value": 1
+          },
+          {
+            "path": [
+              "物资",
+              "绳索"
+            ],
+            "op": "eq",
+            "value": 1
+          }
+        ],
+        "effects": [
+          {
+            "path": [
+              "驿站",
+              "阶段"
+            ],
+            "op": "set",
+            "value": "待出发"
+          }
+        ]
+      },
+      {
+        "name": "正式启航",
+        "requires": [
+          {
+            "path": [
+              "驿站",
+              "阶段"
+            ],
+            "op": "eq",
+            "value": "待出发"
+          },
+          {
+            "path": [
+              "物资",
+              "灯油"
+            ],
+            "op": "eq",
+            "value": 1
+          },
+          {
+            "path": [
+              "物资",
+              "绳索"
+            ],
+            "op": "eq",
+            "value": 1
+          }
+        ],
+        "effects": [
+          {
+            "path": [
+              "驿站",
+              "阶段"
+            ],
+            "op": "set",
+            "value": "已渡河"
+          },
+          {
+            "path": [
+              "物资",
+              "灯油"
+            ],
+            "op": "add",
+            "value": -1
+          }
+        ]
+      },
+      {
+        "name": "留在驿站",
+        "requires": [
+          {
+            "path": [
+              "驿站",
+              "阶段"
+            ],
+            "op": "eq",
+            "value": "未议定"
+          }
+        ],
+        "effects": [
+          {
+            "path": [
+              "驿站",
+              "阶段"
+            ],
+            "op": "set",
+            "value": "留下"
+          }
+        ]
+      }
+    ],
+    "derived": [
+      {
+        "path": [
+          "结算",
+          "互信"
+        ],
+        "expression": {
+          "op": "min",
+          "args": [
+            {
+              "path": [
+                "关系",
+                "阿岚"
+              ]
+            },
+            {
+              "path": [
+                "关系",
+                "沈砚"
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "path": [
+          "结算",
+          "备航物资"
+        ],
+        "expression": {
+          "op": "add",
+          "args": [
+            {
+              "path": [
+                "物资",
+                "灯油"
+              ]
+            },
+            {
+              "path": [
+                "物资",
+                "绳索"
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

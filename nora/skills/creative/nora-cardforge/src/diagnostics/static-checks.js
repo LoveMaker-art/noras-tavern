@@ -1,11 +1,15 @@
 const { normalizeCard } = require('../core/card-model');
 const { getMvuVariablePaths } = require('../mvu/var-paths');
 const { extractStatusbarPaths, validateStatusbarHtml } = require('../statusbar/statusbar');
+const { authoringTarget, validateStCard } = require('../project/target-contract');
 
 function runDiagnostics(card, options = {}) {
+  if (options.target !== undefined && options.target !== 'preserve') authoringTarget(options.target);
+  const st = options.target === 'st' ? validateStCard(card) : null;
+  if (st && !st.passed) return diagnosticReport([st], options);
   const normalized = normalizeCard(card);
   const checks = [
-    checkBasicInfo(normalized),
+    st || checkBasicInfo(normalized),
     checkWorldbookStructure(normalized),
     checkKeywordConflicts(normalized),
     checkTokenUsage(normalized),
@@ -13,9 +17,14 @@ function runDiagnostics(card, options = {}) {
     checkRegexScripts(normalized),
     checkMvuStatusbarPaths(normalized)
   ];
+  return diagnosticReport(checks, options);
+}
+
+function diagnosticReport(checks, options) {
   const issues = checks.flatMap(check => check.issues.map(issue => ({ ...issue, check: check.key })));
   return {
-    profile: options.profile || 'nora',
+    profile: options.profile || (options.target === 'st' ? 'st' : 'nora'),
+    ...(options.target ? { target: options.target } : {}),
     passed: !issues.some(issue => issue.severity === 'error'),
     summary: {
       checks: checks.length,

@@ -1,0 +1,24 @@
+{
+  "format": "nora-card-project/v1",
+  "target": "st",
+  "slug": "river-station-st",
+  "source": {
+    "type": "new",
+    "passthrough": "source/display-base.json"
+  },
+  "build": {
+    "profile": "release",
+    "target": "v2-json+v3-png"
+  },
+  "features": {
+    "mvu": "features/mvu.json",
+    "statusbar": "features/statusbar.html"
+  },
+  "mvu": {
+    "keepFloors": 3,
+    "protocol": "legacy"
+  },
+  "statusbar": {
+    "mode": "mvu"
+  }
+}

@@ -1,7 +1,7 @@
 # Import a newly built card through Nora MCP
 
 This reference is for CardForge's new-card build artifacts. For an existing card,
-assess it and follow the `tavern` skill's original-file import route. Authorized
+follow the `tavern` skill's original-file import route. Authorized
 prose polishing uses its reviewed candidate through that same existing-file route;
 see [prose-polishing.md](prose-polishing.md).
 Do not create a build project simply to stage an existing card: serialization can

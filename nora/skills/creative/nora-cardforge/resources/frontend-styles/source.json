@@ -1,0 +1,8 @@
+{
+  "repository": "https://github.com/Shikasar7/CicaTavern",
+  "commit": "be80749ad013163653bd063577a61227e2f80a68",
+  "path": "server/forge/skin-styles.mjs",
+  "license": "AGPL-3.0-only",
+  "sha256": "04fc2e21a7634f29af16a9e0401bf171ecaa39bb957dd7ee833cd0e5dfea9e91",
+  "changes": "Unmodified upstream resource; invoked only for design reference."
+}

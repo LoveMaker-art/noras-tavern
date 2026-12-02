@@ -81,7 +81,7 @@ function validateValue(node, value, location) {
 }
 
 function normalizeVarSpec(input) {
-  checkKeys(input, ['format', 'variables'], 'MVU fields');
+  checkKeys(input, ['format', 'variables', 'mechanics'], 'MVU fields');
   if (input.format !== FORMAT) fail('MVU fields', `expected format ${FORMAT}`);
   if (!Array.isArray(input.variables) || !input.variables.length || input.variables.length > 512) fail('MVU fields', 'expected 1–512 variables');
   const groups = new Map();
@@ -106,7 +106,7 @@ function normalizeVarSpec(input) {
   return [...groups].map(([name, fields]) => ({ name, fields }));
 }
 
-function buildFieldContract(groups) {
+function buildFieldContract(groups, mechanics) {
   const schema = { type: 'object', properties: {} };
   const initial = {};
   for (const group of groups) {
@@ -125,7 +125,12 @@ function buildFieldContract(groups) {
     }
   }
   validateValue(schema, initial, 'initial');
-  return { format: FORMAT, schema, initial };
+  const contract = { format: FORMAT, schema, initial };
+  if (mechanics !== undefined) {
+    const { normalizeMechanics } = require('./settlement-contract');
+    contract.mechanics = normalizeMechanics(mechanics, contract, { resolveFieldSchema, validateValue });
+  }
+  return contract;
 }
 
 function toZod(node) {
@@ -151,6 +156,33 @@ function toZod(node) {
   return node.description ? code + `.describe(${JSON.stringify(node.description)})` : code;
 }
 
+// Model-facing JSON Schema uses the same normalized nodes as runtime Zod.
+// Bounds describe legal inputs; explicit clamping is also disclosed.
+function toModelSchema(node) {
+  const schema = {};
+  if (node.description) schema.description = node.description;
+  switch (node.type) {
+    case 'enum': Object.assign(schema, { type: 'string', enum: [...node.enumValues] }); break;
+    case 'number':
+      schema.type = node.integer ? 'integer' : 'number';
+      if (node.min !== undefined || node.integer) schema.minimum = node.min ?? Number.MIN_SAFE_INTEGER;
+      if (node.max !== undefined || node.integer) schema.maximum = node.max ?? Number.MAX_SAFE_INTEGER;
+      if (node.clamp) schema['x-clamp'] = true;
+      break;
+    case 'object':
+      Object.assign(schema, { type: 'object', properties: Object.fromEntries(Object.entries(node.properties)
+        .map(([key, child]) => [key, toModelSchema(child)])), required: Object.keys(node.properties), additionalProperties: false });
+      break;
+    case 'record':
+      Object.assign(schema, { type: 'object', propertyNames: { maxLength: 128, pattern: KEY.source,
+        not: { enum: [...RESERVED] } }, additionalProperties: toModelSchema(node.values) });
+      break;
+    case 'array': Object.assign(schema, { type: 'array', items: toModelSchema(node.items) }); break;
+    default: schema.type = node.type;
+  }
+  return schema;
+}
+
 function resolveFieldSchema(contract, parts) {
   if (!Array.isArray(parts) || !parts.length || parts.length > 32) return null;
   let node = contract?.schema;
@@ -168,4 +200,4 @@ function getMvuVariablePaths(card) {
   return new Set(groups.flatMap(group => (group.fields || []).filter(field => field?.name).map(field => `${group.name}.${field.name}`)));
 }
 
-module.exports = { FORMAT, normalizeVarSpec, buildFieldContract, toZod, validateValue, resolveFieldSchema, getMvuVariablePaths };
+module.exports = { FORMAT, normalizeVarSpec, buildFieldContract, toZod, toModelSchema, validateValue, resolveFieldSchema, getMvuVariablePaths };

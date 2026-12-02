@@ -1,4 +1,5 @@
-const { normalizeVarSpec, buildFieldContract, toZod } = require('./var-paths');
+const { normalizeVarSpec, buildFieldContract, toZod, toModelSchema } = require('./var-paths');
+const { settlementSource } = require('./settlement-contract');
 
 // The card has an upstream baseline; Nora projects these imports onto its
 // managed runtime without modifying the delivered PNG.
@@ -14,7 +15,7 @@ function createMvuPatch(card, varSpecInput, options = {}) {
   if (groups.length === 0) throw new Error('MVU variable spec is empty');
   const keepFloors = options.keepFloors ?? 3;
   if (!Number.isSafeInteger(keepFloors) || keepFloors < 0 || keepFloors > 1000) throw new Error('keepFloors must be an integer from 0 to 1000');
-  const contract = buildFieldContract(groups);
+  const contract = buildFieldContract(groups, varSpecInput.mechanics);
   const operations = [
     { type: 'setExtension', key: 'cfMvuFieldContract', value: contract },
     { type: 'setExtension', key: 'cfMvuVarGroups', value: groups },
@@ -62,7 +63,7 @@ function createMvuPatch(card, varSpecInput, options = {}) {
     {
       type: 'upsertWorldEntry',
       comment: protocol === 'legacy' ? '[mvu_update]变量更新规则' : '[mvu_update][nora_mvu/1]变量更新规则',
-      entry: configuredEntry({ content: buildRulesFromGroups(groups) })
+      entry: configuredEntry({ content: buildRulesFromGroups(groups, contract, protocol) })
     },
     {
       type: 'upsertWorldEntry',
@@ -151,13 +152,37 @@ function configuredEntry(overrides) {
 }
 
 function buildZodFromContract(contract) {
+  if (contract.mechanics) return `import { registerMvuSchema } from '${ZOD_HELPER}';\n\n${settlementSource()}\n\nconst FieldSchema = ${toZod(contract.schema)};\nexport const Schema = createSettlementSchema(z, FieldSchema, ${JSON.stringify(contract.mechanics)}, eventOn, _.toPath);\n$(() => { registerMvuSchema(Schema); });\n`;
   return `import { registerMvuSchema } from '${ZOD_HELPER}';\n\nexport const Schema = ${toZod(contract.schema)};\n\n$(() => {\n  registerMvuSchema(Schema);\n});\n`;
 }
 
-function buildRulesFromGroups(groups) {
-  return groups.flatMap(group => group.fields.map(field =>
-    JSON.stringify({ path: [group.name, ...field.name.split('.')], type: field.type, rule: field.description })
-  )).join('\n');
+function buildRulesFromGroups(groups, contract, protocol) {
+  const fields = groups.flatMap(group => group.fields.map(field => {
+    const path = [group.name, ...field.name.split('.')], schema = toModelSchema(field.schema);
+    let access = {};
+    if (contract.mechanics) {
+      const command = contract.mechanics.command;
+      const prefix = (a, b) => a.length <= b.length && a.every((key, index) => key === b[index]);
+      const writer = prefix(command, path) ? 'model' : prefix(path, command) ? 'mixed' : 'program';
+      schema.readOnly = writer === 'program';
+      access = { writer, modelWritablePaths: writer === 'program' ? [] : [command] };
+    }
+    return JSON.stringify({ path, type: field.type, ...access, schema, initial: field.defaultValue,
+      rule: access.writer === 'program' ? 'READ ONLY: computed by the program; no model operations on this path. ' + field.description : field.description });
+  }));
+  if (contract.mechanics) fields.unshift(
+    'WRITE AUTHORITY: The model submits one action request only at ' + JSON.stringify(contract.mechanics.command) + '. All other fields are read-only program results. Even when a generic tool asks to update every changed variable, submit only that request; the program applies all effects and derived values.',
+  );
+  if (contract.mechanics) fields.push(
+    '本作采用程序结算。除下述 command 完整对象之外，所有字段均由程序管理，模型不得改写。',
+    '明确行动时只设置 command={seq:上次已提交序号+1,action:合法行动名}；一次更新仅一个行动。无变化输出空操作。',
+    '前提依据上次已提交状态检查；效果和派生值由程序计算，非法请求拒绝。重复同一序号和行动无副作用。初值不是当前状态。',
+    JSON.stringify({ mechanics: contract.mechanics }),
+    '行动更新的原子形状示例（seq使用当前序号加一，action使用本轮真实合法行动）：' + JSON.stringify(protocol === 'nora-mvu/1'
+      ? { op: 'set', path: contract.mechanics.command, value: { seq: 1, action: contract.mechanics.actions[0].name } }
+      : { op: 'replace', path: '/' + contract.mechanics.command.join('/'), value: { seq: 1, action: contract.mechanics.actions[0].name } }),
+  );
+  return fields.join('\n');
 }
 
 function validateCompiledMvu(card) {
@@ -167,7 +192,7 @@ function validateCompiledMvu(card) {
     const groups = normalizeVarSpec({ format: 'nora-mvu-fields/v1', variables: ext.cfMvuVarGroups.flatMap(group => group.fields.map(field => ({
       group: group.name, field: field.name, ...field.schema, default: field.defaultValue, description: field.description,
     }))) });
-    const contract = buildFieldContract(groups);
+    const contract = buildFieldContract(groups, ext.cfMvuFieldContract.mechanics);
     if (JSON.stringify(contract) !== JSON.stringify(ext.cfMvuFieldContract)) throw new Error('Field metadata and compiled contract differ');
     const entries = card.data.character_book.entries;
     const init = entries.filter(e => e.comment === '[initvar]变量初始化勿开');
@@ -176,7 +201,7 @@ function validateCompiledMvu(card) {
     const scripts = ext.tavern_helper.scripts.filter(s => s.name === 'Zod Schema' && s.enabled);
     if (scripts.length !== 1 || scripts[0].content !== buildZodFromContract(contract)) throw new Error('Generated Zod does not match field contract');
     const rules = entries.filter(e => e.enabled && e.comment === (nora ? '[mvu_update][nora_mvu/1]变量更新规则' : '[mvu_update]变量更新规则'));
-    if (rules.length !== 1 || rules[0].content !== buildRulesFromGroups(groups)) throw new Error('Update rules do not match field contract');
+    if (rules.length !== 1 || rules[0].content !== buildRulesFromGroups(groups, contract, nora ? 'nora-mvu/1' : 'legacy')) throw new Error('Update rules do not match field contract');
     const formats = entries.filter(e => e.enabled && e.comment === (nora ? FALLBACK_COMMENT : '[mvu_update]变量输出格式'));
     if (formats.length !== 1 || !formats[0].constant || formats[0].content !== OUTPUT_FORMAT) throw new Error('Upstream fallback format is missing or changed');
     const loaders = ext.tavern_helper.scripts.filter(s => s.name === 'MVU 变量系统' && s.enabled);

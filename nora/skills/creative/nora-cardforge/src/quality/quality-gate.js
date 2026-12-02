@@ -4,8 +4,8 @@ const { runDiagnostics } = require('../diagnostics/static-checks');
 const { validateStatusbarHtml } = require('../statusbar/statusbar');
 const { validateCompiledMvu } = require('../mvu/mvu-compiler');
 
-function runQualityGate({ card, writingCard = card, cardMdPath, statusbarHtml = '', profile = 'release', scoreWriting = false }) {
-  const structure = runDiagnostics(card, { profile });
+function runQualityGate({ card, writingCard = card, cardMdPath, statusbarHtml = '', profile = 'release', target, scoreWriting = false }) {
+  const structure = runDiagnostics(card, { profile, target });
   const mvu = validateCompiledMvu(card);
   const statusbar = statusbarHtml ? validateStatusbarHtml(card, statusbarHtml) : null;
   const strictWriting = profile === 'release-strict';

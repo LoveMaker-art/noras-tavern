@@ -1,0 +1,24 @@
+{
+  "spec": "chara_card_v2",
+  "spec_version": "2.0",
+  "data": {
+    "name": "青崖驿·渡河前夜",
+    "extensions": {
+      "regex_scripts": [
+        {
+          "id": "river-story-display",
+          "scriptName": "正文交由阅读页显示",
+          "findRegex": "/^[\\s\\S]*?(?=<StatusPlaceHolderImpl\\s*\\/>)/g",
+          "replaceString": "",
+          "placement": [
+            2
+          ],
+          "disabled": false,
+          "markdownOnly": true,
+          "promptOnly": false,
+          "runOnEdit": true
+        }
+      ]
+    }
+  }
+}

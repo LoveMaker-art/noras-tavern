@@ -1,0 +1,76 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later
+     Nora original reading-page example. Visual direction references CicaTavern's
+     attributed 'fresh' guide; upstream runtime/renderer code is not embedded. -->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>窗边留灯 · 故事阅读页</title>
+<style>
+:root{color-scheme:light;--paper:#fbfcf8;--ink:#283a32;--soft:#64756a;--accent:#436b55;--line:#dce5d9;--wash:#eef3e9;--gold:#a07843;--caption:#677464}
+*{box-sizing:border-box}html,body{margin:0;background:transparent}body{padding:10px 0 18px;color:var(--ink);font:14px/1.65 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
+.cf-reader{max-width:860px;margin:auto;border:1px solid var(--line);border-radius:16px;background:var(--paper);overflow:hidden;box-shadow:0 8px 26px #344d3910}
+.cf-header{position:relative;isolation:isolate;padding:27px 34px 25px;min-height:164px;background:linear-gradient(110deg,#f5f7ed,#f5f9f3 53%,#eaf2e7);border-bottom:1px solid var(--line);overflow:hidden}
+.cf-header:after{content:"";position:absolute;z-index:-1;right:0;top:0;bottom:0;width:47%;opacity:.85;pointer-events:none;background:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 310 170'><defs><linearGradient id='light' x1='1' y1='0' x2='0' y2='1'><stop stop-color='%23ffffff' stop-opacity='.95'/><stop offset='1' stop-color='%23ffffff' stop-opacity='0'/></linearGradient></defs><path d='M140 0H183L66 170H16Z M210 0H236L120 170H92Z' fill='url(%23light)'/><path d='M217 158C214 117 230 82 267 43' stroke='%238ea892' stroke-width='1.8' fill='none'/><path d='M221 120C197 117 188 100 193 88C210 91 221 106 221 120Z' fill='%23d4e2cf' stroke='%2395ae97'/><path d='M229 94C251 77 269 78 275 91C262 104 244 104 229 94Z' fill='%23dce8d4' stroke='%2395ae97'/><path d='M245 70C232 53 232 39 242 34C253 43 254 58 245 70Z' fill='%23d4e2cf' stroke='%2395ae97'/><circle cx='137' cy='46' r='13' fill='%23efd9c4' opacity='.35'/><circle cx='177' cy='20' r='7' fill='%23e4d7e7' opacity='.35'/><path d='M264 159H295M271 159V137H288V159M275 139H284' stroke='%23a8ba9e' stroke-width='1.5' fill='none'/></svg>") right center / auto 100% no-repeat;mask-image:linear-gradient(90deg,transparent,#000 23%)}
+.cf-kicker{display:flex;align-items:center;gap:9px;margin:0 0 15px;font-size:10px;letter-spacing:2px;color:var(--accent)}.cf-kicker:before{content:"";width:18px;height:1px;background:var(--accent)}h1{margin:0;font:500 32px/1.35 "Songti SC",STSong,serif;letter-spacing:4px}.cf-tagline{margin:9px 0 0;font-size:12px;letter-spacing:1px;color:var(--soft)}
+.cf-scene{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 34px;border-bottom:1px solid var(--line);font-size:11px;color:var(--soft)}.cf-place{display:flex;align-items:center;gap:8px}.cf-dot{width:5px;height:5px;border-radius:50%;background:#8da285}.cf-position{color:var(--accent)}.cf-page{font:10px/1.5 Georgia,serif;letter-spacing:2px;color:var(--caption)}
+.cf-reading{display:grid;grid-template-columns:minmax(0,1fr) 164px;gap:30px;padding:28px 34px 30px}.cf-prose{min-width:0;font:17px/1.95 "Songti SC",STSong,"Noto Serif CJK SC",serif;letter-spacing:.3px;overflow-wrap:anywhere}.cf-prose p{margin:0 0 17px;white-space:pre-wrap}.cf-prose p:last-child{margin-bottom:0}.cf-prose p:first-child:first-letter{float:left;font-size:36px;line-height:1.35;margin:1px 7px 0 0;color:var(--accent)}.cf-spoken{color:#375e47}.cf-prose strong{font-weight:700}.cf-error{font:13px/1.8 sans-serif;color:#805742}
+.cf-notes{align-self:start;border-left:1px solid var(--line);padding-left:20px}.cf-note-heading{margin:0 0 17px;color:var(--caption);font-size:11px;font-weight:400;letter-spacing:2px}.cf-person{margin-bottom:22px}.cf-person-top{display:flex;align-items:center;gap:9px}.cf-monogram{display:grid;place-items:center;width:29px;height:33px;flex:none;border-radius:8px;background:#edf2e7;color:#617956;font:17px/1 "Songti SC",serif}.cf-person:nth-of-type(2) .cf-monogram{background:#f4ebe4;color:#997457}.cf-name{font:600 16px/1.5 "Songti SC",serif}.cf-role{margin-top:2px;font-size:11px;color:var(--soft)}.cf-relation{display:flex;align-items:center;gap:6px;margin-top:9px;color:var(--accent);font-size:12px}.cf-relation:before{content:"";width:4px;height:4px;border:1px solid #89a58a;border-radius:50%}.cf-intent{padding-top:15px;border-top:1px solid var(--line)}.cf-intent .cf-note-heading{margin-bottom:7px}.cf-intent-value{font-size:12px;overflow-wrap:anywhere}
+.cf-memory{margin:0 34px 25px;padding:16px 18px;background:#f0f4eb;border:1px solid #e2e9dc;border-radius:9px}.cf-memory summary{display:flex;align-items:center;gap:12px;cursor:pointer;list-style:none}.cf-memory summary::-webkit-details-marker{display:none}.cf-memory-title{font:500 16px/1.5 "Songti SC",serif;letter-spacing:1px}.cf-memory-count{font-size:11px;color:var(--soft);flex:1}.cf-fold{font-size:12px;color:var(--soft);transition:transform .15s}.cf-memory[open] .cf-fold{transform:rotate(180deg)}.cf-memory summary:focus-visible{outline:2px solid var(--accent);outline-offset:4px}.cf-clues{margin:12px 0 0;padding:0;list-style:none;color:#425940;font-size:12px;line-height:1.9}.cf-clues li{position:relative;padding:4px 0 4px 15px;overflow-wrap:anywhere}.cf-clues li:before{content:"";position:absolute;left:2px;top:14px;width:4px;height:4px;background:#8a9e70;border-radius:1px;transform:rotate(45deg)}.cf-empty{margin:10px 0 0;color:var(--soft);font-size:12px}.cf-footer{display:flex;justify-content:space-between;gap:15px;padding:12px 34px;border-top:1px solid var(--line);font-size:9px;letter-spacing:1px;color:var(--caption)}[hidden]{display:none!important}
+@media(max-width:650px){.cf-header{padding:24px;min-height:150px}.cf-header:after{width:49%;opacity:.7}h1{font-size:28px;letter-spacing:3px}.cf-tagline{max-width:215px;font-size:11px}.cf-scene{padding:11px 24px}.cf-reading{display:block;padding:23px 24px 25px}.cf-prose{font-size:16px;line-height:2}.cf-notes{display:grid;grid-template-columns:1fr 1fr;gap:0 16px;border-left:0;border-top:1px solid var(--line);padding:19px 0 0;margin-top:26px}.cf-notes>.cf-note-heading{grid-column:1/-1;margin-bottom:16px}.cf-person{margin-bottom:17px}.cf-intent{grid-column:1/-1;display:flex;align-items:baseline;gap:15px;padding-top:12px}.cf-intent .cf-note-heading{margin:0}.cf-memory{margin:0 24px 22px;padding:14px}.cf-footer{padding:11px 24px;letter-spacing:.5px}.cf-reader{border-radius:12px}}
+@media(max-width:340px){.cf-header{padding:22px 19px}.cf-header:after{opacity:.5}.cf-scene{padding:11px 19px}.cf-reading{padding:23px 19px}.cf-memory{margin:0 19px 20px}.cf-footer{padding:11px 19px}.cf-role{font-size:11px}.cf-person-top{gap:6px}.cf-monogram{width:25px}}
+@media(prefers-reduced-motion:reduce){.cf-fold{transition:none}}
+</style>
+</head>
+<body>
+<article class="cf-reader" aria-label="雨夜书店故事阅读页">
+<header class="cf-header"><p class="cf-kicker">留灯书屋 · 场景阅读</p><h1>雨夜书店</h1><p class="cf-tagline">给未读完的故事，留一盏灯。</p></header>
+<div class="cf-scene"><span class="cf-place"><span class="cf-dot" aria-hidden="true"></span>留灯书屋<span aria-hidden="true">/</span><span class="cf-position" data-mvu-path='["场景","位置"]'>尚未初始化</span></span><span id="cf-page" class="cf-page">—</span></div>
+<div class="cf-reading">
+<section id="cf-prose" class="cf-prose" aria-label="故事正文"><p class="cf-error">正在读取本条故事正文…</p></section>
+<aside class="cf-notes" aria-label="人物与状态"><h2 class="cf-note-heading">此页人物</h2>
+<section class="cf-person"><div class="cf-person-top"><span class="cf-monogram" aria-hidden="true">秦</span><div><div class="cf-name">秦砚</div><div class="cf-role">书店主人</div></div></div><span class="cf-relation" data-mvu-path='["关系","qin-yan"]'>尚未初始化</span></section>
+<section class="cf-person"><div class="cf-person-top"><span class="cf-monogram" aria-hidden="true">林</span><div><div class="cf-name">林榆</div><div class="cf-role">书店常客</div></div></div><span class="cf-relation" data-mvu-path='["关系","lin-yu"]'>尚未初始化</span></section>
+<div class="cf-intent"><h2 class="cf-note-heading">我的意愿</h2><span class="cf-intent-value" data-mvu-path='["玩家","参与意愿"]'>尚未初始化</span></div>
+</aside></div>
+<details class="cf-memory" open><summary aria-label="展开或收起页边拾记"><span class="cf-memory-title">页边拾记</span><span id="cf-clue-count" class="cf-memory-count">读取中</span><span class="cf-fold" aria-hidden="true">⌄</span></summary><span id="cf-clue-source" data-mvu-path='["玩家","已知线索"]' hidden>尚未初始化</span><ul id="cf-clues" class="cf-clues"></ul><p id="cf-clue-empty" class="cf-empty">状态尚未初始化</p></details>
+<footer class="cf-footer"><span>只记下已经发生的相处与发现</span><span>LIU DENG BOOKSHOP</span></footer>
+</article>
+<script>
+(()=>{
+  const prose=document.getElementById('cf-prose');
+  function inline(parent,text){
+    text.split(/(“[^”]*”|「[^」]*」|\*\*[^*]+\*\*)/g).forEach(token=>{
+      if(!token)return;
+      if(token.startsWith('“')||token.startsWith('「')){const n=document.createElement('span');n.className='cf-spoken';n.textContent=token;parent.append(n)}
+      else if(token.startsWith('**')&&token.endsWith('**')){const n=document.createElement('strong');n.textContent=token.slice(2,-2);parent.append(n)}
+      else parent.append(document.createTextNode(token));
+    });
+  }
+  try{
+    const id=getCurrentMessageId(),message=getChatMessages(id,{role:'assistant'})[0];
+    if(!message||typeof message.message!=='string')throw new Error('message-unavailable');
+    const text=message.message.replace(/<StatusPlaceHolderImpl\s*\/>/gi,'').replace(/<(UpdateVariable|StatusData|think|thinking)\b[^>]*>[\s\S]*?<\/\1>/gi,'').trim();
+    if(!text)throw new Error('prose-unavailable');
+    prose.replaceChildren();
+    text.split(/\n\s*\n/).filter(p=>p.trim()).forEach(text=>{const p=document.createElement('p');inline(p,text);prose.append(p)});
+    document.getElementById('cf-page').textContent='PAGE '+String(id+1).padStart(2,'0');
+    document.body.dataset.proseMessageId=String(id);
+    if(id>0){document.querySelector('.cf-header').style.minHeight='0';document.querySelector('.cf-tagline').hidden=true;document.querySelector('.cf-header').style.paddingBlock='16px'}
+  }catch(error){prose.replaceChildren();const p=document.createElement('p');p.className='cf-error';p.textContent='正文未能读取，请使用消息编辑查看原文。';prose.append(p);document.body.dataset.proseError=String(error.message)}
+  const source=document.getElementById('cf-clue-source'),list=document.getElementById('cf-clues'),empty=document.getElementById('cf-clue-empty'),count=document.getElementById('cf-clue-count');
+  function clues(){
+    let values;try{values=JSON.parse(source.textContent)}catch{values=null}
+    list.replaceChildren();
+    if(Array.isArray(values)){
+      const items=values.filter(value=>typeof value==='string');
+      items.forEach(value=>{const li=document.createElement('li');li.textContent=value;list.append(li)});
+      count.textContent=items.length+' 条已知线索';empty.textContent='这一页还没有确认的线索';empty.hidden=items.length>0;
+    }else{count.textContent='尚未初始化';empty.textContent='状态尚未初始化';empty.hidden=false}
+  }
+  const observer=new MutationObserver(clues);observer.observe(source,{childList:true,subtree:true,characterData:true});clues();window.addEventListener('pagehide',()=>observer.disconnect(),{once:true});
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>青崖驿·夜航</title>
+<style>
+:root{color-scheme:light;--night:#0d1826;--river:#22394a;--river2:#2b4657;--gold:#e7b45c;--goldhi:#f9dfa2;--paper:#f6efdc;--paper2:#efe3c4;--line:#d8c9a8;--ink:#2c2a21;--soft:#746d57;--seal:#a43c2b;--ok:#3d6a55}*{box-sizing:border-box}html,body{margin:0;background:transparent}body{padding:8px 0 18px;color:var(--ink);font:15px/1.8 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}.reader{width:100%;max-width:880px;margin:auto;background:var(--paper);background-image:radial-gradient(rgba(120,105,70,.07) 1px,transparent 1px);background-size:14px 14px;border:1px solid #bfae87;border-radius:12px;overflow:hidden;box-shadow:0 14px 34px rgba(10,16,26,.35)}.mast{position:relative;isolation:isolate;min-height:126px;padding:26px 34px 22px;background:linear-gradient(158deg,#0d1826 0%,#16263a 46%,#22394a 82%,#2b4657 100%);color:#efe6cf;border-bottom:1px solid #0a1120;overflow:hidden}.mast>*{position:relative;z-index:1}.mast svg{position:absolute;right:24px;bottom:0;width:236px;height:auto;z-index:0;pointer-events:none;opacity:.9}.eyebrow{font-size:11px;letter-spacing:5px;color:#9db4c2;margin:0 0 6px}h1{font:500 31px/1.4 "Songti SC","Noto Serif SC",serif;letter-spacing:5px;margin:0;color:#f4ecd7;text-shadow:0 2px 14px rgba(0,0,0,.45)}.subtitle{font-size:12.5px;margin:8px 0 0;color:#b9c8cf;letter-spacing:1px}.mast::after{content:"";position:absolute;left:34px;bottom:0;width:72px;height:3px;background:linear-gradient(90deg,var(--gold),transparent);z-index:1}.stage{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:10px 34px;background:#e8dcc0;border-bottom:1px solid var(--line);font-size:12.5px;color:var(--soft)}.stage b{font-family:"Courier New",monospace;font-weight:700;color:var(--seal);overflow-wrap:anywhere}.warning{margin:10px 34px 0;padding:10px 14px;border:1px solid #c98a4b;border-left:4px solid var(--gold);background:#f8ecd4;color:#7a5a26;font-size:13px;border-radius:6px}.pages{display:grid;grid-template-columns:minmax(0,1fr) 200px;gap:28px;padding:26px 34px 8px}.story{font:17px/1.95 "Songti SC","Noto Serif SC",serif;min-width:0;overflow-wrap:anywhere}.story p{white-space:pre-wrap;margin:0 0 18px}.story p:last-child{margin-bottom:0}.spoken{color:var(--ok);background:linear-gradient(transparent 62%,rgba(231,180,92,.28) 62%)}.notes{border-left:1px dashed var(--line);padding-left:20px}.notes h2{display:inline-block;font-size:12px;letter-spacing:3px;color:var(--soft);padding:2px 8px;background:linear-gradient(transparent 55%,rgba(231,180,92,.5) 55%);margin:0 0 14px}.person{position:relative;margin:0 0 18px;padding:10px 12px;background:#fbf6e8;border:1px solid var(--line);border-radius:8px}.person::before{content:"";position:absolute;top:-7px;left:12px;width:44px;height:8px;background:rgba(231,180,92,.75);transform:rotate(-2deg);border-radius:1px}.name{font:600 17px/1.6 "Songti SC","Noto Serif SC",serif}.role{font-size:11px;color:var(--soft);margin:2px 0 7px}.line{font-size:12.5px;color:var(--soft);display:flex;justify-content:space-between;gap:8px;border-bottom:1px dotted #cbbd9c;padding:3px 0}.line span{font-weight:700;color:var(--ink);overflow-wrap:anywhere}.line.ok span{color:var(--ok)}.value{font-size:12px;color:#4a4536;margin-top:6px}.value span{font-family:"Courier New",monospace;font-weight:700;color:var(--seal)}.goal{margin:4px 34px 16px;padding:14px 18px;background:#f3ead2;border:1px solid var(--line);border-radius:9px;position:relative}.goal-head{display:inline-block;font-size:12px;letter-spacing:3px;color:var(--soft);padding:2px 8px;background:linear-gradient(transparent 55%,rgba(231,180,92,.55) 55%);margin:0 0 8px}.goal-text{font:15.5px/1.85 "Songti SC","Noto Serif SC",serif;margin:0 0 8px;overflow-wrap:anywhere}.misses{font-size:12.5px;color:#8a4b26;overflow-wrap:anywhere}.miss-title{color:var(--soft)}.stats{margin:0 34px 18px;padding:14px 18px;border:1px solid var(--line);background:#f3ead2;border-radius:9px}.stats summary,.diag summary{cursor:pointer;font-size:14px;font-weight:600;color:#4a4536}.ledger{display:grid;grid-template-columns:1fr 1fr;gap:9px 24px;margin-top:12px}.row{display:flex;justify-content:space-between;gap:12px;font-size:12.5px;color:var(--soft);border-bottom:1px dotted #cbbd9c;padding-bottom:7px}.row span{font-family:"Courier New",monospace;color:var(--ink);overflow-wrap:anywhere}.controls{padding:16px 34px 24px;border-top:1px solid var(--line);background:#efe6cd}.action-list{display:block}.action-item{margin-bottom:10px}.action-btn{display:flex;flex-direction:column;align-items:flex-start;gap:2px;width:100%;min-height:48px;padding:10px 12px;font:inherit;font-size:14px;font-weight:600;color:#f6efdc;background:#2c3d4f;border:1px solid #22303f;border-radius:8px;cursor:pointer;text-align:left}.action-btn .action-gain{font-weight:400;font-size:12px;color:#b9c8cf;overflow-wrap:anywhere}.action-btn .action-cost{font-weight:700;font-size:12.5px;color:var(--goldhi);font-family:"Courier New",monospace}.action-btn:disabled{background:#e3d8bc;color:#8a8371;border-color:#c4b894;cursor:not-allowed}.action-btn:disabled .action-gain{color:#9a9380}.action-btn:disabled .action-cost{color:#7a6a4a}.miss{margin:4px 2px 0;font-size:12px;color:var(--seal);overflow-wrap:anywhere}.no-actions{font-style:italic;font-size:13.5px;color:var(--soft);margin:0;overflow-wrap:anywhere}.feedback{margin:12px 0 0;font-size:12.5px;color:var(--soft)}.diag{margin:0 34px 20px;padding:10px 16px;background:#f1e9d3;border:1px dashed #c9ba95;border-radius:8px;font-size:11.5px;color:var(--soft)}.diag .row{margin-top:8px}.diag-state{overflow-wrap:anywhere;word-break:break-all;white-space:pre-wrap;font-family:"Courier New",monospace;font-size:11px;margin:6px 0 0;color:#6b6350}@media(max-width:700px){.mast{min-height:0;padding:22px 22px 20px}.mast svg{display:none}.stage{padding:10px 22px}.pages{display:block;padding:22px 22px 6px}.story{font-size:16px;line-height:1.95}.notes{display:grid;grid-template-columns:1fr 1fr;gap:12px;border-left:0;border-top:1px dashed var(--line);padding:16px 0 0;margin-top:22px}.notes h2{grid-column:1/-1;margin-bottom:4px}.person{margin:0}.goal{margin:2px 22px 14px}.stats{margin:0 22px 14px}.controls{padding:16px 22px 20px}.diag{margin:0 22px 16px}.warning{margin:10px 22px 0}}@media(max-width:400px){.mast{padding:20px 16px 18px}.mast::after{left:16px}h1{font-size:26px;letter-spacing:2px}.subtitle{font-size:11.5px}.stage{padding:10px 16px;font-size:11.5px}.pages{padding:18px 16px 6px}.notes{grid-template-columns:1fr}.story{font-size:16px}.ledger{grid-template-columns:1fr}.goal{padding:12px 14px;margin:2px 16px 12px}.stats{padding:12px 14px;margin:0 16px 12px}.controls{padding:14px 16px 18px}.diag{padding:10px 12px;margin:0 16px 14px}.warning{margin:10px 16px 0}.action-btn{min-height:44px}}@media(max-width:330px){.mast{padding:18px 14px 16px}.stage,.pages{padding-left:14px;padding-right:14px}.controls{padding-left:14px;padding-right:14px}.goal,.stats,.diag{margin-left:14px;margin-right:14px}.warning{margin-left:14px;margin-right:14px}}
+</style></head><body>
+<article class="reader"><header class="mast">
+<svg viewBox="0 0 240 118" role="img" aria-label="夜河灯火：雨丝、对岸灯、小渡船与一盏风灯" preserveAspectRatio="xMidYMax meet"><defs><radialGradient id="glowGold" cx="50%" cy="50%" r="50%"><stop offset="0%" stop-color="#f9dfa2" stop-opacity=".9"/><stop offset="100%" stop-color="#f9dfa2" stop-opacity="0"/></radialGradient></defs><g stroke="#8fb2c4" stroke-width="1" opacity=".4" stroke-linecap="round"><line x1="58" y1="4" x2="54" y2="18"/><line x1="94" y1="8" x2="90" y2="22"/><line x1="130" y1="3" x2="126" y2="17"/><line x1="158" y1="11" x2="154" y2="25"/><line x1="30" y1="22" x2="26" y2="36"/></g><g fill="#f9dfa2" opacity=".85"><circle cx="18" cy="80" r="1.5"/><circle cx="34" cy="75" r="1.5"/><circle cx="52" cy="82" r="1.5"/><circle cx="70" cy="77" r="1.5"/></g><g opacity=".85"><path d="M26 92 h40 l-6 8 q-14 4 -28 0 z" fill="#0e1a26"/><line x1="46" y1="92" x2="46" y2="78" stroke="#0e1a26" stroke-width="1.5"/><circle cx="46" cy="76" r="2" fill="#f9dfa2"/></g><path d="M0 96 Q50 90 110 95 T240 92 L240 118 L0 118 Z" fill="#0a131f" opacity=".8"/><path d="M0 104 Q30 100 60 104 T120 104" stroke="#5f8096" fill="none" opacity=".45" stroke-width="1"/><line x1="190" y1="0" x2="190" y2="12" stroke="#8a6f3f" stroke-width="1.5"/><ellipse cx="190" cy="34" rx="26" ry="20" fill="url(#glowGold)" opacity=".55"/><rect x="180" y="23" width="20" height="3" rx="1.5" fill="#8a6f3f"/><rect x="182" y="26" width="16" height="22" rx="4" fill="#e9b45c"/><rect x="182" y="26" width="16" height="22" rx="4" fill="none" stroke="#f6dc9c" stroke-width="1"/><rect x="180" y="48" width="20" height="3" rx="1.5" fill="#8a6f3f"/><path d="M190 51 l-3 8 h6 z" fill="#a43c2b" opacity=".9"/></svg>
+<div class="eyebrow">青崖驿 · 夜航行程册</div><h1>夜航</h1><p class="subtitle">雨夜渡口，去留由你；一灯一缆，各凭实据。</p>
+</header>
+<div class="stage"><span>当前行程：<b data-mvu-path='["驿站","阶段"]'>尚未初始化</b></span><span id="page-no">—</span></div>
+<p id="state-warning" class="warning" hidden>本条消息没有已提交状态（stat_data）。请保留正文，检查变量更新或保存结果后重试；不会用初值或猜测值代替。</p>
+<p id="contract-warning" class="warning" hidden>未取得行动合同（cfMvuFieldContract.mechanics）：无法判断可用行动、条件与费用，已停止行动按钮。</p>
+<div class="pages"><section id="story" class="story" aria-label="故事正文">正在读取本条正文…</section><aside class="notes"><h2>同行人</h2><section class="person"><div class="name">阿岚</div><div class="role">摆渡船工 · 先核水尺</div><div class="line" id="gauge-line">水尺<span id="gauge-state">—</span></div><div class="line" id="xu-line">态度<span id="xu-attitude">—</span></div><div class="value">信任 <span data-mvu-path='["关系","阿岚"]'>尚未初始化</span> / 1</div></section><section class="person"><div class="name">沈砚</div><div class="role">守渡人 · 先核航图</div><div class="line" id="chart-line">航图<span id="chart-state">—</span></div><div class="line" id="du-line">态度<span id="du-attitude">—</span></div><div class="value">信任 <span data-mvu-path='["关系","沈砚"]'>尚未初始化</span> / 1</div></section></aside></div>
+<section class="goal" id="goal-panel" aria-live="polite"></section>
+<details class="stats" open><summary>随身与备航</summary><div class="ledger"><div class="row">铜钱<span data-mvu-path='["玩家","铜钱"]'>尚未初始化</span></div><div class="row">灯油 / 份<span data-mvu-path='["物资","灯油"]'>尚未初始化</span></div><div class="row">绳索 / 束<span data-mvu-path='["物资","绳索"]'>尚未初始化</span></div><div class="row">共同信任<span data-mvu-path='["结算","互信"]'>尚未初始化</span></div><div class="row">备航物资 / 2<span data-mvu-path='["结算","备航物资"]'>尚未初始化</span></div></div></details>
+<div class="controls"><div id="action-list" class="action-list" aria-live="polite"></div><p id="feedback" class="feedback" role="status">也可以直接聊天或提出其他行动，人物会说明是否具备条件。</p></div>
+<details class="diag"><summary>诊断信息（按需）</summary><div class="row">已结算行动序号<span data-mvu-path='["行动","请求","seq"]'>尚未初始化</span></div><div class="row">本条消息 id<span id="diag-mid">—</span></div><div class="row">行动合同来源<span id="diag-contract">未读取</span></div><pre class="diag-state" id="diag-state">—</pre></details></article>
+<script>
+(()=>{
+'use strict';
+let messageId=null;
+try{messageId=getCurrentMessageId();}catch(error){}
+const $=id=>document.getElementById(id);
+const prose=$('story'),feedback=$('feedback');
+let state,contract,busy=false;
+const LABEL={'驿站/阶段':'阶段','调查/水尺已查':'水尺已查','调查/航图已核':'航图已核','玩家/铜钱':'铜钱','物资/灯油':'灯油','物资/绳索':'绳索','关系/阿岚':'阿岚信任','关系/沈砚':'沈砚信任'};
+const STAGE={
+  '未议定':{kind:'goal',text:'决定是否渡河。先与阿岚查验水尺、与沈砚核对航图，两人各有依据后再约定渡河；也可以直接选择留在驿站。'},
+  '待筹备':{kind:'goal',text:'备齐灯油与绳索（各一份），再准备登船。灯油在账房购买，绳索需沈砚愿意协助后领取。'},
+  '待出发':{kind:'goal',text:'船已备好，只等一声令下。明确正式启航将渡河并消耗一份灯油；此时没有其他可执行行动。'},
+  '已渡河':{kind:'end',text:'夜航已经完成，灯油已用于这一程。接下来可以自由交谈或提出后续去向，人物的具体行动以正文为准。'},
+  '留下':{kind:'end',text:'你选择留在青崖驿。围炉守夜，雨声与茶声作伴；想走时仍可与两位同伴重开话题，他们尊重你的决定。'}
+};
+function getValue(path){return path.reduce((data,key)=>data!=null&&Object.hasOwn(data,key)?data[key]:undefined,state);}
+function readSnapshot(){try{return Mvu.getMvuData({type:'message',message_id:messageId})?.stat_data;}catch(error){return undefined;}}
+function readContract(){
+  try{
+    if(typeof SillyTavern==='undefined'||typeof SillyTavern.getContext!=='function')return null;
+    const ctx=SillyTavern.getContext();
+    const chars=(ctx&&Array.isArray(ctx.characters))?ctx.characters:[];
+    const rawId=ctx?.characterId;
+    const id=typeof rawId==='number'?rawId:(typeof rawId==='string'&&/^\d+$/.test(rawId)?Number(rawId):NaN);
+    if(!Number.isSafeInteger(id)||id<0)return null;
+    const mine=chars[id];
+    return (mine&&mine.data&&mine.data.extensions&&mine.data.extensions.cfMvuFieldContract)||null;
+  }catch(error){return null;}
+}
+function evalRequire(require){
+  const cur=getValue(require.path);
+  switch(require.op){
+    case 'eq':return cur===require.value;
+    case 'gte':return typeof cur==='number'&&cur>=require.value;
+    case 'lte':return typeof cur==='number'&&cur<=require.value;
+    default:return false;
+  }
+}
+function requireText(require){
+  const name=LABEL[require.path.join('/')]||require.path.join('·');
+  if(require.op==='eq'){
+    if(typeof require.value==='boolean')return require.value?name+'＝已达成':'尚未'+name;
+    if(require.path[0]==='驿站')return '阶段须为「'+require.value+'」';
+    if(require.path[1]==='灯油'&&require.value===0)return '灯油须未备（0 份）';
+    if(require.path[1]==='绳索'&&require.value===0)return '绳索须未领（0 束）';
+    return name+'＝'+String(require.value);
+  }
+  const cur=getValue(require.path);
+  if(require.op==='gte')return name+' ≥ '+require.value+(typeof cur==='number'?'（现 '+cur+'）':'');
+  if(require.op==='lte')return name+' ≤ '+require.value+(typeof cur==='number'?'（现 '+cur+'）':'');
+  return name+' '+require.op+' '+String(require.value);
+}
+function actionMeta(action){
+  let cost=null;const gains=[];
+  for(const effect of action.effects){
+    const name=LABEL[effect.path.join('/')]||effect.path.join('·');
+    if(effect.op==='add'&&effect.value<0){if(effect.path[0]==='玩家'&&effect.path[1]==='铜钱')cost=-effect.value;else gains.push(name+' −'+(-effect.value));}
+    else if(effect.op==='add'&&effect.value>0)gains.push(name+' +'+effect.value);
+    else if(effect.op==='set'){
+      let value;
+      if(typeof effect.value==='boolean')value=effect.value?'已核实':'未核实';
+      else if(effect.path[0]==='驿站')value='「'+effect.value+'」';
+      else value=String(effect.value);
+      gains.push(name+' → '+value);
+    }
+  }
+  return {cost:cost,gains:gains};
+}
+function stageActions(stage){
+  if(!contract||!Array.isArray(contract.mechanics.actions))return [];
+  return contract.mechanics.actions.filter(action=>{
+    const stageRequire=action.requires.find(r=>r.path[0]==='驿站'&&r.path[1]==='阶段');
+    return stageRequire&&stageRequire.value===stage;
+  });
+}
+function stageInfo(stage){return STAGE[stage]||{kind:'none',text:'当前阶段没有登记的目标或结局。可以自由聊天或提出其他要求，人物会说明情况。'};}
+function renderGoal(title,text,missing){
+  const panel=$('goal-panel');panel.replaceChildren();
+  const head=document.createElement('div');head.className='goal-head';head.textContent=title;
+  const body=document.createElement('p');body.className='goal-text';body.textContent=text;
+  panel.append(head,body);
+  if(missing&&missing.length){
+    const misses=document.createElement('div');misses.className='misses';
+    const label=document.createElement('span');label.className='miss-title';label.textContent='还缺：';
+    misses.append(label,document.createTextNode(missing.join('；')));
+    panel.append(misses);
+  }
+}
+function renderStop(text){
+  const list=$('action-list');list.replaceChildren();
+  const note=document.createElement('p');note.className='no-actions';note.textContent=text;
+  list.append(note);
+}
+function renderPersons(){
+  const gauge=state?getValue(['调查','水尺已查']):undefined;
+  const chart=state?getValue(['调查','航图已核']):undefined;
+  const xu=state?getValue(['关系','阿岚']):undefined;
+  const du=state?getValue(['关系','沈砚']):undefined;
+  $('gauge-state').textContent=gauge===true?'已核实':(gauge===false?'未核实':'—');
+  $('chart-state').textContent=chart===true?'已核实':(chart===false?'未核实':'—');
+  $('xu-attitude').textContent=xu===1?'愿意协助带路':(xu===0?'未见实据':'—');
+  $('du-attitude').textContent=du===1?'愿意协助备绳':(du===0?'图未核对':'—');
+  $('gauge-line').classList.toggle('ok',gauge===true);
+  $('chart-line').classList.toggle('ok',chart===true);
+  $('xu-line').classList.toggle('ok',xu===1);
+  $('du-line').classList.toggle('ok',du===1);
+}
+function renderGoalForStage(stage){
+  const info=stageInfo(stage);
+  if(info.kind==='end'){renderGoal('当前去向',info.text);return;}
+  const actions=stageActions(stage);
+  const missing=[],legal=[];
+  for(const action of actions){
+    const failed=action.requires.filter(r=>!evalRequire(r));
+    if(!failed.length)legal.push(action.name);
+    const advances=action.effects.some(effect=>effect.op==='set'&&effect.path.join('/')==='驿站/阶段');
+    if(advances)for(const requirement of failed){const text=requireText(requirement);if(!missing.includes(text))missing.push(text);}
+  }
+  let text=info.text;
+  if(legal.length)text+=' 已具备条件：'+legal.join('、')+'。';
+  renderGoal('当前目标',text,missing);
+}
+function renderActionsForStage(stage){
+  const info=stageInfo(stage);
+  const actions=stageActions(stage);
+  if(info.kind==='end'||!actions.length){
+    renderStop(info.kind==='end'?('此阶段没有可执行行动。'+info.text+'自由聊天即可，人物会继续回应。'):'当前阶段没有可执行行动。可以自由聊天或提出其他要求，人物会说明是否具备条件。');
+    return;
+  }
+  const list=$('action-list');list.replaceChildren();
+  const wrap=document.createDocumentFragment();
+  for(const action of actions){
+    const item=document.createElement('div');item.className='action-item';
+    const button=document.createElement('button');button.type='button';button.className='action-btn';
+    const meta=actionMeta(action);
+    const label=document.createElement('span');label.className='action-label';label.textContent=action.name;
+    button.append(label);
+    if(meta.gains.length){const gain=document.createElement('span');gain.className='action-gain';gain.textContent=meta.gains.join(' · ');button.append(gain);}
+    if(meta.cost!==null){const cost=document.createElement('span');cost.className='action-cost';cost.textContent='花费 '+meta.cost+' 铜钱';button.append(cost);}
+    const failed=action.requires.find(r=>!evalRequire(r));
+    if(failed){
+      button.disabled=true;button.setAttribute('aria-disabled','true');
+      const completed=failed.op==='eq'&&action.effects.some(effect=>effect.path.join('/')===failed.path.join('/')&&((effect.op==='add'&&effect.value>0&&failed.value===0&&getValue(failed.path)>0)||(effect.op==='set'&&effect.value===true&&failed.value===false&&getValue(failed.path)===true)));
+      const miss=document.createElement('p');miss.className='miss';miss.textContent=completed?'本项已完成，无需重复办理。':'缺：'+action.requires.filter(r=>!evalRequire(r)).map(requireText).join('；');
+      item.append(button,miss);
+    }else{
+      button.addEventListener('click',()=>runAction(action.name));
+      item.append(button);
+    }
+    wrap.append(item);
+  }
+  list.append(wrap);
+}
+function renderAll(){
+  const hasState=state!==undefined&&state!==null;
+  const hasContract=!!(contract&&contract.mechanics&&Array.isArray(contract.mechanics.actions)&&contract.mechanics.actions.length);
+  $('state-warning').hidden=hasState;
+  $('contract-warning').hidden=hasContract;
+  $('diag-mid').textContent=messageId===null?'—':String(messageId);
+  $('diag-contract').textContent=hasContract?'已读取 cfMvuFieldContract.mechanics':'未取得';
+  $('diag-state').textContent=hasState?JSON.stringify(state):'无快照';
+  renderPersons();
+  if(!hasState){
+    renderGoal('当前状态','本条消息没有已提交状态（stat_data）：无法判断目标与条件。请保留正文，检查变量更新或保存结果后重试。');
+    renderStop('本条消息没有已提交状态：已停止行动按钮。');
+    return;
+  }
+  if(!hasContract){
+    const stage=getValue(['驿站','阶段']);
+    renderGoal('当前目标',stageInfo(stage).text,['未取得行动合同，无法核对条件与费用']);
+    renderStop('未取得行动合同（cfMvuFieldContract）：无法判断可用行动与费用，已停止行动按钮。');
+    return;
+  }
+  const stage=getValue(['驿站','阶段']);
+  renderGoalForStage(stage);
+  renderActionsForStage(stage);
+}
+async function runAction(name){
+  if(busy)return;
+  if(typeof getLastMessageId==='function'&&messageId!==getLastMessageId()){feedback.textContent='这是历史消息，请在最新消息中选择行动。';return;}
+  busy=true;
+  document.querySelectorAll('.action-btn').forEach(button=>{button.disabled=true;});
+  try{
+    await triggerSlash('/send '+name+'。这是我明确选择的一项行动；若前提不足请说明缺项。 | /trigger');
+    feedback.textContent='行动已发送，结算以最新消息的已提交状态为准。';
+  }catch(error){
+    feedback.textContent='行动未完成。先核对聊天是否已收到，再在原消息或保存入口重试。';
+  }finally{
+    busy=false;
+    renderAll();
+  }
+}
+function refresh(){state=readSnapshot();renderAll();}
+// Existing field bindings are refreshed by the native reader after MVU writes.
+const bindingObserver=new MutationObserver(refresh);
+document.querySelectorAll('[data-mvu-path]').forEach(node=>bindingObserver.observe(node,{childList:true,subtree:true,characterData:true}));
+window.addEventListener('pagehide',()=>bindingObserver.disconnect(),{once:true});
+async function boot(){
+  try{await waitGlobalInitialized('Mvu');}catch(error){}
+  state=readSnapshot();
+  contract=readContract();
+  renderAll();
+  try{
+    if(typeof eventOn==='function'&&typeof Mvu!=='undefined'&&Mvu&&Mvu.events){
+      eventOn(Mvu.events.VARIABLE_INITIALIZED,refresh);
+      if(Mvu.events.TRANSACTION_COMMITTED){eventOn(Mvu.events.TRANSACTION_COMMITTED,refresh);}
+      else if(typeof tavern_events!=='undefined'&&tavern_events&&tavern_events.CHARACTER_MESSAGE_RENDERED){
+        eventOn(tavern_events.CHARACTER_MESSAGE_RENDERED,id=>{if(Number(id)===messageId)refresh();});
+      }
+    }
+  }catch(error){}
+}
+try{
+  const raw=getChatMessages(messageId,{role:'assistant'})[0]?.message;
+  if(typeof raw!=='string')throw Error('未取得正文');
+  const text=raw.replace(/<StatusPlaceHolderImpl\s*\/>/gi,'').replace(/<(UpdateVariable|NoraMvu|think|thinking)\b[^>]*>[\s\S]*?<\/\1>/gi,'').trim();
+  prose.replaceChildren();
+  text.split(/\n\s*\n/).filter(Boolean).forEach(part=>{
+    const p=document.createElement('p');
+    part.split(/(“[^”]*”)/g).forEach(segment=>{
+      const node=document.createElement('span');
+      node.textContent=segment;
+      if(segment.startsWith('“'))node.className='spoken';
+      p.append(node);
+    });
+    prose.append(p);
+  });
+  document.body.dataset.proseMessageId=String(messageId);
+  $('page-no').textContent='第 '+String(messageId+1)+' 页';
+}catch(error){
+  prose.textContent='正文读取失败，请保留原消息并通过编辑查看正文。';
+  document.body.dataset.proseError=String(error&&error.message||error);
+}
+boot();
+})();
+</script></body></html>
