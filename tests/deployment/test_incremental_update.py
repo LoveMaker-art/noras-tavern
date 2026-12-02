@@ -139,7 +139,7 @@ class IncrementalUpdateTests(unittest.TestCase):
             stack.enter_context(mock.patch.object(BUNDLE, "read_bundle", return_value=manifest))
             stack.enter_context(mock.patch.object(BUNDLE, "extract_bundle", side_effect=extract))
             stack.enter_context(mock.patch.object(UPDATER, "module_at", side_effect=lambda name, path:
-                original_module_at(name, path) if name == "tavern_update_recovery" else modules))
+                original_module_at(name, path) if name in ("tavern_update_recovery", "update_skill_target_validation") else modules))
             for name, result in replacements.items():
                 stack.enter_context(mock.patch.object(UPDATER, name, return_value=result))
             output = io.StringIO()

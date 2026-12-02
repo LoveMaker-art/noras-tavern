@@ -1,6 +1,6 @@
 ---
 name: tavern
-description: Operate Tavern worlds, chats, backups, models, themes and MVU; import, reuse, export or delete library cards, roles, worldbooks and presets; install/configure plugins and diagnose failures.
+description: Operate this project’s Nora Tavern worlds, chats, backups, models, themes and MVU; import, reuse, export or delete library cards, roles, worldbooks and presets; install/configure plugins and diagnose failures.
 version: 1.25.2
 author: ClawChat Tavern
 license: AGPL-3.0-only
@@ -16,13 +16,16 @@ metadata:
 Operate the installed Tavern through the existing Nora MCP. Keep the user's
 request at its original scope: a query stays a query; an operation changes only
 the selected object. Runtime maintenance belongs to `tavern-ops`; version
-changes belong to `tavern-updater`. Product source development is separate work.
+changes belong to `nora-updater`. Product source development is separate work.
 
 ## When to Use
 
 Use for Tavern operations listed below, including library-only requests with no
 active World. Library storage and World application are separate operations.
-This is an operator guide, not a general roleplay-authoring or development skill.
+Nora selects skills and organizes multi-step requests. This skill executes only
+its own product operations; independent ST uses its corresponding product tools.
+For missing ST support, report the gap without using Nora World Core or Tavern
+model configuration as a substitute. Plain conversation needs no product skill.
 
 ## Prerequisites
 
@@ -31,7 +34,9 @@ instance. Its stdio process and Tavern data must be on the same host; writes
 require the existing operator toolset and user authorization. Reuse the installed
 server configuration; if absent or unavailable, use `tavern-ops` for diagnosis
 and authorized setup rather than creating a second connection or requesting keys
-in chat. Dependencies belong to that MCP process, not to this instruction skill.
+in chat. Stop only operations that depend on the missing capability; retain
+confirmed results and any independently available reads. Connectivity failure
+does not authorize restarting, rebinding, model changes or a core update. Dependencies belong to that MCP process, not to this instruction skill.
 
 ## How to Run
 

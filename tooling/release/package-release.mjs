@@ -89,7 +89,7 @@ try {
         tavern: fs.readFileSync(path.join(stage, 'app/.tavern-release-version'), 'utf8').trim(),
         mcp: JSON.parse(fs.readFileSync(path.join(mcp, 'package.json'))).version,
         storyProfile: profile.sourceRevision,
-        skills: Object.fromEntries(['creative/tavern', 'creative/tavern-ops', 'creative/nora-cardforge', 'system/tavern-updater', 'system/model-provider-config', 'creative/nora-skill-library']
+        skills: Object.fromEntries(['creative/tavern', 'creative/tavern-ops', 'creative/nora-cardforge', 'system/nora-updater', 'system/model-provider-config', 'creative/nora-skill-library']
             .map(name => [name, digest(fs.readFileSync(path.join(stage, 'ops/skills', name, 'SKILL.md')))])),
         agents: digest(fs.readFileSync(path.join(stage, 'ops/skills/agents-tavern.md'))),
     };

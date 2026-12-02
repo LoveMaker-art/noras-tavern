@@ -102,7 +102,8 @@ test('delivery allowlist rejects obsolete CLI names and keeps developer-only fil
         'ops/scripts/nora-tavern-update-check.sh', 'ops/scripts/nora-tavern-card-send.py',
         'ops/skills/INSTALL.md', 'ops/skills/agents-tavern.md',
         'ops/skills/creative/tavern/SKILL.md', 'ops/skills/creative/tavern/references/story-profile.md',
-        'ops/skills/creative/tavern-ops/SKILL.md', 'ops/skills/system/tavern-updater/references/release-compatibility.md',
+        'ops/skills/creative/tavern-ops/SKILL.md', 'ops/skills/system/nora-updater/references/release-compatibility.md',
+        'ops/skills/system/nora-updater/scripts/update.py',
         'ops/skills/system/tavern-updater/scripts/update.py', 'ops/updater/update.py',
         'ops/skills/creative/nora-cardforge/src/cli/main.js', 'ops/skills/creative/nora-cardforge/SKILL.md',
         ...['SKILL.md', 'scripts/library.py', 'scripts/activate.py', 'references/sources.json']

@@ -20,6 +20,35 @@ def load(name, path):
 
 
 class InstanceTests(unittest.TestCase):
+    def test_recovery_startup_and_initialization_keep_distinct_effects(self):
+        module = load('instance_scoped_recovery', ROOT / 'ops/scripts/nora-instance.py')
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary).resolve()
+            binding = {'installRoot': str(home / 'programs'), 'port': 18899,
+                       'stateRoot': str(home / 'private-state'), 'appRoot': str(home / 'programs/apps/tavern-runtime'),
+                       'desktopManaged': False}
+            for operation in ('recover-existing', 'startup', 'initialize'):
+                with patch.dict(os.environ, {'HERMES_HOME': str(home)}), \
+                     patch.object(module, 'configuration', return_value=binding), \
+                     patch.object(sys, 'argv', ['nora-instance.py', operation]), \
+                     patch.object(module.subprocess, 'run', return_value=SimpleNamespace(returncode=0)) as run:
+                    self.assertEqual(module.main(), 0)
+                self.assertEqual(run.call_args.args[0], [sys.executable, '-B',
+                    str(home / 'programs/apps/tavern-ops/updater/liveware_integration.py'),
+                    '--home', str(home / 'programs'), '--hermes-home', str(home), '--port', '18899', operation])
+
+    def test_existing_recovery_respects_desktop_stopped_runtime(self):
+        integration = load('liveware_desktop_recovery', ROOT / 'ops/updater/liveware_integration.py')
+        with tempfile.TemporaryDirectory() as temporary, \
+             patch.object(sys, 'argv', ['liveware_integration.py', '--home', temporary,
+                                       '--no-start-runtime', 'recover-existing']), \
+             patch.object(integration, 'runtime_running', return_value=False), \
+             patch.object(integration, 'start_runtime') as start, \
+             patch.object(integration, 'refresh') as refresh, patch('builtins.print'):
+            integration.main()
+        start.assert_not_called()
+        refresh.assert_not_called()
+
     def test_legacy_recovery_uses_existing_mcp_port_without_creating_a_home(self):
         import yaml
         with tempfile.TemporaryDirectory() as temporary:
@@ -91,7 +120,7 @@ class InstanceTests(unittest.TestCase):
                 spawn.assert_not_called()
                 hook.handle("gateway:startup", {})
                 self.assertEqual(spawn.call_args.args[0], [sys.executable, "-B",
-                    str(Path(temporary).resolve() / "scripts/nora-instance.py"), "recover-existing"])
+                    str(Path(temporary).resolve() / "scripts/nora-instance.py"), "startup"])
 
     def test_existing_recovery_cli_preserves_nondefault_port(self):
         integration = load("liveware_recovery_port", ROOT / "ops/updater/liveware_integration.py")

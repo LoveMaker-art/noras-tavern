@@ -3,6 +3,8 @@ import importlib.util
 import json
 import os
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -22,6 +24,42 @@ def resolver():
 
 
 class CloudInstancePathsTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which('sh'), 'shell wrapper requires sh')
+    def test_recovery_and_initialization_wrappers_forward_verified_instance(self):
+        scripts = self.home / 'scripts'
+        scripts.mkdir()
+        shutil.copy2(ROOT / 'ops/scripts/nora-instance.py', scripts / 'nora-instance.py')
+        entry = self.root / 'apps/tavern-ops/updater/liveware_integration.py'
+        entry.parent.mkdir(parents=True)
+        # Offline endpoint only: proves actual shell/resolver subprocess argv,
+        # interpreter and environment, not public registration success.
+        entry.write_text('import json,os,sys\nprint(json.dumps({"argv":sys.argv[1:],'
+                         '"python":sys.executable,"state":os.environ["TAVERN_STATE_DIR"],'
+                         '"app":os.environ["TAVERN_APP_DIR"]}))\n')
+        for port in (8799, 18899):
+            self.config['mcp_servers']['nora']['env']['NORA_MCP_BASE_URL'] = f'http://127.0.0.1:{port}'
+            self.write_config()
+            before = (self.home / 'config.yaml').read_bytes()
+            for wrapper, operation in (('bringup-native.sh', 'recover-existing'), ('provision.sh', 'initialize')):
+                with self.subTest(port=port, operation=operation):
+                    result = subprocess.run(['sh', str(ROOT / 'ops/scripts' / wrapper)],
+                        env={**os.environ, 'TAVERN_PYTHON': sys.executable, 'TAVERN_DATA_ROOT': '/stale/unused'},
+                        capture_output=True, text=True, timeout=15)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    reply = json.loads(result.stdout)
+                    self.assertEqual(reply['argv'], ['--home', str(self.root), '--hermes-home', str(self.home),
+                                                    '--port', str(port), operation])
+                    self.assertEqual(reply['python'], sys.executable)
+                    self.assertEqual(reply['state'], str(self.state))
+                    self.assertEqual(reply['app'], str(self.root / 'apps/tavern-runtime'))
+                    self.assertEqual((self.home / 'config.yaml').read_bytes(), before)
+        self.config['nora_tavern']['installRoot'] = str(self.base / 'conflicting')
+        self.write_config()
+        result = subprocess.run(['sh', str(ROOT / 'ops/scripts/bringup-native.sh')],
+            env={**os.environ, 'TAVERN_PYTHON': sys.executable}, capture_output=True, text=True, timeout=15)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.base / 'conflicting').exists())
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix='nora-paths-')
         self.addCleanup(self.temporary.cleanup)
@@ -137,9 +175,9 @@ class CloudInstancePathsTests(unittest.TestCase):
         scripts = self.home / 'scripts'
         scripts.mkdir()
         shutil.copy2(ROOT / 'ops/scripts/nora-instance.py', scripts / 'nora-instance.py')
-        entry = self.home / 'skills/system/tavern-updater/scripts/update.py'
+        entry = self.home / 'skills/system/nora-updater/scripts/update.py'
         entry.parent.mkdir(parents=True)
-        shutil.copy2(ROOT / 'ops/skills/system/tavern-updater/scripts/update.py', entry)
+        shutil.copy2(ROOT / 'ops/skills/system/nora-updater/scripts/update.py', entry)
         spec = importlib.util.spec_from_file_location('cloud_query_skill', entry)
         skill = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(skill)

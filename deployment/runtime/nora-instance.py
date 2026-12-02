@@ -174,7 +174,7 @@ def verify_hermes_python(home, binding):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("operation", choices=("check", "status", "start", "stop", "recover-existing", "app-link"))
+    parser.add_argument("operation", choices=("check", "status", "start", "stop", "recover-existing", "initialize", "startup", "app-link"))
     args = parser.parse_args()
     home = Path(os.environ.get("HERMES_HOME", Path(__file__).resolve().parents[1])).resolve()
     config = configuration(home)
@@ -196,14 +196,14 @@ def main():
             return 1
         print(entry["url"])
         return 0
-    if args.operation == "recover-existing":
+    if args.operation in ("recover-existing", "initialize", "startup"):
         # The shared registration worker owns retries and App identity, not greetings.
         script = root / "apps/tavern-ops/updater/liveware_integration.py"
         command = [str(script), "--home", str(root), "--hermes-home", str(home),
                    "--port", str(port)]
-        if config['desktopManaged']:
+        if config['desktopManaged'] and args.operation != 'initialize':
             command.append("--no-start-runtime")
-        command.append("startup")
+        command.append(args.operation)
     else:
         command = [str(Path(config['appRoot']) / 'native_lifecycle.py'), args.operation]
         if args.operation != "stop":

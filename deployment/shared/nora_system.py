@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 
-SKILLS = ("creative/tavern", "creative/tavern-ops", "creative/nora-cardforge", "system/tavern-updater",
+SKILLS = ("creative/tavern", "creative/tavern-ops", "creative/nora-cardforge", "system/nora-updater",
           "system/model-provider-config", "creative/nora-skill-library")
 MANAGED_FILES = ("hooks/tavern-liveware-register/HOOK.yaml", "hooks/tavern-liveware-register/handler.py",
                  "scripts/nora-instance.py", "scripts/nora-tavern-update-check.py", "scripts/nora-tavern-card-send.py")
@@ -254,6 +254,10 @@ def inventory(home):
         for file in root.rglob("*"):
             if file.is_file():
                 files[str(file.relative_to(home)).replace(os.sep, "/")] = digest(file)
+    compatibility = home / "skills/system/tavern-updater"
+    for file in compatibility.rglob("*"):
+        if file.is_file():
+            files[str(file.relative_to(home)).replace(os.sep, "/")] = digest(file)
     return files
 
 
@@ -422,7 +426,7 @@ context = build_context_files_prompt(cwd=str(home), home_override=home)
 agents = home.joinpath("AGENTS.md").read_text(encoding="utf-8").strip()
 assert agents and agents in context, "Complete AGENTS not loaded"
 skills = build_skills_system_prompt(skills_dir_override=home / "skills")
-assert all(name in skills for name in ("tavern", "tavern-ops", "nora-cardforge", "tavern-updater", "model-provider-config", "nora-skill-library")), "skills not loaded"
+assert all(name in skills for name in ("tavern", "tavern-ops", "nora-cardforge", "nora-updater", "model-provider-config", "nora-skill-library")), "skills not loaded"
 external = build_skills_system_prompt(skills_dir_override=home / "clawchat-skills")
 assert all(name in external for name in ("clawchat-core", "clawchat-liveware", "clawchat-set-greeting")), "ClawChat skills not loaded"
 from unittest.mock import patch
@@ -433,7 +437,7 @@ handle = loaded[2]
 with patch.object(handle.__globals__["subprocess"], "Popen") as spawn:
     handle("gateway:startup", {})
     command = spawn.call_args.args[0]
-    assert command[1:] == ["-B", str(home / "scripts/nora-instance.py"), "recover-existing"], "Hook runner mismatch"
+    assert command[1:] == ["-B", str(home / "scripts/nora-instance.py"), "startup"], "Hook runner mismatch"
 '''
     result = maintenance_run([python, "-B", "-c", prompt_probe], cwd=home, env=env, capture_output=True, timeout=60)
     if result.returncode:

@@ -1,7 +1,8 @@
 # Diagnose the current installation
 
 Derive paths/URLs from the active instance, not a remembered SSH port or app ID.
-On the maintained Linux layout HERMES_HOME is /opt/data; respect explicit
+Resolve HERMES_HOME from the active environment; /opt/data is one maintained
+Linux layout, not proof of instance identity. Respect explicit
 TAVERN_APP_DIR, TAVERN_STATE_DIR and MCP configuration overrides. Do not change
 them simply to make an identity check pass.
 

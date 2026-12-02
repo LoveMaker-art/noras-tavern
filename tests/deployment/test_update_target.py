@@ -485,8 +485,10 @@ class UpdateTargetTests(unittest.TestCase):
             stack.enter_context(patch.object(BUNDLE, "extract_bundle", side_effect=extract))
             for name, result in replacements.items():
                 stack.enter_context(patch.object(UPDATER, name, return_value=result))
+            skill_validation = UPDATER.module_at('target_skill_validation', ROOT / 'ops/scripts/install-hermes-skills.py')
             stack.enter_context(patch.object(UPDATER, "module_at", side_effect=lambda name, _path:
-                                            recovery if name == 'tavern_update_recovery' else modules))
+                recovery if name == 'tavern_update_recovery' else
+                skill_validation if name == 'update_skill_target_validation' else modules))
             stack.enter_context(patch.object(UPDATER, "install_runtime", side_effect=start))
             read_worlds = stack.enter_context(patch.object(UPDATER, "verify_worlds"))
             stack.enter_context(patch.object(UPDATER, "json_write", side_effect=write_receipt))

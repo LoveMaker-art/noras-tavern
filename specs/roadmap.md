@@ -9,7 +9,7 @@
 ## 诺拉与产品协作
 
 - [x] 既有 Nora、MCP、Story Profile、技能库和实例维护入口由各自唯一源码负责。
-- [ ] 技能包与运维批次的整体交付验收 **[进行中]**（外部 BATCH-001，见 [外部任务状态](external-work.md)）。
+- [x] 合入 BATCH-001 系统技能与部署改造（`nora-updater`、`tavern`、`tavern-ops` 及安装/更新/发布回归通过；实机端到端与用户验收另立边界，见 [归档验收](archive/2026-12-02-batch-001-skills-integration/validation.md)）。
 - [ ] 独立 ST 从零或已有实例接入、配置、原生操作及维护的支持范围继续收敛；不将技能存在当完整产品已交付。
 
 ## 工程与维护

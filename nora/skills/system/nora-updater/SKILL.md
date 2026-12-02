@@ -1,6 +1,6 @@
 ---
-name: tavern-updater
-description: Check Nora Tavern versions, perform owner-authorized updates, and inspect update results on Windows, macOS and Linux.
+name: nora-updater
+description: Check or update this project’s Nora/Tavern core and read its maintenance results. Independent SillyTavern (ST) updates belong to the ST product skills.
 version: 3.5.0
 author: Tavern Project
 license: AGPL-3.0-only
@@ -10,9 +10,17 @@ metadata:
     requires_tools: [terminal]
 ---
 
-# Tavern Updater
+# Nora Updater
 
-Use when the owner asks to check or update the installed version.
+Use for checks and owner-authorized updates of this project’s Nora/Tavern core.
+
+## Select the product first
+
+Identify the product and instance before running commands. For an independent
+SillyTavern (ST) request, use the installed ST product skills. If they do not
+support that installation or updating, report the missing capability and stop;
+never run this core updater for ST. For an ambiguous “update” request, ask which
+product the owner means before a version check or submission.
 
 ## Resolve the execution environment
 

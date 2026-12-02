@@ -8,4 +8,5 @@ PY="${TAVERN_PYTHON:-}"
 if [ -z "$PY" ]; then
   if [ -x /opt/hermes/.venv/bin/python ]; then PY=/opt/hermes/.venv/bin/python; else PY="$(command -v python3)"; fi
 fi
-exec "$PY" -B "${TAVERN_DATA_ROOT:-$HERMES_HOME}/apps/tavern-ops/updater/liveware_integration.py" --home "${TAVERN_DATA_ROOT:-$HERMES_HOME}" --hermes-home "$HERMES_HOME" recover-existing
+export HERMES_HOME
+exec "$PY" -B "$HERMES_HOME/scripts/nora-instance.py" recover-existing

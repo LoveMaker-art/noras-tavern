@@ -11,6 +11,6 @@ if [ -z "$PY" ]; then
 fi
 export HERMES_HOME
 if [ -f "$HERMES_HOME/nora-instance.json" ]; then
-  exec "$PY" -B "$HERMES_HOME/scripts/nora-instance.py" recover-existing
+  exec "$PY" -B "$HERMES_HOME/scripts/nora-instance.py" startup
 fi
 exec "$PY" -B "$DATA_ROOT/apps/tavern-ops/updater/liveware_integration.py" --home "$DATA_ROOT" --hermes-home "$HERMES_HOME" startup

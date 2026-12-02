@@ -6,7 +6,7 @@ A full core release directly replaces these shared official directories:
 | --- | --- |
 | creative/tavern | skills/creative/tavern |
 | creative/tavern-ops | skills/creative/tavern-ops |
-| system/tavern-updater | skills/system/tavern-updater |
+| system/nora-updater | skills/system/nora-updater |
 | creative/nora-cardforge | skills/creative/nora-cardforge |
 | creative/nora-skill-library | skills/creative/nora-skill-library |
 | system/model-provider-config | skills/system/model-provider-config |
@@ -32,6 +32,16 @@ newer stable Tavern release; it never installs updates automatically.
 `ops/scripts/install-hermes-skills.py` only prepares the canonical skill trees
 inside the direct updater's private staging directory. It has no review/apply
 mode and is not a standalone host mutation command.
+
+`nora-updater` is the default core maintenance skill. The old
+`system/tavern-updater` directory contains only `scripts/update.py`, which
+delegates to the new entry with unchanged arguments and task identity; it has
+no SKILL.md and is not a second indexed skill. First install and update preflight
+both names before replacing either tree. Exact candidate bytes, or a complete
+matching inventory in the existing Nora installation/release receipt, establish
+managed ownership. Modified, extra, unknown or linked content blocks replacement
+and remains intact. The transaction backs up and restores both trees normally.
+Old bootstrap asset names, schemas, owners and task history remain unchanged.
 
 After a successful full update, follow the updater's actual reload result. An
 externally supervised cloud gateway remains owned by that supervisor; a model

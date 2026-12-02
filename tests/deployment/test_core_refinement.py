@@ -339,7 +339,7 @@ class RefinementTests(unittest.TestCase):
                   'stateRoot': str(self.args.install_root / 'tavern-state'),
                   'appRoot': str(self.args.install_root / 'apps/tavern-runtime'), 'desktopManaged': True}
         with patch.object(module, 'configuration', return_value=config), \
-             patch.object(module.sys, 'argv', ['nora-instance.py', 'recover-existing']), \
+             patch.object(module.sys, 'argv', ['nora-instance.py', 'startup']), \
              patch.object(module.subprocess, 'run', return_value=Mock(returncode=0, stdout='{"health":{"ok":false}}')) as run:
             self.assertEqual(module.main(), 0)
         self.assertEqual(run.call_count, 1)

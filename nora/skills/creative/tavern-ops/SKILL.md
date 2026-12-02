@@ -15,7 +15,7 @@ metadata:
 # Tavern Operations Skill
 
 Diagnose and restore the CURRENT installation. For daily world/chat/plugin/profile
-actions use `tavern`; for changing application versions use `tavern-updater`.
+actions use `tavern`; for changing application versions use `nora-updater`.
 An application bug report does not itself authorize a restart or source change.
 
 ## When to Use

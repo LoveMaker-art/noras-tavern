@@ -1988,6 +1988,7 @@ def install(args):
             )
             resolve()
             skills = prepare_skills(source, work / "skills", local=bool(instance))
+            module_at("update_skill_target_validation", HERE.parent / "scripts/install-hermes-skills.py").validate_updater_targets(hermes_home, skills)
             agents_bytes = (source / "ops/skills/agents-tavern.md").read_bytes()
             desired_agents = merged_agents(hermes_home, agents_bytes)
             config_path = hermes_home / 'config.yaml'

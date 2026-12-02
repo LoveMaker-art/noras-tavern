@@ -59,6 +59,7 @@ class PartialUpdateTransactionTests(unittest.TestCase):
                 write(home / 'skills' / relative / 'SKILL.md', 'old skill')
             for relative in nora_system.MANAGED_FILES:
                 write(home / relative, 'old managed file')
+            nora_system.record_files_ready(home)
             state = tavern / 'tavern-state'
             story = state / 'native/default-user/nora-world-core/worlds/story.json'
             chat = state / 'native/default-user/chats/story/chat.jsonl'

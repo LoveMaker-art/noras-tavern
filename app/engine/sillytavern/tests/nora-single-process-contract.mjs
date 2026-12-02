@@ -47,9 +47,9 @@ for (const removedPath of [
 assert.doesNotMatch(runtime, /legacy|server\.py|runtime-mode|MODE=/i, 'runtime.sh must delegate only to the Node lifecycle');
 assert.match(runtime, /native_lifecycle\.py/, 'runtime.sh must preserve the Node lifecycle entry point');
 assert.doesNotMatch(bringup, /server\.py/i, 'bringup must not restore the legacy Python server');
-assert.match(bringup, /liveware_integration\.py".*recover-existing/, 'bringup must delegate to the existing-installation path');
+assert.match(bringup, /nora-instance\.py"\s+recover-existing/, 'bringup must resolve the configured instance before existing-only recovery');
 assert.doesNotMatch(provision, /server\.py/i, 'provisioning must not restore the legacy Python server');
-assert.match(provision, /liveware_integration\.py".*initialize/, 'only explicit provisioning may initialize App identities');
+assert.match(provision, /nora-instance\.py"\s+initialize/, 'explicit provisioning must resolve the configured instance before initializing App identities');
 for (const retired of ['tavern_cli.py', 'native_tavern.py']) {
     assert.equal(fs.existsSync(path.join(opsRoot, 'scripts', retired)), false, 'retired direct-operation CLIs must not return');
 }

@@ -540,7 +540,11 @@ def main():
         result = initialize(args.home, args.port, hermes_home=args.hermes_home)
     else:
         if args.operation == "recover-existing":
-            start_runtime(args.home, port=args.port, hermes_home=args.hermes_home)
+            if not args.no_start_runtime:
+                start_runtime(args.home, port=args.port, hermes_home=args.hermes_home)
+            elif not runtime_running(args.home, args.port, hermes_home=args.hermes_home):
+                print(json.dumps({"status": "tavern-stopped"}))
+                return
         result = refresh(args.home, args.port, hermes_home=args.hermes_home)
     print(json.dumps(result, ensure_ascii=False))
     if result.get("status") not in ("updated", "ready", "already-running", "tavern-stopped"):

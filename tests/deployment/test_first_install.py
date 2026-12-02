@@ -258,8 +258,13 @@ class FirstInstallSnapshotTests(unittest.TestCase):
             self.assertTrue((ROOT / "ops/skills" / relative / "SKILL.md").is_file())
         with tempfile.TemporaryDirectory() as temporary:
             prepared = MODULE.prepare_skills(ROOT, Path(temporary))
-            self.assertCountEqual(prepared, local_skills)
+            self.assertCountEqual(prepared, local_skills + installer.COMPATIBILITY_SKILLS)
             for relative, folder in prepared.items():
+                if relative in installer.COMPATIBILITY_SKILLS:
+                    self.assertFalse((folder / "SKILL.md").exists())
+                    self.assertEqual((folder / "scripts/update.py").read_bytes(),
+                                     (ROOT / "ops/skills" / relative / "scripts/update.py").read_bytes())
+                    continue
                 self.assertEqual((folder / "SKILL.md").read_bytes(),
                                  (ROOT / "ops/skills" / relative / "SKILL.md").read_bytes())
         for retired in installer.RETIRED:

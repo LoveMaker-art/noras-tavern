@@ -99,8 +99,8 @@ still await activation. Inspect the World and books afterward.
 - `nora.world.list` finds authoritative worlds. `nora.world.inspect` supplies
   the selected world's details and activation plan; `nora.world.snapshot`
   supplies activation state. Use returned identifiers, not guessed paths.
-- For library cards, use `nora.library.list` with kind `card`. ST character
-  list/inspect tools also include runtime records; use them for ST inspection,
+- For library cards, use `nora.library.list` with kind `card`. The Nora MCP `st.*` character
+  list/inspect tools also include this installation’s runtime records; use them for those reads,
   not as the library catalog. Treat legacy snapshots separately from originals.
   `st.worldbook.list` / `inspect` / `entries` inspect worldbooks. A readable
   worldbook is not evidence that it belongs exclusively to the selected World.
@@ -125,6 +125,13 @@ Choose the single matching operation:
 | Import a supplied card as a world | `nora.world.import` | real filePath in this instance's configured allowed upload directory |
 | Save a supplied complete card only | `nora.library.import_card` | permitted filePath; no World creation |
 | Restart from current World settings | `nora.world.restart` | worldId, new name, inspected expectedRevision and idempotencyKey; preserves source World |
+
+A request to import an existing card goes directly through these operations;
+CardForge assessment, a new project and rebuilding are not prerequisites. Resolve
+the effective allowed upload directory with the installed `nora.config_locations`
+read, then stage the exact selected original bytes there through an authorized
+host file operation. Record their hash; preserve unknown extensions, scripts,
+macros, protocol fields and IDs. A reviewed prose copy is used only when requested.
 
 These tools own parsing, bindings and persistence. Pass the original supported
 card, not a model-normalized rewrite of its scripts or unknown metadata. If the

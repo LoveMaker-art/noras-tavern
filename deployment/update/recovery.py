@@ -20,7 +20,7 @@ RECOVERABLE_STATES = ('prepared', 'recovery-failed')
 LEGACY_MANAGED_EXTENSIONS = ('JS-Slash-Runner', 'ST-Prompt-Template', 'nora-mvu', 'nora-ui', 'nora-ledger',
                              'nora-shell', 'nora-character-status')
 SKILLS = {'creative/tavern','creative/tavern-ops','creative/nora-cardforge',
-          'system/tavern-updater','system/model-provider-config','creative/nora-skill-library'}
+          'system/tavern-updater','system/nora-updater','system/model-provider-config','creative/nora-skill-library'}
 RETIRED = {'tavern-world','tavern-runtime-plugins','tavern-continuity',
            'tavern-story-profile','tavern-frontend','tavern-world-visuals'}
 MANAGED = {'SOUL.md','SOUL.nora-tavern.example.md','nora-installation.json',

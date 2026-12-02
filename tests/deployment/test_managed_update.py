@@ -99,6 +99,8 @@ class ManagedUpdateTests(unittest.TestCase):
                 write(home / "skills" / relative / "SKILL.md", "old skill")
             for relative in nora_system.MANAGED_FILES:
                 write(home / relative, "old managed file")
+            # Establish managed ownership from the full installed inventory.
+            nora_system.record_files_ready(home)
             old_config = update.render_mcp(home, tavern, 18899)
             (home / "config.yaml").write_bytes(old_config)
             manifest = {"versions": {"tavern": target_version}, "commit": target_commit, "artifacts": {}}

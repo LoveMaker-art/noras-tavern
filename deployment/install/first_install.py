@@ -1097,6 +1097,8 @@ def prepare_skills(source: Path, work: Path) -> dict[str, Path]:
 
 
 def install_skills(home: Path, prepared: dict[str, Path], journal=None) -> list[str]:
+    installer = module_at("nora_skill_target_validation", ROOT / "ops/scripts/install-hermes-skills.py")
+    installer.validate_updater_targets(home, prepared)
     installed = []
     for relative, origin in prepared.items():
         target = Path(filesystem_path(home / "skills" / relative))
@@ -1340,6 +1342,7 @@ def _install(args, operation_id, context_ref) -> dict:
         version = manifest.get("versions", {}).get("tavern", "unknown")
         prepared_app = prepare_runtime_source(source / 'app', work)
         prepared_skills = prepare_skills(source, work)
+        module_at("first_skill_preflight", ROOT / "ops/scripts/install-hermes-skills.py").validate_updater_targets(hermes_home, prepared_skills)
         context = module_at("release_managed_context", source / "ops/updater/managed_context.py")
         document = context.agents_document((source / "ops/skills/agents-tavern.md").read_bytes())
         context_swaps, greeting_report = context.prepare_greeting(hermes_home, source, work / "greeting")
