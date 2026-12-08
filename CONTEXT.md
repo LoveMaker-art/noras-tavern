@@ -118,6 +118,7 @@ _Avoid_: retry import, reconcile, provisional merge
 | 路线图产品覆盖核对 | [核对结果](specs/archive/2026-12-02-roadmap-product-coverage/validation.md)；[条款映射](specs/archive/2026-12-02-roadmap-product-coverage/coverage.md) | 核对功能树的规格覆盖或完成状态依据时读取 |
 | 固定输入、投影与校验 | `tooling/`；[工具与流水线导航](tooling/README.md)；[开发命令](CONTRIBUTING.md) | 变化涉及源码执行或构造 |
 | 核心测试与维护验收 | `tests/deployment/`；[测试与验收导航](tests/deployment/README-nora-acceptance.md) | 选择部署消费者回归、源码门禁或原生验收范围 |
+| 测试套件与引用定向收拢 | [计划](specs/active/test-suite-reference-consolidation/plan.md)；[迁移](specs/active/test-suite-reference-consolidation/migration.md)；[结果](specs/active/test-suite-reference-consolidation/validation.md) | 执行已批准的后续测试合并及引用维护 |
 | 作者与安装布局 | [REPOSITORY](docs/REPOSITORY.md) | 需要确定唯一作者或生成视图边界 |
 
 ## 产品规格与专项指南

@@ -1,0 +1,50 @@
+# 测试套件与引用定向收拢
+
+## 目标与授权
+
+用户于 2026-12-08 对主会话展示的后续方案回复“按照你的建议处理吧”。本任务复用 cleanup-tavern-20261208-163212 的审查和主会话逐文件引用核对；不再开展整仓模型体检，不新增语义删重，不修改产品行为。
+
+基线为 `4ce12a0208a86ce39b7d9c641c67a732b868a23c`；准备记录提交后，以实际干净 main 的提交固定执行身份。原 B6/B9/B10/B11 在旧工作流中部分完成，不能由旧队列“剩余 B 为零”推断完成；本任务使用新的 B1～B13 编号。
+
+## 已批准的迁移
+
+B1～B10 为第一批引擎测试收拢；B11～B13 为第二批部署与 MCP 收拢。完整对应关系维护于 [migration.md](migration.md)，实际进度与结果仅写 [validation.md](validation.md)。每批将迁移及相关引用更新放在同一提交内。
+
+## 路径白名单
+
+- 源文件与目标文件仅限 migration.md 的精确路径；B8 的两组映射分别保留。
+- `specs/archive/2026-12-02-roadmap-product-coverage/coverage.md`：仅维护本任务实际迁移相关的引用、命令或导入。
+- `app/engine/sillytavern/vendor/image-size/SECURITY.md`：仅维护本任务实际迁移相关的引用、命令或导入。
+- `app/native-extensions/JS-Slash-Runner/UPSTREAM.md`：仅将随附 MVU 预算测试入口指向承接用例，保持来源和补丁说明。
+- `tests/deployment/README-nora-acceptance.md`：仅维护本任务实际迁移相关的引用、命令或导入。
+- `tests/deployment/test_native_startup_evidence.py`：仅维护本任务实际迁移相关的引用、命令或导入。
+- `CONTRIBUTING.md`：仅维护本任务实际迁移相关的引用、命令或导入。
+- `specs/active/test-suite-reference-consolidation/plan.md`、`specs/active/test-suite-reference-consolidation/validation.md`、`specs/active/test-suite-reference-consolidation/migration.md`：维护本任务计划、映射与实际证据。
+- 唯一归档例外为 `specs/archive/2026-12-02-roadmap-product-coverage/coverage.md`：只迁移测试入口链接，补充原路径→新用例的追溯说明，保留原核对提交、324 条需求、结论和未验边界。其他归档及 1.65 冻结原文继续受保护。
+
+## 继续保留
+
+- `app/engine/sillytavern/tests/nora-world-theme.test.mjs`
+- `app/engine/sillytavern/tests/nora-world-library-presentation.test.mjs`
+- `app/engine/sillytavern/tests/nora-mvu-save-confirmation.test.mjs`
+- `app/engine/sillytavern/tests/nora-mvu-notice-copy.test.mjs`
+- `app/engine/sillytavern/tests/nora-preset-extensions.test.mjs`
+- `app/engine/sillytavern/tests/nora-story-profile-source.test.mjs`
+- `tests/deployment/test_updater_task_backend.py`
+
+原 world-v2-only 入口已承接迁移与边界域；MVU budget 的五项独有正则已保留并吸收，本任务不再次处理。
+
+## 执行与验证
+
+- [x] 固定用户确认的迁移、保留入口与引用维护范围。
+- [x] 准备接受固定清单与单文件归档例外的定向工作流；继续使用唯一 repo-cleanup 执行实现，不重复写清理器。
+- [ ] 按 B1～B10 迁移并逐条记录原测试/场景→新测试/场景，完成受影响套件及文档检查。
+- [ ] 完成第一批独立复核及同一源码、固定输入下的综合门禁，再合回本地 main。
+- [ ] 按 B11～B13 迁移，核对真实 Python 导入与 stdio 路径，完成第二批独立复核及综合门禁。
+- [ ] 验证保留文件、跳过条件、超时、断言和原生隔离均保持，核对已完成与保留范围。
+
+每个原测试必须有新归属；不得以文件减少比例或估算用例总数代替覆盖等价。原生与宿主进程观察按既有顺序运行；有意义的原回归保持真实路径。工作流只按已批准清单执行，新增范围回主会话说明；不重复请求已批准批次的授权。
+
+## 工作流执行条件
+
+旧运行停在只剩 G1/G2 的第二批等待节点；两项已在 5703211c 落实，旧节点无法容纳本任务。定向继续需在唯一工作流作者中支持固定清单输入及仅对明确 Markdown 文件生效的归档例外，保持默认红线、干净闸门和独立复核。工具修正记录与仓库施工结果分别说明；不扩大清理范围。
