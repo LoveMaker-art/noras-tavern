@@ -73,6 +73,11 @@ follow [nora-mcp/README.md](nora-mcp/README.md#实例配置), not a bare server 
 Choose the level needed for the change; the rows below are not a requirement to
 repeat every narrower suite after the full gate has passed.
 
+1. For bug fixes and small features, prefer extending the existing suite for the owning business domain. Do not create single-case files by phase number or patch topic unless independent runtime isolation is required, such as long timeouts, real subprocesses or native locks.
+2. New engine tests in `app/engine/sillytavern/tests/` must match `nora-*.test.mjs` and register cases with `test()` from `node:test`. Do not add top-level test scripts without `test()` or orphan files outside discovery.
+3. Prefer adding static architecture boundary checks to an existing domain contract script instead of another standalone `*-contract.mjs` subprocess.
+4. When renaming or merging files explicitly listed by `tooling/checks/verify-backup-safety.mjs` or `tooling/checks/verify-product-workflows.mjs`, update the gate lists in the same commit.
+
 Use the [deployment test and acceptance navigation](tests/deployment/README-nora-acceptance.md)
 to locate consumer suites and distinguish source checks from native acceptance.
 
