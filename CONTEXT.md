@@ -115,7 +115,7 @@ _Avoid_: retry import, reconcile, provisional merge
 | 偏好、剧情账本与档案 | `story-profile/`；[作者模块](story-profile/README.md) | 变化涉及档案来源、投影或写入策略 |
 | 核心安装、维护与恢复 | `deployment/`；[维护工程入口](docs/core-maintenance.md) | 变化涉及执行者、实例、事务或恢复 |
 | 更新器重构待规划依据 | [候选记录](specs/backlog/updater-refactor.md) | 规划更新器重构或追溯已复现问题时定向读取 |
-| 路线图产品覆盖核对 | [核对结果](specs/active/roadmap-product-coverage/validation.md)；[条款映射](specs/active/roadmap-product-coverage/coverage.md) | 核对功能树的规格覆盖或完成状态依据时读取 |
+| 路线图产品覆盖核对 | [核对结果](specs/archive/2026-12-02-roadmap-product-coverage/validation.md)；[条款映射](specs/archive/2026-12-02-roadmap-product-coverage/coverage.md) | 核对功能树的规格覆盖或完成状态依据时读取 |
 | 固定输入、投影与校验 | `tooling/`；[工具与流水线导航](tooling/README.md)；[开发命令](CONTRIBUTING.md) | 变化涉及源码执行或构造 |
 | 核心测试与维护验收 | `tests/deployment/`；[测试与验收导航](tests/deployment/README-nora-acceptance.md) | 选择部署消费者回归、源码门禁或原生验收范围 |
 | 作者与安装布局 | [REPOSITORY](docs/REPOSITORY.md) | 需要确定唯一作者或生成视图边界 |

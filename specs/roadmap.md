@@ -2,7 +2,7 @@
 
 围绕 Nora 的专属陪伴体验组织功能；`[x]` 表示已定位实现入口或条目注明的工程阶段，`[ ]` 表示待规划或待验，真实模型、平台与体验以对应任务证据为准。
 
-25 项规格、324 条需求的 [覆盖映射](active/roadmap-product-coverage/coverage.md) 记录功能、横向约束和验收要求的去向；本页维护功能状态与优先顺序。
+25 项规格、324 条需求的 [覆盖映射](archive/2026-12-02-roadmap-product-coverage/coverage.md) 记录功能、横向约束和验收要求的去向；本页维护功能状态与优先顺序。
 
 ## Nora 的人格与日常陪伴
 
@@ -110,7 +110,7 @@
 
 ### 共同约束与交付
 
-全树遵循实例与授权、模型用途与费用、内容与凭据保护、并发和未知结果等 [共同规则](product/README.md#共同规则)；逐条归属见 [覆盖映射](active/roadmap-product-coverage/coverage.md)，已定位入口与实际行为验收分别记录。
+全树遵循实例与授权、模型用途与费用、内容与凭据保护、并发和未知结果等 [共同规则](product/README.md#共同规则)；逐条归属见 [覆盖映射](archive/2026-12-02-roadmap-product-coverage/coverage.md)，已定位入口与实际行为验收分别记录。
 
 - [x] **组件构建与交付**：按实际变化固定组件、源码与同批资源身份，保留兼容入口（[依据](product/core/delivery/spec.md)）。
 - [ ] **交付组合验收**：按具体制品、安装或升级组合、平台和外部入口取得证据（[依据](product/core/delivery/spec.md)）。
