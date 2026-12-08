@@ -7,11 +7,14 @@
 | 固定输入与源码归属 | tests/core/*.test.mjs |
 | 核心版本与下载 | core_releases、core_network_policy |
 | 独立核心任务 | core_operation_cli、updater_task_capability、updater_process_identity |
-| 状态、授权、证据与锁 | core_operation_state、core_operation_policy、core_operation_inspection；native用core_operation_lock |
+| 状态、授权、证据与锁 | core_operation_state、core_operation_policy（含执行者检查与更新策略）；native用core_operation_lock |
 | 首装与模型 | test_first_install、test_first_install_transaction、test_model_candidate_commit、test_core_model_status、test_core_tavern_model |
+| CLI诊断与异常链 | test_core_tracebacks（含原生程序证据与CLI诊断）、test_core_model_status（含模型诊断） |
+| ClawChat与独立更新任务 | test_clawchat_bundle、test_updater_task_entry（含宿主Hook）、test_updater_task_backend |
+| 操作证据与旧更新恢复 | test_operation_cli、core_operation_policy、cloud_core_release（含旧系统更新恢复） |
 | Nora配置与资料 | test_nora_system、test_nora_profile |
-| 无窗口的核心部署/更新 | test_standalone_update_entry、test_standalone_update_recovery、test_cloud_instance_paths、test_cloud_lifecycle_cli |
-| 子进程夹具生命周期 | core_fixture_lifecycle、test_core_fixture_lifecycle |
+| 无窗口的核心部署/更新 | test_standalone_update_entry、test_standalone_update_recovery、test_cloud_lifecycle_cli（含实例路径与卷恢复） |
+| 子进程夹具生命周期 | core_fixture_lifecycle、test_core_node_environment（含子进程夹具生命周期） |
 | 完整隔离产品（单独原生验收） | core_product_refactor_smoke.cjs，给定实际core-payload；不是当前Linux组件构建的默认步骤 |
 | 世界与会话升级校验 | updater_worlds.test.mjs，与部署CJS一起进入默认源码检查 |
 | 核心技能状态 | core_update_skill_status、test_updater_skill_environment；不运行桌面请求接收器 |
@@ -31,7 +34,7 @@
 
 | 位置 | 核对结果与处理 |
 | --- | --- |
-| `nora-library.test.mjs` 中的预设导入／应用用例 | 与 `nora-preset-presentation.test.mjs` 的目标函数、局部夹具及断言重复；保留专门预设测试中的完整用例，删除综合文件中的副本。两份文件仍由 `test:nora` 发现。 |
+| `nora-library.test.mjs` 中的预设导入／应用用例 | 与 `nora-preset-model-boundary.test.mjs` 的 preset presentation 区块 的目标函数、局部夹具及断言重复；保留专门预设测试中的完整用例，删除综合文件中的副本。两份文件仍由 `test:nora` 发现。 |
 | `test_manual_acceptance.py` | 默认夹具从旧启动器报告改为当前 `core_product_refactor_smoke.cjs` 输出的核心报告格式；成功准入同时检查新旧格式，拒绝越界路径、错误实例及未知格式的断言保留。 |
 | `verify-backup-safety.mjs` 与完整源码门禁 | 备份门禁先运行的13份引擎Node测试、1份架构脚本，以及MCP备份单元／集成文件，随后会进入全量集合。这是执行重复；本轮保留门禁。后续去重须证明完整覆盖、同一源码／输入身份及失败阻断仍成立，不能用跳过测试代替。 |
 | `verify-product-workflows.mjs` | 可选的场景入口会在不同场景重复选择 `nora-world-core-client.test.mjs` 和 `nora-world-core.test.mjs`；当前完整门禁不调用这个场景入口。不要将这些重复选择误报为默认门禁重复执行。 |

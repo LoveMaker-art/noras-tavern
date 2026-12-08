@@ -69,8 +69,10 @@ test('missing choices default on while valid legacy booleans and unknown records
     assert.equal(fs.existsSync(f.stateDirectory), false);
     for (const value of [{}, { unrelated: true }, { automatic_reflection: { enabled: true } }, { automatic_reflection: { enabled: false } }]) {
         f.legacy(value);
+        const before = fs.readFileSync(f.preferenceFile);
         assert.equal(f.read().auto_enabled, value.automatic_reflection?.enabled ?? true);
         assert.equal(f.read().choice_recorded, Object.hasOwn(value, 'automatic_reflection'));
+        assert.deepEqual(fs.readFileSync(f.preferenceFile), before);
     }
     for (const value of ['{broken', 'null', '[]', 'false', '{}', '{"automatic_reflection":null}', '{"automatic_reflection":[]}', '{"automatic_reflection":{"enabled":"false"}}', '{"automatic_reflection":{}}']) {
         if (value === '{}') continue; // An empty preference document has no choice.

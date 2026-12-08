@@ -12,9 +12,6 @@ const contracts = fs.readdirSync(testsRoot)
 
 for (const contract of contracts) {
     const arguments_ = [path.join(testsRoot, contract)];
-    if (contract === 'nora-ui-shell-contract.mjs') {
-        arguments_.push('public/index.html', '../../native-extensions/nora-ui/index.js');
-    }
     const result = spawnSync(process.execPath, arguments_, {
         cwd: engineRoot,
         stdio: 'inherit',

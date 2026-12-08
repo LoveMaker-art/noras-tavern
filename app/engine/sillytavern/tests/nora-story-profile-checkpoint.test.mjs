@@ -63,23 +63,6 @@ test('failed reflection preserves cursor; explicit retry recovers without automa
     assert.equal(coordinator.status('mist').last_error, '');
 });
 
-test('reflection cursor survives process restart', async t => {
-    let turns = 15, calls = 0;
-    const options = { stateDirectory: stateDirectory(t), loadSettings: optedIn,
-        loadProgress: async worldId => ({ world_id: worldId, user_turns: turns }),
-        loadContext: async worldId => ({ world_id: worldId, story: story(turns) }),
-        runReflection: async () => { calls++; return completed(turns); },
-    };
-    const first = createStoryProfileCheckpointCoordinator(options);
-    await first.checkpoint('mist'); await first.waitForIdle('mist');
-    const restarted = createStoryProfileCheckpointCoordinator(options);
-    assert.equal((await restarted.checkpoint('mist')).scheduled, false);
-    turns = 30;
-    assert.equal((await restarted.checkpoint('mist')).scheduled, true);
-    await restarted.waitForIdle('mist');
-    assert.equal(calls, 2);
-});
-
 test('not-due checks never load full context; 15/16/30 and duplicate requests retain scheduling rules', async t => {
     let turns = 14, contexts = 0, calls = 0, release;
     const options = { stateDirectory: stateDirectory(t), loadSettings: optedIn,

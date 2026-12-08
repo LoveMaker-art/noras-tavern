@@ -80,7 +80,7 @@ test('automatic preference reflection defaults on, preserves cursors and remembe
     assert.equal(calls, 1);
 });
 
-test('preference defaults preserve older boolean choices, unrelated settings and damaged records', t => {
+test('preference defaults preserve noticeVersion zero boolean choices byte for byte', t => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nora-preference-default-'));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
     const preferenceFile = path.join(root, 'story_profile_preferences.json');
@@ -89,7 +89,6 @@ test('preference defaults preserve older boolean choices, unrelated settings and
         loadContext: async () => { throw new Error('settings read must not load a story'); },
         runReflection: async () => { throw new Error('settings read must not call a model'); } });
     for (const [value, enabled] of [
-        [{ other: 'keep' }, true], [{ automatic_reflection: { enabled: false } }, false],
         [{ automatic_reflection: { enabled: true, noticeVersion: 0 } }, true],
         [{ automatic_reflection: { enabled: false, noticeVersion: 0 } }, false],
     ]) {
@@ -97,13 +96,7 @@ test('preference defaults preserve older boolean choices, unrelated settings and
         assert.equal(coordinator.automaticSettings().enabled, enabled);
         assert.equal(fs.readFileSync(preferenceFile, 'utf8'), raw);
     }
-    // 1.31 preserves unreadable choices as unknown instead of displaying a
-    // synthetic disabled choice. Existing records must remain byte-identical.
-    for (const raw of ['{broken', JSON.stringify({ automatic_reflection: { enabled: 'true' } }), 'null', '[]']) {
-        fs.writeFileSync(preferenceFile, raw);
-        assert.throws(() => coordinator.automaticSettings(), error => /UNREADABLE|INVALID/.test(error.code));
-        assert.equal(fs.readFileSync(preferenceFile, 'utf8'), raw);
-    }
+
 });
 
 

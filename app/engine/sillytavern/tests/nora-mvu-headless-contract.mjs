@@ -193,4 +193,16 @@ for (const [outcome, modified, phase, code] of [
     assert.equal(result.lastUpdateCode, code);
 }
 
+// Bounded-context defaults and the shipped diagnostic are separate contracts.
+assert.match(runtime, /NORA_MVU_SETTINGS_VERSION = 5;/,
+    'MVU settings migration must carry the bounded-context defaults');
+assert.match(runtime, /'最大上下文token数': 30000/,
+    'managed MVU must not default to an unbounded 128k request');
+assert.match(slashRunnerPatch, /\+\s+custom_api,\n\s+processedImageArray,/,
+    'the independent model budget must reach prompt construction, not only the final HTTP request');
+assert.match(noraPatch, /MVU_CONTEXT_TOO_LARGE/,
+    'a rejected prompt budget must be reported as a preparation error');
+assert.match(bundle, /MVU_CONTEXT_TOO_LARGE/,
+    'the shipped bundle must contain the context-budget diagnostic');
+
 console.log('nora-mvu-headless-contract=PASS');
