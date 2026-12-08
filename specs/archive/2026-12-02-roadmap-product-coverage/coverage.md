@@ -1099,7 +1099,7 @@
 
 ## 2026-12-08 测试入口迁移追溯
 
-本节只维护 B1～B10 的测试入口与用例定位；上述核对来源、324 条需求、结论和未验边界保持原样。逐用例原名称、原行号与新行号见[第一批逐用例追溯](../../active/test-suite-reference-consolidation/migration.md#第一批逐用例追溯)，实际验证见[本任务记录](../../active/test-suite-reference-consolidation/validation.md)。
+本节只维护 B1～B10 的测试入口与用例定位；上述核对来源、324 条需求、结论和未验边界保持原样。逐用例原名称、原行号与新行号见[第一批逐用例追溯](../2026-12-08-test-suite-reference-consolidation/migration.md#第一批逐用例追溯)，实际验证见[本任务记录](../2026-12-08-test-suite-reference-consolidation/validation.md)。
 
 | 编号 | 原入口 | 目标入口 / 承接块（保留原用例名） |
 | --- | --- | --- |
@@ -1122,7 +1122,7 @@
 
 ### 第二批 B11～B13
 
-本批仅维护问候正文、更新错误证据与 MCP 故事进度的测试入口；逐用例原名称、原行号和目标行号见[第二批逐用例追溯](../../active/test-suite-reference-consolidation/migration.md#第二批逐用例追溯)，实际结果见[本任务记录](../../active/test-suite-reference-consolidation/validation.md)。上述来源、324 条需求、结论和未验边界保持。
+本批仅维护问候正文、更新错误证据与 MCP 故事进度的测试入口；逐用例原名称、原行号和目标行号见[第二批逐用例追溯](../2026-12-08-test-suite-reference-consolidation/migration.md#第二批逐用例追溯)，实际结果见[本任务记录](../2026-12-08-test-suite-reference-consolidation/validation.md)。上述来源、324 条需求、结论和未验边界保持。
 
 | 编号 | 原入口 | 目标入口 / 承接类或用例（保留原名称） |
 | --- | --- | --- |
