@@ -33,8 +33,9 @@ CLI, filesystem entrypoints and development tooling are not shipped.
 
 `tests/nora-dependency-security.test.mjs` exercises the dependency directly for
 ICNS/HEIF/JXL samples, plus all six product formats and sliced buffers.
-`tests/nora-image-dimensions.test.mjs` exercises the product's format boundary.
-Both run inside the mandatory `test:nora` release check.
+Its `image dimensions` suite exercises the product's format boundary with the
+original real subprocess and one-second timeout. Both suites run inside the
+mandatory `test:nora` release check.
 
 Registry audit does not audit local source forks. A clean audit is not evidence
 that this code is vulnerability-free. Any update must preserve these regression

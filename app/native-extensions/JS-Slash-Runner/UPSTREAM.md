@@ -29,8 +29,9 @@ The reproducible vendor transformation is `node apply-generation-budget.mjs`
 from this directory. It checks the pinned bundle bindings and refuses unknown
 versions. The separate patch under `nora-mvu/upstream/slash-runner.patch` alone
 does not update this loaded extension: MVU calls the runtime helper API.
-`tests/nora-mvu-shipped-budget.test.mjs` in the engine executes the shipped
-dispatcher, collector and output override paths to guard this distinction.
+The `mvu shipped budget` suite in engine
+`tests/nora-mvu-model-config.test.mjs` executes the shipped dispatcher, collector
+and output override paths to guard this distinction.
 
 Nora's control adapter is connected in the readable prefix of `dist/index.js`.
 `nora-control-adapter.js` wraps the existing global/character/preset reactive

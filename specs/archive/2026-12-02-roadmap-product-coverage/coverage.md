@@ -132,7 +132,7 @@
 
 源码：[`nora-mcp/src/server.ts`](../../../nora-mcp/src/server.ts)、[`app/engine/sillytavern/src/nora-world-core/service.js`](../../../app/engine/sillytavern/src/nora-world-core/service.js)、[`app/native-extensions/nora-ui/world-controller.js`](../../../app/native-extensions/nora-ui/world-controller.js)、[`app/native-extensions/nora-ui/character-controller.js`](../../../app/native-extensions/nora-ui/character-controller.js)。
 
-测试入口：[`nora-mcp/tests/control.test.mjs`](../../../nora-mcp/tests/control.test.mjs)、[`app/engine/sillytavern/tests/nora-world-create-delete-workflows.test.mjs`](../../../app/engine/sillytavern/tests/nora-world-create-delete-workflows.test.mjs)、[`app/engine/sillytavern/tests/nora-world-restart.test.mjs`](../../../app/engine/sillytavern/tests/nora-world-restart.test.mjs)。
+测试入口：[`nora-mcp/tests/control.test.mjs`](../../../nora-mcp/tests/control.test.mjs)、[`app/engine/sillytavern/tests/nora-world-create-delete-workflows.test.mjs`](../../../app/engine/sillytavern/tests/nora-world-create-delete-workflows.test.mjs)、[`app/engine/sillytavern/tests/nora-world-lifecycle-actions.test.mjs`](../../../app/engine/sillytavern/tests/nora-world-lifecycle-actions.test.mjs)。
 
 结果范围：已有源码或运行入口，本次未运行相应测试、真实账号或模型；不得登记整体用户验收完成。
 
@@ -164,7 +164,7 @@
 
 源码：[`app/native-extensions/nora-ui/model-controller.js`](../../../app/native-extensions/nora-ui/model-controller.js)、[`nora-mcp/src/nora-control-plane.ts`](../../../nora-mcp/src/nora-control-plane.ts)。
 
-测试入口：[`app/engine/sillytavern/tests/nora-model-display.test.mjs`](../../../app/engine/sillytavern/tests/nora-model-display.test.mjs)、[`app/engine/sillytavern/tests/nora-model-removal.test.mjs`](../../../app/engine/sillytavern/tests/nora-model-removal.test.mjs)、[`nora-mcp/tests/control.test.mjs`](../../../nora-mcp/tests/control.test.mjs)。
+测试入口：[`app/engine/sillytavern/tests/nora-model-display.test.mjs`](../../../app/engine/sillytavern/tests/nora-model-display.test.mjs)、[`nora-mcp/tests/control.test.mjs`](../../../nora-mcp/tests/control.test.mjs)。
 
 结果范围：已有源码或运行入口，本次未运行相应测试、真实账号或模型；不得登记整体用户验收完成。
 
@@ -324,7 +324,7 @@
 
 源码：[`story-profile/public/actor.js`](../../../story-profile/public/actor.js)、[`story-profile/adapters/nora/cli.py`](../../../story-profile/adapters/nora/cli.py)、[`app/engine/sillytavern/src/endpoints/nora-story-profile.js`](../../../app/engine/sillytavern/src/endpoints/nora-story-profile.js)。
 
-测试入口：[`app/engine/sillytavern/tests/nora-story-profile-ui.test.mjs`](../../../app/engine/sillytavern/tests/nora-story-profile-ui.test.mjs)、[`app/engine/sillytavern/tests/nora-profile-host-request.test.mjs`](../../../app/engine/sillytavern/tests/nora-profile-host-request.test.mjs)、[`app/engine/sillytavern/tests/nora-story-profile.test.mjs`](../../../app/engine/sillytavern/tests/nora-story-profile.test.mjs)、[`app/engine/sillytavern/tests/nora-story-profile-source.test.mjs`](../../../app/engine/sillytavern/tests/nora-story-profile-source.test.mjs)。
+测试入口：[`app/engine/sillytavern/tests/nora-story-profile-ui.test.mjs`](../../../app/engine/sillytavern/tests/nora-story-profile-ui.test.mjs)、[`app/engine/sillytavern/tests/nora-story-profile.test.mjs`](../../../app/engine/sillytavern/tests/nora-story-profile.test.mjs)、[`app/engine/sillytavern/tests/nora-story-profile-source.test.mjs`](../../../app/engine/sillytavern/tests/nora-story-profile-source.test.mjs)。
 
 结果范围：本轮仅定位既有运行内容、源码与测试入口，未运行对应测试或真实模型，不据此宣称产品/用户验收。人格文本保存、Hermes后续采用、当次回复和真实页面可达性分别验证。
 
@@ -380,7 +380,7 @@
 
 源码：[`app/engine/sillytavern/src/nora-world-core/st-card-codec.js`](../../../app/engine/sillytavern/src/nora-world-core/st-card-codec.js)、[`app/engine/sillytavern/src/nora-world-core/st-import-staging.js`](../../../app/engine/sillytavern/src/nora-world-core/st-import-staging.js)、[`app/native-extensions/nora-ui/world-creation-controller.js`](../../../app/native-extensions/nora-ui/world-creation-controller.js)、[`app/native-extensions/nora-ui/card-import-preview.js`](../../../app/native-extensions/nora-ui/card-import-preview.js)。
 
-测试入口：[`app/engine/sillytavern/tests/nora-world-create-delete-workflows.test.mjs`](../../../app/engine/sillytavern/tests/nora-world-create-delete-workflows.test.mjs)、[`app/engine/sillytavern/tests/nora-world-creation-opening.test.mjs`](../../../app/engine/sillytavern/tests/nora-world-creation-opening.test.mjs)、[`app/engine/sillytavern/tests/nora-world-capability-integration.test.mjs`](../../../app/engine/sillytavern/tests/nora-world-capability-integration.test.mjs)。
+测试入口：[`app/engine/sillytavern/tests/nora-world-create-delete-workflows.test.mjs`](../../../app/engine/sillytavern/tests/nora-world-create-delete-workflows.test.mjs)、[`app/engine/sillytavern/tests/nora-world-lifecycle-actions.test.mjs`](../../../app/engine/sillytavern/tests/nora-world-lifecycle-actions.test.mjs)、[`app/engine/sillytavern/tests/nora-world-capability-integration.test.mjs`](../../../app/engine/sillytavern/tests/nora-world-capability-integration.test.mjs)。
 
 结果范围：导入及续接已有源码和样卡回归入口；格式支持与任意ST生态卡完整玩法兼容分开，真实样卡和目标环境仍需逐项证据。
 
@@ -388,7 +388,7 @@
 
 源码：[`app/engine/sillytavern/src/nora-world-core/world-restart.js`](../../../app/engine/sillytavern/src/nora-world-core/world-restart.js)、[`app/native-extensions/nora-ui/world-creation-controller.js`](../../../app/native-extensions/nora-ui/world-creation-controller.js)。
 
-测试入口：[`app/engine/sillytavern/tests/nora-world-restart.test.mjs`](../../../app/engine/sillytavern/tests/nora-world-restart.test.mjs)、[`app/engine/sillytavern/tests/nora-world-restart-ui.test.mjs`](../../../app/engine/sillytavern/tests/nora-world-restart-ui.test.mjs)。
+测试入口：[`app/engine/sillytavern/tests/nora-world-lifecycle-actions.test.mjs`](../../../app/engine/sillytavern/tests/nora-world-lifecycle-actions.test.mjs)。
 
 结果范围：已定位已有源码与回归入口；本轮未运行这些产品测试，未证明目标设备、真实模型或用户体验验收。
 
@@ -420,7 +420,7 @@
 
 源码：[`app/engine/sillytavern/src/nora-world-core/library-profiles.js`](../../../app/engine/sillytavern/src/nora-world-core/library-profiles.js)、[`app/native-extensions/nora-ui/library-controller.js`](../../../app/native-extensions/nora-ui/library-controller.js)。
 
-测试入口：[`app/engine/sillytavern/tests/nora-library-profiles.test.mjs`](../../../app/engine/sillytavern/tests/nora-library-profiles.test.mjs)、[`app/engine/sillytavern/tests/nora-character-references.test.mjs`](../../../app/engine/sillytavern/tests/nora-character-references.test.mjs)。
+测试入口：[`app/engine/sillytavern/tests/nora-library-profiles.test.mjs`](../../../app/engine/sillytavern/tests/nora-library-profiles.test.mjs)、[`app/engine/sillytavern/tests/nora-character-editor.test.mjs`](../../../app/engine/sillytavern/tests/nora-character-editor.test.mjs)。
 
 结果范围：已定位已有源码与回归入口；本轮未运行这些产品测试，未证明目标设备、真实模型或用户体验验收。
 
@@ -428,7 +428,7 @@
 
 源码：[`app/native-extensions/nora-ui/character-controller.js`](../../../app/native-extensions/nora-ui/character-controller.js)、[`app/engine/sillytavern/src/nora-world-core/service.js`](../../../app/engine/sillytavern/src/nora-world-core/service.js)。
 
-测试入口：[`app/engine/sillytavern/tests/nora-character-editor.test.mjs`](../../../app/engine/sillytavern/tests/nora-character-editor.test.mjs)、[`app/engine/sillytavern/tests/nora-character-toggle.test.mjs`](../../../app/engine/sillytavern/tests/nora-character-toggle.test.mjs)、[`app/engine/sillytavern/tests/nora-character-settings.test.mjs`](../../../app/engine/sillytavern/tests/nora-character-settings.test.mjs)。
+测试入口：[`app/engine/sillytavern/tests/nora-character-editor.test.mjs`](../../../app/engine/sillytavern/tests/nora-character-editor.test.mjs)。
 
 结果范围：已定位已有源码与回归入口；本轮未运行这些产品测试，未证明目标设备、真实模型或用户体验验收。
 
@@ -436,7 +436,7 @@
 
 源码：[`app/engine/sillytavern/src/nora-world-core/library-worldbooks.js`](../../../app/engine/sillytavern/src/nora-world-core/library-worldbooks.js)、[`app/engine/sillytavern/src/nora-world-core/worldbook-entry-edit.js`](../../../app/engine/sillytavern/src/nora-world-core/worldbook-entry-edit.js)、[`app/native-extensions/nora-ui/worldbook-controller.js`](../../../app/native-extensions/nora-ui/worldbook-controller.js)。
 
-测试入口：[`app/engine/sillytavern/tests/nora-library-worldbooks.test.mjs`](../../../app/engine/sillytavern/tests/nora-library-worldbooks.test.mjs)、[`app/engine/sillytavern/tests/nora-worldbook-edit-isolation.test.mjs`](../../../app/engine/sillytavern/tests/nora-worldbook-edit-isolation.test.mjs)、[`app/engine/sillytavern/tests/nora-worldbook-toggle.test.mjs`](../../../app/engine/sillytavern/tests/nora-worldbook-toggle.test.mjs)。
+测试入口：[`app/engine/sillytavern/tests/nora-library-worldbooks.test.mjs`](../../../app/engine/sillytavern/tests/nora-library-worldbooks.test.mjs)、[`app/engine/sillytavern/tests/nora-worldbook-edit-isolation.test.mjs`](../../../app/engine/sillytavern/tests/nora-worldbook-edit-isolation.test.mjs)。
 
 结果范围：已定位已有源码与回归入口；本轮未运行这些产品测试，未证明目标设备、真实模型或用户体验验收。
 
@@ -444,7 +444,7 @@
 
 源码：[`app/engine/sillytavern/src/nora-preset-library.js`](../../../app/engine/sillytavern/src/nora-preset-library.js)、[`app/native-extensions/nora-ui/preset-presentation.js`](../../../app/native-extensions/nora-ui/preset-presentation.js)、[`app/native-extensions/nora-ui/library-controller.js`](../../../app/native-extensions/nora-ui/library-controller.js)。
 
-测试入口：[`app/engine/sillytavern/tests/nora-preset-editing.test.mjs`](../../../app/engine/sillytavern/tests/nora-preset-editing.test.mjs)、[`app/engine/sillytavern/tests/nora-preset-controls.test.mjs`](../../../app/engine/sillytavern/tests/nora-preset-controls.test.mjs)、[`app/engine/sillytavern/tests/nora-preset-editor-ui.test.mjs`](../../../app/engine/sillytavern/tests/nora-preset-editor-ui.test.mjs)。
+测试入口：[`app/engine/sillytavern/tests/nora-preset-controls.test.mjs`](../../../app/engine/sillytavern/tests/nora-preset-controls.test.mjs)、[`app/engine/sillytavern/tests/nora-preset-editor-ui.test.mjs`](../../../app/engine/sillytavern/tests/nora-preset-editor-ui.test.mjs)。
 
 结果范围：已定位已有源码与回归入口；本轮未运行这些产品测试，未证明目标设备、真实模型或用户体验验收。
 
@@ -452,7 +452,7 @@
 
 源码：[`app/native-extensions/nora-ui/model-controller.js`](../../../app/native-extensions/nora-ui/model-controller.js)、[`app/engine/sillytavern/public/scripts/nora-adapters/model-profiles.js`](../../../app/engine/sillytavern/public/scripts/nora-adapters/model-profiles.js)、[`app/engine/sillytavern/src/nora-mvu-model-config.js`](../../../app/engine/sillytavern/src/nora-mvu-model-config.js)。
 
-测试入口：[`app/engine/sillytavern/tests/nora-model-display.test.mjs`](../../../app/engine/sillytavern/tests/nora-model-display.test.mjs)、[`app/engine/sillytavern/tests/nora-model-removal.test.mjs`](../../../app/engine/sillytavern/tests/nora-model-removal.test.mjs)、[`app/engine/sillytavern/tests/nora-mvu-model-config.test.mjs`](../../../app/engine/sillytavern/tests/nora-mvu-model-config.test.mjs)。
+测试入口：[`app/engine/sillytavern/tests/nora-model-display.test.mjs`](../../../app/engine/sillytavern/tests/nora-model-display.test.mjs)、[`app/engine/sillytavern/tests/nora-mvu-model-config.test.mjs`](../../../app/engine/sillytavern/tests/nora-mvu-model-config.test.mjs)。
 
 结果范围：已定位已有源码与回归入口；本轮未运行这些产品测试，未证明目标设备、真实模型或用户体验验收。
 
@@ -460,7 +460,7 @@
 
 源码：[`app/native-extensions/nora-ui/message-controller.js`](../../../app/native-extensions/nora-ui/message-controller.js)、[`app/native-extensions/nora-ui/smart-reply-controller.js`](../../../app/native-extensions/nora-ui/smart-reply-controller.js)、[`app/native-extensions/nora-ui/ledger-settings-controller.js`](../../../app/native-extensions/nora-ui/ledger-settings-controller.js)。
 
-测试入口：[`app/engine/sillytavern/tests/nora-model-use-consent.test.mjs`](../../../app/engine/sillytavern/tests/nora-model-use-consent.test.mjs)、[`app/engine/sillytavern/tests/nora-model-use-ui.test.mjs`](../../../app/engine/sillytavern/tests/nora-model-use-ui.test.mjs)、[`app/engine/sillytavern/tests/nora-mvu-notice-copy.test.mjs`](../../../app/engine/sillytavern/tests/nora-mvu-notice-copy.test.mjs)。
+测试入口：[`app/engine/sillytavern/tests/nora-model-use-consent.test.mjs`](../../../app/engine/sillytavern/tests/nora-model-use-consent.test.mjs)、[`app/engine/sillytavern/tests/nora-mvu-notice-copy.test.mjs`](../../../app/engine/sillytavern/tests/nora-mvu-notice-copy.test.mjs)。
 
 结果范围：已定位已有源码与回归入口；本轮未运行这些产品测试，未证明目标设备、真实模型或用户体验验收。
 
@@ -516,7 +516,7 @@
 
 源码：[`app/native-extensions/nora-ui/plugin-library-controller.js`](../../../app/native-extensions/nora-ui/plugin-library-controller.js)、[`app/native-extensions/nora-ui/extension-controller.js`](../../../app/native-extensions/nora-ui/extension-controller.js)。
 
-测试入口：[`app/engine/sillytavern/tests/nora-plugin-library-ui.test.mjs`](../../../app/engine/sillytavern/tests/nora-plugin-library-ui.test.mjs)、[`app/engine/sillytavern/tests/nora-extension-usage.test.mjs`](../../../app/engine/sillytavern/tests/nora-extension-usage.test.mjs)。
+测试入口：[`app/engine/sillytavern/tests/nora-plugin-library-ui.test.mjs`](../../../app/engine/sillytavern/tests/nora-plugin-library-ui.test.mjs)、[`app/engine/sillytavern/tests/nora-script-and-regex.test.mjs`](../../../app/engine/sillytavern/tests/nora-script-and-regex.test.mjs)。
 
 结果范围：有受限前端插件管理入口，服务端插件、任意第三方兼容及刷新后真实代码效果保持各自支持/验证范围。
 
@@ -524,7 +524,7 @@
 
 源码：[`app/native-extensions/nora-ui/extension-controller.js`](../../../app/native-extensions/nora-ui/extension-controller.js)、[`app/native-extensions/nora-ui/library-controller.js`](../../../app/native-extensions/nora-ui/library-controller.js)。
 
-测试入口：[`app/engine/sillytavern/tests/nora-library-script-ui.test.mjs`](../../../app/engine/sillytavern/tests/nora-library-script-ui.test.mjs)、[`app/engine/sillytavern/tests/nora-script-import.test.mjs`](../../../app/engine/sillytavern/tests/nora-script-import.test.mjs)、[`app/engine/sillytavern/tests/nora-helper-world-identity.test.mjs`](../../../app/engine/sillytavern/tests/nora-helper-world-identity.test.mjs)。
+测试入口：[`app/engine/sillytavern/tests/nora-library-script-ui.test.mjs`](../../../app/engine/sillytavern/tests/nora-library-script-ui.test.mjs)、[`app/engine/sillytavern/tests/nora-script-and-regex.test.mjs`](../../../app/engine/sillytavern/tests/nora-script-and-regex.test.mjs)、[`app/engine/sillytavern/tests/nora-helper-world-identity.test.mjs`](../../../app/engine/sillytavern/tests/nora-helper-world-identity.test.mjs)。
 
 结果范围：已有脚本管理/编辑入口，按钮与接口能力分别核对，内置托管MVU及文件夹不扩成任意源码编辑。
 
@@ -548,7 +548,7 @@
 
 源码：[`app/native-extensions/nora-ui/mvu-model-adapter.js`](../../../app/native-extensions/nora-ui/mvu-model-adapter.js)、[`app/native-extensions/nora-ui/mvu-transaction-view.js`](../../../app/native-extensions/nora-ui/mvu-transaction-view.js)、[`app/engine/sillytavern/src/nora-mvu-model-config.js`](../../../app/engine/sillytavern/src/nora-mvu-model-config.js)。
 
-测试入口：[`app/engine/sillytavern/tests/nora-mvu-runtime.test.mjs`](../../../app/engine/sillytavern/tests/nora-mvu-runtime.test.mjs)、[`app/engine/sillytavern/tests/nora-mvu-protocol.test.mjs`](../../../app/engine/sillytavern/tests/nora-mvu-protocol.test.mjs)、[`app/engine/sillytavern/tests/nora-mvu-source-result.test.mjs`](../../../app/engine/sillytavern/tests/nora-mvu-source-result.test.mjs)、[`app/engine/sillytavern/tests/nora-mvu-save-confirmation.test.mjs`](../../../app/engine/sillytavern/tests/nora-mvu-save-confirmation.test.mjs)。
+测试入口：[`app/engine/sillytavern/tests/nora-mvu-runtime.test.mjs`](../../../app/engine/sillytavern/tests/nora-mvu-runtime.test.mjs)、[`app/engine/sillytavern/tests/nora-mvu-source-result.test.mjs`](../../../app/engine/sillytavern/tests/nora-mvu-source-result.test.mjs)、[`app/engine/sillytavern/tests/nora-mvu-save-confirmation.test.mjs`](../../../app/engine/sillytavern/tests/nora-mvu-save-confirmation.test.mjs)。
 
 结果范围：已有MVU配置/运行/结果实现；运行时就绪、初始化、当轮更新、合法无变化、保存与恢复各自证明，完整玩法长线仍待目标环境证据。
 
@@ -1096,3 +1096,26 @@
 | T-06-03 会话显示名与稳定身份分离 | 功能 | [世界与会话管理](../../roadmap.md#世界与内容) | 世界内会话显示名独立于稳定ID保存，重名查询明确候选且不扩成UI多分支管理承诺。 |
 | T-27-01 删除计划与专属范围 | 功能 | [世界删除](../../roadmap.md#世界与内容) | 先预览后确认删除世界专属会话资源及归属明确备份，共享和库原件保留，计划变化重确认。 |
 | T-27-02 删除中断与旧数据 | 横向约束 | [世界删除](../../roadmap.md#世界与内容) | 删除中断查询原任务并续接，历史身份与归属不明保留证据，迁移恢复独立授权。 |
+
+## 2026-12-08 测试入口迁移追溯
+
+本节只维护 B1～B10 的测试入口与用例定位；上述核对来源、324 条需求、结论和未验边界保持原样。逐用例原名称、原行号与新行号见[第一批逐用例追溯](../../active/test-suite-reference-consolidation/migration.md#第一批逐用例追溯)，实际验证见[本任务记录](../../active/test-suite-reference-consolidation/validation.md)。
+
+| 编号 | 原入口 | 目标入口 / 承接块（保留原用例名） |
+| --- | --- | --- |
+| B1 | `app/engine/sillytavern/tests/nora-image-dimensions.test.mjs` | [`app/engine/sillytavern/tests/nora-dependency-security.test.mjs`](../../../app/engine/sillytavern/tests/nora-dependency-security.test.mjs) / `image dimensions` |
+| B2 | `app/engine/sillytavern/tests/nora-world-restart.test.mjs` | [`app/engine/sillytavern/tests/nora-world-lifecycle-actions.test.mjs`](../../../app/engine/sillytavern/tests/nora-world-lifecycle-actions.test.mjs) / `world restart` |
+| B2 | `app/engine/sillytavern/tests/nora-world-restart-ui.test.mjs` | [`app/engine/sillytavern/tests/nora-world-lifecycle-actions.test.mjs`](../../../app/engine/sillytavern/tests/nora-world-lifecycle-actions.test.mjs) / `world restart ui` |
+| B2 | `app/engine/sillytavern/tests/nora-world-creation-opening.test.mjs` | [`app/engine/sillytavern/tests/nora-world-lifecycle-actions.test.mjs`](../../../app/engine/sillytavern/tests/nora-world-lifecycle-actions.test.mjs) / `world creation opening` |
+| B3 | `app/engine/sillytavern/tests/nora-character-settings.test.mjs` | [`app/engine/sillytavern/tests/nora-character-editor.test.mjs`](../../../app/engine/sillytavern/tests/nora-character-editor.test.mjs) / `character settings` |
+| B3 | `app/engine/sillytavern/tests/nora-character-toggle.test.mjs` | [`app/engine/sillytavern/tests/nora-character-editor.test.mjs`](../../../app/engine/sillytavern/tests/nora-character-editor.test.mjs) / `character toggle` |
+| B3 | `app/engine/sillytavern/tests/nora-character-references.test.mjs` | [`app/engine/sillytavern/tests/nora-character-editor.test.mjs`](../../../app/engine/sillytavern/tests/nora-character-editor.test.mjs) / `character references` |
+| B4 | `app/engine/sillytavern/tests/nora-worldbook-toggle.test.mjs` | [`app/engine/sillytavern/tests/nora-worldbook-edit-isolation.test.mjs`](../../../app/engine/sillytavern/tests/nora-worldbook-edit-isolation.test.mjs) / `worldbook toggle` |
+| B5 | `app/engine/sillytavern/tests/nora-mvu-shipped-budget.test.mjs` | [`app/engine/sillytavern/tests/nora-mvu-model-config.test.mjs`](../../../app/engine/sillytavern/tests/nora-mvu-model-config.test.mjs) / `mvu shipped budget` |
+| B6 | `app/engine/sillytavern/tests/nora-mvu-protocol.test.mjs` | [`app/engine/sillytavern/tests/nora-mvu-runtime.test.mjs`](../../../app/engine/sillytavern/tests/nora-mvu-runtime.test.mjs) / `mvu protocol` |
+| B7 | `app/engine/sillytavern/tests/nora-preset-editing.test.mjs` | [`app/engine/sillytavern/tests/nora-preset-controls.test.mjs`](../../../app/engine/sillytavern/tests/nora-preset-controls.test.mjs) / `preset editing` |
+| B8 | `app/engine/sillytavern/tests/nora-model-removal.test.mjs` | [`app/engine/sillytavern/tests/nora-model-display.test.mjs`](../../../app/engine/sillytavern/tests/nora-model-display.test.mjs) / `model removal` |
+| B8 | `app/engine/sillytavern/tests/nora-model-use-ui.test.mjs` | [`app/engine/sillytavern/tests/nora-model-use-consent.test.mjs`](../../../app/engine/sillytavern/tests/nora-model-use-consent.test.mjs) / `model use ui` |
+| B9 | `app/engine/sillytavern/tests/nora-extension-usage.test.mjs` | [`app/engine/sillytavern/tests/nora-script-and-regex.test.mjs`](../../../app/engine/sillytavern/tests/nora-script-and-regex.test.mjs) / `extension usage` |
+| B9 | `app/engine/sillytavern/tests/nora-script-import.test.mjs` | [`app/engine/sillytavern/tests/nora-script-and-regex.test.mjs`](../../../app/engine/sillytavern/tests/nora-script-and-regex.test.mjs) / `script import` |
+| B10 | `app/engine/sillytavern/tests/nora-profile-host-request.test.mjs` | [`app/engine/sillytavern/tests/nora-story-profile-ui.test.mjs`](../../../app/engine/sillytavern/tests/nora-story-profile-ui.test.mjs) / `profile host request` |

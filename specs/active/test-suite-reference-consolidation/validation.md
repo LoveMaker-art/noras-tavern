@@ -2,7 +2,7 @@
 
 ## 当前状态
 
-已获得用户对展示方案的执行授权，固定清单与定向工作流支持已准备。测试迁移待工作流执行；本文件不沿用旧工作流的“全部 B 已完成”统计。
+B1～B10 已完成测试迁移、受影响套件和引用维护，本次完整门禁通过。独立复核、本地提交与整合由工作流继续；本文件不沿用旧工作流的“全部 B 已完成”统计。B11～B13 尚未执行。
 
 ## 来源
 
@@ -25,13 +25,50 @@
 
 | 范围 | 实施 | 独立复核 | 实际检查 | 本地整合 |
 | --- | --- | --- | --- | --- |
-| B1～B10 | 待执行 | 未执行 | 未执行 | 未整合 |
+| B1～B10 | 已迁移，待独立复核 | 未执行 | 受影响 190 项通过；完整门禁 7 阶段通过 | 未整合 |
 | B11～B13 | 待执行 | 未执行 | 未执行 | 未整合 |
 
 ## 验收要求
 
 逐条记录原测试/场景到目标用例；保留断言、skip/skipUnless、超时、临时数据和进程清理。实际门禁绑定同一源码、固定输入、环境与提交；通过、失败、跳过和未验分别报告。七份独立保留入口不得改动。
 
+## 第一批实施与等价核对（2026-12-08）
+
+- 执行基线：`05e8c27f2419a63269c607251bcfec369649f760`，分支 `replanning/cleanup-20261208-180043-b1`；起始工作区干净。
+- 25 份原入口收拢至 11 个主域文件，退役 16 个碎片入口。每个原入口单独保持夹具与词法作用域，按 `await describe` 顺序执行；已有合并块保持原文。没有语义删重，没有增加 skip/only 或弱化断言。
+- [逐用例追溯](migration.md#第一批逐用例追溯)登记全部 165 处 `test()` / `t.test()` 注册表达式，包含模板名称所代表的原循环全部场景；实际展开数由运行器记录，不能以注册数代替。25 份原文件的非导入 AST 等价；132 处转换导入逐项核对原模块、默认/命名/命名空间绑定。模板字符串内容不变；两处原语言副作用导入保持在模块首部，先于 UI 依赖初始化。
+- 七份明确保留入口与基线逐字节一致；本批变更路径全部属于白名单。归档覆盖文件除测试入口行与新增追溯节以外逐字节不变，原来源、324 条需求、结论与未验边界保持。
+- 基线迁移探针按预期失败：16 个获准退役入口仍存在；迁移后全部消失，全部注册表达式在承接文件中各匹配一次。临时清单、完整 AST 核对收据和逐项映射分别位于 `/private/tmp/nora-cleaner-b1-baseline.json`、`/private/tmp/nora-cleaner-b1-equivalence.json`、`/private/tmp/nora-cleaner-b1-coverage.json`，均不入 Git。
+
+## 第一批实际检查
+
+- 受影响首跑失败：从投影根直接调用 Node，190 项中通过 180、失败 10、跳过 0。7 项因引擎相对资源目录错误，2 项因未选择已准备的 Python 环境而缺少 yaml；另 1 项发现迁移后的语言夹具加载晚于已缓存的 UI 模块。原 matcher、场景及业务源码未改。
+- 修正受影响调用：经 `checkCoreTestEnvironment` 选择合格环境，使用 `tooling/run.mjs` 投影源码，在投影引擎目录以 `node --test --test-concurrency=1` 执行全部 11 个目标套件。语言副作用导入提升至模块首部，恢复原导入初始化顺序。结果：190 项通过、0 失败、0 取消、0 跳过、0 todo，33 个 suite；日志 `/private/tmp/nora-cleaner-b1-affected-corrected.log`，源码收据 `/private/tmp/nora-cleaner-b1-affected-corrected.json`。首跑失败日志与收据保留为同前缀的 `affected.log`、`affected.json`，不以重跑覆盖失败记录。
+- 根 `npm test`：引用与逐用例映射补齐后最终一次 11 项通过、0 失败、0 跳过，日志 `/private/tmp/nora-cleaner-b1-npm-test-final.log`；早期一次同为 11 项通过，日志 `/private/tmp/nora-cleaner-b1-npm-test.log`。
+- `node .githooks/verify-specs.mjs`：25 项能力规格有效；`git diff --check` 通过。
+- 完整 `node tooling/checks/core-source-gate.mjs` 只运行一次：退出 0，`passed: true`，7 阶段均退出 0；无 `sourceChanged` 或 `mixedInputs`。本批测试、映射及引用在运行前已固定，门禁运行期间受管文件冻结。结果日志 `/private/tmp/nora-cleaner-b1-core-source-gate.log`，资格收据 `.cache/core-qualification.json`，另保存 `/private/tmp/nora-cleaner-b1-core-qualification.json`；核心消费者收据另存 `/private/tmp/nora-cleaner-b1-core-source-result.json`，汇总与同一身份的投影收据路径保存在 `/private/tmp/nora-cleaner-b1-gate-evidence.json`。
+
+| 门禁阶段 / 子运行 | 通过 | 失败 | 跳过 |
+| --- | --- | --- | --- |
+| backup-safety 引擎专项 | 190 | 0 | 1 |
+| backup-safety MCP 专项 | 5 | 0 | 0 |
+| repository-and-delivery | 195 | 0 | 0 |
+| core-consumers JavaScript | 437 | 0 | 0 |
+| core-consumers Python（1062 项） | 961 | 0 | 101 |
+| mcp-unit（含 TypeScript 构建） | 36 | 0 | 0 |
+| mcp-integration（含 TypeScript 构建） | 2 | 0 | 0 |
+| story-profile Python | 87 | 0 | 0 |
+| tavern-workflows Node（1556 项，90 suite） | 1539 | 0 | 17 |
+
+Tavern 后续公共资源构建及全部既有合约入口通过（日志含 `nora-contracts=PASS count=7`）。上表按实际子运行计数，备份专项与全量 Tavern 中的相同场景不视作不同覆盖。受影响套件无跳过；门禁中的跳过均来自保留的原条件。Python 跳过涉及 Hermes 源码或原生运行环境缺失、第二可写文件系统及 Windows/Linux 专属能力；Node 跳过包括原生 Windows 替换锁、125 秒长时用例和 MVU／真实模型相关用例，逐项名称保存在完整日志，未计作已验。
+
+## 第一批源码及环境身份
+
+- 门禁 `sourceDigest`：`76e8dc98a45761f6c2bc14c98836229691037d07773d01094aa8a2768c0d26a6`，提交 `05e8c27f2419a63269c607251bcfec369649f760`，`dirty: true`（本批获准的未提交迁移）。全部核心消费者及四份投影运行收据使用同一 sourceDigest 和提交。
+- 固定输入锁 SHA256：`ed602cb6fd1b5eea023b4d169c8cad8db12c7f6fe9bd18da827f5c3a4b83246b`；维护输入制品 SHA256：`127627ccfe6a871b7ec6c89fb3a351cb4028d30b06a1baab2d6316e0cf5bfec4`，唯一作者提交 `0725218d0b57cd7931edc20fbdef4008e33b722c`。没有更新锁文件或外部输入。
+- 实际环境：darwin arm64，Node 24.22.2、npm 11.19.1、Python 3.11.15；使用本树 `.cache/test-venv/bin/python`，psutil 7.0.0、PyYAML 6.0.2、requests 2.33.0。
+- 门禁结束后只在本 `validation.md` 补录收据与实际结果；上述 sourceDigest 对应运行时的完整受管快照。补录后的完整快照摘要及仅本文件变化的逐文件核对另存 `/private/tmp/nora-cleaner-b1-post-evidence.json`，不将文档补录冒称为门禁已运行的同一完整摘要；测试、实现、映射、引用及固定输入保持门禁所验字节。没有为补录文档重复运行完整门禁。
+
 ## 未验范围
 
-本任务准备阶段未运行产品测试、真实模型、原生账号、平台、部署或用户体验验收；后续实际执行后在本文件补录，不以历史通过替代本次结果。
+本任务只验证本次实际源码及固定输入下的自动化路径；真实模型、原生账号、目标平台、部署及用户体验未验。独立复核、提交与合回本地 main 尚未执行；本执行 Agent 未暂存、提交、合并、推送、发布或部署。B11～B13 由工作流在本批复核、门禁与本地整合后继续，不计作本批完成项。
