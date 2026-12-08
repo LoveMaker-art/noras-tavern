@@ -7,6 +7,7 @@
 | 定位、用户与产品边界 | [mission.md](mission.md) |
 | 技术事实、验证选择与硬约束 | [tech.md](tech.md)；精确命令仍在 [CONTRIBUTING](../CONTRIBUTING.md) |
 | 功能树与优先顺序 | [roadmap.md](roadmap.md) |
+| 待规划事项的审查依据与候选清单 | `backlog/<topic>.md`；状态与优先顺序仍由路线图维护 |
 | 已确认的长期行为合同 | [product/](product/README.md) 下各能力的 spec.md |
 | 新需求的范围、实施计划和证据 | `active/<feature>/` 的 requirements 或 PRD、plan、validation |
 | 已完成任务的固定记录 | `archive/YYYY-MM-DD-<feature>/` |
@@ -20,6 +21,8 @@
 
 本仓沿用已确认的轻量 SDD 目录：mission、tech、roadmap、active、archive；长期产品规则采用 `product/<领域>/<能力>/spec.md`。这是本仓明确的目录映射。
 
+`roadmap.md` 按产品功能组织为最多三级标题的 Markdown 功能树，具体功能使用单句 `- [x]`／`- [ ]` 叶子；已完成项注明其实现或验收阶段，待办标明待规划或待验，真实在研项才标 `**[进行中]**` 并关联活跃任务，最高优先项用 `**[下一顺位]**` 标注。完整条款映射按需保存在核对任务中，路线图保持功能状态与排序的单一入口。
+
 规格正文参考 [OpenSpec 的能力规格及变更区分](https://github.com/Fission-AI/OpenSpec/blob/main/docs/concepts.md)与[规范格式](https://github.com/Fission-AI/OpenSpec/blob/main/openspec/specs/openspec-conventions/spec.md)：Purpose、Requirements、具稳定名称的 Requirement，以及可观察的 Scenario／WHEN／THEN。MUST／SHALL、SHOULD、MAY 保留原约束强度，不能把建议升格为强制要求。
 
 OpenSpec 默认将长期规格放在 `openspec/specs/`、变更放在 `openspec/changes/`；本仓分别映射到 `specs/product/` 和现有 SDD 任务／归档目录。本次采用内容规范与项目目录约定，没有安装其 CLI，也不声称运行了官方 CLI 验证。
@@ -27,6 +30,8 @@ OpenSpec 默认将长期规格放在 `openspec/specs/`、变更放在 `openspec/
 ## 新任务与规格演进
 
 棕地接管本身是引导任务，按接管协议用 plan 和 validation 记录范围、确认及基线；之后的新需求按下列规模和生命周期规则处理，不为引导任务补空白需求文件。
+
+`backlog/` 按主题保存路线图条目的候选范围与审查依据，仅在规划或追溯对应事项时读取；开工时按下列流程形成 `active/<feature>/` 任务，执行进度与实际结果由该任务的计划和验证记录维护。
 
 1. 从相关能力规格定位已有规则，先明确本次增加、修改或取消哪些行为及验收场景；小修按规模简记。
 2. 需要独立规划的任务在 `active/<feature>/` 保存 requirements 或 PRD、plan、validation，记录关联能力和条款 ID。任务 validation 是实际结果的唯一真值；既有源码与发行回执仍作为证据保留。

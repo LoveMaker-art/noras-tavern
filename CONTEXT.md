@@ -1,24 +1,24 @@
 # Nora Tavern Domain Language
 
-Nora Tavern presents persistent interactive stories as Worlds while using SillyTavern as a compatibility engine. This language keeps Nora product identity separate from compatibility-engine bindings.
+Nora is the personal roleplaying companion Agent at the heart of this project. Roleplaying through Tavern or independent SillyTavern is one of her capabilities. Tavern presents persistent interactive stories as Worlds while using a SillyTavern fork as its compatibility engine; its product identities remain separate from engine bindings.
 
 ## Product And Delivery
 
 **Nora**:
-The Hermes-based companion and authorized management agent for Tavern and its story resources.
-_Avoid_: Desktop Launcher, World Core
+The personal roleplaying companion Agent whose identity, personality and memory support ongoing companionship; roleplaying through Tavern or independent SillyTavern, creative work and authorized management are her capabilities.
+_Avoid_: World Core
 
 **Tavern**:
 The roleplaying application whose persistent stories are organized as Worlds and Story Sessions.
-_Avoid_: Desktop Launcher, Runtime Card
+_Avoid_: Runtime Card
 
 **Nora Tavern Core Update**:
-A change to the installed Nora content, Tavern application and applicable shared maintenance components, distinct from replacement of the Desktop Launcher application.
-_Avoid_: Launcher Update, reinstalling all dependencies, Release Batch
+A change to the installed Nora content, Tavern application and applicable shared maintenance components.
+_Avoid_: reinstalling all dependencies, Release Batch
 
 **Nora Tavern Release Batch**:
 A published delivery that identifies exact versions and artifacts for one or more Nora Tavern components. Its publication identity is distinct from the version of each component it contains.
-_Avoid_: Core Version, Launcher Version, source repository
+_Avoid_: Core Version, source repository
 
 ## Story Identity
 
@@ -114,6 +114,8 @@ _Avoid_: retry import, reconcile, provisional merge
 | MCP工具与实例绑定 | `nora-mcp/`；[接口说明](nora-mcp/README.md) | 变化涉及Nora调用或业务交接 |
 | 偏好、剧情账本与档案 | `story-profile/`；[作者模块](story-profile/README.md) | 变化涉及档案来源、投影或写入策略 |
 | 核心安装、维护与恢复 | `deployment/`；[维护工程入口](docs/core-maintenance.md) | 变化涉及执行者、实例、事务或恢复 |
+| 更新器重构待规划依据 | [候选记录](specs/backlog/updater-refactor.md) | 规划更新器重构或追溯已复现问题时定向读取 |
+| 路线图产品覆盖核对 | [核对结果](specs/active/roadmap-product-coverage/validation.md)；[条款映射](specs/active/roadmap-product-coverage/coverage.md) | 核对功能树的规格覆盖或完成状态依据时读取 |
 | 固定输入、投影与校验 | `tooling/`；[开发命令](CONTRIBUTING.md) | 变化涉及源码执行或构造 |
 | 作者与安装布局 | [REPOSITORY](docs/REPOSITORY.md) | 需要确定唯一作者或生成视图边界 |
 
