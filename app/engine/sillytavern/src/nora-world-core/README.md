@@ -20,7 +20,7 @@ implementations. Its responsibilities are:
 | World creation and restart | `submitWorld`, `createWorld`, `restartWorld` |
 | Durable operation inspection and retry | `getOperation`, `retryOperation` |
 | World read, open and edit | `getWorld`, `listWorlds`, `prepareOpen`, `updateWorld`, `editWorldbookEntry`, `addWorldSetting`, `setWorldTheme` |
-| Deletion, inspection and repair | `previewWorldDeletion`, `deleteWorld`, `inspectWorld`, `repairWorld` |
+| Deletion, inspection and repair | `previewWorldDeletion`, `deleteWorld`, `inspectWorld`, `inspectWorlds`, `repairWorld` |
 | Independent capability attempts | `beginCapabilityAttempt`, `settleCapabilityAttempt` |
 
 The HTTP adapter is [nora-worlds-v2.js](../endpoints/nora-worlds-v2.js). Browser

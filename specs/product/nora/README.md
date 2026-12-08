@@ -26,6 +26,6 @@
 
 共同产品、数据、维护与交付合同分别在[范围](../core/scope/spec.md)、[数据安全](../core/data-safety/spec.md)、[维护](../core/maintenance/spec.md)和[交付](../core/delivery/spec.md)维护。诺拉规格只定义该入口的具体行为；酒馆内部规则按对应酒馆规格处理。
 
-BATCH-001、DEV-005～009 仍在原工作树按原流程收尾，本目录不导入实现或改变冻结任务范围。位置与责任见[外部任务指针](../../external-work.md)。冻结原文中的 N-D01～08、实测段落和修订历史保留在[原文快照](../../../docs/product/history/20261201-product-1.65/nora.md.txt)，属于来源与原时点证据，不构成今天的完成声明。
+BATCH-001、DEV-009（含 DEV-005～008）的源码与本机回归已合入本地 `main`，原 `a784`、`2ddb` 工作树已清理；实机、整体用户与审美验收仍独立跟踪，具体状态以[外部任务指针](../../external-work.md)表格与对应归档验收记录为准。本目录不导入实现或改变冻结任务范围。冻结原文中的 N-D01～08、实测段落和修订历史保留在[原文快照](../../../docs/product/history/20261201-product-1.65/nora.md.txt)，属于来源与原时点证据，不构成今天的完成声明。
 
 本目录使用本仓 `specs/product/<domain>/<capability>/spec.md` 组织长期规格，并采用 Requirement／Scenario、WHEN／THEN 格式；它不是 OpenSpec CLI 默认目录，也未凭格式迁移声称运行过该 CLI 验证。

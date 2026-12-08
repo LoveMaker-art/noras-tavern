@@ -116,14 +116,15 @@ _Avoid_: retry import, reconcile, provisional merge
 | 核心安装、维护与恢复 | `deployment/`；[维护工程入口](docs/core-maintenance.md) | 变化涉及执行者、实例、事务或恢复 |
 | 更新器重构待规划依据 | [候选记录](specs/backlog/updater-refactor.md) | 规划更新器重构或追溯已复现问题时定向读取 |
 | 路线图产品覆盖核对 | [核对结果](specs/active/roadmap-product-coverage/validation.md)；[条款映射](specs/active/roadmap-product-coverage/coverage.md) | 核对功能树的规格覆盖或完成状态依据时读取 |
-| 固定输入、投影与校验 | `tooling/`；[开发命令](CONTRIBUTING.md) | 变化涉及源码执行或构造 |
+| 固定输入、投影与校验 | `tooling/`；[工具与流水线导航](tooling/README.md)；[开发命令](CONTRIBUTING.md) | 变化涉及源码执行或构造 |
+| 核心测试与维护验收 | `tests/deployment/`；[测试与验收导航](tests/deployment/README-nora-acceptance.md) | 选择部署消费者回归、源码门禁或原生验收范围 |
 | 作者与安装布局 | [REPOSITORY](docs/REPOSITORY.md) | 需要确定唯一作者或生成视图边界 |
 
 ## 产品规格与专项指南
 
 现行规则按 [产品规格索引](specs/product/README.md) 定位，不全量加载。安装、更新、发布和操作步骤从 [文档入口](docs/README.md) 按任务查阅；架构原因和当前模块关系见 [架构入口](docs/architecture/README.md)。新架构决定使用 [ADR模板](docs/adr/TEMPLATE.md)，不重排已有0001–0014；旧编号的取代关系按现有ADR索引理解。
 
-原产品手册成为兼容路由，完整原文在 [历史来源](specs/product/README.md#来源与追溯) 冻结。BATCH-001、DEV-009 等 [外部在研任务](specs/external-work.md) 留原树收尾；其状态和用户验收不由本次迁移改写。
+原产品手册成为兼容路由，完整原文在 [历史来源](specs/product/README.md#来源与追溯) 冻结。BATCH-001、DEV-009（含 DEV-005～008）的源码与本机回归已合入本地 `main`，原 `a784`、`2ddb` 工作树已清理；实机、整体用户与审美验收仍独立跟踪，具体状态以 [外部任务指针](specs/external-work.md) 表格与对应归档验收记录为准。
 
 ## 当前专项规则与实现说明
 

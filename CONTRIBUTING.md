@@ -73,6 +73,9 @@ follow [nora-mcp/README.md](nora-mcp/README.md#实例配置), not a bare server 
 Choose the level needed for the change; the rows below are not a requirement to
 repeat every narrower suite after the full gate has passed.
 
+Use the [deployment test and acceptance navigation](tests/deployment/README-nora-acceptance.md)
+to locate consumer suites and distinguish source checks from native acceptance.
+
 | Entry | Evidence provided | Output |
 | --- | --- | --- |
 | Root `npm test` | Core ownership, fixed-input and documentation contracts; not all product tests | Console result |
@@ -166,6 +169,9 @@ node tooling/release/build-core-components.mjs --output "$PWD/.cache/accepted-co
 The output must be new. This entry builds core archives/modules, verifies the fixed legacy-client delivery inputs and records source/input/package digests. It does not fetch a Hermes runtime, create platform `nora-system` metadata, execute desktop/native installation acceptance or publish. The GitHub `core-build.yml` workflow uses this component path on Ubuntu 24.04.
 
 ## Build
+
+The [tooling navigation](tooling/README.md) describes source projection, build
+tools, and the CI/build/publication workflow boundaries.
 
 Run the core packager from this Git checkout:
 

@@ -22,7 +22,7 @@
 
 世界、会话与资源业务只在酒馆后端实现，HTTP、前端和MCP调用同一份业务。Story Profile 在 `story-profile/` 编辑，明确生成运行快照。模型、安装、更新与 Liveware 使用既有实例定位和配置保护规则。
 
-共享维护执行源码由外部作者维护，本仓仅消费 `tooling/maintenance-input.lock.json` 固定的57份共享实现、只读原始依赖锁和封存生产依赖，不保留第二份可编辑副本。其来源、SHA256、文件清单、协议与依赖锁全部记录在固定输入中；缓存或临时投影不属于 Git 源码。
+共享维护执行源码由外部作者维护，本仓仅消费 `tooling/maintenance-input.lock.json` 固定的共享实现、只读原始依赖锁和封存生产依赖，不保留第二份可编辑副本。其来源、SHA256、文件清单、协议与依赖锁以该锁文件为唯一事实来源；缓存或临时投影不属于 Git 源码。
 
 <a id="implementation-owners"></a>
 <a id="instance-contexts"></a>

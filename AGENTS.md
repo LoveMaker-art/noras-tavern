@@ -14,7 +14,7 @@
 
 新增文档、改动模块边界或阅读入口时维护 CONTEXT 地图；修改术语时维护其原词条，不另建竞争词表。难以逆转的架构决定按 `docs/adr/TEMPLATE.md` 新增 ADR，保留旧编号和取代关系。
 
-`docs/product/README.md`、`docs/product/nora.md`、`docs/product/tavern.md` 只承接受保护模块／ADR的必要旧引用；其余历史入口已退役，冻结原文只作追溯。新行为变化写入当前任务，验收后同步唯一能力规格。外部在研任务按 `specs/external-work.md` 留原树收尾，不复制一份执行真值。
+`docs/product/README.md`、`docs/product/nora.md`、`docs/product/tavern.md` 只承接受保护模块／ADR的必要旧引用；其余历史入口已退役，冻结原文只作追溯。新行为变化写入当前任务，验收后同步唯一能力规格。BATCH-001、DEV-009（含 DEV-005～008）的源码与本机回归已合入本地 `main`，原 `a784`、`2ddb` 工作树已清理；实机、整体用户与审美验收仍独立跟踪，具体状态以 `specs/external-work.md` 表格与对应归档验收记录为准，不复制一份执行真值。
 
 ## 优先级与工程红线
 

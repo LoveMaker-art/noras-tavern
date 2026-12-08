@@ -44,6 +44,7 @@ Authorize core updates in the Nora conversation for the intended instance, retai
 | `tooling/` | Build, release verification, and source-to-delivery layout mapping |
 | `tests/` | Core business, deployment, data protection, and shared execution contract tests |
 | `docs/` | User guides, architecture, decisions, and historical records |
+| `specs/` | Mission, technical constraints, roadmap, capability specifications, and task lifecycle records |
 
 The release's `ops/` directory is generated for compatibility with the established installed layout. It is not a second editable implementation. Shared maintenance execution is consumed through a version- and digest-pinned external input, without requiring an adjacent repository. Keys, chats, installed dependencies, and runtime data do not belong in source control or release assets.
 
