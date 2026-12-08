@@ -371,3 +371,127 @@ B8 另一组：`app/engine/sillytavern/tests/nora-model-use-ui.test.mjs` → `ap
 | 原行号 | 原注册用例 / 场景（目标名称保持） | 目标行号 |
 | --- | --- | --- |
 | 6 | 'profile writes carry host CSRF and reads do not trigger extra token requests' | 243 |
+
+## 第二批逐用例追溯
+
+以下记录 B11～B13 的全部 50 处原方法 / 注册表达式（39 个 Python 方法、11 个 MCP `test()`），以及仅维护动态导入的原生证据套件 19 个方法。原行号固定于执行基线 `39115418674bcd3b57829bbcc2e482ad76efd718`；目标行号指本批迁移后文件。原类、方法和用例名称保持，没有删除或语义去重；第一批记录不变。
+
+B11 复用原样的 `ROOT`、`Path` 和 `unittest` 绑定，问候正文类原文并入既有入口。B12 原 `UpdateErrorDiagnosticTests` 整类保留；唯一断言字面量调整为迁移后的实际文件名 `test_update_operation_safety.py`，继续精确核对本项目原因栈，不改变 matcher。`test_native_startup_evidence.py:266` 只把动态子进程的导入模块改为 `ops.tests.test_update_operation_safety`，其余字节保持。B13 在独立的 `await describe("story progress stdio")` 顺序块中保留原注册表达式，九处导入的模块及默认 / 命名绑定逐项核对；既有 `story progress` 与 `story profile` 块原文不变。真实 stdio→HTTP、CSRF、2950/3000 整份预算、超时及所有客户端、服务器、进程和临时目录清理保持。
+
+### B11 · test_liveware_greeting_order.py
+
+原入口：`tests/deployment/test_liveware_greeting_order.py` → 目标：`tests/deployment/test_liveware_greeting_order.py`。
+
+| 原行号 | 原方法 / 用例（目标名称保持） | 目标行号 |
+| --- | --- | --- |
+| 29 | `GreetingOrderTests.test_runtime_starts_before_registration` | 29 |
+| 36 | `GreetingOrderTests.test_runtime_retries_before_registration` | 36 |
+| 44 | `GreetingOrderTests.test_runtime_failure_never_registers` | 44 |
+| 51 | `GreetingOrderTests.test_success_order_runtime_apps_verified_notice` | 51 |
+| 60 | `GreetingOrderTests.test_worker_lock_prevents_second_worker` | 60 |
+| 66 | `GreetingOrderTests.test_failed_registration_never_sends_url` | 66 |
+| 73 | `GreetingOrderTests.test_registration_stays_ready_if_owner_conversation_is_pending` | 73 |
+| 83 | `GreetingOrderTests.test_missing_plugin_and_unknown_source_are_non_destructive` | 83 |
+| 113 | `GatewayPatchTests.test_real_hunks_stage_together_without_mutating_originals` | 113 |
+| 123 | `GatewayPatchTests.test_partial_patch_is_not_silently_accepted` | 123 |
+| 133 | `GatewayPatchTests.test_staging_inside_git_checkout_cannot_silently_skip_patch` | 133 |
+| 137 | `GatewayPatchTests.test_gateway_symlink_is_not_replaced` | 137 |
+| 147 | `GatewayPatchTests.test_gateway_swaps_use_existing_updater_backup_and_rollback` | 147 |
+| 181 | `GatewayPatchTests.test_restores_exact_upstream_sources` | 181 |
+| 186 | `GatewayPatchTests.test_legacy_bundle_inventory_cannot_skip_restoration` | 186 |
+| 195 | `GatewayPatchTests.test_clean_upstream_is_unchanged` | 195 |
+| 202 | `GatewayPatchTests.test_sample_starts_while_greeting_is_still_running` | 202 |
+| 234 | `GatewayPatchTests.test_async_dispatch_does_not_reintroduce_our_premature_failure_check` | 234 |
+| 253 | `GatewayPatchTests.test_failed_greeting_does_not_block_sample` | 253 |
+| 261 | `GatewayPatchTests.test_reconnect_without_pending_claim_does_not_send_again` | 261 |
+| 283 | `EntryNoticeTests.test_unverified_entry_is_never_sent` | 283 |
+| 288 | `EntryNoticeTests.test_sent_entry_is_not_repeated_after_restart` | 288 |
+| 294 | `EntryNoticeTests.test_failed_ack_keeps_same_message_id_for_retry` | 294 |
+| 303 | `EntryNoticeTests.test_foreign_owner_cannot_receive_entry` | 303 |
+
+### B11 · test_greeting_template.py
+
+原入口：`tests/deployment/test_greeting_template.py` → 目标：`tests/deployment/test_liveware_greeting_order.py`。
+
+| 原行号 | 原方法 / 用例（目标名称保持） | 目标行号 |
+| --- | --- | --- |
+| 9 | `GreetingTemplateTests.test_language_bodies_keep_current_content_and_community_links` | 313 |
+
+### B12 · test_update_operation_safety.py
+
+原入口：`tests/deployment/test_update_operation_safety.py` → 目标：`tests/deployment/test_update_operation_safety.py`。
+
+| 原行号 | 原方法 / 用例（目标名称保持） | 目标行号 |
+| --- | --- | --- |
+| 14 | `UpdateOperationSafetyTests.test_managed_cli_requires_valid_receipt_before_install_is_called` | 25 |
+| 22 | `UpdateOperationSafetyTests.test_python_maintenance_uses_managed_channel` | 33 |
+| 30 | `UpdateOperationSafetyTests.test_runtime_dependency_gap_never_runs_npm` | 41 |
+| 41 | `UpdateOperationSafetyTests.test_bundled_dependency_flag_is_not_proof_of_complete_dependencies` | 52 |
+
+### B12 · test_update_error_diagnostics.py
+
+原入口：`tests/deployment/test_update_error_diagnostics.py` → 目标：`tests/deployment/test_update_operation_safety.py`。
+
+| 原行号 | 原方法 / 用例（目标名称保持） | 目标行号 |
+| --- | --- | --- |
+| 34 | `UpdateErrorDiagnosticTests.test_real_updater_entrypoint_preserves_project_cause_without_private_values` | 74 |
+| 56 | `UpdateErrorDiagnosticTests.test_actual_instance_guard_reason_remains_readable_at_updater_entrypoint` | 96 |
+| 67 | `UpdateErrorDiagnosticTests.test_real_first_install_entrypoint_preserves_stable_node_locations` | 107 |
+| 84 | `UpdateErrorDiagnosticTests.test_managed_recovery_failure_keeps_primary_cause_and_secondary` | 124 |
+| 114 | `UpdateErrorDiagnosticTests.test_parser_sdk_and_subprocess_payloads_never_enter_structured_events` | 154 |
+| 134 | `UpdateErrorDiagnosticTests.test_projection_limits_nodes_and_excludes_foreign_source_locations` | 174 |
+| 155 | `UpdateErrorDiagnosticTests.test_projection_marks_actual_frame_node_and_message_cropping` | 195 |
+| 176 | `UpdateErrorDiagnosticTests.test_bridge_and_installer_use_the_same_exception_projection` | 216 |
+| 208 | `UpdateErrorDiagnosticTests.test_real_node_failure_crosses_first_install_bridge_and_fault_packet` | 248 |
+| 225 | `UpdateErrorDiagnosticTests.test_four_node_updater_diagnostic_keeps_primary_after_outer_bridge_exit` | 265 |
+
+### B12-reference · test_native_startup_evidence.py
+
+原入口：`tests/deployment/test_native_startup_evidence.py` → 目标：`tests/deployment/test_native_startup_evidence.py`。
+
+| 原行号 | 原方法 / 用例（目标名称保持） | 目标行号 |
+| --- | --- | --- |
+| 114 | `NativeStartupEvidenceTests.test_local_health_is_direct_even_when_system_proxy_does_not_bypass_loopback` | 114 |
+| 149 | `NativeStartupEvidenceTests.test_default_readiness_window_accepts_a_live_child_ready_after_60_seconds` | 149 |
+| 155 | `NativeStartupEvidenceTests.test_default_readiness_window_stops_at_120_seconds_and_preserves_timeout_facts` | 155 |
+| 169 | `NativeStartupEvidenceTests.test_default_readiness_window_still_fails_immediately_when_child_exits` | 169 |
+| 197 | `NativeStartupEvidenceTests.test_actual_core_process_discovery_does_not_depend_on_the_node_thread_name` | 197 |
+| 225 | `NativeStartupEvidenceTests.test_wrapped_os_denial_on_an_unrelated_pid_does_not_block_runtime_discovery` | 225 |
+| 248 | `NativeStartupEvidenceTests.test_unclassified_process_library_failure_remains_visible` | 248 |
+| 339 | `NativeStartupEvidenceTests.test_guarded_node_failure_preserves_program_diagnostic_after_actual_executor_close` | 339 |
+| 346 | `NativeStartupEvidenceTests.test_real_node_exit_preserves_exit_code_and_program_locations` | 346 |
+| 358 | `NativeStartupEvidenceTests.test_two_real_starts_exclude_old_output_and_unknown_configuration_text` | 358 |
+| 371 | `NativeStartupEvidenceTests.test_current_startup_evidence_is_bounded_to_the_last_16_kib` | 371 |
+| 379 | `NativeStartupEvidenceTests.test_live_child_without_listener_preserves_health_error_and_cleanup_error` | 379 |
+| 396 | `NativeStartupEvidenceTests.test_non_integer_poll_result_is_not_reported_as_process_exit` | 396 |
+| 407 | `NativeStartupEvidenceTests.test_optional_evidence_reader_failure_does_not_block_real_spawn` | 407 |
+| 424 | `NativeStartupEvidenceTests.test_success_closes_evidence_handle_while_child_keeps_running` | 424 |
+| 446 | `NativeStartupEvidenceTests.test_each_start_receipt_write_failure_reaps_child_and_preserves_previous_receipts` | 446 |
+| 507 | `NativeFixtureCleanupTests.test_unconfirmed_raw_child_retains_root_and_original_error` | 507 |
+| 526 | `NativeFixtureCleanupTests.test_unconfirmed_guard_retains_root_even_without_raw_children` | 526 |
+| 532 | `NativeFixtureCleanupTests.test_known_child_close_allows_cleanup_without_replacing_body_failure` | 532 |
+
+### B13 · story-progress.test.mjs
+
+原入口：`nora-mcp/tests/story-progress.test.mjs` → 目标：`nora-mcp/tests/story-progress.test.mjs`。
+
+| 原行号 | 原方法 / 用例（目标名称保持） | 目标行号 |
+| --- | --- | --- |
+| 16 | `one story read forwards names/section/budget and does not preload other worlds or recent chat` | 16 |
+| 21 | `existing exact IDs and source-bound continuation use the same read-only endpoint` | 21 |
+| 26 | `ambiguous names are returned as choices without silently reading the first branch` | 26 |
+| 30 | `the bridge refuses foreign scope, over-budget and model-generated responses` | 30 |
+| 37 | `cursor-only continuation can preserve recent-chat opt-in, explicit opt-out remains enforced` | 37 |
+| 55 | `explicit Nora reflection uses the manual endpoint with model deadline and never enables automatic reflection` | 55 |
+| 63 | `manual reflection still rejects missing confirmation before making any request` | 63 |
+| 70 | `MCP model-call permission remains required independently of write confirmation` | 70 |
+| 90 | `checkpoint status remains read-only and preserves encoded world identity` | 90 |
+| 97 | `retry is sent only for an explicit new potentially paid retry request` | 97 |
+
+### B13 · story-progress-stdio.test.mjs
+
+原入口：`nora-mcp/tests/story-progress-stdio.test.mjs` → 目标：`nora-mcp/tests/story-progress.test.mjs`。
+
+| 原行号 | 原方法 / 用例（目标名称保持） | 目标行号 |
+| --- | --- | --- |
+| 11 | `actual MCP text preserves the whole-result budget through CSRF HTTP and stdio` | 117 |

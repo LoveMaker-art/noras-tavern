@@ -263,7 +263,7 @@ class NativeStartupEvidenceTests(unittest.TestCase):
 import json
 from ops.installer import first_install
 from ops.tests.test_native_startup_evidence import NativeStartupEvidenceTests
-from ops.tests.test_update_error_diagnostics import UpdateErrorDiagnosticTests
+from ops.tests.test_update_operation_safety import UpdateErrorDiagnosticTests
 case = NativeStartupEvidenceTests('test_real_node_exit_preserves_exit_code_and_program_locations')
 case.setUp()
 primary = None

@@ -76,7 +76,7 @@
 
 源码：[`nora/SOUL.md`](../../../nora/SOUL.md)、[`nora/AGENTS.md`](../../../nora/AGENTS.md)、[`nora/greeting.md`](../../../nora/greeting.md)。
 
-测试入口：[`tests/deployment/test_greeting_template.py`](../../../tests/deployment/test_greeting_template.py)。
+测试入口：[`tests/deployment/test_liveware_greeting_order.py`](../../../tests/deployment/test_liveware_greeting_order.py)。
 
 结果范围：已有默认人格、问候与运行指引；模型真实人格表现、情绪分享和任务切换的自然度仍需独立体验证据。
 
@@ -84,7 +84,7 @@
 
 源码：[`deployment/shared/nora_system.py`](../../../deployment/shared/nora_system.py)、[`deployment/shared/nora_profile.py`](../../../deployment/shared/nora_profile.py)、[`nora/greeting.md`](../../../nora/greeting.md)。
 
-测试入口：[`tests/deployment/test_nora_system.py`](../../../tests/deployment/test_nora_system.py)、[`tests/deployment/test_nora_profile.py`](../../../tests/deployment/test_nora_profile.py)、[`tests/deployment/test_greeting_template.py`](../../../tests/deployment/test_greeting_template.py)。
+测试入口：[`tests/deployment/test_nora_system.py`](../../../tests/deployment/test_nora_system.py)、[`tests/deployment/test_nora_profile.py`](../../../tests/deployment/test_nora_profile.py)、[`tests/deployment/test_liveware_greeting_order.py`](../../../tests/deployment/test_liveware_greeting_order.py)。
 
 结果范围：已有配对、资料初始化和问候流程及测试；真实账号配对与模型文字约束仍须另验。
 
@@ -348,7 +348,7 @@
 
 源码：[`nora-mcp/src/server.ts`](../../../nora-mcp/src/server.ts)、[`app/engine/sillytavern/src/nora-story-ledger/story-read.js`](../../../app/engine/sillytavern/src/nora-story-ledger/story-read.js)、[`app/engine/sillytavern/src/nora-story-ledger/read-snapshot.js`](../../../app/engine/sillytavern/src/nora-story-ledger/read-snapshot.js)。
 
-测试入口：[`nora-mcp/tests/story-progress.test.mjs`](../../../nora-mcp/tests/story-progress.test.mjs)、[`nora-mcp/tests/story-progress-stdio.test.mjs`](../../../nora-mcp/tests/story-progress-stdio.test.mjs)、[`app/engine/sillytavern/tests/nora-story-progress-http.test.mjs`](../../../app/engine/sillytavern/tests/nora-story-progress-http.test.mjs)。
+测试入口：[`nora-mcp/tests/story-progress.test.mjs`](../../../nora-mcp/tests/story-progress.test.mjs)（含 `story progress stdio`）、[`app/engine/sillytavern/tests/nora-story-progress-http.test.mjs`](../../../app/engine/sillytavern/tests/nora-story-progress-http.test.mjs)。
 
 结果范围：本轮仅定位既有运行内容、源码与测试入口，未运行对应测试或真实模型，不据此宣称产品/用户验收。工具读取已有源不追加模型整理，但仍进入Nora本次对话上下文，不宣称免费或掌握全部历史。
 
@@ -1119,3 +1119,13 @@
 | B9 | `app/engine/sillytavern/tests/nora-extension-usage.test.mjs` | [`app/engine/sillytavern/tests/nora-script-and-regex.test.mjs`](../../../app/engine/sillytavern/tests/nora-script-and-regex.test.mjs) / `extension usage` |
 | B9 | `app/engine/sillytavern/tests/nora-script-import.test.mjs` | [`app/engine/sillytavern/tests/nora-script-and-regex.test.mjs`](../../../app/engine/sillytavern/tests/nora-script-and-regex.test.mjs) / `script import` |
 | B10 | `app/engine/sillytavern/tests/nora-profile-host-request.test.mjs` | [`app/engine/sillytavern/tests/nora-story-profile-ui.test.mjs`](../../../app/engine/sillytavern/tests/nora-story-profile-ui.test.mjs) / `profile host request` |
+
+### 第二批 B11～B13
+
+本批仅维护问候正文、更新错误证据与 MCP 故事进度的测试入口；逐用例原名称、原行号和目标行号见[第二批逐用例追溯](../../active/test-suite-reference-consolidation/migration.md#第二批逐用例追溯)，实际结果见[本任务记录](../../active/test-suite-reference-consolidation/validation.md)。上述来源、324 条需求、结论和未验边界保持。
+
+| 编号 | 原入口 | 目标入口 / 承接类或用例（保留原名称） |
+| --- | --- | --- |
+| B11 | `tests/deployment/test_greeting_template.py` | [`tests/deployment/test_liveware_greeting_order.py`](../../../tests/deployment/test_liveware_greeting_order.py) / `GreetingTemplateTests.test_language_bodies_keep_current_content_and_community_links` |
+| B12 | `tests/deployment/test_update_error_diagnostics.py` | [`tests/deployment/test_update_operation_safety.py`](../../../tests/deployment/test_update_operation_safety.py) / `UpdateErrorDiagnosticTests` 全部十个方法；原生证据动态子进程使用同一承接模块 |
+| B13 | `nora-mcp/tests/story-progress-stdio.test.mjs` | [`nora-mcp/tests/story-progress.test.mjs`](../../../nora-mcp/tests/story-progress.test.mjs) / `story progress stdio` 块中的 `actual MCP text preserves the whole-result budget through CSRF HTTP and stdio` |
