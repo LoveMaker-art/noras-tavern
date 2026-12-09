@@ -1,22 +1,20 @@
 # Tavern 世界与界面边界
 
-本页保留既有 ADR 使用的公开说明与兼容锚点。完整技术边界见[World Core](../../app/engine/sillytavern/src/nora-world-core/README.md)及[资源隔离说明](../architecture/world-resources.md)。
+本页说明 Tavern 的世界隔离、首屏预算与打开流程边界。完整实现细节见 [World Core](../../app/engine/sillytavern/src/nora-world-core/README.md) 与 [资源隔离说明](../architecture/world-resources.md)。
 
 <a id="world-and-library"></a>
 ## 世界与库
 
-World 的稳定身份独立于引擎卡片与聊天绑定；世界资源副本和可复用库原件分别管理，已有共享或外部资源保持保护。参见[身份与资源归属](../../app/engine/sillytavern/src/nora-world-core/README.md#identity-libraries-and-resource-ownership)。
+每个 World 拥有独立于 ST 文件名的稳定身份；新建世界自动持有独立资源副本，编辑世界不改动可复用库原件，旧共享或外部资源保持保护。参见 [身份与资源归属](../../app/engine/sillytavern/src/nora-world-core/README.md#identity-libraries-and-resource-ownership)。
 
 <a id="interface"></a>
 ## 界面入口
 
-Tavern 页面、HTTP 和 MCP 消费同一业务结果；页面状态不能取代后端保存证据。运行入口见[源码酒馆指南](../operations/source-tavern.md)。
+Tavern 网页、HTTP API 与 MCP 共享同一后端业务结果。独立源码运行见 [源码酒馆指南](../operations/source-tavern.md)。
 
-首屏资源的现行预算与[合同检查](../../app/engine/sillytavern/tests/nora-startup-asset-budget-contract.mjs)一致：关键模块 manifest 经 Brotli 压缩后上限为 **570,000 字节**，可见 HTML 外壳经 Brotli 压缩后上限为 **30,000 字节**。独立 legacy／lib-core 资源不重复嵌入 manifest，按需模块不占用首屏预算。验证入口见[贡献指南的备份专项](../../CONTRIBUTING.md#聊天备份)，该门禁同时检查首屏资源预算。
-
-预算通过仅证明满足资源约束；真实启动耗时、页面可操作状态与视觉体验分别验证。
+首屏资源预算受 [启动预算合同](../../app/engine/sillytavern/tests/nora-startup-asset-budget-contract.mjs) 守护：关键模块 manifest 经 Brotli 压缩后上限 **570,000 字节**，可见 HTML 外壳上限 **30,000 字节**（legacy／lib-core 与按需模块不计入首屏预算）。检查入口见 [贡献指南：聊天备份专项](../../CONTRIBUTING.md#聊天备份)。
 
 <a id="story-flow"></a>
 ## 创建与继续
 
-创建与打开沿用稳定 World、默认会话和资源归属，不能靠重建世界掩盖打开失败。参见[创建与持久化](../../app/engine/sillytavern/src/nora-world-core/README.md#creation-materialization-and-persistence)。
+创建与打开世界沿用稳定的 World ID、默认会话与资源归属；若打开异常直接报错并允许修复，不会通过静默重建世界掩盖故障。参见 [创建与持久化](../../app/engine/sillytavern/src/nora-world-core/README.md#creation-materialization-and-persistence)。
