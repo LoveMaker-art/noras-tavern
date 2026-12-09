@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { validateProductSpecs } from './verify-specs.mjs';
+import { validateProductSpecs, validateRepositoryPolicy } from './verify-specs.mjs';
 import { anchors, links, resolveLink } from './markdown.mjs';
 
 export function git(cwd, args, input) {
@@ -84,7 +84,7 @@ export function checkStaged(cwd = process.cwd()) {
     }
     for (const name of changed) {
         if (!snapshot.files.has(name)) continue;
-        if (name.startsWith('specs/') && name.endsWith('.json')) {
+        if ((name.startsWith('specs/') && name.endsWith('.json')) || name === '.githooks/policy.json') {
             try { JSON.parse(snapshot.read(name)); }
             catch (error) { errors.push(`${name}: invalid staged JSON: ${error.message}`); }
         }
@@ -94,7 +94,14 @@ export function checkStaged(cwd = process.cwd()) {
         }
     }
     errors.push(...checkLinks(snapshot, changed));
-    if (snapshot.files.has('specs/product/migration-map.json') || [...changed].some(name => name.startsWith('specs/product/'))) errors.push(...validateProductSpecs(snapshot));
+    errors.push(...validateRepositoryPolicy(snapshot));
+    let localGovernance = false;
+    if (snapshot.files.has('.githooks/policy.json')) {
+        try { localGovernance = JSON.parse(snapshot.read('.githooks/policy.json')).localGovernance === true; }
+        catch { /* The repository policy validator reports malformed JSON. */ }
+    }
+    const containsSpecs = [...snapshot.files].some(name => name.startsWith('specs/product/'));
+    if (containsSpecs || (!localGovernance && [...changed].some(name => name.startsWith('specs/product/')))) errors.push(...validateProductSpecs(snapshot));
     return errors;
 }
 

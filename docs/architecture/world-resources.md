@@ -1,6 +1,6 @@
 # 世界资源的权威与隔离实现
 
-本页说明世界、库原件与运行资源的归属，以及后端如何维护隔离。用户行为合同见[世界生命周期规格](../../specs/product/tavern/world-lifecycle/spec.md)；世界身份和独立角色快照的取舍见 [ADR 0010](../adr/0010-create-blank-worlds-through-world-core.md) 与 [ADR 0011](../adr/0011-world-owned-cast-for-python-data.md)。
+本页说明世界、库原件与运行资源的归属，以及后端如何维护隔离。世界操作入口见[World Core](../../app/engine/sillytavern/src/nora-world-core/README.md)；世界身份和独立角色快照的取舍见 [ADR 0010](../adr/0010-create-blank-worlds-through-world-core.md) 与 [ADR 0011](../adr/0011-world-owned-cast-for-python-data.md)。
 
 ## 资源归属
 

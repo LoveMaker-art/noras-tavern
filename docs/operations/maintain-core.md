@@ -2,7 +2,7 @@
 
 本页用于已经部署在云端或本机的诺拉与酒馆。操作应在实际运行该实例的主机完成；浏览器或 ClawChat 的访问设备不决定程序更新位置。核心更新不附带升级整个 Hermes 环境或替换独立启动器。新实例使用[首次安装](install-core.md)，Git 源码酒馆使用[源码版更新](source-tavern.md#source-update)。
 
-产品维护与数据保护分别见[维护规格](../../specs/product/core/maintenance/spec.md)和[数据安全规格](../../specs/product/core/data-safety/spec.md)；工程实现与发行见[维护合同](../core-maintenance.md)、[发布流程](../release-process.md)。下文操作不会扩张授权或替代目标环境验收。
+工程实现与发行见[维护合同](../core-maintenance.md)、[发布流程](../release-process.md)，聊天备份与恢复另见[备份指南](chat-backups.md)。下文操作不会扩张授权或替代目标环境验收。
 
 <a id="update-route"></a>
 ## 先选择更新入口
@@ -257,6 +257,6 @@ Linux 原生 2.x 更新先在临时目录准备并核对依赖，成功后才停
 <a id="managed-files"></a>
 ## 受管文件与用户自定义
 
-运行时 `AGENTS.md` 由项目全文管理；自定义人格与开场问候按[受管内容合同](../../specs/product/nora/skill-management/spec.md#n-16-08)处理。核对[部署职责](../REPOSITORY.md)；旧配置管理原文仍可在 `09b9895:docs/launcher-managed-files.md` 追溯。
+运行时 `AGENTS.md` 由项目全文管理，不用于存放私人规则；已有自定义人格和问候继续保留，新默认模板用于初始化或供用户参考。人格编辑不同时授权修改运行规则。核对[部署职责](../REPOSITORY.md)；旧配置管理原文仍可在 `09b9895:docs/launcher-managed-files.md` 追溯。
 
 本文整理已有操作与判定条件，没有重新完成历史升级、目标机器恢复、真实模型或外部入口验收。仍有问题时提交[脱敏反馈](https://github.com/LoveMaker-art/noras-tavern/issues)。

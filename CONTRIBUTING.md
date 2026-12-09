@@ -1,10 +1,12 @@
 # Core development
 
-Start with [AGENTS.md](AGENTS.md) and the [SDD entry](specs/README.md). Product behavior has one source in [capability specifications](specs/product/README.md); old product paths retain links for compatibility. This document remains the sole maintenance location for development and validation commands. New task requirements, plans and evidence use the active SDD task; installation and release procedures remain in their dedicated guides.
+Start with the [source map](docs/REPOSITORY.md) and the commands below. Installation and release procedures remain in their dedicated guides. Public documentation and checks work in a fresh clone without local planning files.
+
+The maintainer keeps `AGENTS.md`, `CONTEXT.md`, `.sdd.json`, `specs/` and root `product/` as local governance, excluded through `.git/info/exclude`. They are optional for public contributors and must not be force-added. `nora/AGENTS.md` is product runtime content and remains tracked. To use the maintainer's SDD process, restore its private files locally and read its root entry; published user and source guides remain here.
 
 Edit authored core source in this repository. `tooling/source-layout.json` maps it to the established installed layout; generated views and installed resources are not additional author copies. The core runtime depends on a fixed shared maintenance input declared in `tooling/maintenance-input.lock.json`.
 
-Prioritize maintenance of existing Linux cloud instances while retaining direct local Hermes/Tavern installation. The desktop launcher has a separate author repository. Deployment and support scope is defined in the [product overview](specs/product/core/scope/spec.md#pb-02-01); the current release workflow qualifies Linux core components. Development commands for other hosts do not establish installer acceptance on those platforms.
+Prioritize maintenance of existing Linux cloud instances while retaining direct local Hermes/Tavern installation. The desktop launcher has a separate author repository. The [source map](docs/REPOSITORY.md) describes ownership; the current release workflow qualifies Linux core components. Development commands for other hosts do not establish installer acceptance on those platforms.
 
 ## Prepare
 
@@ -118,11 +120,11 @@ For Story Profile, edit `story-profile/` and explicitly run the engine's `sync:s
 ```sh
 npm test
 node --test .githooks/tests/staged.test.mjs
-node .githooks/verify-specs.mjs
+node .githooks/verify-specs.mjs --if-present
 sh .githooks/pre-commit
 ```
 
-最后一条读取实际暂存快照。文档契约核对当前入口及全仓Markdown文件/锚点；一次性接管脚本已退役，原代码按 `9f6d8a65:.githooks/verify-migration.mjs` 追溯，后续任务继续使用永久规格和暂存守卫。
+最后一条读取实际暂存快照。公开文档检查不依赖本机治理文件；冻结来源的路径及 SHA-256 由 `.githooks/policy.json` 独立保护。`verify-specs` 在有本机 `specs/` 时完整检查能力规格与映射，无本机规格时 `--if-present` 只核对公开来源；本机治理者用不带该参数的命令要求规格必须存在。一次性接管脚本按 `9f6d8a65:.githooks/verify-migration.mjs` 追溯。
 
 ### Liveware 启动与入口投递
 
@@ -151,7 +153,7 @@ node tooling/checks/verify-backup-safety.mjs
 
 仓库启用 `extensions.worktreeConfig`；在选定工作树执行 `git config --worktree core.hooksPath .githooks`，避免common/local配置影响并行任务。新克隆先核对worktreeConfig条件再显式启用；hook入Git，配置不随提交传播。
 
-最小hook只用Git、POSIX shell和Node内置模块读取暂存快照，不安装依赖、不自动修复、不跑全量业务回归。文档及入链、工程JSON/脚本、规格和冻结来源由永久守卫检查，命令见[文档与规格](#文档与规格)；一次性接管校验不再作为后续门禁。
+最小 hook 只用 Git、POSIX shell 和 Node 内置模块读取暂存快照，不安装依赖、不自动修复、不跑全量业务回归。公开文档入链、工程脚本、冻结来源及本机治理文件强制入库由永久守卫检查；本机规格另用上方显式命令核对。新增克隆如需本机治理，先把五类根路径写入 `.git/info/exclude`；误暂存时用 `git rm --cached` 保留文件并移出索引，禁止 `git add -f`。
 
 ## 源码索引
 

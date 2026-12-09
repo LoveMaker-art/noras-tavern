@@ -2,7 +2,7 @@
 
 本页用于新建完整核心实例：准备兼容 Hermes，安装 Tavern、诺拉受管内容、技能和 MCP，再配置模型及 ClawChat。已有世界和会话的实例使用[维护指南](maintain-core.md)，只安装酒馆使用[源码酒馆指南](source-tavern.md)。仅访问已部署实例时，使用它现有的对话与应用入口，无需在访问设备重新安装。
 
-产品支持与保护边界见[能力规格](../../specs/product/README.md)；开发未发布源码见[CONTRIBUTING](../../CONTRIBUTING.md)。安装、服务健康、模型验证、配对及外部入口分别确认。
+本页说明核心首装的支持范围与保护边界；开发未发布源码见[CONTRIBUTING](../../CONTRIBUTING.md)。安装、服务健康、模型验证、配对及外部入口分别确认。
 
 <a id="scope"></a>
 ## 确认安装形态与版本
@@ -32,7 +32,7 @@
 
 数据默认在程序根下的 `tavern-state`，显式映射时以真实 `stateRoot` 为准。示例端口为 8799，酒馆、MCP 和入口绑定须一致，不得占用其他实例端口。配置、密钥、世界和会话不属于程序资产。
 
-运行时 `AGENTS.md` 全文受管，只保留上一版 `.bak`；自定义人格、问候及技能遵守[受管内容合同](../../specs/product/nora/skill-management/spec.md#n-16-08)，长期私人约束不要只写入受管文件。
+运行时 `AGENTS.md` 全文受管，只保留上一版 `.bak`；自定义人格、问候及技能的处理见[受管文件说明](maintain-core.md#受管文件与用户自定义)，长期私人约束不要只写入受管文件。
 
 <a id="paths-profile"></a>
 ## 核对路径、解释器与 profile

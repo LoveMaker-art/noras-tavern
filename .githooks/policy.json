@@ -1,0 +1,25 @@
+{
+  "schema": "nora-engineering-policy/1",
+  "localGovernance": true,
+  "localOnlyPaths": [
+    "AGENTS.md",
+    "CONTEXT.md",
+    ".sdd.json",
+    "specs/",
+    "product/"
+  ],
+  "frozenSources": [
+    {
+      "archivedPath": "docs/product/history/20261201-product-1.65/README.md.txt",
+      "sha256": "699eb5e5f669ebf64907a5025bbbbf293725dc822423bfd4f2ee8e34c55884c2"
+    },
+    {
+      "archivedPath": "docs/product/history/20261201-product-1.65/nora.md.txt",
+      "sha256": "5110ab687cbbc122e2aa3536e171b31fbcdf1710a9c439c35a47432dcbcdd04e"
+    },
+    {
+      "archivedPath": "docs/product/history/20261201-product-1.65/tavern.md.txt",
+      "sha256": "0844778ab1de07c73d1a3da40e05c4b273b553d2aaba108ebb2c80abea96885e"
+    }
+  ]
+}
