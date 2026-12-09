@@ -5,6 +5,32 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { anchors, withoutFences } from './markdown.mjs';
 
+export function validateRepositoryPolicy(snapshot) {
+    if (!snapshot.files.has('.githooks/policy.json')) return [];
+    let policy;
+    try { policy = JSON.parse(snapshot.read('.githooks/policy.json')); }
+    catch (error) { return [`Invalid repository policy: ${error.message}`]; }
+    if (typeof policy.localGovernance !== 'boolean' || !Array.isArray(policy.localOnlyPaths) || !Array.isArray(policy.frozenSources)) return ['Repository policy requires localGovernance, localOnlyPaths and frozenSources.'];
+    const errors = [];
+    for (const prefix of policy.localOnlyPaths) {
+        if (typeof prefix !== 'string' || !prefix || path.isAbsolute(prefix) || prefix.split('/').includes('..')) {
+            errors.push('Repository policy contains an invalid local-only path.');
+            continue;
+        }
+        if (!policy.localGovernance) continue;
+        for (const name of snapshot.files) {
+            if (name === prefix || (prefix.endsWith('/') && name.startsWith(prefix))) errors.push(`Local governance: ${name} must stay on this machine; use git rm --cached -- ${name} to preserve the local file, then add its root path to .git/info/exclude.`);
+        }
+    }
+    for (const source of policy.frozenSources) {
+        if (!source || typeof source.archivedPath !== 'string' || !/^[a-f0-9]{64}$/.test(source.sha256 || '')) { errors.push('Repository policy has an invalid frozen-source identity.'); continue; }
+        if (!snapshot.files.has(source.archivedPath)) { errors.push(`Missing preserved source ${source.archivedPath}`); continue; }
+        const actual = crypto.createHash('sha256').update(snapshot.read(source.archivedPath)).digest('hex');
+        if (actual !== source.sha256) errors.push(`Preserved source changed: ${source.archivedPath}`);
+    }
+    return errors;
+}
+
 export function validateProductSpecs(snapshot) {
     const errors = [];
     const files = [...snapshot.files].filter(name => /^specs\/product\/.+\/spec\.md$/.test(name));
@@ -77,7 +103,19 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     const result = spawnSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z'], { cwd: root, encoding: 'utf8', env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } });
     if (result.status !== 0) throw new Error(result.stderr);
     const files = new Set(result.stdout.split('\0').filter(Boolean));
-    const errors = validateProductSpecs({ files, read: name => fs.readFileSync(path.join(root, name), 'utf8') });
+    const read = name => fs.readFileSync(path.join(root, name), 'utf8');
+    const errors = validateRepositoryPolicy({ files, read });
+    const localSpecs = path.join(root, 'specs');
+    if (fs.existsSync(localSpecs)) {
+        for (const name of fs.readdirSync(localSpecs, { recursive: true })) {
+            const relative = path.posix.join('specs', name.split(path.sep).join('/'));
+            if (fs.statSync(path.join(root, relative)).isFile()) files.add(relative);
+        }
+    } else if (process.argv.includes('--if-present') && !errors.length) {
+        process.stdout.write('Public source identities valid; local governance is not installed.\n');
+        process.exit(0);
+    }
+    errors.push(...validateProductSpecs({ files, read }));
     if (errors.length) { process.stderr.write(errors.join('\n') + '\n'); process.exitCode = 1; }
     else process.stdout.write(`Product specifications valid: ${[...files].filter(name => /^specs\/product\/.+\/spec\.md$/.test(name)).length} capabilities.\n`);
 }

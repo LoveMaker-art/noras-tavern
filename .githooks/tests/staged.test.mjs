@@ -158,3 +158,36 @@ test('stable requirement IDs distinguish capability contracts across files', () 
     values.set('specs/product/second/spec.md', contract.replace('EX-01', 'EX-02'));
     assert.deepEqual(validateProductSpecs(snapshot), []);
 });
+
+test('local governance rejects force-staged private files while preserving runtime AGENTS', () => repository(({ root, git, write, stage }) => {
+    write('specs/product/README.md', '# Previously tracked capability index\n');
+    stage('specs/product/README.md');
+    assert.equal(git('commit', '--quiet', '-m', 'previous governance baseline').status, 0);
+    assert.equal(git('rm', '--cached', '-r', 'specs').status, 0);
+    write('.githooks/policy.json', JSON.stringify({ localGovernance: true, localOnlyPaths: ['AGENTS.md', 'CONTEXT.md', '.sdd.json', 'specs/', 'product/'], frozenSources: [] }));
+    write('.git/info/exclude', '/AGENTS.md\n/CONTEXT.md\n/.sdd.json\n/specs/\n/product/\n');
+    write('nora/AGENTS.md', '# Product runtime instructions\n');
+    write('AGENTS.md', '# Private engineering instructions\n');
+    stage('.githooks/policy.json', 'nora/AGENTS.md');
+    assert.deepEqual(checkStaged(root), []);
+    assert.equal(git('add', '-f', 'AGENTS.md').status, 0);
+    assert.match(checkStaged(root).join('\n'), /local governance.*AGENTS\.md.*git rm --cached/i);
+    assert.equal(git('rm', '--cached', 'AGENTS.md').status, 0);
+    assert.deepEqual(checkStaged(root), []);
+    assert.equal(fs.existsSync(path.join(root, 'AGENTS.md')), true);
+}));
+
+test('public frozen-source checks remain effective without private specifications', () => repository(({ root, git, write, stage }) => {
+    const frozen = 'original contract bytes\n';
+    write('.githooks/policy.json', JSON.stringify({ localGovernance: true, localOnlyPaths: ['specs/'], frozenSources: [{ archivedPath: 'docs/history/source.txt', sha256: crypto.createHash('sha256').update(frozen).digest('hex') }] }));
+    write('docs/history/source.txt', frozen);
+    stage('.githooks/policy.json', 'docs');
+    assert.deepEqual(checkStaged(root), []);
+    assert.equal(git('commit', '--quiet', '-m', 'public source baseline').status, 0);
+    write('docs/history/source.txt', 'changed contract bytes\n');
+    stage('docs/history/source.txt');
+    assert.match(checkStaged(root).join('\n'), /Preserved source changed/);
+    fs.rmSync(path.join(root, 'docs/history/source.txt'));
+    assert.equal(git('add', '-u').status, 0);
+    assert.match(checkStaged(root).join('\n'), /Missing preserved source/);
+}));

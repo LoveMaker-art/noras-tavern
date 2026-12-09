@@ -1,6 +1,6 @@
 # 架构决策索引
 
-[返回文档入口](../README.md) · [领域语言](../../CONTEXT.md) · [现行产品规则](../product/README.md)
+[返回文档入口](../README.md) · [源码地图](../REPOSITORY.md) · [运行边界](../product/README.md)
 
 ADR保留作出决策时的背景、备选项和取舍。当前适用范围同时查看正文状态及后续取代关系；已被取代的原文继续留作追溯。
 

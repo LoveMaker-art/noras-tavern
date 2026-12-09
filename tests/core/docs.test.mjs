@@ -7,9 +7,8 @@ import { checkLinks, git } from '../../.githooks/check-staged.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const current = [
-    'README.md', 'README.en.md', 'CONTRIBUTING.md', 'AGENTS.md', 'CONTEXT.md',
-    'specs/README.md', 'specs/mission.md', 'specs/tech.md', 'specs/roadmap.md',
-    'specs/product/README.md',
+    'README.md', 'README.en.md', 'CONTRIBUTING.md',
+    '.githooks/policy.json',
     'docs/README.md', 'docs/REPOSITORY.md', 'docs/core-maintenance.md',
     'docs/release-process.md', 'docs/architecture/README.md',
     'docs/architecture/world-resources.md',
@@ -20,6 +19,7 @@ const current = [
     'docs/update-nora-tavern.md',
     'nora/README.md', 'deployment/README.md', 'nora-mcp/README.md',
     'story-profile/README.md',
+    'nora/AGENTS.md',
 ];
 const publicEntries = new Set([
     'README.md', 'README.en.md', 'docs/README.md', 'CONTRIBUTING.md',

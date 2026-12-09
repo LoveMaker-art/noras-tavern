@@ -1,6 +1,6 @@
 # Linux 核心构建与交付
 
-产品版本、交付及验收要求见[交付规格](../specs/product/core/delivery/spec.md)。本页只维护对应的工程步骤、制品身份与发布恢复流程；开发命令仍以[CONTRIBUTING](../CONTRIBUTING.md)为唯一维护位置。
+本页维护版本交付的工程步骤、制品身份、验收边界与发布恢复流程；开发命令仍以[CONTRIBUTING](../CONTRIBUTING.md)为唯一维护位置。源码通过、目标环境验证及正式发布分别记录。
 
 本页负责 **已有Linux云服务器实例的核心构建与交付**，本仓维护Nora、Tavern、MCP及核心部署工具，Hermes由既有实例提供。已有实例使用发布的核心资产按[更新说明](operations/maintain-core.md)维护。
 
