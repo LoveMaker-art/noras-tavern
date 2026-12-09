@@ -10,23 +10,23 @@ them simply to make an identity check pass.
 
 - Product operation: use the relevant `tavern` reference and returned operation
   error. A connected page with a script failure is not a server outage.
-- Local process: the maintained script is
-  `$HERMES_HOME/skills/creative/tavern/scripts/runtime.sh`. Its `status` command
-  delegates to the installed native_lifecycle.py. Locate that existing script
-  and run status; do not run prepare/install/sync as a health check.
-- HTTP: test the configured localhost `/csrf-token` and
-  `/api/nora-worlds-v2/status`, using the instance's normal authentication when
-  required. Compare the reported userDataRoot with the MCP target. Bound request
-  timeouts; redact tokens. A permission error is not proof the process is down.
-- MCP: when available `nora.status` provides product and instance checks.
+- Local process: check `nora-instance.py status` (and `vanilla-st-mode.json` when present) to identify whether the active instance runs **vanilla SillyTavern 2.0** (default port `8000`, managed by `supervisord`) or legacy 1.x (`$HERMES_HOME/skills/creative/tavern/scripts/runtime.sh status`, port `8799`). Locate the existing maintained script and run status; do not run prepare/install/sync as a health check.
+- HTTP:
+  - **Vanilla SillyTavern 2.0**: test the configured loopback `/version` and `/csrf-token` (default `127.0.0.1:8000`) and verify the instance `config.yaml` points to the same `dataRoot` as MCP.
+  - **Legacy 1.x**: test the configured localhost `/csrf-token` and `/api/nora-worlds-v2/status`, using the instance's normal authentication when required, and compare the reported `userDataRoot` with the MCP target.
+  Bound request timeouts; redact tokens. A permission error is not proof the process is down.
+- MCP: when available `nora.status` provides product and instance checks, and `st.logs.read` provides code-layer redacted SillyTavern logs without exposing credentials.
   When disconnected inspect only the nora server's command/paths and safe
   connection errors. Check installed `hermes mcp --help` before using its test
   command; this can launch a diagnostic MCP subprocess but must not call models
   or write product data. A separate successful test does not prove the running
   ClawChat session has loaded the tools.
 - Liveware: if localhost works but the public app does not, load the installed
-  `clawchat-liveware` skill. Inspect existing app identity, tunnel binding and
-  gateway response. Do not create a second app or a tunnel daemon as a guess.
+  `clawchat-liveware` skill. On vanilla SillyTavern 2.0 instances, verify the single
+  `SillyTavern` app identity and tunnel binding (do not recreate retired `Tavern`
+  or `Story Profile` entries); on legacy 1.x instances, inspect existing app
+  identity, tunnel binding and gateway response. Do not create a second app or a
+  tunnel daemon as a guess.
 
 Read a bounded log interval around the failure. Separate model-provider wait,
 page/plugin execution, local HTTP and public transport evidence. Do not expose
