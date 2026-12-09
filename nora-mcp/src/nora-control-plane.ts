@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 
-import { NoraMcpConfig } from "./config.js";
+import type { NoraMcpConfig } from "./config.js";
 import { NoraConfirmationRequiredError, NoraMcpError, NoraRequestError } from "./errors.js";
 import { NoraHttpClient } from "./http.js";
 
@@ -14,7 +14,10 @@ export class NoraControlPlane {
     private readonly http: NoraHttpClient,
   ) {}
 
-  async status(stDoctor?: () => Promise<unknown>): Promise<JsonRecord> {
+  async status(
+    stDoctor?: () => Promise<unknown>,
+    vanillaVerifier?: () => Promise<{ pkgVersion: string }>,
+  ): Promise<JsonRecord> {
     const checks: JsonRecord = {
       baseUrl: this.config.baseUrl,
       mcpRoot: this.config.mcpRoot,
@@ -36,6 +39,41 @@ export class NoraControlPlane {
     } catch (error) {
       checks.csrf = false;
       checks.csrfError = String(error);
+    }
+
+    const runtimeMode = this.config.runtimeMode || "auto";
+    checks.runtimeMode = runtimeMode;
+
+    if (runtimeMode === "vanilla-st") {
+      try {
+        const verified = vanillaVerifier
+          ? await vanillaVerifier()
+          : await (await import("./st/instance-verify.js")).verifyVanillaStInstance(this.config, this.http);
+        checks.vanillaStVerified = true;
+        checks.pkgVersion = verified.pkgVersion;
+        checks.instanceMatches = true;
+      } catch (error) {
+        checks.vanillaStVerified = false;
+        checks.instanceMatches = false;
+        checks.vanillaStError = error instanceof NoraRequestError ? error.code : String(error);
+      }
+      if (stDoctor) {
+        try {
+          checks.stCore = await stDoctor();
+        } catch (error) {
+          checks.stCore = { ok: false, error: String(error) };
+        }
+      }
+      checks.ok = Boolean(
+        checks.stRootExists
+        && checks.userDataRootExists
+        && checks.configExists
+        && checks.csrf
+        && checks.vanillaStVerified
+        && checks.instanceMatches
+        && (!stDoctor || asRecord(checks.stCore).ok),
+      );
+      return checks;
     }
 
     try {
@@ -88,33 +126,37 @@ export class NoraControlPlane {
   async controlMap(): Promise<JsonRecord> {
     return {
       schema: "nora-control-map/v2",
-      purpose: "One MCP interface for Nora Tavern product controls and embedded SillyTavern core controls.",
+      runtimeMode: this.config.runtimeMode || "auto",
+      purpose: "One MCP interface for Nora Tavern product controls and SillyTavern (vanilla and embedded) core controls.",
       noraTools: {
         prefix: "nora.*",
         owns: [
-          "Nora World identity and lifecycle",
+          "Nora World identity and lifecycle (legacy mode)",
           "Nora import operations and retry state",
           "Nora world open plans and activation snapshots",
           "Read capability state through world snapshots; no fabricated frontend acknowledgments",
           "Nora Story Profile card/checkpoint/learning surface",
           "Nora independent MVU model configuration",
           "Managed chat backups through the shared backup and ledger runtime",
+          "Nora controlled SOUL.md persona backup & atomic update (nora.persona.*)",
           "Nora boot/bootstrap state",
         ],
       },
       stTools: {
         prefix: "st.*",
         owns: [
-          "SillyTavern characters",
+          "SillyTavern characters, card dependency preflight (st.card.preflight), and official card import (st.character.import)",
           "SillyTavern worldbooks",
-          "Character chat inventories (session content is read through Nora)",
+          "Vanilla SillyTavern light read-only recent chat & keyword search (st.chat.read_recent, st.chat.search)",
+          "Vanilla SillyTavern safe isolated extension install & toggle (st.extension.install, st.extension.set_enabled)",
+          "Vanilla SillyTavern whitelisted appearance & preset merge (st.appearance.*, st.preset.apply)",
+          "Vanilla SillyTavern redacted log troubleshooting (st.logs.read)",
           "SillyTavern regex, MVU settings, Quick Reply, extension and plugin inventories",
-          "Read-only compatibility inspection; product writes use Nora tools",
         ],
       },
       excluded: [
         "Role-card creation; use a card creation skill/protocol.",
-        "Arbitrary shell layout/HTML/JS changes; World backgrounds/fonts/colors use theme controls.",
+        "Arbitrary shell layout/HTML/JS changes; appearance/fonts/colors use whitelisted controls.",
       ],
     };
   }
