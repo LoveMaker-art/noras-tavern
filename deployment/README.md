@@ -1,6 +1,6 @@
 # 受管内容的部署写者
 
-本页供[诺拉运行内容](../nora/README.md)定位部署实现。产品保护要求唯一维护于[受管内容规则](../docs/product/nora.md#managed-content)，目录归属见[仓库结构](../docs/REPOSITORY.md)；这里不再复制目录地图或安装步骤。
+本页供[诺拉运行内容](../nora/README.md)定位部署写入方。受管内容保护的公开说明见[受管内容边界](../docs/product/nora.md#managed-content)，目录归属见[仓库结构](../docs/REPOSITORY.md)。
 
 | 写入对象 | 实现入口 | 调用方必须知道的事实 |
 | --- | --- | --- |

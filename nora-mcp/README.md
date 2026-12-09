@@ -4,7 +4,7 @@
 
 Nora Tavern 的本机 MCP 接口。复用 World Core、剧情账本和 Story Profile 后端，不另建一套世界或会话业务逻辑。不需要同时配置 st-mcp。
 
-产品职责、授权与用户结果以[诺拉设计](../docs/product/nora.md#authorized-management)及[插件边界](../docs/product/nora.md#plugins)为准；本页解释技术入口，不另设产品策略。实际部署可用动作须查询当前实例，不能从本地源码推断远端已经升级。
+授权管理与插件保护的公开边界见[授权管理说明](../docs/product/nora.md#authorized-management)及[插件与扩展说明](../docs/product/nora.md#plugins)；本页说明 MCP 技术入口与接口合同。实际部署可用动作须查询当前实例，不能从本地源码推断远端已经升级。
 
 ## 权限与能力边界
 

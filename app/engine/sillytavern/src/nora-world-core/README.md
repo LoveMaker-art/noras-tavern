@@ -1,11 +1,12 @@
 # NoraWorldCore
 
 `NoraWorldCore` owns authoritative World identity, resource ownership and durable
-World operations. It has no browser, ST DOM or route dependency. Product behavior
-and acceptance belong to the [Tavern product design](../../../../../docs/product/tavern.md); this file
-explains the implementation boundary, not a separate product policy or rollout
-status. The previous numbered-phase descriptions are historical, not a current
-list of missing features.
+World operations. It has no browser, ST DOM or route dependency. The
+[public Tavern boundaries](../../../../../docs/product/tavern.md) summarize World
+ownership and interface behavior. This file explains the implementation boundary;
+target-device acceptance and rollout status require evidence for the actual
+source and environment. The previous numbered-phase descriptions are historical,
+not a current list of missing features.
 
 ## Interface and callers
 
