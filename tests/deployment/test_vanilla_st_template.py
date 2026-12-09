@@ -1,0 +1,218 @@
+"""Automated tests for US-001: manifest-driven vanilla SillyTavern 1.19.0 template."""
+from __future__ import annotations
+
+import importlib.util
+import json
+import socket
+import sys
+import tempfile
+from pathlib import Path
+import unittest
+
+import yaml
+
+
+ROOT = Path(__file__).resolve().parents[2]
+INSTALLER = ROOT / "ops/installer"
+
+
+def load_template_module():
+    path = INSTALLER / "vanilla_st_template.py"
+    spec = importlib.util.spec_from_file_location("nora_vanilla_st_template_test", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Missing module at {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+class VanillaStTemplateTests(unittest.TestCase):
+    def test_manifest_drives_baseline_and_supports_appended_plugins(self):
+        mod = load_template_module()
+        manifest = mod.load_manifest()
+        self.assertEqual(manifest["schema"], "nora-vanilla-st-manifest/1")
+        self.assertEqual(manifest["upstreamVersion"], "1.19.0")
+        self.assertEqual(manifest["deliveryMode"], "offline-bundled")
+        self.assertEqual(manifest["disabledExtensionsKey"], "extension_settings.disabledExtensions")
+        ext_ids = [item["id"] for item in manifest["extensions"]]
+        self.assertIn("JS-Slash-Runner", ext_ids)
+        self.assertIn("ST-Prompt-Template", ext_ids)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Create a fake extra bundled extension in a custom source tree
+            extra_src = root / "src/extra-extensions/Community-StatusBar"
+            extra_src.mkdir(parents=True)
+            (extra_src / "manifest.json").write_text(
+                json.dumps({"display_name": "Community StatusBar", "js": "index.js"}),
+                encoding="utf-8",
+            )
+            (extra_src / "index.js").write_text("console.log('ok');\n", encoding="utf-8")
+
+            custom_manifest = json.loads(json.dumps(manifest))
+            custom_manifest["extensions"].append({
+                "id": "Community-StatusBar",
+                "displayName": "Community StatusBar",
+                "sourceRelPath": "extra-extensions/Community-StatusBar",
+                "targetDirName": "Community-StatusBar",
+                "enabledByDefault": False,
+                "bundled": True,
+            })
+            manifest_file = root / "custom-manifest.json"
+            manifest_file.write_text(json.dumps(custom_manifest), encoding="utf-8")
+
+            # Seed baseline extension sources into fake source_root
+            for rel in ("app/native-extensions/JS-Slash-Runner", "app/native-extensions/ST-Prompt-Template"):
+                target = root / "src" / rel
+                target.mkdir(parents=True, exist_ok=True)
+                (target / "manifest.json").write_text(json.dumps({"display_name": target.name, "js": "index.js"}), encoding="utf-8")
+
+            data_root = root / "vanilla-data"
+            config_path = root / "vanilla-runtime/config.yaml"
+            report = mod.provision_vanilla_st_data(
+                data_root,
+                source_root=root / "src",
+                manifest_path=manifest_file,
+                port=8000,
+                config_path=config_path,
+            )
+            self.assertTrue(report["ok"])
+            self.assertIn("Community-StatusBar", report["installedExtensions"])
+            self.assertTrue((data_root / "default-user/extensions/JS-Slash-Runner/manifest.json").is_file())
+            self.assertTrue((data_root / "default-user/extensions/ST-Prompt-Template/manifest.json").is_file())
+            self.assertTrue((data_root / "default-user/extensions/Community-StatusBar/manifest.json").is_file())
+
+            settings = json.loads((data_root / "default-user/settings.json").read_text(encoding="utf-8"))
+            self.assertIn("third-party/Community-StatusBar", settings["extension_settings"]["disabledExtensions"])
+            self.assertNotIn("third-party/JS-Slash-Runner", settings["extension_settings"]["disabledExtensions"])
+            self.assertNotIn("third-party/ST-Prompt-Template", settings["extension_settings"]["disabledExtensions"])
+
+            # Mobile theme and Chinese RP preset installed
+            theme_file = data_root / "default-user/themes" / manifest["mobileTheme"]["filename"]
+            preset_file = data_root / "default-user/OpenAI Settings" / manifest["defaultPreset"]["filename"]
+            self.assertTrue(theme_file.is_file())
+            self.assertTrue(preset_file.is_file())
+
+    def test_generated_config_yaml_enforces_resource_guards(self):
+        mod = load_template_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data_root = root / "vanilla-data"
+            config_path = root / "vanilla-runtime/config.yaml"
+            src = root / "src"
+            for rel in ("app/native-extensions/JS-Slash-Runner", "app/native-extensions/ST-Prompt-Template"):
+                (src / rel).mkdir(parents=True, exist_ok=True)
+                (src / rel / "manifest.json").write_text('{"display_name":"ext","js":"index.js"}', encoding="utf-8")
+
+            mod.provision_vanilla_st_data(
+                data_root,
+                source_root=src,
+                port=8000,
+                config_path=config_path,
+            )
+            cfg = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+            self.assertEqual(cfg["port"], 8000)
+            self.assertEqual(cfg["dataRoot"], str(data_root.resolve()))
+            self.assertIs(cfg["extensions"]["autoUpdate"], False)
+            self.assertIs(cfg["extensions"]["models"]["autoDownload"], False)
+            self.assertIs(cfg["enableServerPlugins"], False)
+            self.assertIs(cfg["enableServerPluginsAutoUpdate"], False)
+            self.assertIs(cfg["enableDownloadableTokenizers"], False)
+
+    def test_incremental_provision_preserves_existing_user_files_and_settings(self):
+        mod = load_template_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data_root = root / "vanilla-data"
+            user_dir = data_root / "default-user"
+            (user_dir / "characters").mkdir(parents=True)
+            (user_dir / "chats/Alice").mkdir(parents=True)
+            existing_card = user_dir / "characters/Alice.png"
+            existing_chat = user_dir / "chats/Alice/2026-01-01.jsonl"
+            existing_card.write_bytes(b"\x89PNG-user-card-bytes")
+            existing_chat.write_text('{"name":"Alice","mes":"hello"}\n', encoding="utf-8")
+
+            custom_settings = {
+                "main_api": "openai",
+                "oai_settings": {
+                    "chat_completion_source": "custom",
+                    "custom_url": "https://user.example/v1",
+                    "custom_model": "user-model",
+                },
+                "power_user": {
+                    "theme": "User Custom Theme",
+                },
+            }
+            (user_dir / "settings.json").write_text(json.dumps(custom_settings), encoding="utf-8")
+
+            src = root / "src"
+            for rel in ("app/native-extensions/JS-Slash-Runner", "app/native-extensions/ST-Prompt-Template"):
+                (src / rel).mkdir(parents=True, exist_ok=True)
+                (src / rel / "manifest.json").write_text('{"display_name":"ext","js":"index.js"}', encoding="utf-8")
+
+            report = mod.provision_vanilla_st_data(
+                data_root,
+                source_root=src,
+                port=8000,
+                config_path=root / "config.yaml",
+                existing_mode="incremental",
+            )
+            self.assertTrue(report["ok"])
+            self.assertTrue(report["existingFilesPreserved"])
+            self.assertEqual(existing_card.read_bytes(), b"\x89PNG-user-card-bytes")
+            self.assertEqual(existing_chat.read_text(encoding="utf-8"), '{"name":"Alice","mes":"hello"}\n')
+            after = json.loads((user_dir / "settings.json").read_text(encoding="utf-8"))
+            self.assertEqual(after["oai_settings"]["custom_url"], "https://user.example/v1")
+            self.assertEqual(after["power_user"]["theme"], "User Custom Theme")
+            self.assertTrue((user_dir / "extensions/JS-Slash-Runner/manifest.json").is_file())
+            self.assertTrue((user_dir / "extensions/ST-Prompt-Template/manifest.json").is_file())
+
+    def test_port_conflict_aborts_without_killing_unknown_listener(self):
+        mod = load_template_module()
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("127.0.0.1", 0))
+        sock.listen(5)
+        occupied_port = sock.getsockname()[1]
+        try:
+            with self.assertRaises(mod.PortConflictError) as ctx:
+                mod.check_port_available(occupied_port)
+            self.assertIn(str(occupied_port), str(ctx.exception))
+
+            # Listener must still accept connections (was never killed)
+            probe = socket.create_connection(("127.0.0.1", occupied_port), timeout=2)
+            probe.close()
+        finally:
+            sock.close()
+
+    def test_verify_offline_bundle_checks_version_and_zero_mod_boundary(self):
+        mod = load_template_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            clean = Path(tmp) / "vanilla-st"
+            clean.mkdir()
+            (clean / "package.json").write_text(json.dumps({"name": "sillytavern", "version": "1.19.0"}), encoding="utf-8")
+            (clean / "server.js").write_text("// official\n", encoding="utf-8")
+            info = mod.verify_offline_bundle(clean, expected_version="1.19.0", check_zero_mod=True)
+            self.assertEqual(info["version"], "1.19.0")
+            self.assertTrue(info["zeroMod"])
+
+            # Wrong version fails
+            wrong = Path(tmp) / "wrong-ver"
+            wrong.mkdir()
+            (wrong / "package.json").write_text(json.dumps({"name": "sillytavern", "version": "1.18.0"}), encoding="utf-8")
+            (wrong / "server.js").write_text("// old\n", encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "1.19.0"):
+                mod.verify_offline_bundle(wrong, expected_version="1.19.0", check_zero_mod=True)
+
+            # Forked directory with Nora mod markers fails zero-mod check
+            forked = Path(tmp) / "forked-st"
+            (forked / "src/nora-world-core").mkdir(parents=True)
+            (forked / "package.json").write_text(json.dumps({"name": "sillytavern", "version": "1.19.0"}), encoding="utf-8")
+            (forked / "server.js").write_text("// forked\n", encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "魔改|零魔改|fork"):
+                mod.verify_offline_bundle(forked, expected_version="1.19.0", check_zero_mod=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

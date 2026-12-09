@@ -179,8 +179,12 @@ def main():
     home = Path(os.environ.get("HERMES_HOME", Path(__file__).resolve().parents[1])).resolve()
     config = configuration(home)
     root, port = Path(config["installRoot"]), config["port"]
+    runtime_mode = config.get("runtimeMode", "legacy")
     if args.operation == "check":
-        print(json.dumps({"ok": True, "port": port}))
+        payload = {"ok": True, "port": port}
+        if runtime_mode == "vanilla-st":
+            payload["runtimeMode"] = "vanilla-st"
+        print(json.dumps(payload))
         return 0
     env = {**os.environ, "HERMES_HOME": str(home), "TAVERN_DATA_ROOT": str(root),
            "TAVERN_STATE_DIR": config['stateRoot'], "TAVERN_APP_DIR": config['appRoot']}
@@ -190,7 +194,9 @@ def main():
         spec = importlib.util.spec_from_file_location("nora_entry", script)
         integration = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(integration)
-        entry = integration.verified_entry(root, port, hermes_home=home)
+        entry = (integration.verified_entry(root, port, hermes_home=home, mode="vanilla-st")
+                 if runtime_mode == "vanilla-st"
+                 else integration.verified_entry(root, port, hermes_home=home))
         if entry.get("status") != "ready":
             print(json.dumps(entry, ensure_ascii=False))
             return 1
@@ -201,9 +207,24 @@ def main():
         script = root / "apps/tavern-ops/updater/liveware_integration.py"
         command = [str(script), "--home", str(root), "--hermes-home", str(home),
                    "--port", str(port)]
-        if config['desktopManaged'] and args.operation != 'initialize':
+        if runtime_mode == "vanilla-st":
+            command += ["--mode", "vanilla-st"]
+        elif config['desktopManaged'] and args.operation != 'initialize':
             command.append("--no-start-runtime")
         command.append(args.operation)
+    elif runtime_mode == "vanilla-st" and args.operation == "status":
+        import importlib.util
+        script = root / "apps/tavern-ops/updater/liveware_integration.py"
+        spec = importlib.util.spec_from_file_location("nora_vanilla_status", script)
+        integration = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(integration)
+        try:
+            health = integration.verify_vanilla_st_health(port)
+            print(json.dumps({"ok": True, "mode": "vanilla-st", "port": port, "health": health}, ensure_ascii=False))
+            return 0
+        except Exception as error:
+            print(json.dumps({"ok": False, "mode": "vanilla-st", "port": port, "error": integration.safe_error(error)}, ensure_ascii=False))
+            return 1
     else:
         command = [str(Path(config['appRoot']) / 'native_lifecycle.py'), args.operation]
         if args.operation != "stop":

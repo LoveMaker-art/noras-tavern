@@ -1,0 +1,70 @@
+{
+  "schema": "nora-vanilla-st-manifest/1",
+  "upstreamVersion": "1.19.0",
+  "deliveryMode": "offline-bundled",
+  "defaultPort": 8000,
+  "disabledExtensionsKey": "extension_settings.disabledExtensions",
+  "livewareEntry": {
+    "role": "sillytavern",
+    "name": "SillyTavern",
+    "prefix": ""
+  },
+  "retiredLivewareEntries": [
+    "Tavern",
+    "Story Profile"
+  ],
+  "configDefaults": {
+    "listen": false,
+    "port": 8000,
+    "whitelistMode": true,
+    "whitelist": [
+      "::1",
+      "127.0.0.1"
+    ],
+    "enableForwardedWhitelist": true,
+    "whitelistDockerHosts": true,
+    "basicAuthMode": false,
+    "enableUserAccounts": false,
+    "disableCsrfProtection": false,
+    "skipContentCheck": true,
+    "extensions": {
+      "enabled": true,
+      "autoUpdate": false,
+      "models": {
+        "autoDownload": false
+      }
+    },
+    "enableDownloadableTokenizers": false,
+    "enableServerPlugins": false,
+    "enableServerPluginsAutoUpdate": false
+  },
+  "extensions": [
+    {
+      "id": "JS-Slash-Runner",
+      "displayName": "酒馆助手 (JS-Slash-Runner)",
+      "sourceRelPath": "app/native-extensions/JS-Slash-Runner",
+      "targetDirName": "JS-Slash-Runner",
+      "enabledByDefault": true,
+      "bundled": true
+    },
+    {
+      "id": "ST-Prompt-Template",
+      "displayName": "提示词模板 (ST-Prompt-Template)",
+      "sourceRelPath": "app/native-extensions/ST-Prompt-Template",
+      "targetDirName": "ST-Prompt-Template",
+      "enabledByDefault": true,
+      "bundled": true
+    }
+  ],
+  "mobileTheme": {
+    "id": "Nora Mobile Comfort",
+    "filename": "Nora Mobile Comfort.json",
+    "templateFile": "vanilla-st-mobile-theme.template.json"
+  },
+  "defaultPreset": {
+    "id": "Nora-CN-RP-Default",
+    "filename": "Nora-CN-RP-Default.json",
+    "templateFile": "vanilla-st-cn-rp-preset.template.json"
+  },
+  "settingsTemplateFile": "vanilla-st-settings.template.json"
+}
