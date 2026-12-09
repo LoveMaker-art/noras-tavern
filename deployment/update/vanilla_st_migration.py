@@ -144,6 +144,25 @@ def _load_template_module():
     return module
 
 
+class ServiceManagerUnavailableError(RuntimeError):
+    code = "SERVICE_MANAGER_UNAVAILABLE"
+
+
+def _load_service_manager_module():
+    candidates = (
+        HERE / "service_manager.py",
+        HERE.parent / "shared/service_manager.py",
+    )
+    for path in candidates:
+        if path.is_file():
+            spec = importlib.util.spec_from_file_location("nora_vanilla_service_manager", path)
+            if spec and spec.loader:
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                return module
+    raise RuntimeError("无法加载 service_manager.py")
+
+
 def _load_liveware_module():
     candidates = (
         HERE / "liveware_integration.py",
@@ -462,6 +481,7 @@ def _update_hermes_config_for_vanilla(
         if isinstance(env, dict):
             env["NORA_MCP_BASE_URL"] = f"http://127.0.0.1:{int(target_port)}"
             env["NORA_MCP_RUNTIME_MODE"] = "vanilla-st"
+            env["NORA_MCP_PROJECT_ROOT"] = str(vanilla_st_root)
             env["NORA_MCP_ST_ROOT"] = str(vanilla_st_root)
             env["NORA_MCP_CONFIG_PATH"] = str(vanilla_config_path)
             env["NORA_MCP_NATIVE_DATA_ROOT"] = str(vanilla_data_root)
@@ -630,7 +650,7 @@ def migrate_to_vanilla_st(
         instance_snapshot = instance_path.read_bytes() if instance_path.is_file() else None
         hermes_cfg_snapshot = hermes_cfg_path.read_bytes() if hermes_cfg_path.is_file() else None
         mode_marker_snapshot = mode_marker_path.read_bytes() if mode_marker_path.is_file() else None
-        sup_snapshot = service_manager.snapshot() if service_manager is not None else None
+        sup_snapshot = None
         lw_handler = liveware_fn or _default_liveware_handler(install_root, hermes_home, target_port, legacy_port)
         health_fn = health_check_fn or (lambda port, **kw: verify_vanilla_st_health(port, **kw))
 
@@ -643,6 +663,16 @@ def migrate_to_vanilla_st(
         try:
             # Preflight checks before mutating anything or stopping legacy 8799
             _check_no_inflight_update(install_root)
+            if service_manager is None and not (stop_legacy_fn is not None and start_vanilla_fn is not None):
+                sm_mod = _load_service_manager_module()
+                service_manager = sm_mod.ManagedService.discover(
+                    install_root,
+                    install_root / "apps/tavern-runtime",
+                )
+                if service_manager is None:
+                    raise ServiceManagerUnavailableError(
+                        "未发现受管 supervisord 服务且未提供显式生命周期回调，无法执行单进程替换（已中止，原实例零改动）。"
+                    )
             if port_check_fn is not None:
                 if not port_check_fn(target_port):
                     raise template_mod.PortConflictError(f"目标端口 {target_port} 已被未知进程占用，已中止替换。")
@@ -654,6 +684,8 @@ def migrate_to_vanilla_st(
                 expected_version=manifest["upstreamVersion"],
                 check_zero_mod=check_zero_mod,
             )
+            if service_manager is not None:
+                sup_snapshot = service_manager.snapshot()
             # 1. Stop legacy 8799 so single container avoids dual-process OOM
             failure_stage = "stop-legacy"
             record_stage(failure_stage)
@@ -716,7 +748,10 @@ def migrate_to_vanilla_st(
                     "--port", str(int(target_port)),
                 ]
                 new_sup_text = service_manager.node_text(vanilla_cmd, str(vanilla_st_root))
-                service_manager.install_text(new_sup_text)
+                if isinstance(sup_snapshot, dict) and sup_snapshot.get("mode") is not None:
+                    service_manager.install_text(new_sup_text, mode=sup_snapshot["mode"])
+                else:
+                    service_manager.install_text(new_sup_text)
 
             _update_instance_record_for_vanilla(
                 instance_path,
@@ -828,14 +863,16 @@ def migrate_to_vanilla_st(
                     rollback_info["rollbackError"] = redact_error(rb_err)
 
             final_status = "rolled_back" if rollback_info["restored"] else "failed"
+            error_code = getattr(exc, "code", None) or failure_stage.upper().replace("-", "_")
             record_stage(
                 failure_stage,
                 status=final_status,
                 rollback=rollback_info,
-                errorCode=failure_stage.upper().replace("-", "_"),
+                errorCode=error_code,
             )
             return {
                 "ok": False,
+                "code": error_code,
                 "taskId": task_id,
                 "status": final_status,
                 "failureStage": failure_stage,

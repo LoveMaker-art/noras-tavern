@@ -609,6 +609,346 @@ class VanillaStMigrationTests(unittest.TestCase):
             server.server_close()
             thread.join(timeout=2)
 
+    def test_legacy_mcp_project_root_compatible_with_nora_instance_and_restored_on_rollback(self):
+        import io
+        from contextlib import redirect_stdout
+
+        mod = load_module("nora_vanilla_migration_project_root", UPDATER / "vanilla_st_migration.py")
+        nora_instance = load_module("nora_instance_project_root_test", ROOT / "ops/scripts/nora-instance.py")
+
+        def make_fake_supervisor(sup_file: Path):
+            initial = sup_file.read_text(encoding="utf-8")
+
+            class FakeSupervisor:
+                def snapshot(self):
+                    return {"text": initial, "mode": 0o600}
+
+                def stop(self):
+                    pass
+
+                def start(self):
+                    return 4242
+
+                def node_text(self, command, directory):
+                    return f"[program:tavern]\ncommand={' '.join(command)}\ndirectory={directory}\nautostart=true\n"
+
+                def install_text(self, text, **_kw):
+                    sup_file.write_text(text, encoding="utf-8")
+
+                def restore(self, snap):
+                    sup_file.write_text(snap["text"], encoding="utf-8")
+
+            return FakeSupervisor()
+
+        # 1. Successful migration with realistic 1.x NORA_MCP_PROJECT_ROOT
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = self._build_fixture(Path(tmp))
+            legacy_project_root = str((fx["install_root"] / "apps/tavern-runtime").resolve())
+            cfg_path = fx["hermes_home"] / "config.yaml"
+            cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+            cfg["mcp_servers"]["nora"]["env"]["NORA_MCP_PROJECT_ROOT"] = legacy_project_root
+            cfg_path.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+
+            res = mod.migrate_to_vanilla_st(
+                install_root=fx["install_root"],
+                hermes_home=fx["hermes_home"],
+                source_root=fx["source_root"],
+                vanilla_st_root=fx["vanilla_st_root"],
+                authorized=True,
+                target_port=8000,
+                legacy_port=8799,
+                service_manager=make_fake_supervisor(fx["sup_file"]),
+                port_check_fn=lambda _p: True,
+                health_check_fn=lambda port, **_kw: {"ok": True, "version": "1.19.0", "csrf": True},
+                liveware_fn=lambda *, action, **_kw: {"ok": True, "status": "updated", "snapshot": []},
+            )
+            self.assertTrue(res["ok"], res)
+
+            # Verify NORA_MCP_PROJECT_ROOT synced to vanilla_st_root
+            updated_cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+            self.assertEqual(
+                updated_cfg["mcp_servers"]["nora"]["env"]["NORA_MCP_PROJECT_ROOT"],
+                str(fx["vanilla_st_root"].resolve()),
+            )
+
+            # Real nora-instance.py configuration() must NOT raise "实例程序入口冲突"
+            resolved = nora_instance.configuration(fx["hermes_home"])
+            self.assertEqual(resolved["runtimeMode"], "vanilla-st")
+            self.assertEqual(resolved["port"], 8000)
+            self.assertEqual(resolved["appRoot"], str(fx["vanilla_st_root"].resolve()))
+
+            # Original 1.x path-conflict guard must remain enforced when appRoot and NORA_MCP_PROJECT_ROOT disagree
+            bad_cfg_path = fx["hermes_home"] / "config-conflict.yaml"
+            bad_cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+            bad_cfg["mcp_servers"]["nora"]["env"]["NORA_MCP_PROJECT_ROOT"] = legacy_project_root
+            bad_cfg_path.write_text(yaml.safe_dump(bad_cfg, sort_keys=False), encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "实例程序入口冲突"):
+                nora_instance.configuration(fx["hermes_home"], config_path=bad_cfg_path)
+            bad_cfg_path.unlink()
+
+            # Also verify runtimeMode survives even if nora-instance.json is absent (read from config.yaml/MCP)
+            (fx["hermes_home"] / "nora-instance.json").unlink()
+            resolved_without_record = nora_instance.configuration(fx["hermes_home"])
+            self.assertEqual(resolved_without_record["runtimeMode"], "vanilla-st")
+            self.assertEqual(resolved_without_record["port"], 8000)
+            self.assertEqual(resolved_without_record["appRoot"], str(fx["vanilla_st_root"].resolve()))
+
+            # And when nora_tavern block is absent, MCP env alone resolves runtimeMode='vanilla-st' cleanly
+            mcp_only_cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+            mcp_only_cfg.pop("nora_tavern", None)
+            mcp_only_path = fx["hermes_home"] / "config-mcp-only.yaml"
+            mcp_only_path.write_text(yaml.safe_dump(mcp_only_cfg, sort_keys=False), encoding="utf-8")
+            resolved_mcp_only = nora_instance.configuration(fx["hermes_home"], config_path=mcp_only_path)
+            self.assertEqual(resolved_mcp_only["runtimeMode"], "vanilla-st")
+            self.assertEqual(resolved_mcp_only["port"], 8000)
+            self.assertEqual(resolved_mcp_only["appRoot"], str(fx["vanilla_st_root"].resolve()))
+            mcp_only_path.unlink()
+
+            # CLI `check` succeeds and reports runtimeMode='vanilla-st' and port=8000
+            buf = io.StringIO()
+            with patch.dict(os.environ, {"HERMES_HOME": str(fx["hermes_home"])}), \
+                 patch.object(sys, "argv", ["nora-instance.py", "check"]), \
+                 redirect_stdout(buf):
+                self.assertEqual(nora_instance.main(), 0)
+            check_out = json.loads(buf.getvalue())
+            self.assertEqual(check_out, {"ok": True, "port": 8000, "runtimeMode": "vanilla-st"})
+
+            # CLI `startup` passes --mode vanilla-st --port 8000
+            with patch.dict(os.environ, {"HERMES_HOME": str(fx["hermes_home"])}), \
+                 patch.object(sys, "argv", ["nora-instance.py", "startup"]), \
+                 patch.object(nora_instance.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as run:
+                self.assertEqual(nora_instance.main(), 0)
+            cmd = run.call_args.args[0]
+            self.assertIn("--mode", cmd)
+            self.assertIn("vanilla-st", cmd)
+            self.assertIn("8000", cmd)
+            self.assertNotIn("8799", cmd)
+
+        # 2. Rollback restores original NORA_MCP_PROJECT_ROOT and legacy 8799 config cleanly
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = self._build_fixture(Path(tmp))
+            legacy_project_root = str((fx["install_root"] / "apps/tavern-runtime").resolve())
+            cfg_path = fx["hermes_home"] / "config.yaml"
+            cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+            cfg["mcp_servers"]["nora"]["env"]["NORA_MCP_PROJECT_ROOT"] = legacy_project_root
+            cfg_path.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+
+            res_rb = mod.migrate_to_vanilla_st(
+                install_root=fx["install_root"],
+                hermes_home=fx["hermes_home"],
+                source_root=fx["source_root"],
+                vanilla_st_root=fx["vanilla_st_root"],
+                authorized=True,
+                target_port=8000,
+                legacy_port=8799,
+                health_timeout_seconds=0.5,
+                service_manager=make_fake_supervisor(fx["sup_file"]),
+                port_check_fn=lambda _p: True,
+                health_check_fn=lambda port, **_kw: {"ok": False, "error": "boom"} if port == 8000 else {"ok": True},
+                liveware_fn=lambda *, action, **_kw: {"ok": True, "status": "updated", "snapshot": []},
+            )
+            self.assertFalse(res_rb["ok"])
+            self.assertEqual(res_rb["status"], "rolled_back")
+            restored_cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+            self.assertEqual(
+                restored_cfg["mcp_servers"]["nora"]["env"]["NORA_MCP_PROJECT_ROOT"],
+                legacy_project_root,
+            )
+            resolved_legacy = nora_instance.configuration(fx["hermes_home"])
+            self.assertEqual(resolved_legacy["port"], 8799)
+            self.assertEqual(resolved_legacy["appRoot"], legacy_project_root)
+
+    def test_auto_discovers_managed_service_preserves_mode_and_rolls_back_via_supervisor(self):
+        mod = load_module("nora_vanilla_migration_autodiscover", UPDATER / "vanilla_st_migration.py")
+
+        # 1. Success path: discovers ManagedService with (install_root, install_root/'apps/tavern-runtime'),
+        #    executes snapshot -> stop -> node_text -> install_text(mode=0o644) -> start
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = self._build_fixture(Path(tmp))
+            events = []
+            discover_calls = []
+            installed_modes = []
+            initial_snap = {"text": fx["sup_file"].read_text(encoding="utf-8"), "mode": 0o644}
+
+            class StubManagedService:
+                @classmethod
+                def discover(cls, home, app):
+                    discover_calls.append((Path(home), Path(app)))
+                    return cls()
+
+                def snapshot(self):
+                    events.append("snapshot")
+                    return dict(initial_snap)
+
+                def stop(self):
+                    events.append("stop")
+
+                def node_text(self, command, directory):
+                    events.append("node_text")
+                    return f"[program:tavern]\ncommand={' '.join(command)}\ndirectory={directory}\n"
+
+                def install_text(self, text, *, mode=0o600, **_kw):
+                    events.append("install_text")
+                    installed_modes.append(mode)
+                    fx["sup_file"].write_text(text, encoding="utf-8")
+
+                def start(self):
+                    events.append("start")
+                    return 5150
+
+                def restore(self, snap):
+                    events.append(("restore", snap))
+                    fx["sup_file"].write_text(snap["text"], encoding="utf-8")
+
+            fake_sm_mod = SimpleNamespace(ManagedService=StubManagedService)
+            with patch.object(mod, "_load_service_manager_module", return_value=fake_sm_mod):
+                res = mod.migrate_to_vanilla_st(
+                    install_root=fx["install_root"],
+                    hermes_home=fx["hermes_home"],
+                    source_root=fx["source_root"],
+                    vanilla_st_root=fx["vanilla_st_root"],
+                    authorized=True,
+                    target_port=8000,
+                    legacy_port=8799,
+                    port_check_fn=lambda _p: True,
+                    health_check_fn=lambda port, **_kw: {"ok": True, "version": "1.19.0", "csrf": True},
+                    liveware_fn=lambda *, action, **_kw: {"ok": True, "status": "updated", "snapshot": []},
+                )
+            self.assertTrue(res["ok"], res)
+            self.assertEqual(
+                discover_calls,
+                [(fx["install_root"].resolve(), (fx["install_root"] / "apps/tavern-runtime").resolve())],
+            )
+            self.assertEqual(events, ["snapshot", "stop", "node_text", "install_text", "start"])
+            self.assertEqual(installed_modes, [0o644])
+
+        # 2. Failure path: rollback executes stop -> restore(sup_snapshot) -> start
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = self._build_fixture(Path(tmp))
+            events = []
+            initial_snap = {"text": fx["sup_file"].read_text(encoding="utf-8"), "mode": 0o644}
+
+            class StubManagedServiceFail:
+                @classmethod
+                def discover(cls, home, app):
+                    return cls()
+
+                def snapshot(self):
+                    events.append("snapshot")
+                    return dict(initial_snap)
+
+                def stop(self):
+                    events.append("stop")
+
+                def node_text(self, command, directory):
+                    events.append("node_text")
+                    return f"[program:tavern]\ncommand={' '.join(command)}\ndirectory={directory}\n"
+
+                def install_text(self, text, *, mode=0o600, **_kw):
+                    events.append(("install_text", mode))
+                    fx["sup_file"].write_text(text, encoding="utf-8")
+
+                def start(self):
+                    events.append("start")
+                    return 5151
+
+                def restore(self, snap):
+                    events.append(("restore", snap))
+                    fx["sup_file"].write_text(snap["text"], encoding="utf-8")
+
+            fake_sm_mod = SimpleNamespace(ManagedService=StubManagedServiceFail)
+            with patch.object(mod, "_load_service_manager_module", return_value=fake_sm_mod):
+                res_fail = mod.migrate_to_vanilla_st(
+                    install_root=fx["install_root"],
+                    hermes_home=fx["hermes_home"],
+                    source_root=fx["source_root"],
+                    vanilla_st_root=fx["vanilla_st_root"],
+                    authorized=True,
+                    target_port=8000,
+                    legacy_port=8799,
+                    health_timeout_seconds=0.5,
+                    port_check_fn=lambda _p: True,
+                    health_check_fn=lambda port, **_kw: {"ok": False, "error": "unhealthy"} if port == 8000 else {"ok": True},
+                    liveware_fn=lambda *, action, **_kw: {"ok": True, "status": "updated", "snapshot": []},
+                )
+            self.assertFalse(res_fail["ok"])
+            self.assertEqual(res_fail["status"], "rolled_back")
+            self.assertEqual(
+                events,
+                [
+                    "snapshot",
+                    "stop",
+                    "node_text",
+                    ("install_text", 0o644),
+                    "start",
+                    "stop",
+                    ("restore", initial_snap),
+                    "start",
+                ],
+            )
+
+    def test_preflight_fails_closed_when_no_service_manager_or_lifecycle_callbacks(self):
+        mod = load_module("nora_vanilla_migration_failclosed", UPDATER / "vanilla_st_migration.py")
+        # Real loader must resolve ops/updater/service_manager.py and expose ManagedService.discover
+        real_sm = mod._load_service_manager_module()
+        self.assertTrue(hasattr(real_sm, "ManagedService"))
+        self.assertTrue(callable(real_sm.ManagedService.discover))
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = self._build_fixture(Path(tmp))
+            inst_before = (fx["hermes_home"] / "nora-instance.json").read_bytes()
+            cfg_before = (fx["hermes_home"] / "config.yaml").read_bytes()
+            mode_marker = fx["install_root"] / "tavern-state/vanilla-st-mode.json"
+            liveware_called = []
+
+            class EmptyDiscovery:
+                @classmethod
+                def discover(cls, home, app):
+                    return None
+
+            fake_sm_mod = SimpleNamespace(ManagedService=EmptyDiscovery)
+            with patch.object(mod, "_load_service_manager_module", return_value=fake_sm_mod):
+                res = mod.migrate_to_vanilla_st(
+                    install_root=fx["install_root"],
+                    hermes_home=fx["hermes_home"],
+                    source_root=fx["source_root"],
+                    vanilla_st_root=fx["vanilla_st_root"],
+                    authorized=True,
+                    target_port=8000,
+                    legacy_port=8799,
+                    port_check_fn=lambda _p: True,
+                    liveware_fn=lambda **kw: liveware_called.append(kw),
+                )
+            self.assertFalse(res["ok"])
+            self.assertEqual(res["failureStage"], "preflight")
+            self.assertFalse(res["rollback"]["triggered"])
+            self.assertIn("SERVICE_MANAGER", (res.get("code") or "") + " " + (res.get("error") or ""))
+            self.assertEqual((fx["hermes_home"] / "nora-instance.json").read_bytes(), inst_before)
+            self.assertEqual((fx["hermes_home"] / "config.yaml").read_bytes(), cfg_before)
+            self.assertFalse(mode_marker.exists())
+            self.assertEqual(liveware_called, [])
+
+            # CLI main() entrypoint also fails closed when no ManagedService is discovered
+            import io
+            from contextlib import redirect_stdout
+            cli_buf = io.StringIO()
+            with patch.object(mod, "_load_service_manager_module", return_value=fake_sm_mod), \
+                 redirect_stdout(cli_buf):
+                rc = mod.main([
+                    "--install-root", str(fx["install_root"]),
+                    "--hermes-home", str(fx["hermes_home"]),
+                    "--source-root", str(fx["source_root"]),
+                    "--vanilla-st-root", str(fx["vanilla_st_root"]),
+                    "--authorized",
+                ])
+            self.assertEqual(rc, 1)
+            cli_res = json.loads(cli_buf.getvalue())
+            self.assertFalse(cli_res["ok"])
+            self.assertEqual(cli_res["failureStage"], "preflight")
+            self.assertEqual(cli_res["code"], "SERVICE_MANAGER_UNAVAILABLE")
+            self.assertFalse(cli_res["rollback"]["triggered"])
+            self.assertEqual((fx["hermes_home"] / "nora-instance.json").read_bytes(), inst_before)
+            self.assertEqual((fx["hermes_home"] / "config.yaml").read_bytes(), cfg_before)
+
 
 if __name__ == "__main__":
     unittest.main()

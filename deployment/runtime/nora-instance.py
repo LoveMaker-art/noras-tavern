@@ -111,7 +111,19 @@ def _configuration(home, config, record):
         raise RuntimeError('数据目录与受管程序重叠；请将 stateRoot 指向独立的数据目录，原文件未移动。')
     if declared.get('stateRoot') and mcp.get('NORA_MCP_STATE_ROOT') and state != absolute(mcp['NORA_MCP_STATE_ROOT'], 'MCP.stateRoot'):
         raise RuntimeError('实例数据目录冲突，未修改任何文件。')
-    app = absolute(str(declared.get('appRoot') or project or root / 'apps/tavern-runtime'), 'appRoot')
+    explicit_modes = {
+        value for value in (
+            record.get('runtimeMode'),
+            declared.get('runtimeMode'),
+            mcp.get('NORA_MCP_RUNTIME_MODE'),
+        )
+        if value in ('vanilla-st', 'legacy')
+    }
+    if len(explicit_modes) > 1:
+        raise RuntimeError('实例运行模式冲突，未修改任何文件。')
+    runtime_mode = next(iter(explicit_modes), None)
+    app_fallback = record.get('appRoot') if runtime_mode == 'vanilla-st' else None
+    app = absolute(str(declared.get('appRoot') or project or app_fallback or root / 'apps/tavern-runtime'), 'appRoot')
     if declared.get('appRoot') and project and app != absolute(project, 'MCP.appRoot'):
         raise RuntimeError('实例程序入口冲突，未修改任何文件。')
     ports = []
@@ -135,6 +147,8 @@ def _configuration(home, config, record):
               'installRoot': str(root), 'stateRoot': str(state), 'appRoot': str(app),
               'port': ports[0], 'desktopManaged': desktop,
               'serviceOwner': 'desktop' if desktop else declared.get('serviceOwner', 'external')}
+    if runtime_mode:
+        result['runtimeMode'] = runtime_mode
     for key in ('hermesInstallDir', 'python'):
         value = declared.get(key) or record.get(key)
         if value:
