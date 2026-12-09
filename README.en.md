@@ -4,15 +4,18 @@
 
 ## About
 
-Nora Tavern is an open-source, World-centered AI role-playing application that can be managed by an Agent. Built on SillyTavern, it retains compatibility with complex character cards, lorebooks, scripts, and extensions while organizing stories around persistent Worlds.
+Nora Tavern is an open-source project centered on **Nora, a personal roleplaying companion Agent**. Our goal is natural, ongoing, trustworthy companionship. Roleplay, creative work, content management, and maintenance are capabilities she can use as part of that experience.
 
-Nora runs in Hermes Agent and uses Nora MCP to read and manage Tavern with the user's authorization.
+Nora runs in **Hermes Agent**, with **ClawChat** as her conversation entry. You can chat, share ideas, and develop characters and stories with her, or ask her to carry out a specific task.
+
+**Tavern**, built on a SillyTavern fork, provides the role-playing experience. It retains compatibility with complex character cards, lorebooks, scripts, and extensions while organizing stories around persistent Worlds. Nora uses **Nora MCP** to read and manage Tavern with the user's authorization. You can talk with Nora and open Tavern when you want to play; Tavern can also be installed on its own.
 
 This core repository primarily develops, updates, and recovers existing Nora Tavern instances on the maintainer's Linux cloud server. It also supports users who install Hermes and Tavern directly on their own machines. The desktop launcher is maintained in a separate repository; core maintenance and direct installation have independent entry points.
 
 ## Features
 
-- **Agent management:** Nora can work with Worlds, sessions, characters, memory, Story Profile, and application state.
+- **Companionship and co-creation:** chat with Nora, share ideas, and develop stories together. Her personality is editable, and Story Profile supplies story preferences to support continued co-creation.
+- **Creative work and authorized assistance:** Nora uses Hermes skills for creation and maintenance, and Nora MCP to work with Worlds, sessions, characters, memory, Story Profile, and application state.
 - **World-centered stories:** characters, chats, resources, and persistent story state belong to a World.
 - **SillyTavern compatibility:** support for the existing card, lorebook, Regex, script, and extension ecosystem, within the documented [compatibility boundaries (Chinese)](docs/product/nora.md#plugins).
 - **Long-running role-play:** Story Ledger and Story Profile organize story context and preferences.
