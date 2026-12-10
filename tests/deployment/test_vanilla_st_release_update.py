@@ -1113,6 +1113,22 @@ class UpdateVanillaStLifecycleTests(unittest.TestCase):
             self.assertEqual(updated_cfg["mcp_servers"]["nora"]["env"]["NORA_MCP_BASE_URL"], "http://127.0.0.1:8000")
             self.assertEqual(updated_cfg["mcp_servers"]["nora"]["env"]["NORA_MCP_HERMES_HOME"], str(home))
 
+    def test_discover_vanilla_st_service_prefers_runner_module_over_older_installed_ops(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            # Put an older stub vanilla_st_migration.py inside installed apps/tavern-ops that rejects require_legacy_lifecycle
+            old_mig = base / "apps/tavern-ops/updater/vanilla_st_migration.py"
+            old_mig.parent.mkdir(parents=True)
+            old_mig.write_text(
+                "def _discover_clawnest_dropin_service(install_root, *, vanilla_data, sm_mod, manager_config=None):\n"
+                "    raise AssertionError('must not load stale installed vanilla_st_migration.py')\n",
+                encoding="utf-8",
+            )
+            fake_sm = SimpleNamespace(ManagedService=SimpleNamespace(discover=lambda *_a, **_kw: None))
+            # Should call runner's HERE/vanilla_st_migration.py (returns None cleanly on temp dir without crashing)
+            res = UPDATER.discover_vanilla_st_service(base, base / "apps/sillytavern-vanilla", fake_sm)
+            self.assertIsNone(res)
+
 
 if __name__ == "__main__":
     unittest.main()

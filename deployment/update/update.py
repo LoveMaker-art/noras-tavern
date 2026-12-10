@@ -1252,9 +1252,11 @@ def discover_vanilla_st_service(install_root, vanilla_st_root, service_module, *
     service = service_module.ManagedService.discover(install_root, vanilla_st_root, manager_config=manager_config)
     if service is not None:
         return service
-    mig_path = Path(install_root) / "apps/tavern-ops/updater/vanilla_st_migration.py"
+    # Always prefer the target release runner's vanilla_st_migration.py over any
+    # older installed apps/tavern-ops copy so new kwargs like require_legacy_lifecycle work.
+    mig_path = HERE / "vanilla_st_migration.py"
     if not mig_path.is_file():
-        mig_path = HERE / "vanilla_st_migration.py"
+        mig_path = Path(install_root) / "apps/tavern-ops/updater/vanilla_st_migration.py"
     if mig_path.is_file():
         mig_mod = module_at("update_vanilla_dropin_discovery", mig_path)
         return mig_mod._discover_clawnest_dropin_service(
