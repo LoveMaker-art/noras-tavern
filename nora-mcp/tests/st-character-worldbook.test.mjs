@@ -276,3 +276,81 @@ test('Worldbook create, entry CRUD (full ST 1.19 fields), globalSelect toggle, a
     assert.equal(delBook.deleted, true);
     assert.equal(mock.worldbooks.has('Arcane'), false);
 });
+
+test('character update syncs V1 creatorcomment + V2 creator_notes; listCharacters is compact; listCharacterChats handles missing chat dir', async () => {
+    const { StInspectionPlane } = await import('../dist/st/inspection-plane.js');
+    const { NoraRequestError } = await import('../dist/errors.js');
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'st-compat-real-'));
+    const charObj = {
+        avatar: 'Hero.png',
+        name: 'Hero',
+        description: 'X'.repeat(50000),
+        first_mes: 'Y'.repeat(30000),
+        creatorcomment: 'Old ST comment',
+        creator_notes: 'Old ST comment',
+        json_data: 'Z'.repeat(80000),
+        tags: ['fantasy'],
+        chat_size: 1234,
+        date_last_chat: 1700000000000,
+        data: {
+            name: 'Hero',
+            creator: 'AuthorA',
+            character_version: '2.0',
+            creator_notes: 'Old ST comment',
+            extensions: { world: 'HeroLore', fav: true },
+        },
+    };
+    const fakeHttp = {
+        async get() { return []; },
+        async download() { return Buffer.alloc(0); },
+        async post(route, body) {
+            if (route === '/api/characters/all') return [structuredClone(charObj)];
+            if (route === '/api/characters/get') {
+                if (body.avatar_url !== 'Hero.png') return null;
+                return structuredClone(charObj);
+            }
+            if (route === '/api/characters/merge-attributes') {
+                if (body.creatorcomment !== undefined) charObj.creatorcomment = body.creatorcomment;
+                if (body.creator_notes !== undefined) charObj.creator_notes = body.creator_notes;
+                if (body.data?.creator_notes !== undefined) charObj.data.creator_notes = body.data.creator_notes;
+                if (body.data?.extensions?.depth_prompt !== undefined) {
+                    charObj.data.extensions.depth_prompt = body.data.extensions.depth_prompt;
+                }
+                return { ok: true };
+            }
+            if (route === '/api/characters/chats') {
+                // Real ST 1.19.1 returns HTTP 200 { error: true } when chats/<char> dir doesn't exist yet
+                throw new NoraRequestError('POST /api/characters/chats failed (HTTP 200)', 'NORA_HTTP_FAILED', 200, 'rejected');
+            }
+            throw new Error(`Unexpected ${route}`);
+        },
+    };
+
+    const cwPlane = new StCharacterWorldbookPlane({ stateRoot: tmp, userDataRoot: tmp, uploadRoot: tmp }, fakeHttp);
+    const upd = await cwPlane.updateCharacter({
+        avatar: 'Hero.png',
+        creatorNotes: 'Updated notes v3',
+        depthPrompt: { prompt: 'Stay in character', depth: 3, role: 'system' },
+        confirm: true,
+    });
+    assert.equal(upd.ok, true);
+    assert.equal(charObj.creatorcomment, 'Updated notes v3');
+    assert.equal(charObj.creator_notes, 'Updated notes v3');
+    assert.equal(charObj.data.creator_notes, 'Updated notes v3');
+    assert.equal(charObj.data.extensions.depth_prompt.prompt, 'Stay in character');
+
+    const insp = new StInspectionPlane({ baseUrl: 'http://127.0.0.1:8000', configPath: tmp, mcpRoot: tmp, projectRoot: tmp, stRoot: tmp }, fakeHttp);
+    const listed = await insp.listCharacters();
+    assert.equal(listed.count, 1);
+    const serialized = JSON.stringify(listed);
+    assert.ok(serialized.length < 2000, `listCharacters must stay compact, got ${serialized.length} bytes`);
+    assert.equal(listed.characters[0].avatar, 'Hero.png');
+    assert.equal(listed.characters[0].name, 'Hero');
+    assert.equal(listed.characters[0].worldbook, 'HeroLore');
+    assert.equal(listed.characters[0].description, undefined);
+    assert.equal(listed.characters[0].json_data, undefined);
+
+    const chats = await insp.listCharacterChats({ avatar: 'Hero.png' });
+    assert.equal(chats.count, 0);
+    assert.deepEqual(chats.chats, []);
+});

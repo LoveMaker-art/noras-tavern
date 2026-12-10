@@ -69,10 +69,30 @@ export class StInspectionPlane {
   async listCharacters(): Promise<unknown> {
     const characters = await this.http.post("/api/characters/all", {});
     if (!Array.isArray(characters)) throw new StMcpError("characters endpoint returned non-array response");
+    const summaries = characters.filter(isRecord).map((char) => {
+      const data = isRecord(char.data) ? char.data : {};
+      const exts = isRecord(data.extensions) ? data.extensions : {};
+      const tags = Array.isArray(char.tags)
+        ? char.tags.filter((t): t is string => typeof t === "string")
+        : (Array.isArray(data.tags) ? data.tags.filter((t): t is string => typeof t === "string") : []);
+      return {
+        avatar: typeof char.avatar === "string" ? char.avatar : "",
+        name: typeof char.name === "string" ? char.name : (typeof data.name === "string" ? data.name : ""),
+        creator: typeof data.creator === "string" ? data.creator : (typeof char.creator === "string" ? char.creator : ""),
+        characterVersion: typeof data.character_version === "string" ? data.character_version : "",
+        tags,
+        worldbook: typeof exts.world === "string" ? exts.world : "",
+        fav: Boolean(char.fav || exts.fav),
+        chatSize: typeof char.chat_size === "number" ? char.chat_size : 0,
+        dateLastChat: char.date_last_chat ?? null,
+        dateAdded: char.date_added ?? null,
+      };
+    });
     return {
       schema: "st-character-list/v1",
-      count: characters.length,
-      characters,
+      count: summaries.length,
+      compact: true,
+      characters: summaries,
       inspectTool: "st.character.inspect",
       chatListTool: "st.character.chats",
     };
@@ -83,20 +103,46 @@ export class StInspectionPlane {
     metadata?: boolean;
     simple?: boolean;
   }): Promise<unknown> {
-    const chats = await this.http.post("/api/characters/chats", {
-      avatar_url: request.avatar,
-      metadata: Boolean(request.metadata),
-      simple: request.simple !== false,
-    });
-    if (isRecord(chats) && chats.error) throw new StMcpError(`chat directory not found for character: ${request.avatar}`);
+    let chats: unknown;
+    try {
+      chats = await this.http.post("/api/characters/chats", {
+        avatar_url: request.avatar,
+        metadata: Boolean(request.metadata),
+        simple: request.simple !== false,
+      });
+    } catch (error) {
+      const err = error as { code?: string; status?: number | null };
+      if (err?.code === "NORA_HTTP_FAILED" && err?.status === 200) {
+        // Real ST returns HTTP 200 { error: true } when a valid character has no chats directory yet.
+        const existing = await this.http.post("/api/characters/get", { avatar_url: request.avatar }).catch(() => null);
+        if (isRecord(existing)) {
+          return {
+            schema: "st-character-chats/v1",
+            avatar: request.avatar,
+            count: 0,
+            chats: [],
+            inspectTool: "st.chat.read_recent",
+          };
+        }
+      }
+      throw error;
+    }
+    if (isRecord(chats) && chats.error) {
+      return {
+        schema: "st-character-chats/v1",
+        avatar: request.avatar,
+        count: 0,
+        chats: [],
+        inspectTool: "st.chat.read_recent",
+      };
+    }
     if (!Array.isArray(chats)) throw new StMcpError("character chats endpoint returned non-array response");
     return {
       schema: "st-character-chats/v1",
       avatar: request.avatar,
       count: chats.length,
       chats,
-      inspectTool: "nora.session.read",
-      requiresWorldAndSessionId: true,
+      inspectTool: "st.chat.read_recent",
     };
   }
 
