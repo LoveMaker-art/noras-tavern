@@ -1129,6 +1129,61 @@ class UpdateVanillaStLifecycleTests(unittest.TestCase):
             res = UPDATER.discover_vanilla_st_service(base, base / "apps/sillytavern-vanilla", fake_sm)
             self.assertIsNone(res)
 
+    def test_dropin_vanilla_service_snapshot_matches_space_contract_and_syncs_changed_group(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            conf = base / ".clawling/supervisord/sillytavern-vanilla.conf"
+            conf.parent.mkdir(parents=True)
+            conf.write_text("[program:sillytavern-vanilla]\ncommand=node old/server.js\n", encoding="utf-8")
+            mig_mod = load_module("test_dropin_snap_mod", "ops/updater/vanilla_st_migration.py")
+            rpc_calls = []
+
+            class FakeRpc:
+                def reloadConfig(self):
+                    rpc_calls.append(("reloadConfig",))
+                    return [[[], ["sillytavern-vanilla"], []]]
+
+                def stopProcessGroup(self, name, wait):
+                    rpc_calls.append(("stopProcessGroup", name, wait))
+
+                def removeProcessGroup(self, name):
+                    rpc_calls.append(("removeProcessGroup", name))
+
+                def addProcessGroup(self, name):
+                    rpc_calls.append(("addProcessGroup", name))
+
+            svc = mig_mod._DropinVanillaService.__new__(mig_mod._DropinVanillaService)
+            svc.file = conf
+            svc.name = "sillytavern-vanilla"
+            svc.socket_path = "/tmp/fake.sock"
+            svc.log_path = None
+            svc.rpc = FakeRpc()
+
+            snap = svc.snapshot()
+            self.assertIsInstance(snap.get("descriptor"), dict)
+            self.assertEqual(snap["descriptor"]["file"], str(conf))
+            self.assertIsInstance(snap.get("text"), str)
+
+            # Verify update_space_tasks accepts this snapshot without raising SPACE_UNCONFIRMED
+            tasks = UPDATER.update_space_tasks(
+                base, base, base / "backup", base / "work",
+                managed=False, runtime_changed=True, migration=False,
+                service_snapshot=snap, swaps=[],
+            )
+            self.assertTrue(any(t["label"] == "service-backup" for t in tasks))
+
+            # Verify install_text syncs changed supervisord group
+            svc.install_text("[program:sillytavern-vanilla]\ncommand=node new/server.js\n", mode=0o644)
+            self.assertEqual(
+                rpc_calls,
+                [
+                    ("reloadConfig",),
+                    ("stopProcessGroup", "sillytavern-vanilla", True),
+                    ("removeProcessGroup", "sillytavern-vanilla"),
+                    ("addProcessGroup", "sillytavern-vanilla"),
+                ],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

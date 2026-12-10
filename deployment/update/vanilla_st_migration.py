@@ -167,13 +167,35 @@ class _DropinVanillaService:
         self.rpc = xmlrpc.client.ServerProxy("http://localhost/RPC2", transport=transport).supervisor
 
     def snapshot(self) -> dict:
+        descriptor = {"file": str(self.file), "name": self.name, "kind": "supervisord-dropin"}
         if self.file.is_file():
             return {
+                "descriptor": descriptor,
                 "existed": True,
                 "text": self.file.read_text(encoding="utf-8"),
                 "mode": self.file.stat().st_mode & 0o777,
             }
-        return {"existed": False, "text": None, "mode": 0o644}
+        return {"descriptor": descriptor, "existed": False, "text": "", "mode": 0o644}
+
+    def _reload_and_sync_group(self) -> None:
+        result = self.rpc.reloadConfig()
+        if not (isinstance(result, (list, tuple)) and result and isinstance(result[0], (list, tuple)) and len(result[0]) == 3):
+            return
+        added, changed, removed = result[0]
+        if self.name in removed or self.name in changed:
+            try:
+                self.rpc.stopProcessGroup(self.name, True)
+            except Exception:
+                pass
+            try:
+                self.rpc.removeProcessGroup(self.name)
+            except Exception:
+                pass
+        if self.name in added or self.name in changed:
+            try:
+                self.rpc.addProcessGroup(self.name)
+            except Exception:
+                pass
 
     def node_text(self, command: list[str], directory: str) -> str:
         lines = [
@@ -200,7 +222,7 @@ class _DropinVanillaService:
 
     def install_text(self, text: str, *, mode: int = 0o644, **_kw) -> None:
         _atomic_write_bytes(self.file, text.encode("utf-8"), mode=mode)
-        self.rpc.reloadConfig()
+        self._reload_and_sync_group()
 
     def stop(self) -> None:
         try:
@@ -215,7 +237,7 @@ class _DropinVanillaService:
         try:
             state = str(self.rpc.getProcessInfo(self.name).get("statename", "")).lower()
         except Exception:
-            self.rpc.reloadConfig()
+            self._reload_and_sync_group()
             state = str(self.rpc.getProcessInfo(self.name).get("statename", "")).lower()
         if state not in ("running", "starting"):
             self.rpc.startProcess(self.name, True)
@@ -232,7 +254,7 @@ class _DropinVanillaService:
             _atomic_write_bytes(self.file, snap["text"].encode("utf-8"), mode=snap.get("mode", 0o644))
         else:
             self.file.unlink(missing_ok=True)
-        self.rpc.reloadConfig()
+        self._reload_and_sync_group()
 
 
 def _discover_clawnest_dropin_service(
