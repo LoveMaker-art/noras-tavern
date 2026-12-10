@@ -2203,7 +2203,7 @@ def _install_vanilla_st(
 
     applied = []
     runtime_stopped = False
-    committed = False
+    vanilla_committed = False
     transaction = {
         "schema": 1,
         "status": "prepared",
@@ -2367,7 +2367,7 @@ def _install_vanilla_st(
         json_write(update_root / "installed.json", installed)
         json_write(update_root / "installed-manifest.json", manifest)
         json_write(transaction_file, {**transaction, "status": "committed"})
-        committed = True
+        vanilla_committed = True
         try:
             record_backup(install_root, backup, "committed")
             backup_retention = prune_backup_history(install_root, backup, hermes_home=hermes_home)
@@ -2415,7 +2415,7 @@ def _install_vanilla_st(
             install_root=install_root / "apps",
             context={"stage": "update_apply"},
         )
-        if committed:
+        if vanilla_committed:
             raise RuntimeError(f"更新已验证提交，但结果传递或收尾失败；请检查状态，不要重装：{error}; backup={backup}") from error
         log("2.0 更新未完成，恢复更新前版本")
         if not is_sunset_migration and runtime_stopped and service is not None:
