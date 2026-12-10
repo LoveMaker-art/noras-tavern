@@ -19,7 +19,7 @@ reading maintenance results, and running owner-confirmed legacy asset commands.
 ## Unified 2.0 core scope and retirement policy
 
 - **Unified cloud core**: Cloud core updates now package and deliver the
-  official zero-modification SillyTavern (`1.19.0`, default port `8000`)
+  official zero-modification SillyTavern (`1.19.1`, default port `8000`)
   together with Nora's skills, MCP manager, and operations scripts in one
   release. Do not refuse a cloud Nora 2.0 SillyTavern core update as a separate
   product. Only completely external, unmanaged third-party SillyTavern

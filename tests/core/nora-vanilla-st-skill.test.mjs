@@ -159,10 +159,79 @@ test('nora-updater skill and compatibility reference enforce 2.0 unified sunset 
 
     // Release compatibility contract covers vanillaSt artifact & 2.0 in-place upgrade
     assert.match(compat, /vanillaSt/);
-    assert.match(compat, /nora-vanilla-st-1\.19\.0\.tar\.gz/);
+    assert.match(compat, /nora-vanilla-st-1\.19\.1\.tar\.gz/);
     assert.match(compat, /NORA_MCP_RUNTIME_MODE/);
     assert.match(compat, /NORA_MCP_HERMES_HOME/);
     assert.match(compat, /tavern-state\/native/);
     assert.match(compat, /apps\/tavern-runtime/);
     assert.match(compat, /nora-skill-library/);
+});
+
+test('ST 1.19.1 structured knowledge base (7 st-kb docs), st-mcp alignment, and full 12-domain tool routing are complete', () => {
+    const kbFiles = [
+        'README.md',
+        'characters-and-personas.md',
+        'world-info.md',
+        'presets-and-macros.md',
+        'regex-and-quick-replies.md',
+        'extensions-and-community-cards.md',
+        'connections-mobile-and-troubleshooting.md',
+    ];
+
+    const registeredTools = extractRegisteredMcpTools();
+    const skill = read('nora/skills/creative/tavern/SKILL.md');
+    const vanillaRef = read('nora/skills/creative/tavern/references/vanilla-st.md');
+    const opsSkill = read('nora/skills/creative/tavern-ops/SKILL.md');
+    const agents = read('nora/AGENTS.md');
+
+    // st-mcp logical identity alignment across skills & AGENTS.md
+    for (const [label, content] of [
+        ['nora/AGENTS.md', agents],
+        ['tavern/SKILL.md', skill],
+        ['tavern/references/vanilla-st.md', vanillaRef],
+        ['tavern-ops/SKILL.md', opsSkill],
+    ]) {
+        assert.match(content, /st-mcp/, `${label} must reference st-mcp`);
+    }
+
+    // All 7 st-kb files exist, are linked from SKILL.md, and cite only real registered MCP tools
+    const kbReadme = read('nora/skills/creative/tavern/references/st-kb/README.md');
+    for (const file of kbFiles) {
+        const rel = `nora/skills/creative/tavern/references/st-kb/${file}`;
+        assert.ok(fs.existsSync(path.join(root, rel)), `Missing ST KB file: ${rel}`);
+        const content = read(rel);
+        assert.ok(content.trim().length > 300, `ST KB file too short: ${rel}`);
+        assert.ok(skill.includes(`references/st-kb/${file}`), `tavern/SKILL.md must route to references/st-kb/${file}`);
+        if (file !== 'README.md') {
+            assert.ok(kbReadme.includes(file), `st-kb/README.md must link to ${file}`);
+        }
+        const cited = new Set([...content.matchAll(/`((?:st|nora)\.[a-z0-9_.]+)`/g)].map((m) => m[1]));
+        for (const toolName of cited) {
+            assert.ok(registeredTools.has(toolName), `Unknown MCP tool cited in ${rel}: ${toolName}`);
+        }
+    }
+
+    // All 33 newly added ST 12-domain control tools exist in server.ts and are documented in vanilla-st.md
+    const newControlTools = [
+        'st.character.update', 'st.character.delete', 'st.character.export',
+        'st.worldbook.create', 'st.worldbook.upsert_entry', 'st.worldbook.delete_entry', 'st.worldbook.delete', 'st.worldbook.set_global',
+        'st.preset.list', 'st.preset.inspect', 'st.preset.save', 'st.preset.delete',
+        'st.regex.upsert', 'st.regex.set_enabled', 'st.regex.delete',
+        'st.quick_reply.upsert_set', 'st.quick_reply.delete_set',
+        'st.extension.update', 'st.extension.uninstall', 'st.extension.settings_get', 'st.extension.settings_update',
+        'st.user_persona.list', 'st.user_persona.upsert', 'st.user_persona.delete',
+        'st.chat.manage', 'st.chat.authors_note',
+        'st.group.list', 'st.group.upsert', 'st.group.delete',
+        'st.background.list', 'st.background.manage',
+        'st.connection.get', 'st.connection.update',
+    ];
+    for (const toolName of newControlTools) {
+        assert.ok(registeredTools.has(toolName), `Missing tool in server.ts: ${toolName}`);
+        assert.ok(vanillaRef.includes(toolName), `vanilla-st.md must document ${toolName}`);
+    }
+
+    // Packaging coverage: release-source.mjs includes ops/skills/creative/tavern/references/*
+    const releaseSource = read('tooling/release/release-source.mjs');
+    assert.match(releaseSource, /ops\/skills\/creative\/tavern\//);
+    assert.match(releaseSource, /file\.startsWith\(`\$\{root\}references\/`\)/);
 });

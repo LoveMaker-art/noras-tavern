@@ -1,10 +1,11 @@
 {
   "name": "nora-mcp",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
-  "description": "Single MCP control plane for Nora Tavern, including Nora product controls and SillyTavern core controls.",
+  "description": "st-mcp: Full-domain MCP control plane for official SillyTavern (with nora-mcp compatibility alias and legacy Nora Tavern controls).",
   "bin": {
+    "st-mcp": "./dist/server.js",
     "nora-mcp": "./dist/server.js"
   },
   "scripts": {

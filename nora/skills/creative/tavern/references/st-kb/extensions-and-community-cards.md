@@ -1,0 +1,54 @@
+# 第三方扩展、社区卡协同与 ST 1.19.1 安全限制
+
+## 1. SillyTavern 1.19.1 扩展分层架构
+
+原版 SillyTavern 区分三类扩展，处理方式完全不同：
+
+1. **官方内置扩展**（位于 ST 核心目录，如 `regex`、`quick-reply`、`memory`、`tts`、`vectors`、`connection-manager` 等）：随 ST 1.19.1 底座自带，**严禁卸载**，只能通过界面或设置开关。
+2. **Nora 2.0 精装预装社区扩展**（随底座离线预置在用户扩展目录，默认启用）：
+   - **酒馆助手（`JS-Slash-Runner`）**：几乎所有中文重度社区卡的运行基座，提供增强前端脚本、HTML 渲染容器、变量接口与辅助命令；
+   - **提示词模板（`ST-Prompt-Template`）**：支持在世界书/提示词中使用 EJS 模板条件语法（`<% if (...) { %>`），大量中文复杂世界观卡依赖它。
+   - **保护规则**：这两项属于保留内置组件，`st.extension.uninstall` 在代码层硬禁止卸载，避免破坏玩家现有重度卡生态。
+3. **第三方社区扩展**（位于用户扩展目录，在 `extension_settings.disabledExtensions` 中以 `third-party/<目录名>` 记录禁用状态）：
+   - 玩家按需安装（例如 MVU 变量更新器 `MagVarUpdate`、聊天总结、自定义渲染插件等）。
+   - **禁用即默认安全**：通过 `st.extension.install` 安装任何第三方扩展时，底层会先隔离拉取（60s 超时）、校验扩展清单，并**先写入禁用列表再发布**，经玩家二次确认后才用 `st.extension.set_enabled` 启用。
+
+---
+
+## 2. 中文社区卡常见三大件协同关系（酒馆助手 + 提示词模板 + MVU）
+
+当玩家导入复杂中文社区卡（如带属性面板、好感度、背包、任务栏的 RPG/恋爱卡）时：
+
+1. **先做只读依赖预检**：调用 `st.card.preflight` 检查卡片声明依赖（是否用到 `JS-Slash-Runner`、`ST-Prompt-Template`、`MVU`、局部正则与绑卡世界书），再用 `st.extension.registry` 对照当前启用状态。
+2. **各司其职**：
+   - `ST-Prompt-Template` 负责把提示词/世界书里的条件模板渲染成最终发给模型的文本；
+   - `JS-Slash-Runner`（酒馆助手）负责前端渲染卡片自带的交互面板、变量操作命令与局部前端逻辑；
+   - **MVU（`MagVarUpdate`）** 负责在每轮剧情后解析并更新 `stat_data` 变量（通常通过世界书里的 `[InitVar]`、`[mvu_update]` 条目和可选的独立解析小模型协作）。
+3. **排查“变量不更新 / 面板没数据”**：
+   - 先用 `st.extension.registry` 确认 `JS-Slash-Runner`、`ST-Prompt-Template`（以及如需要时的 MVU）都已启用；
+   - 用 `st.mvu.settings.get` 与 `st.mvu.entries` 查看 MVU 更新方式与世界书内 `[InitVar]` / `[mvu_update]` 条目是否误被禁用；
+   - 用 `st.logs.read` 查脱敏运行日志，确认不是独立解析模型超时或卡脚本报错。
+
+---
+
+## 3. SillyTavern 1.19.1 安全更新：`style` 标签与 CharX 导入限制
+
+升级至官方 **SillyTavern 1.19.1** 后，官方修复了两项高危安全漏洞，玩家可能会在少数老旧社区卡上遇到现象变化，需用大白话精准解释：
+
+1. **聊天消息 / 角色卡内 `<style>` 块脚本执行拦截（XSS 修复）**：
+   - **现象**：极少数写法不规范的老美化卡或老状态栏正则，在 `<style>` 块里混写了非法内容、危险协议或试图借样式标签执行脚本时，1.19.1 的 HTML 净化器（DOMPurify + 样式过滤）会自动剥离或拦截危险片段，表现为局部样式不生效。
+   - **大白话解释与建议**：这是官方 1.19.1 为保护账号与设备安全新增的防护，**绝不要关闭安全净化或修改 ST 源码**；如果只是普通 CSS 排版失效，可用标准 `st.appearance.update`（白名单 `customCss`）或符合规范的正则样式替代，老卡自身不兼容脚本则如实告知玩家需等待原作者更新。
+2. **CharX / BYAF 导卡路径覆盖修复**：
+   - 1.19.1 收紧了导入 CharX/BYAF 压缩包时内嵌资产的文件名校验，防止同名或特殊路径覆盖其他角色的资源文件。若极少数打包不规范的 `.charx` 报错，建议玩家先转存标准 PNG/JSON 角色卡再导入。
+
+---
+
+## 4. 对应 `st-mcp` 工具与硬护栏
+- 只读：`st.card.preflight`、`st.extension.registry`、`st.extension.settings_get`（递归剥离所有 `key`/`token`/`secret`/`password`/`auth` 凭据字段）、`st.mvu.settings.get`、`st.mvu.entries`、`st.plugin.registry`。
+- 写入（均需 `confirm: true`）：
+  - `st.extension.install`（>10s 操作，先告知预计等待 15–60 秒；隔离暂存、默认禁用安装）；
+  - `st.extension.set_enabled`（二次确认启停）；
+  - `st.extension.update`（>10s 操作，60s 超时拉取更新）；
+  - `st.extension.uninstall`（硬禁止卸载内置/保留扩展并自动清理禁用列表）；
+  - `st.extension.settings_update`（仅改非敏感配置，代码层硬拒一切密钥/令牌字段）。
+- **刷新提醒**：扩展安装、更新、启停、卸载或配置修改后，回复**首行必须加粗**：`**请先刷新 SillyTavern 页面再继续操作**`。

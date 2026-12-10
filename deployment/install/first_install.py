@@ -1324,7 +1324,7 @@ def prepare_nora_mcp_dependencies(source_mcp: Path, work: Path) -> None:
 
 
 def start_vanilla_st(hermes_home: Path, install_root: Path, port: int) -> dict:
-    """Start vanilla SillyTavern 1.19.0 via service manager or detached process and verify health + CSRF."""
+    """Start vanilla SillyTavern 1.19.1 via service manager or detached process and verify health + CSRF."""
     tpl_path = install_root / "apps/tavern-ops/installer/vanilla_st_template.py"
     if not tpl_path.is_file():
         tpl_path = HERE / "vanilla_st_template.py"

@@ -9,6 +9,10 @@ import { NoraHttpClient } from "./http.js";
 import { StInspectionPlane } from "./st/inspection-plane.js";
 import { verifyVanillaStInstance } from "./st/instance-verify.js";
 import { VanillaStControlPlane } from "./st/vanilla-control-plane.js";
+import { StCharacterWorldbookPlane } from "./st/character-worldbook-plane.js";
+import { StPresetsRegexQrPlane } from "./st/presets-regex-qr-plane.js";
+import { StExtensionPersonaPlane } from "./st/extension-persona-plane.js";
+import { StChatGroupBgConnPlane } from "./st/chat-group-bg-conn-plane.js";
 import { readRecentVanillaChat, searchVanillaChat } from "./st/chat-reader.js";
 import { readVanillaStLogs } from "./st/logs-reader.js";
 import { readSoulFile, updateSoulFile } from "./st/persona-soul.js";
@@ -18,10 +22,14 @@ const config = loadConfig();
 const http = new NoraHttpClient(config.baseUrl, config.timeoutMs);
 const control = new StInspectionPlane(config, http);
 const vanilla = new VanillaStControlPlane(config, http);
+const charWorldbook = new StCharacterWorldbookPlane(config, http);
+const presetsRegexQr = new StPresetsRegexQrPlane(config, http);
+const extPersona = new StExtensionPersonaPlane(config, http);
+const chatGroupBgConn = new StChatGroupBgConnPlane(config, http);
 const nora = new NoraControlPlane(config, http);
 const mcp = new McpServer({
-  name: "nora-mcp",
-  version: "0.3.1",
+  name: "st-mcp",
+  version: "0.4.0",
 });
 const server = { tool: createToolRegistrar(mcp, config, http) };
 
@@ -262,6 +270,497 @@ server.tool(
     filter: z.string().trim().max(120).optional(),
   },
   async (request) => textResult(await readVanillaStLogs(config, request)),
+);
+
+const presetApiEnum = z.enum([
+  "openai",
+  "textgenerationwebui",
+  "novel",
+  "kobold",
+  "instruct",
+  "context",
+  "sysprompt",
+  "reasoning",
+]);
+
+server.tool(
+  "st.character.update",
+  "Merge-update a SillyTavern character card (description, personality, scenario, firstMes, alternateGreetings, creatorNotes, tags, worldbook binding, depthPrompt) via official /api/characters/merge-attributes with readback verification. Requires confirm: true.",
+  {
+    avatar: z.string().min(1).max(200),
+    name: z.string().min(1).max(200).optional(),
+    description: z.string().max(200000).optional(),
+    personality: z.string().max(100000).optional(),
+    scenario: z.string().max(100000).optional(),
+    firstMes: z.string().max(100000).optional(),
+    mesExample: z.string().max(100000).optional(),
+    creatorNotes: z.string().max(100000).optional(),
+    systemPrompt: z.string().max(100000).optional(),
+    postHistoryInstructions: z.string().max(100000).optional(),
+    alternateGreetings: z.array(z.string().max(100000)).max(100).optional(),
+    tags: z.array(z.string().max(100)).max(100).optional(),
+    worldbook: z.string().max(200).optional(),
+    depthPrompt: z.object({
+      prompt: z.string().max(100000),
+      depth: z.number().int().min(0).max(100).optional(),
+      role: z.enum(["system", "user", "assistant"]).optional(),
+    }).optional(),
+    extensions: z.record(z.unknown()).optional(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await charWorldbook.updateCharacter(request)),
+);
+
+server.tool(
+  "st.character.delete",
+  "Delete a SillyTavern character card via official /api/characters/delete with readback verification. Defaults deleteChats: false to protect chat history. Requires confirm: true.",
+  {
+    avatar: z.string().min(1).max(200),
+    deleteChats: z.boolean().optional(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await charWorldbook.deleteCharacter(request)),
+);
+
+server.tool(
+  "st.character.export",
+  "Export a SillyTavern character card (JSON or PNG) to the controlled instance exports directory via official /api/characters/export. Requires confirm: true.",
+  {
+    avatar: z.string().min(1).max(200),
+    format: z.enum(["json", "png"]).optional(),
+    fileName: z.string().min(1).max(200).optional(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await charWorldbook.exportCharacter(request)),
+);
+
+const worldbookEntryFields = {
+  uid: z.number().int().min(0).optional(),
+  key: z.array(z.string().max(500)).max(200).optional(),
+  keysecondary: z.array(z.string().max(500)).max(200).optional(),
+  content: z.string().max(200000).optional(),
+  comment: z.string().max(1000).optional(),
+  constant: z.boolean().optional(),
+  selective: z.boolean().optional(),
+  selectiveLogic: z.number().int().min(0).max(3).optional(),
+  order: z.number().int().min(0).max(10000).optional(),
+  position: z.number().int().min(0).max(7).optional(),
+  depth: z.number().int().min(0).max(1000).optional(),
+  role: z.number().int().min(0).max(2).optional(),
+  disable: z.boolean().optional(),
+  preventRecursion: z.boolean().optional(),
+  excludeRecursion: z.boolean().optional(),
+  sticky: z.number().int().min(0).max(1000).optional(),
+  cooldown: z.number().int().min(0).max(1000).optional(),
+  delay: z.number().int().min(0).max(1000).optional(),
+  probability: z.number().int().min(0).max(100).optional(),
+  useProbability: z.boolean().optional(),
+};
+
+server.tool(
+  "st.worldbook.create",
+  "Create or import a SillyTavern World Info book via official /api/worldinfo/edit with readback verification. Requires confirm: true.",
+  {
+    name: z.string().min(1).max(200),
+    entries: z.union([z.array(z.object(worldbookEntryFields)), z.record(z.object(worldbookEntryFields))]).optional(),
+    importFilePath: z.string().min(1).optional(),
+    overwrite: z.boolean().optional(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await charWorldbook.createWorldbook(request)),
+);
+
+server.tool(
+  "st.worldbook.upsert_entry",
+  "Create or update a single World Info entry with full SillyTavern 1.19 fields (key, keysecondary, content, comment, constant, selective, order, position, depth, disable, preventRecursion, excludeRecursion, sticky, cooldown, delay). Requires confirm: true.",
+  {
+    book: z.string().min(1).max(200),
+    ...worldbookEntryFields,
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await charWorldbook.upsertWorldbookEntry(request)),
+);
+
+server.tool(
+  "st.worldbook.delete_entry",
+  "Delete a single entry by uid from a SillyTavern World Info book with readback verification. Requires confirm: true.",
+  {
+    book: z.string().min(1).max(200),
+    uid: z.number().int().min(0),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await charWorldbook.deleteWorldbookEntry(request)),
+);
+
+server.tool(
+  "st.worldbook.delete",
+  "Delete an entire SillyTavern World Info book via official /api/worldinfo/delete with readback verification. Requires confirm: true.",
+  {
+    book: z.string().min(1).max(200),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await charWorldbook.deleteWorldbook(request)),
+);
+
+server.tool(
+  "st.worldbook.set_global",
+  "Update SillyTavern global active worldbooks (world_info.globalSelect) without modifying other settings. Requires confirm: true.",
+  {
+    books: z.array(z.string().min(1).max(200)).max(100).optional(),
+    add: z.array(z.string().min(1).max(200)).max(100).optional(),
+    remove: z.array(z.string().min(1).max(200)).max(100).optional(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await charWorldbook.setGlobalWorldbooks(request)),
+);
+
+server.tool(
+  "st.preset.list",
+  "List SillyTavern presets across Chat Completion, Text Completion, Instruct, Context, Sysprompt, and Reasoning categories (read-only).",
+  {
+    apiId: presetApiEnum.optional(),
+  },
+  async (request) => textResult(await presetsRegexQr.listPresets(request)),
+);
+
+server.tool(
+  "st.preset.inspect",
+  "Read a single SillyTavern preset JSON with sensitive field redaction (read-only).",
+  {
+    name: z.string().min(1).max(200),
+    apiId: presetApiEnum.optional(),
+  },
+  async (request) => textResult(await presetsRegexQr.inspectPreset(request)),
+);
+
+server.tool(
+  "st.preset.save",
+  "Create or merge-update a SillyTavern preset (sampling parameters and Prompt Manager blocks/ordering) via /api/presets/save with secret blocking and readback verification. Requires confirm: true.",
+  {
+    name: z.string().min(1).max(200),
+    apiId: presetApiEnum.optional(),
+    preset: z.record(z.unknown()).optional(),
+    sampling: z.object({
+      temperature: z.number().min(0).max(5).optional(),
+      top_p: z.number().min(0).max(1).optional(),
+      top_k: z.number().int().min(0).max(500).optional(),
+      frequency_penalty: z.number().min(-2).max(2).optional(),
+      presence_penalty: z.number().min(-2).max(2).optional(),
+      openai_max_tokens: z.number().int().min(1).max(128000).optional(),
+      openai_max_context: z.number().int().min(512).max(2000000).optional(),
+      stream_openai: z.boolean().optional(),
+    }).optional(),
+    prompts: z.array(z.object({
+      identifier: z.string().min(1).max(160),
+      name: z.string().max(200).optional(),
+      role: z.enum(["system", "user", "assistant"]).optional(),
+      content: z.string().max(200000).optional(),
+      system_prompt: z.boolean().optional(),
+      marker: z.boolean().optional(),
+      injection_position: z.number().int().min(0).max(2).optional(),
+      injection_depth: z.number().int().min(0).max(1000).optional(),
+      injection_order: z.number().int().min(0).max(10000).optional(),
+      forbid_overrides: z.boolean().optional(),
+    })).max(200).optional(),
+    promptOrder: z.array(z.object({
+      identifier: z.string().min(1).max(160),
+      enabled: z.boolean(),
+    })).max(300).optional(),
+    removePromptIdentifiers: z.array(z.string().min(1).max(160)).max(100).optional(),
+    selectActive: z.boolean().optional(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await presetsRegexQr.savePreset(request)),
+);
+
+server.tool(
+  "st.preset.delete",
+  "Delete a user-specified SillyTavern preset via official /api/presets/delete with readback verification. Requires confirm: true.",
+  {
+    name: z.string().min(1).max(200),
+    apiId: presetApiEnum.optional(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await presetsRegexQr.deletePreset(request)),
+);
+
+server.tool(
+  "st.regex.upsert",
+  "Create or update a global (extension_settings.regex) or character-scoped (extensions.regex_scripts) SillyTavern regex script with full ST 1.19 fields. Requires confirm: true.",
+  {
+    scope: z.enum(["global", "character"]).optional(),
+    avatar: z.string().min(1).max(200).optional(),
+    id: z.string().min(1).max(160).optional(),
+    scriptName: z.string().min(1).max(200),
+    findRegex: z.string().min(1).max(20000),
+    replaceString: z.string().max(50000),
+    trimStrings: z.array(z.string().max(1000)).max(50).optional(),
+    placement: z.array(z.number().int().min(1).max(6)).max(10).optional(),
+    disabled: z.boolean().optional(),
+    markdownOnly: z.boolean().optional(),
+    promptOnly: z.boolean().optional(),
+    runOnEdit: z.boolean().optional(),
+    substituteRegex: z.union([z.literal(0), z.literal(1), z.literal(2)]).optional(),
+    minDepth: z.number().int().min(0).max(10000).nullable().optional(),
+    maxDepth: z.number().int().min(0).max(10000).nullable().optional(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await presetsRegexQr.upsertRegex(request)),
+);
+
+server.tool(
+  "st.regex.set_enabled",
+  "Enable or disable a global or character-scoped SillyTavern regex script with readback verification. Requires confirm: true.",
+  {
+    scope: z.enum(["global", "character"]).optional(),
+    avatar: z.string().min(1).max(200).optional(),
+    id: z.string().min(1).max(160).optional(),
+    scriptName: z.string().min(1).max(200).optional(),
+    enabled: z.boolean(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await presetsRegexQr.setRegexEnabled(request)),
+);
+
+server.tool(
+  "st.regex.delete",
+  "Delete a global or character-scoped SillyTavern regex script with readback verification. Requires confirm: true.",
+  {
+    scope: z.enum(["global", "character"]).optional(),
+    avatar: z.string().min(1).max(200).optional(),
+    id: z.string().min(1).max(160).optional(),
+    scriptName: z.string().min(1).max(200).optional(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await presetsRegexQr.deleteRegex(request)),
+);
+
+server.tool(
+  "st.quick_reply.upsert_set",
+  "Create or update a SillyTavern Quick Reply V2 set and optionally toggle its global active state without modifying unrelated settings. Requires confirm: true.",
+  {
+    name: z.string().min(1).max(200),
+    disableSend: z.boolean().optional(),
+    placeBeforeInput: z.boolean().optional(),
+    injectInput: z.boolean().optional(),
+    color: z.string().max(80).optional(),
+    qrList: z.array(z.object({
+      id: z.number().int().min(0).optional(),
+      label: z.string().min(1).max(120),
+      title: z.string().max(300).optional(),
+      message: z.string().max(50000),
+      isHidden: z.boolean().optional(),
+      automationId: z.string().max(120).optional(),
+      executeOnStartup: z.boolean().optional(),
+      executeOnUser: z.boolean().optional(),
+      executeOnAi: z.boolean().optional(),
+      executeOnChatChange: z.boolean().optional(),
+      executeOnGroupMemberDraft: z.boolean().optional(),
+      executeOnNewChat: z.boolean().optional(),
+    })).max(200),
+    enableGlobal: z.boolean().optional(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await presetsRegexQr.upsertQuickReplySet(request)),
+);
+
+server.tool(
+  "st.quick_reply.delete_set",
+  "Delete a SillyTavern Quick Reply V2 set via /api/quick-replies/delete and clean its global setList reference. Requires confirm: true.",
+  {
+    name: z.string().min(1).max(200),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await presetsRegexQr.deleteQuickReplySet(request)),
+);
+
+server.tool(
+  "st.extension.update",
+  "Pull updates for an installed third-party SillyTavern extension with isolated 60s timeout and manifest validation. Requires confirm: true.",
+  {
+    extensionName: z.string().min(1).max(200),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await extPersona.updateExtension(request)),
+);
+
+server.tool(
+  "st.extension.uninstall",
+  "Uninstall a third-party SillyTavern extension and clean disabledExtensions. Hard-blocks uninstalling built-in or reserved extensions (JS-Slash-Runner, ST-Prompt-Template, etc.). Requires confirm: true.",
+  {
+    extensionName: z.string().min(1).max(200),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await extPersona.uninstallExtension(request)),
+);
+
+server.tool(
+  "st.extension.settings_get",
+  "Read non-sensitive configuration under extension_settings.<extensionKey>. Recursively strips/redacts key/token/secret/password/auth fields and never reads secrets.json or .env.",
+  {
+    extensionKey: z.string().min(1).max(200),
+  },
+  async (request) => textResult(await extPersona.getExtensionSettings(request)),
+);
+
+server.tool(
+  "st.extension.settings_update",
+  "Merge non-sensitive configuration into extension_settings.<extensionKey>. Hard-rejects sensitive keys (key/token/secret/password/auth) and credential values. Requires confirm: true.",
+  {
+    extensionKey: z.string().min(1).max(200),
+    patch: z.record(z.unknown()),
+    replace: z.boolean().optional(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await extPersona.updateExtensionSettings(request)),
+);
+
+server.tool(
+  "st.user_persona.list",
+  "List SillyTavern player User Personas (power_user.personas / persona_descriptions / default_persona), strictly isolated from Nora SOUL.md.",
+  {},
+  async () => textResult(await extPersona.listUserPersonas()),
+);
+
+server.tool(
+  "st.user_persona.upsert",
+  "Create or update a SillyTavern player User Persona (power_user.personas / persona_descriptions / default_persona) without touching Nora SOUL.md. Requires confirm: true.",
+  {
+    avatarId: z.string().min(1).max(200),
+    name: z.string().min(1).max(160),
+    description: z.string().max(100000).optional(),
+    title: z.string().max(200).optional(),
+    position: z.number().int().min(0).max(9).optional(),
+    depth: z.number().int().min(0).max(1000).optional(),
+    role: z.number().int().min(0).max(2).optional(),
+    lorebook: z.string().max(200).optional(),
+    connections: z.array(z.object({
+      type: z.enum(["character", "group"]),
+      id: z.string().min(1).max(200),
+    })).max(200).optional(),
+    setDefault: z.boolean().optional(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await extPersona.upsertUserPersona(request)),
+);
+
+server.tool(
+  "st.user_persona.delete",
+  "Delete a SillyTavern player User Persona from power_user without touching Nora SOUL.md. Requires confirm: true.",
+  {
+    avatarId: z.string().min(1).max(200),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await extPersona.deleteUserPersona(request)),
+);
+
+server.tool(
+  "st.chat.manage",
+  "Manage SillyTavern chat files (rename, export to controlled exports directory, or delete). Never sends or generates story messages. Requires confirm: true.",
+  {
+    action: z.enum(["rename", "export", "delete"]),
+    avatar: z.string().min(1).max(200).optional(),
+    chatFile: z.string().min(1).max(260),
+    newName: z.string().min(1).max(260).optional(),
+    format: z.enum(["jsonl", "txt"]).optional(),
+    isGroup: z.boolean().optional(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await chatGroupBgConn.manageChat(request)),
+);
+
+server.tool(
+  "st.chat.authors_note",
+  "Read (action: 'get') or update (action: 'update', requires confirm: true) a SillyTavern chat's Author's Note metadata (prompt, depth, interval, position, role) without modifying any chat message lines.",
+  {
+    action: z.enum(["get", "update"]),
+    avatar: z.string().min(1).max(200).optional(),
+    chatFile: z.string().min(1).max(260),
+    isGroup: z.boolean().optional(),
+    prompt: z.string().max(100000).optional(),
+    depth: z.number().int().min(0).max(1000).optional(),
+    interval: z.number().int().min(0).max(1000).optional(),
+    position: z.number().int().min(0).max(2).optional(),
+    role: z.number().int().min(0).max(2).optional(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await chatGroupBgConn.authorsNote(request)),
+);
+
+server.tool(
+  "st.group.list",
+  "List SillyTavern group chats and their member/strategy settings (read-only).",
+  {},
+  async () => textResult(await chatGroupBgConn.listGroups()),
+);
+
+server.tool(
+  "st.group.upsert",
+  "Create or update a SillyTavern group chat (name, members, activationStrategy, generationMode, allowSelfResponses) with readback verification. Requires confirm: true.",
+  {
+    id: z.string().min(1).max(120).optional(),
+    name: z.string().min(1).max(200),
+    members: z.array(z.string().min(1).max(200)).max(100),
+    activationStrategy: z.number().int().min(0).max(2).optional(),
+    generationMode: z.number().int().min(0).max(2).optional(),
+    allowSelfResponses: z.boolean().optional(),
+    disabledMembers: z.array(z.string().min(1).max(200)).max(100).optional(),
+    autoModeDelay: z.number().int().min(1).max(600).optional(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await chatGroupBgConn.upsertGroup(request)),
+);
+
+server.tool(
+  "st.group.delete",
+  "Delete a SillyTavern group chat via official /api/groups/delete with readback verification. Requires confirm: true.",
+  {
+    id: z.string().min(1).max(120),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await chatGroupBgConn.deleteGroup(request)),
+);
+
+server.tool(
+  "st.background.list",
+  "List available SillyTavern background images and the current default background (read-only).",
+  {},
+  async () => textResult(await chatGroupBgConn.listBackgrounds()),
+);
+
+server.tool(
+  "st.background.manage",
+  "Import a validated image (PNG/JPEG/WebP/GIF <=12 MiB from uploadRoot), set default background, or delete a SillyTavern background image. Requires confirm: true.",
+  {
+    action: z.enum(["import", "set_default", "delete"]),
+    filePath: z.string().min(1).optional(),
+    name: z.string().min(1).max(260).optional(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await chatGroupBgConn.manageBackground(request)),
+);
+
+server.tool(
+  "st.connection.get",
+  "Read non-secret SillyTavern API source, active model name, sanitized endpoint URL, and Connection Profiles list. Strictly excludes all secrets and never reads secrets.json or .env.",
+  {},
+  async () => textResult(await chatGroupBgConn.getConnection()),
+);
+
+server.tool(
+  "st.connection.update",
+  "Switch SillyTavern non-secret model connection settings (mainApi, chatCompletionSource, model name, sanitized customUrl, or existing Connection Profile). Strictly rejects credentials and never touches secrets.json. Requires confirm: true.",
+  {
+    mainApi: z.string().min(1).max(80).optional(),
+    chatCompletionSource: z.string().min(1).max(80).optional(),
+    model: z.string().min(1).max(200).optional(),
+    customUrl: z.string().max(500).optional(),
+    selectedProxy: z.string().max(200).optional(),
+    profileName: z.string().min(1).max(200).optional(),
+    profileId: z.string().min(1).max(200).optional(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await chatGroupBgConn.updateConnection(request)),
 );
 
 server.tool(

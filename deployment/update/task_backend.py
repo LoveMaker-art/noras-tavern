@@ -150,6 +150,21 @@ def effects(args, update):
         return {'effectState': 'untouched', 'recoveryOutcome': 'not-required', 'canRecover': False,
             'canResume': False, 'status': 'committed', 'operationId': None,
             'reason': 'legacy_committed_verified'}
+    if (previous.get('schema') == 1 and previous.get('runtimeMode') == 'vanilla-st'
+            and previous.get('status') == 'committed'
+            and set(previous).issubset({'schema', 'status', 'version', 'runtimeMode', 'backup', 'operationId'})
+            and isinstance(previous.get('backup'), str) and Path(previous['backup']).is_absolute()):
+        if args.operation_id is not None and previous.get('operationId') == args.operation_id:
+            current = status(args, update)
+            if current['version'] != previous['version']:
+                raise failure('已提交事务与当前已安装版本不一致。')
+            return {'effectState': 'changed', 'recoveryOutcome': 'not-required', 'canRecover': False,
+                'canResume': True, 'status': 'committed', 'operationId': args.operation_id,
+                'version': current['version'], 'commit': current['commit']}
+        verify_closed_history(args, update, root, file, previous, previous['version'])
+        return {'effectState': 'untouched', 'recoveryOutcome': 'not-required', 'canRecover': False,
+            'canResume': False, 'status': 'committed', 'operationId': previous.get('operationId'),
+            'reason': 'vanilla_st_committed_verified'}
     plan = previous.get('recoveryPlan')
     if (args.operation_id is not None and previous.get('operationId') != args.operation_id
             and previous.get('schema') == 1 and previous.get('status') in ('committed', 'restored')
@@ -192,9 +207,22 @@ def require_owner(args, update):
 def verify_committed(args, update):
     require_owner(args, update)
     home, root, _ = roots(args, update)
+    gate = getattr(sys, '_nora_operation_delegate')
+    tx_file = root / 'tavern-updates/transaction.json'
+    if tx_file.exists():
+        tx_record = read(tx_file)
+        if (tx_record.get('schema') == 1 and tx_record.get('runtimeMode') == 'vanilla-st'
+                and tx_record.get('status') == 'committed'):
+            if tx_record.get('operationId') != gate.operation_id:
+                raise failure('未找到属于当前任务的已提交独立更新，禁止重复更新。')
+            current = status(args, update)
+            if (current['version'] != tx_record['version']
+                    or current.get('runtimeMode') != 'vanilla-st'
+                    or current.get('running') is not True):
+                raise failure('新版原版 SillyTavern 文件或服务状态尚未通过验收。')
+            return {**current, 'updateVerified': True, 'operationVerified': True}
     helper = update.recovery_module()
     journal = helper.load(home, root)
-    gate = getattr(sys, '_nora_operation_delegate')
     if (journal.record.get('operationId') != gate.operation_id or journal.record.get('status') != 'committed'
             or journal.plan['before'].get('scope') != 'standalone-tavern'):
         raise failure('未找到属于当前任务的已提交独立更新，禁止重复更新。')

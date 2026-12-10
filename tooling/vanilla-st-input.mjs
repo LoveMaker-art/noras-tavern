@@ -300,7 +300,7 @@ export function parseTarGzBytes(gzipBytes) {
         throw new Error('Vanilla SillyTavern archive contains no regular files');
     }
 
-    // Strip optional single top-level directory (e.g. SillyTavern-1.19.0/ or SillyTavern-<commit>/).
+    // Strip optional single top-level directory (e.g. SillyTavern-1.19.1/ or SillyTavern-<commit>/).
     const topSegments = new Set([
         ...rawFiles.map(item => item.path.split('/')[0]),
         ...rawDirs.map(item => item.split('/')[0]),

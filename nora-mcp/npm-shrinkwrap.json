@@ -1,18 +1,19 @@
 {
   "name": "nora-mcp",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "lockfileVersion": 3,
   "requires": true,
   "packages": {
     "": {
       "name": "nora-mcp",
-      "version": "0.3.1",
+      "version": "0.4.0",
       "dependencies": {
         "@modelcontextprotocol/sdk": "1.30.0",
         "yaml": "2.9.0",
         "zod": "3.25.76"
       },
       "bin": {
+        "st-mcp": "dist/server.js",
         "nora-mcp": "dist/server.js"
       },
       "devDependencies": {

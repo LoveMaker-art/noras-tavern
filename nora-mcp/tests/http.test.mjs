@@ -100,3 +100,23 @@ test('backup binary allowance is route-specific; native string error codes survi
         await assert.rejects(client.download('/api/backups/chat/snapshot', {}, 'chat-backup'), { code: 'NORA_INVALID_RESPONSE' });
     } finally { globalThis.fetch = original; }
 });
+
+test('acceptTextOk accepts Express plain text strings sent as text/html while still rejecting HTML documents', async () => {
+    const original = globalThis.fetch;
+    globalThis.fetch = async (url) => {
+        if (url.endsWith('/csrf-token')) return new Response('{"token":"t"}');
+        if (url.endsWith('/api/backgrounds/delete')) {
+            return new Response('ok', { headers: { 'content-type': 'text/html; charset=utf-8' } });
+        }
+        if (url.endsWith('/api/backgrounds/upload')) {
+            return new Response('forest.png', { headers: { 'content-type': 'text/html; charset=utf-8' } });
+        }
+        return new Response('<!DOCTYPE html><html><body>Login</body></html>', { headers: { 'content-type': 'text/html; charset=utf-8' } });
+    };
+    try {
+        const client = new NoraHttpClient('http://127.0.0.1', 1000);
+        assert.deepEqual(await client.post('/api/backgrounds/delete', { bg: 'forest.png' }, { acceptTextOk: true }), { ok: true, text: 'ok' });
+        assert.deepEqual(await client.post('/api/backgrounds/upload', new FormData(), { acceptTextOk: true }), { ok: true, text: 'forest.png' });
+        await assert.rejects(client.post('/api/backgrounds/login', {}, { acceptTextOk: true }), { code: 'NORA_INVALID_RESPONSE' });
+    } finally { globalThis.fetch = original; }
+});

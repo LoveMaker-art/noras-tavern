@@ -20,6 +20,8 @@ export const READ_TOOLS = new Set([
   "st.character.list", "st.character.inspect", "st.character.chats", "st.worldbook.list", "st.worldbook.inspect", "st.worldbook.entries",
   "st.mvu.settings.get", "st.mvu.entries", "st.extension.registry", "st.plugin.registry", "st.regex.registry", "st.quick_reply.registry",
   "st.card.preflight", "st.appearance.get", "st.chat.read_recent", "st.chat.search", "st.logs.read",
+  "st.preset.list", "st.preset.inspect", "st.extension.settings_get", "st.user_persona.list",
+  "st.group.list", "st.background.list", "st.connection.get",
 ]);
 export const WRITE_TOOLS = new Set([
   "nora.backup.download", "nora.backup.protect", "nora.backup.delete", "nora.backup.restore",
@@ -33,6 +35,17 @@ export const WRITE_TOOLS = new Set([
   "nora.ledger.configure", "nora.ledger.compress", "nora.ledger.reset", "nora.session.edit",
   "nora.persona.update_soul",
   "st.extension.install", "st.extension.set_enabled", "st.character.import", "st.appearance.update", "st.preset.apply",
+  "st.character.update", "st.character.delete", "st.character.export",
+  "st.worldbook.create", "st.worldbook.upsert_entry", "st.worldbook.delete_entry", "st.worldbook.delete", "st.worldbook.set_global",
+  "st.preset.save", "st.preset.delete",
+  "st.regex.upsert", "st.regex.set_enabled", "st.regex.delete",
+  "st.quick_reply.upsert_set", "st.quick_reply.delete_set",
+  "st.extension.update", "st.extension.uninstall", "st.extension.settings_update",
+  "st.user_persona.upsert", "st.user_persona.delete",
+  "st.chat.manage", "st.chat.authors_note",
+  "st.group.upsert", "st.group.delete",
+  "st.background.manage",
+  "st.connection.update",
 ]);
 
 const VANILLA_ST_CONFIRM_TOOLS = new Set([
@@ -42,6 +55,32 @@ const VANILLA_ST_CONFIRM_TOOLS = new Set([
   "st.character.import",
   "st.appearance.update",
   "st.preset.apply",
+  "st.character.update",
+  "st.character.delete",
+  "st.character.export",
+  "st.worldbook.create",
+  "st.worldbook.upsert_entry",
+  "st.worldbook.delete_entry",
+  "st.worldbook.delete",
+  "st.worldbook.set_global",
+  "st.preset.save",
+  "st.preset.delete",
+  "st.regex.upsert",
+  "st.regex.set_enabled",
+  "st.regex.delete",
+  "st.quick_reply.upsert_set",
+  "st.quick_reply.delete_set",
+  "st.extension.update",
+  "st.extension.uninstall",
+  "st.extension.settings_update",
+  "st.user_persona.upsert",
+  "st.user_persona.delete",
+  "st.chat.manage",
+  "st.chat.authors_note",
+  "st.group.upsert",
+  "st.group.delete",
+  "st.background.manage",
+  "st.connection.update",
 ]);
 
 const SKIP_INSTANCE_ASSERT_TOOLS = new Set([
@@ -90,7 +129,8 @@ export function createToolRegistrar(server: McpServer, config: NoraMcpConfig, ht
     } }, async (args): Promise<CallToolResult> => {
       const started = Date.now();
       try {
-        if (!readOnly && args.confirm !== true) {
+        const isReadOnlySubAction = name === "st.chat.authors_note" && args.action === "get";
+        if (!readOnly && !isReadOnlySubAction && args.confirm !== true) {
           const code = VANILLA_ST_CONFIRM_TOOLS.has(name) ? "CONFIRMATION_REQUIRED" : "NORA_CONFIRMATION_REQUIRED";
           throw new NoraRequestError("This write requires the user's confirmation.", code);
         }
