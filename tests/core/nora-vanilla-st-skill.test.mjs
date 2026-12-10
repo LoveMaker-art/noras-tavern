@@ -121,3 +121,48 @@ test('tavern-ops supports vanilla SillyTavern 2.0 diagnostics and single SillyTa
     assert.match(opsSvc, /SillyTavern/);
     assert.match(opsSvc, /8799/);
 });
+
+test('nora-updater skill and compatibility reference enforce 2.0 unified sunset disclosures and legacy cleanup gates', () => {
+    const skill = read('nora/skills/system/nora-updater/SKILL.md');
+    const compat = read('nora/skills/system/nora-updater/references/release-compatibility.md');
+
+    // Valid frontmatter and removal of legacy 1.x split disclaimer
+    assert.match(skill, /^---\n[\s\S]*name:\s*nora-updater[\s\S]*category:\s*system[\s\S]*requires_tools:\s*\[terminal\][\s\S]*---/);
+    assert.doesNotMatch(skill, /never run this core updater for ST/i);
+
+    // Unified 2.0 core update scope (official vanilla SillyTavern + Nora manager)
+    assert.match(skill, /SillyTavern/);
+    assert.match(skill, /2\.0/);
+    assert.match(skill, /8000/);
+
+    // Mandatory 4 plain-language sunset disclosures before --apply --confirm on 1.x instances
+    assert.match(skill, /--apply --confirm/);
+    assert.match(skill, /原版 SillyTavern/);
+    assert.match(skill, /只读|冷归档/);
+    assert.match(skill, /Story Profile|故事档案/);
+    assert.match(skill, /SOUL\.md/);
+    assert.match(skill, /USER\.md/);
+
+    // Explicit legacy NoraTavern retirement: NOT provided in nora-skill-library
+    assert.match(skill, /nora-skill-library/);
+    assert.match(skill, /退役/);
+
+    // Desktop sunset protection
+    assert.match(skill, /DESKTOP_SUNSET_UNSUPPORTED/);
+    assert.match(compat, /DESKTOP_SUNSET_UNSUPPORTED/);
+
+    // Post-upgrade legacy state archive & explicit 4-gate runtime cleanup entrypoints
+    assert.match(skill, /archive-legacy-state/);
+    assert.match(skill, /cleanup-legacy-runtime --confirm/);
+    assert.match(compat, /archive-legacy-state/);
+    assert.match(compat, /cleanup-legacy-runtime --confirm/);
+
+    // Release compatibility contract covers vanillaSt artifact & 2.0 in-place upgrade
+    assert.match(compat, /vanillaSt/);
+    assert.match(compat, /nora-vanilla-st-1\.19\.0\.tar\.gz/);
+    assert.match(compat, /NORA_MCP_RUNTIME_MODE/);
+    assert.match(compat, /NORA_MCP_HERMES_HOME/);
+    assert.match(compat, /tavern-state\/native/);
+    assert.match(compat, /apps\/tavern-runtime/);
+    assert.match(compat, /nora-skill-library/);
+});
