@@ -70,18 +70,27 @@ def installed_identity(update, root, *, verify_contents=True):
     artifacts = manifest.get('artifacts')
     if not isinstance(artifacts, dict) or not artifacts:
         raise failure('已安装程序缺少可核验文件清单。')
-    mapping = {'app': root / 'apps/tavern-runtime', 'ops': root / 'apps/tavern-ops', 'nora-mcp': root / 'apps/nora-mcp'}
+    vanilla_mode = receipt.get('runtimeMode') == 'vanilla-st'
+    mapping = {'ops': root / 'apps/tavern-ops', 'nora-mcp': root / 'apps/nora-mcp'}
+    if not vanilla_mode:
+        mapping['app'] = root / 'apps/tavern-runtime'
     for name, digest in artifacts.items():
         relative = PurePosixPath(name)
         if (not isinstance(name, str) or relative.is_absolute() or '..' in relative.parts
-                or len(relative.parts) < 2 or relative.parts[0] not in mapping
+                or len(relative.parts) < 2 or relative.parts[0] not in ('app', 'ops', 'nora-mcp')
                 or not re.fullmatch(r'[a-f0-9]{64}', str(digest))):
             raise failure('已安装程序清单路径无效。')
+        if relative.parts[0] not in mapping:
+            continue
         file = mapping[relative.parts[0]].joinpath(*relative.parts[1:])
         if any(part.is_symlink() for part in (file, *file.parents)):
             raise failure('已安装程序目录包含链接，未修改现有安装：' + name)
         if verify_contents and (not file.is_file() or update.file_sha(file) != digest):
             raise failure('已安装程序文件与发布清单不一致：' + name)
+    if vanilla_mode and isinstance(manifest.get('vanillaSt'), dict):
+        bundle_mod = module('nora_task_standalone_bundle', HERE / 'bundle.py')
+        if verify_contents and not bundle_mod.vanilla_st_matches(root, manifest):
+            raise failure('已安装原版 SillyTavern 与发布清单不一致。')
     return receipt, manifest
 
 
@@ -90,6 +99,15 @@ def status(args, update, *, verify=True):
     # Admission proves ownership without requiring bytes that this transaction
     # is about to repair. Final/current/recovery verification remains strict.
     receipt, manifest = installed_identity(update, root, verify_contents=verify)
+    if receipt.get('runtimeMode') == 'vanilla-st' or update.detect_runtime_mode(home, root) == 'vanilla-st':
+        health = update.verify_vanilla_st_health(args.port, timeout_seconds=3.0)
+        running = bool(isinstance(health, dict) and health.get('ok') is True)
+        return {'standalone': True, 'installed': True, 'hermesInstalled': True, 'noraInstalled': True,
+            'systemReady': True, 'setupCompleted': None, 'version': receipt['version'], 'commit': manifest['commit'],
+            'port': args.port, 'running': running, 'runtimeMode': 'vanilla-st',
+            'gatewayRunning': None, 'clawchatConnected': None, 'gatewayManaged': False,
+            'noraHome': str(nora), 'hermesHome': str(home), 'installRoot': str(root),
+            'worldVerification': None}
     runtime = update.standalone_runtime(root,home=home)
     runtime.verify_install()
     facts = runtime.status()

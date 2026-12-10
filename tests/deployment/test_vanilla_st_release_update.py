@@ -1,0 +1,1056 @@
+"""Automated tests for Stage 2.1 & 2.2: bundle/bootstrap vanillaSt handling & update.py 2.0 lifecycle."""
+from __future__ import annotations
+
+from contextlib import ExitStack
+import hashlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import sys
+import tarfile
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest import mock
+
+import yaml
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def load_module(name: str, relative: str):
+    path = ROOT / relative
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Missing module at {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+BUNDLE = load_module("nora_vst_rel_bundle", "ops/updater/bundle.py")
+BOOTSTRAP = load_module("nora_vst_rel_bootstrap", "ops/updater/bootstrap.py")
+UPDATER = load_module("nora_vst_rel_updater", "ops/updater/update.py")
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def make_tar_gz(path: Path, entries: list[tuple[str, bytes | None, str, int]]) -> tuple[str, int]:
+    """Create a .tar.gz with explicit types: ('file'|'dir'|'symlink'|'hardlink'|'fifo')."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(path, "w:gz") as tar:
+        for name, payload, kind, mode in entries:
+            info = tarfile.TarInfo(name)
+            info.mode = mode
+            if kind == "dir":
+                info.type = tarfile.DIRTYPE
+                tar.addfile(info)
+            elif kind == "symlink":
+                info.type = tarfile.SYMTYPE
+                info.linkname = payload.decode("utf-8") if isinstance(payload, bytes) else str(payload or "")
+                tar.addfile(info)
+            elif kind == "hardlink":
+                info.type = tarfile.LNKTYPE
+                info.linkname = payload.decode("utf-8") if isinstance(payload, bytes) else str(payload or "")
+                tar.addfile(info)
+            elif kind == "fifo":
+                info.type = tarfile.FIFOTYPE
+                tar.addfile(info)
+            else:
+                data = payload or b""
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+    raw = path.read_bytes()
+    return sha256_bytes(raw), len(raw)
+
+
+def build_vanilla_st_archive(
+    release_dir: Path,
+    *,
+    version: str = "1.19.0",
+    top_prefix: str = "SillyTavern-1.19.0/",
+    commit: str = "7e8663cd9c184a550b37238218bdd32c6efc68e9",
+    archive_name: str = "nora-vanilla-st-1.19.0.tar.gz",
+    dependencies: dict | None = None,
+    bundle_node_modules: bool = False,
+    server_js_body: bytes = b"// official vanilla SillyTavern 1.19.0\n",
+) -> dict:
+    pkg_obj = {
+        "name": "sillytavern",
+        "version": version,
+        "dependencies": dependencies if dependencies is not None else {"express": "4.21.0"},
+    }
+    pkg_bytes = (json.dumps(pkg_obj, indent=2) + "\n").encode("utf-8")
+    lock_obj = {
+        "name": "sillytavern",
+        "version": version,
+        "lockfileVersion": 3,
+        "packages": {"": {"name": "sillytavern", "version": version}},
+    }
+    lock_bytes = (json.dumps(lock_obj, indent=2) + "\n").encode("utf-8")
+    entries: list[tuple[str, bytes | None, str, int]] = []
+    if top_prefix:
+        entries.append((top_prefix.rstrip("/"), None, "dir", 0o755))
+    entries.extend([
+        (f"{top_prefix}package.json", pkg_bytes, "file", 0o644),
+        (f"{top_prefix}package-lock.json", lock_bytes, "file", 0o644),
+        (f"{top_prefix}server.js", server_js_body, "file", 0o644),
+        (f"{top_prefix}public/index.html", b"<!doctype html><title>SillyTavern</title>\n", "file", 0o644),
+    ])
+    if bundle_node_modules:
+        for dep_name in (dependencies or {"express": "4.21.0"}):
+            entries.append((
+                f"{top_prefix}node_modules/{dep_name}/package.json",
+                json.dumps({"name": dep_name, "version": "1.0.0"}).encode("utf-8"),
+                "file",
+                0o644,
+            ))
+    archive_sha, archive_size = make_tar_gz(release_dir / archive_name, entries)
+    return {
+        "schema": "nora-vanilla-st-archive/1",
+        "version": version,
+        "upstreamCommit": commit,
+        "archive": archive_name,
+        "sha256": archive_sha,
+        "size": archive_size,
+        "packageLockSha256": sha256_bytes(lock_bytes),
+    }
+
+
+def make_simple_tar(path: Path, files: dict[str, bytes]) -> tuple[str, int]:
+    entries = [(name, data, "file", 0o755 if name.endswith((".py", ".sh")) else 0o644) for name, data in sorted(files.items())]
+    return make_tar_gz(path, entries)
+
+
+def build_release_bundle(
+    release_dir: Path,
+    *,
+    version: str = "2.6.0",
+    commit: str = "b" * 40,
+    include_vanilla_st: bool = True,
+    vanilla_st_kwargs: dict | None = None,
+    ops_marker: bytes = b"# ops-v2\n",
+    mcp_marker: bytes = b"// mcp-v2\n",
+    agents_content: bytes = b"# Managed Nora AGENTS v2\n",
+    skill_content: bytes = b"# Updater Skill v2\n",
+) -> tuple[dict, str]:
+    release_dir.mkdir(parents=True, exist_ok=True)
+    app_files = {
+        "app/native-runtime.json": b'{"schema":1,"nodeMajor":22}\n',
+        "app/story_profile_runtime/manifest.json": b'{"schema":1}\n',
+        "app/native-extensions/JS-Slash-Runner/manifest.json": json.dumps({"display_name": "JS-Slash-Runner", "js": "index.js"}).encode("utf-8"),
+        "app/native-extensions/ST-Prompt-Template/manifest.json": json.dumps({"display_name": "ST-Prompt-Template", "js": "index.js"}).encode("utf-8"),
+    }
+    ops_files = {
+        "ops/marker.txt": ops_marker,
+    }
+    for top_file in sorted((ROOT / "ops").iterdir()):
+        if top_file.is_file() and not top_file.is_symlink():
+            ops_files["ops/" + top_file.name] = top_file.read_bytes()
+    for sub in ("scripts", "updater", "installer", "hooks", "skills"):
+        sub_root = ROOT / "ops" / sub
+        for src_file in sorted(sub_root.rglob("*")):
+            if src_file.is_file() and not src_file.is_symlink():
+                rel = "ops/" + sub + "/" + src_file.relative_to(sub_root).as_posix()
+                if "node_modules" in rel or rel.endswith(".pyc"):
+                    continue
+                ops_files[rel] = src_file.read_bytes()
+    ops_files["ops/skills/agents-tavern.md"] = agents_content
+    ops_files["ops/skills/system/nora-updater/SKILL.md"] = skill_content
+    mcp_files = {
+        "nora-mcp/dist/server.js": mcp_marker,
+        "nora-mcp/package.json": json.dumps({"name": "nora-mcp", "version": "1.0.0", "dependencies": {}}).encode("utf-8"),
+        "nora-mcp/npm-shrinkwrap.json": json.dumps({"name": "nora-mcp", "lockfileVersion": 3, "packages": {}}).encode("utf-8"),
+        "nora-mcp/node_modules/.package-lock.json": b"{}\n",
+    }
+
+    all_files = {**app_files, **ops_files, **mcp_files}
+    artifacts = {name: sha256_bytes(data) for name, data in all_files.items()}
+    modes = {name: (0o755 if name.endswith((".py", ".sh")) else 0o644) for name in all_files}
+
+    archives = {}
+    sums_lines = []
+    for part, part_files in (("app", app_files), ("ops", ops_files), ("nora-mcp", mcp_files)):
+        arc_name = f"nora-tavern-{part}.tar.gz"
+        arc_sha, arc_size = make_simple_tar(release_dir / arc_name, part_files)
+        archives[part] = {"name": arc_name, "sha256": arc_sha, "size": arc_size}
+        sums_lines.append(f"{arc_sha}  {arc_name}")
+
+    modules = {}
+    for mod_name, mod_files in (("tavern-app", app_files), ("tavern-ops", ops_files), ("nora-mcp", mcp_files)):
+        mod_arc = f"nora-tavern-module-{mod_name}.tar.gz"
+        mod_sha, mod_size = make_simple_tar(release_dir / mod_arc, mod_files)
+        modules[mod_name] = {
+            "name": mod_arc,
+            "sha256": mod_sha,
+            "size": mod_size,
+            "artifacts": sorted(mod_files.keys()),
+        }
+        sums_lines.append(f"{mod_sha}  {mod_arc}")
+
+    manifest = {
+        "schema": "tavern-release/v2",
+        "versions": {"tavern": version},
+        "commit": commit,
+        "candidate": True,
+        "archives": archives,
+        "modules": modules,
+        "artifacts": artifacts,
+        "artifactModes": modes,
+    }
+    if include_vanilla_st:
+        vst = build_vanilla_st_archive(release_dir, **(vanilla_st_kwargs or {}))
+        manifest["vanillaSt"] = vst
+        sums_lines.append(f"{vst['sha256']}  {vst['archive']}")
+
+    manifest_bytes = (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
+    manifest_sha = sha256_bytes(manifest_bytes)
+    (release_dir / "release-manifest.json").write_bytes(manifest_bytes)
+    sums_lines.append(f"{manifest_sha}  release-manifest.json")
+    (release_dir / "SHA256SUMS").write_text("\n".join(sums_lines) + "\n", encoding="utf-8")
+    return manifest, manifest_sha
+
+
+class FakeService:
+    def __init__(self, initial_text: str = "[program:tavern]\ncommand=node /old/server.js\n", *, conf_path: Path | None = None):
+        self.text = initial_text
+        self.conf_path = conf_path
+        self.mode = 0o644
+        self.running = True
+        self.events: list[str] = []
+
+    def snapshot(self) -> dict:
+        file_str = str(self.conf_path) if self.conf_path is not None else str(Path(tempfile.gettempdir()).resolve() / "fake-supervisord.conf")
+        return {"descriptor": {"file": file_str, "name": "sillytavern-vanilla"}, "text": self.text, "mode": self.mode}
+
+    def node_text(self, command: list[str], directory: str) -> str:
+        return f"[program:sillytavern-vanilla]\ncommand={' '.join(command)}\ndirectory={directory}\n"
+
+    def install_text(self, text: str, *, mode: int = 0o644, **_kw) -> None:
+        self.text = text
+        self.mode = mode
+        self.events.append("install_text")
+
+    def stop(self) -> None:
+        self.running = False
+        self.events.append("stop")
+
+    def start(self) -> int:
+        self.running = True
+        self.events.append("start")
+        return 42420
+
+    def restore(self, snap: dict) -> None:
+        self.text = snap["text"]
+        self.mode = snap.get("mode", 0o644)
+        self.events.append("restore")
+
+
+def tree_hashes(root: Path) -> dict[str, str]:
+    result = {}
+    if not root.exists():
+        return result
+    for item in sorted(root.rglob("*")):
+        if item.is_file() and not item.is_symlink():
+            result[item.relative_to(root).as_posix()] = sha256_bytes(item.read_bytes())
+    return result
+
+
+class BundleAndBootstrapVanillaStTests(unittest.TestCase):
+    def test_read_bundle_validates_vanilla_st_descriptor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            release = Path(tmp) / "release"
+            manifest, manifest_sha = build_release_bundle(release, include_vanilla_st=True)
+            parsed = BUNDLE.read_bundle(release, manifest_sha, candidate=True)
+            self.assertEqual(parsed["vanillaSt"]["version"], "1.19.0")
+            self.assertEqual(parsed["vanillaSt"]["schema"], "nora-vanilla-st-archive/1")
+
+            # Mutate individual invalid fields and confirm rejection
+            bad_cases = [
+                {"schema": "bad/1"},
+                {"version": "1.19"},
+                {"upstreamCommit": "not-a-sha"},
+                {"archive": "../escape.tar.gz"},
+                {"sha256": "1234"},
+                {"size": 0},
+                {"size": True},
+                {"packageLockSha256": "deadbeef"},
+            ]
+            for patch_dict in bad_cases:
+                with self.subTest(patch=patch_dict):
+                    bad = json.loads(json.dumps(manifest))
+                    bad["vanillaSt"].update(patch_dict)
+                    raw = (json.dumps(bad) + "\n").encode("utf-8")
+                    (release / "release-manifest.json").write_bytes(raw)
+                    with self.assertRaises(ValueError):
+                        BUNDLE.read_bundle(release, sha256_bytes(raw), candidate=True)
+
+            # Without vanillaSt remains 100% valid
+            legacy_rel = Path(tmp) / "legacy-release"
+            _, legacy_sha = build_release_bundle(legacy_rel, include_vanilla_st=False)
+            legacy_parsed = BUNDLE.read_bundle(legacy_rel, legacy_sha, candidate=True)
+            self.assertNotIn("vanillaSt", legacy_parsed)
+
+    def test_extract_vanilla_st_strips_top_dir_and_rejects_unsafe_members(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            release = base / "release"
+            manifest, _ = build_release_bundle(release, include_vanilla_st=True)
+            dest = base / "extracted"
+            info = BUNDLE.extract_vanilla_st(release, dest, manifest)
+            self.assertTrue((dest / "server.js").is_file())
+            self.assertTrue((dest / "package.json").is_file())
+            self.assertTrue((dest / "public/index.html").is_file())
+            self.assertFalse((dest / "SillyTavern-1.19.0").exists())
+            self.assertEqual(info["version"], "1.19.0")
+
+            # Tampered archive fails SHA-256/size verification
+            tampered = base / "tampered"
+            shutil.copytree(release, tampered)
+            arc = tampered / manifest["vanillaSt"]["archive"]
+            arc.write_bytes(arc.read_bytes() + b"X")
+            with self.assertRaises(ValueError):
+                BUNDLE.extract_vanilla_st(tampered, base / "bad-dest", manifest)
+
+            # Unsafe member cases: traversal, absolute path, symlink, hardlink, fifo
+            unsafe_cases = [
+                ("traversal", [("SillyTavern-1.19.0/../evil.js", b"x", "file", 0o644)]),
+                ("absolute", [("/etc/passwd", b"x", "file", 0o644)]),
+                ("symlink", [("SillyTavern-1.19.0/link", b"/etc/passwd", "symlink", 0o777)]),
+                ("hardlink", [("SillyTavern-1.19.0/hlink", b"SillyTavern-1.19.0/server.js", "hardlink", 0o644)]),
+                ("fifo", [("SillyTavern-1.19.0/pipe", None, "fifo", 0o644)]),
+            ]
+            for label, extra in unsafe_cases:
+                with self.subTest(case=label):
+                    bad_rel = base / f"unsafe-{label}"
+                    bad_rel.mkdir()
+                    entries = [
+                        ("SillyTavern-1.19.0/server.js", b"// ok\n", "file", 0o644),
+                        ("SillyTavern-1.19.0/package.json", b'{"name":"sillytavern","version":"1.19.0"}\n', "file", 0o644),
+                        *extra,
+                    ]
+                    arc_name = "nora-vanilla-st-1.19.0.tar.gz"
+                    arc_sha, arc_size = make_tar_gz(bad_rel / arc_name, entries)
+                    bad_manifest = {
+                        "vanillaSt": {
+                            "schema": "nora-vanilla-st-archive/1",
+                            "version": "1.19.0",
+                            "upstreamCommit": "7e8663cd9c184a550b37238218bdd32c6efc68e9",
+                            "archive": arc_name,
+                            "sha256": arc_sha,
+                            "size": arc_size,
+                            "packageLockSha256": "a" * 64,
+                        }
+                    }
+                    with self.assertRaises(ValueError):
+                        BUNDLE.extract_vanilla_st(bad_rel, base / f"out-{label}", bad_manifest)
+
+    def test_vanilla_st_matches_and_bootstrap_required_archives(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            release = base / "release"
+            manifest, _ = build_release_bundle(release, include_vanilla_st=True)
+            home = base / "install"
+            (home / "apps/tavern-runtime").mkdir(parents=True)
+            (home / "apps/tavern-runtime/native-runtime.json").write_text("{}", encoding="utf-8")
+
+            # 1.x instance without apps/sillytavern-vanilla -> must include vanillaSt archive
+            self.assertFalse(BUNDLE.vanilla_st_matches(home, manifest))
+            archives, mode = BOOTSTRAP.required_archives(home, manifest)
+            self.assertEqual(mode, "incremental")
+            self.assertIn(manifest["vanillaSt"]["archive"], archives)
+
+            # Full mode (missing native-runtime.json and missing vanilla-st) -> still includes vanillaSt archive
+            (home / "apps/tavern-runtime/native-runtime.json").unlink()
+            full_archives, full_mode = BOOTSTRAP.required_archives(home, manifest)
+            self.assertEqual(full_mode, "full")
+            self.assertIn(manifest["vanillaSt"]["archive"], full_archives)
+
+            # 2.0 instance WITHOUT apps/tavern-runtime, WITH matching apps/sillytavern-vanilla
+            # and matching nora-mcp -> incremental mode, skips vanillaSt archive & unchanged nora-mcp!
+            shutil.rmtree(home / "apps/tavern-runtime")
+            vanilla_root = home / "apps/sillytavern-vanilla"
+            BUNDLE.extract_vanilla_st(release, vanilla_root, manifest)
+            BUNDLE.write_vanilla_st_receipt(vanilla_root, manifest)
+            self.assertTrue(BUNDLE.vanilla_st_matches(home, manifest))
+
+            # Install matching nora-mcp files so nora-mcp module is unchanged
+            mcp_root = home / "apps/nora-mcp"
+            (mcp_root / "dist").mkdir(parents=True)
+            (mcp_root / "node_modules").mkdir(parents=True)
+            (mcp_root / "dist/server.js").write_bytes(b"// mcp-v2\n")
+            (mcp_root / "package.json").write_bytes(json.dumps({"name": "nora-mcp", "version": "1.0.0", "dependencies": {}}).encode("utf-8"))
+            (mcp_root / "npm-shrinkwrap.json").write_bytes(json.dumps({"name": "nora-mcp", "lockfileVersion": 3, "packages": {}}).encode("utf-8"))
+            (mcp_root / "node_modules/.package-lock.json").write_bytes(b"{}\n")
+
+            inc_archives, inc_mode = BOOTSTRAP.required_archives(home, manifest)
+            self.assertEqual(inc_mode, "incremental")
+            self.assertNotIn(manifest["vanillaSt"]["archive"], inc_archives)
+            self.assertNotIn("nora-tavern-module-nora-mcp.tar.gz", inc_archives)
+            self.assertIn("nora-tavern-module-tavern-ops.tar.gz", inc_archives)
+
+            # If vanilla-st version/sha changes in new manifest, vanillaSt archive IS downloaded again
+            next_manifest = json.loads(json.dumps(manifest))
+            next_manifest["vanillaSt"]["sha256"] = "f" * 64
+            self.assertFalse(BUNDLE.vanilla_st_matches(home, next_manifest))
+            next_archives, next_mode = BOOTSTRAP.required_archives(home, next_manifest)
+            self.assertEqual(next_mode, "incremental")
+            self.assertIn(next_manifest["vanillaSt"]["archive"], next_archives)
+
+    def test_bootstrap_resolve_update_target_accepts_2_0_without_legacy_runtime(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            home = base / "opt/data"
+            (home / "skills").mkdir(parents=True)
+            (home / "tavern-state/vanilla-st/default-user").mkdir(parents=True)
+            (home / "tavern-state/vanilla-st-runtime").mkdir(parents=True)
+            (home / "apps/sillytavern-vanilla").mkdir(parents=True)
+            (home / "apps/sillytavern-vanilla/server.js").write_text("// st\n", encoding="utf-8")
+            (home / "apps/sillytavern-vanilla/package.json").write_text('{"name":"sillytavern","version":"1.19.0"}\n', encoding="utf-8")
+            (home / "nora-instance.json").write_text(json.dumps({
+                "schema": 1,
+                "deployment": "core",
+                "noraHome": str(home),
+                "hermesHome": str(home),
+                "installRoot": str(home),
+                "appRoot": str(home / "apps/sillytavern-vanilla"),
+                "port": 8000,
+                "runtimeMode": "vanilla-st",
+            }), encoding="utf-8")
+            (home / "config.yaml").write_text(yaml.safe_dump({
+                "nora_tavern": {
+                    "installRoot": str(home),
+                    "stateRoot": str(home / "tavern-state"),
+                    "appRoot": str(home / "apps/sillytavern-vanilla"),
+                    "port": 8000,
+                    "runtimeMode": "vanilla-st",
+                },
+                "mcp_servers": {
+                    "nora": {
+                        "command": "node",
+                        "args": [str(home / "apps/nora-mcp/dist/server.js")],
+                        "env": {
+                            "NORA_MCP_PROJECT_ROOT": str(home / "apps/sillytavern-vanilla"),
+                            "NORA_MCP_ST_ROOT": str(home / "apps/sillytavern-vanilla"),
+                            "NORA_MCP_STATE_ROOT": str(home / "tavern-state"),
+                            "NORA_MCP_NATIVE_DATA_ROOT": str(home / "tavern-state/vanilla-st"),
+                            "NORA_MCP_USER_DATA_ROOT": str(home / "tavern-state/vanilla-st/default-user"),
+                            "NORA_MCP_CONFIG_PATH": str(home / "tavern-state/vanilla-st-runtime/config.yaml"),
+                            "NORA_MCP_UPLOAD_ROOT": str(home / "tavern-state/imports"),
+                            "NORA_MCP_BASE_URL": "http://127.0.0.1:8000",
+                            "NORA_MCP_RUNTIME_MODE": "vanilla-st",
+                            "NORA_MCP_HERMES_HOME": str(home),
+                        },
+                    }
+                },
+            }), encoding="utf-8")
+            resolved_home, resolved_root = BOOTSTRAP.resolve_update_target(home, home)
+            self.assertEqual(resolved_home, home)
+            self.assertEqual(resolved_root, home)
+
+
+class UpdateVanillaStLifecycleTests(unittest.TestCase):
+    def _seed_legacy_1x_instance(self, base: Path) -> dict:
+        home = base / "opt/data"
+        (home / "skills/system/nora-updater").mkdir(parents=True)
+        (home / "skills/system/nora-updater/SKILL.md").write_text("# Old 1.x skill\n", encoding="utf-8")
+        (home / "apps/tavern-runtime/engine/sillytavern").mkdir(parents=True)
+        (home / "apps/tavern-runtime/native-runtime.json").write_text('{"schema":1}\n', encoding="utf-8")
+        (home / "apps/tavern-ops").mkdir(parents=True)
+        (home / "apps/tavern-ops/marker.txt").write_text("# ops-v1\n", encoding="utf-8")
+        (home / "apps/nora-mcp/dist").mkdir(parents=True)
+        (home / "apps/nora-mcp/dist/server.js").write_text("// mcp-v1\n", encoding="utf-8")
+        (home / "tavern-updates").mkdir(parents=True)
+        old_skill_bytes = b"# Old 1.x skill\n"
+        (home / "skills/system/nora-updater/SKILL.md").write_bytes(old_skill_bytes)
+        old_manifest = {
+            "schema": "tavern-release/v2",
+            "versions": {"tavern": "1.9.9"},
+            "commit": "a" * 40,
+            "artifacts": {
+                "ops/skills/system/nora-updater/SKILL.md": sha256_bytes(old_skill_bytes),
+            },
+        }
+        old_manifest_bytes = json.dumps(old_manifest).encode("utf-8")
+        (home / "tavern-updates/installed-manifest.json").write_bytes(old_manifest_bytes)
+        (home / "tavern-updates/installed.json").write_text(json.dumps({
+            "schema": 2, "version": "1.9.9", "commit": "a" * 40,
+            "releaseManifestSha256": sha256_bytes(old_manifest_bytes),
+        }), encoding="utf-8")
+
+        legacy_user = home / "tavern-state/native/default-user"
+        for sub in ("characters", "chats/Hero", "worlds", "OpenAI Settings"):
+            (legacy_user / sub).mkdir(parents=True, exist_ok=True)
+        (legacy_user / "characters/Hero.png").write_bytes(b"HERO-PNG-BYTES")
+        (legacy_user / "chats/Hero/chat1.jsonl").write_text('{"mes":"hello from 1.x"}\n', encoding="utf-8")
+        (legacy_user / "worlds/Lore.json").write_text('{"entries":{}}\n', encoding="utf-8")
+        (legacy_user / "settings.json").write_text(json.dumps({
+            "main_api": "openai",
+            "oai_settings": {
+                "chat_completion_source": "custom",
+                "custom_url": "https://relay.example.test/v1",
+                "custom_model": "claude-sonnet-4",
+            },
+        }), encoding="utf-8")
+        (legacy_user / "secrets.json").write_text(json.dumps({
+            "api_key_custom": [{"id": "k1", "value": "sk-legacy-secret", "active": True}],
+        }), encoding="utf-8")
+
+        (home / "SOUL.md").write_text("# My Custom Nora Soul\n", encoding="utf-8")
+        (home / "USER.md").write_text("# My User Profile\n", encoding="utf-8")
+        (home / "clawchat").mkdir(parents=True, exist_ok=True)
+        (home / "clawchat/greeting.md").write_text("My custom greeting\n", encoding="utf-8")
+        (home / "AGENTS.md").write_text("# Old AGENTS v1\n", encoding="utf-8")
+        (home / "nora-instance.json").write_text(json.dumps({
+            "schema": 1,
+            "deployment": "core",
+            "noraHome": str(home),
+            "hermesHome": str(home),
+            "installRoot": str(home),
+            "appRoot": str(home / "apps/tavern-runtime"),
+            "port": 8799,
+        }), encoding="utf-8")
+        (home / "config.yaml").write_text(yaml.safe_dump({
+            "model": {"provider": "custom:keep", "default": "hermes-main-model"},
+            "nora_tavern": {
+                "installRoot": str(home),
+                "stateRoot": str(home / "tavern-state"),
+                "appRoot": str(home / "apps/tavern-runtime"),
+                "port": 8799,
+            },
+            "mcp_servers": {
+                "nora": {
+                    "command": "node",
+                    "args": [str(home / "apps/nora-mcp/dist/server.js")],
+                    "env": {
+                        "NORA_MCP_PROJECT_ROOT": str(home / "apps/tavern-runtime"),
+                        "NORA_MCP_ST_ROOT": str(home / "apps/tavern-runtime/engine/sillytavern"),
+                        "NORA_MCP_STATE_ROOT": str(home / "tavern-state"),
+                        "NORA_MCP_NATIVE_DATA_ROOT": str(home / "tavern-state/native"),
+                        "NORA_MCP_USER_DATA_ROOT": str(home / "tavern-state/native/default-user"),
+                        "NORA_MCP_CONFIG_PATH": str(home / "tavern-state/native-runtime/config.yaml"),
+                        "NORA_MCP_UPLOAD_ROOT": str(home / "tavern-state/imports"),
+                        "NORA_MCP_BASE_URL": "http://127.0.0.1:8799",
+                    },
+                }
+            },
+        }), encoding="utf-8")
+        return {"home": home, "legacy_native": home / "tavern-state/native"}
+
+    def _seed_vanilla_20_instance(self, base: Path, release_v1: Path, manifest_v1: dict) -> dict:
+        home = base / "opt/data"
+        (home / "skills/system/nora-updater").mkdir(parents=True)
+        (home / "skills/system/nora-updater/SKILL.md").write_text("# Old 2.0 skill\n", encoding="utf-8")
+        (home / "apps/tavern-ops").mkdir(parents=True)
+        (home / "apps/tavern-ops/marker.txt").write_text("# ops-2.0.0\n", encoding="utf-8")
+        (home / "apps/nora-mcp/dist").mkdir(parents=True)
+        (home / "apps/nora-mcp/dist/server.js").write_text("// mcp-2.0.0\n", encoding="utf-8")
+        (home / "tavern-updates").mkdir(parents=True)
+        old_skill_bytes = b"# Old 2.0 skill\n"
+        (home / "skills/system/nora-updater/SKILL.md").write_bytes(old_skill_bytes)
+        old_manifest = {
+            "schema": "tavern-release/v2",
+            "versions": {"tavern": "2.5.0"},
+            "commit": "a" * 40,
+            "artifacts": {
+                "ops/skills/system/nora-updater/SKILL.md": sha256_bytes(old_skill_bytes),
+            },
+        }
+        old_manifest_bytes = json.dumps(old_manifest).encode("utf-8")
+        (home / "tavern-updates/installed-manifest.json").write_bytes(old_manifest_bytes)
+        (home / "tavern-updates/installed.json").write_text(json.dumps({
+            "schema": 2, "version": "2.5.0", "commit": "a" * 40, "runtimeMode": "vanilla-st",
+            "releaseManifestSha256": sha256_bytes(old_manifest_bytes),
+        }), encoding="utf-8")
+
+        vanilla_root = home / "apps/sillytavern-vanilla"
+        BUNDLE.extract_vanilla_st(release_v1, vanilla_root, manifest_v1)
+        (vanilla_root / "node_modules/express").mkdir(parents=True, exist_ok=True)
+        (vanilla_root / "node_modules/express/package.json").write_text('{"name":"express","version":"4.21.0"}\n', encoding="utf-8")
+        BUNDLE.write_vanilla_st_receipt(vanilla_root, manifest_v1)
+
+        user_dir = home / "tavern-state/vanilla-st/default-user"
+        for sub in ("characters", "chats/Aria", "themes", "OpenAI Settings"):
+            (user_dir / sub).mkdir(parents=True, exist_ok=True)
+        (user_dir / "characters/Aria.png").write_bytes(b"USER-ARIA-CARD")
+        (user_dir / "chats/Aria/session1.jsonl").write_text('{"mes":"user chat"}\n', encoding="utf-8")
+        (user_dir / "themes/Nora Mobile Comfort.json").write_text('{"name":"User Custom Theme"}\n', encoding="utf-8")
+        (user_dir / "OpenAI Settings/Nora-CN-RP-Default.json").write_text('{"temperature":0.77}\n', encoding="utf-8")
+        (user_dir / "settings.json").write_text(json.dumps({
+            "main_api": "openai",
+            "power_user": {"theme": "User Custom Theme"},
+        }), encoding="utf-8")
+        (home / "tavern-state/vanilla-st-runtime").mkdir(parents=True, exist_ok=True)
+        (home / "tavern-state/vanilla-st-mode.json").write_text(json.dumps({
+            "schema": 1, "mode": "vanilla-st", "port": 8000,
+        }), encoding="utf-8")
+
+        (home / "SOUL.md").write_text("# Preserved 2.0 Soul\n", encoding="utf-8")
+        (home / "USER.md").write_text("# Preserved 2.0 User\n", encoding="utf-8")
+        (home / "clawchat").mkdir(parents=True, exist_ok=True)
+        (home / "clawchat/greeting.md").write_text("Preserved 2.0 Greeting\n", encoding="utf-8")
+        (home / "AGENTS.md").write_text("# Old AGENTS 2.0.0\n", encoding="utf-8")
+
+        (home / "nora-instance.json").write_text(json.dumps({
+            "schema": 1,
+            "deployment": "core",
+            "noraHome": str(home),
+            "hermesHome": str(home),
+            "installRoot": str(home),
+            "appRoot": str(home / "apps/sillytavern-vanilla"),
+            "vanillaStRoot": str(home / "apps/sillytavern-vanilla"),
+            "vanillaDataRoot": str(home / "tavern-state/vanilla-st"),
+            "vanillaConfigPath": str(home / "tavern-state/vanilla-st-runtime/config.yaml"),
+            "port": 8000,
+            "runtimeMode": "vanilla-st",
+        }), encoding="utf-8")
+        (home / "config.yaml").write_text(yaml.safe_dump({
+            "model": {"provider": "custom:keep", "default": "hermes-main-model"},
+            "nora_tavern": {
+                "installRoot": str(home),
+                "stateRoot": str(home / "tavern-state"),
+                "appRoot": str(home / "apps/sillytavern-vanilla"),
+                "port": 8000,
+                "runtimeMode": "vanilla-st",
+            },
+            "mcp_servers": {
+                "nora": {
+                    "command": "node",
+                    "args": [str(home / "apps/nora-mcp/dist/server.js")],
+                    "env": {
+                        "NORA_MCP_PROJECT_ROOT": str(home / "apps/sillytavern-vanilla"),
+                        "NORA_MCP_ST_ROOT": str(home / "apps/sillytavern-vanilla"),
+                        "NORA_MCP_STATE_ROOT": str(home / "tavern-state"),
+                        "NORA_MCP_NATIVE_DATA_ROOT": str(home / "tavern-state/vanilla-st"),
+                        "NORA_MCP_USER_DATA_ROOT": str(home / "tavern-state/vanilla-st/default-user"),
+                        "NORA_MCP_CONFIG_PATH": str(home / "tavern-state/vanilla-st-runtime/config.yaml"),
+                        "NORA_MCP_UPLOAD_ROOT": str(home / "tavern-state/imports"),
+                        "NORA_MCP_BASE_URL": "http://127.0.0.1:8000",
+                        "TAVERN_BASE_URL": "http://127.0.0.1:8000",
+                        "NORA_MCP_RUNTIME_MODE": "vanilla-st",
+                        "NORA_MCP_HERMES_HOME": str(home),
+                    },
+                }
+            },
+        }), encoding="utf-8")
+        return {"home": home, "user_dir": user_dir, "vanilla_root": vanilla_root}
+
+    def test_render_mcp_preserves_vanilla_st_8000_and_hermes_home(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve() / "opt/data"
+            home.mkdir(parents=True)
+            (home / "nora-instance.json").write_text(json.dumps({
+                "schema": 1, "deployment": "core", "noraHome": str(home),
+                "hermesHome": str(home), "installRoot": str(home),
+                "appRoot": str(home / "apps/sillytavern-vanilla"),
+                "port": 8000, "runtimeMode": "vanilla-st",
+            }), encoding="utf-8")
+            initial = yaml.safe_dump({
+                "model": {"default": "my-hermes-model"},
+                "nora_tavern": {
+                    "installRoot": str(home),
+                    "stateRoot": str(home / "tavern-state"),
+                    "appRoot": str(home / "apps/sillytavern-vanilla"),
+                    "port": 8000,
+                    "runtimeMode": "vanilla-st",
+                },
+            }).encode("utf-8")
+            rendered = yaml.safe_load(UPDATER.render_mcp(home, home, 8000, config_source=initial))
+            env = rendered["mcp_servers"]["nora"]["env"]
+            self.assertEqual(env["NORA_MCP_BASE_URL"], "http://127.0.0.1:8000")
+            self.assertEqual(env["TAVERN_BASE_URL"], "http://127.0.0.1:8000")
+            self.assertEqual(env["NORA_MCP_RUNTIME_MODE"], "vanilla-st")
+            self.assertEqual(env["NORA_MCP_HERMES_HOME"], str(home))
+            self.assertEqual(env["NORA_MCP_PROJECT_ROOT"], str(home / "apps/sillytavern-vanilla"))
+            self.assertEqual(env["NORA_MCP_ST_ROOT"], str(home / "apps/sillytavern-vanilla"))
+            self.assertEqual(env["NORA_MCP_NATIVE_DATA_ROOT"], str(home / "tavern-state/vanilla-st"))
+            self.assertEqual(env["NORA_MCP_USER_DATA_ROOT"], str(home / "tavern-state/vanilla-st/default-user"))
+            self.assertEqual(env["NORA_MCP_CONFIG_PATH"], str(home / "tavern-state/vanilla-st-runtime/config.yaml"))
+            self.assertEqual(rendered["nora_tavern"]["port"], 8000)
+            self.assertEqual(rendered["nora_tavern"]["runtimeMode"], "vanilla-st")
+            self.assertEqual(rendered["model"]["default"], "my-hermes-model")
+
+    def test_managed_desktop_rejects_vanilla_st_release_with_DESKTOP_SUNSET_UNSUPPORTED(self):
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            base = Path(tmp).resolve()
+            nora_home = base / "nora"
+            hermes = nora_home / "hermes"
+            tavern = nora_home / "tavern"
+            (hermes / "skills").mkdir(parents=True)
+            (tavern / "apps/tavern-runtime").mkdir(parents=True)
+            (tavern / "apps/tavern-runtime/native-runtime.json").write_text("{}", encoding="utf-8")
+            (tavern / "tavern-state").mkdir(parents=True)
+            (tavern / "tavern-updates").mkdir(parents=True)
+            (tavern / "tavern-updates/nora-system.json").write_text(json.dumps({"schema": 1}), encoding="utf-8")
+            (hermes / "nora-instance.json").write_text(json.dumps({
+                "schema": 1,
+                "noraHome": str(nora_home),
+                "hermesHome": str(hermes),
+                "installRoot": str(tavern),
+                "port": 18799,
+            }), encoding="utf-8")
+            (hermes / "config.yaml").write_text(yaml.safe_dump({
+                "mcp_servers": {"nora": {"env": {"NORA_MCP_BASE_URL": "http://127.0.0.1:18799"}}}
+            }), encoding="utf-8")
+            release = base / "release"
+            _, manifest_sha = build_release_bundle(release, include_vanilla_st=True)
+            before_hashes = tree_hashes(nora_home)
+
+            stack.enter_context(mock.patch.dict(os.environ, {}, clear=False))
+            stack.enter_context(mock.patch.object(UPDATER, "log"))
+            with self.assertRaises(RuntimeError) as caught:
+                UPDATER.install(SimpleNamespace(
+                    home=hermes,
+                    install_root=tavern,
+                    managed_home=nora_home,
+                    release_dir=release,
+                    manifest_sha256=manifest_sha,
+                    allow_candidate=True,
+                ))
+            self.assertEqual(getattr(caught.exception, "code", None), "DESKTOP_SUNSET_UNSUPPORTED")
+            self.assertIn("DESKTOP_SUNSET_UNSUPPORTED", str(caught.exception))
+            self.assertEqual(tree_hashes(nora_home), before_hashes)
+            self.assertFalse((tavern / "apps/sillytavern-vanilla").exists())
+
+    def test_legacy_1x_to_20_sunset_update_succeeds_and_preserves_legacy_state(self):
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            base = Path(tmp).resolve()
+            fx = self._seed_legacy_1x_instance(base)
+            home = fx["home"]
+            legacy_before = tree_hashes(fx["legacy_native"])
+            release = base / "release"
+            manifest, manifest_sha = build_release_bundle(
+                release,
+                include_vanilla_st=True,
+                vanilla_st_kwargs={"bundle_node_modules": True},
+            )
+            fake_service = FakeService()
+            lw_calls = []
+
+            def fake_liveware(*, action: str, **_kw):
+                lw_calls.append(action)
+                if action == "unregister_legacy":
+                    return {"ok": True, "unregistered": ["Tavern", "Story Profile"], "snapshot": []}
+                if action == "register_vanilla":
+                    return {"ok": True, "status": "updated", "mode": "vanilla-st", "entry": {"name": "SillyTavern"}}
+                return {"ok": True, "status": "updated"}
+
+            def fake_health(port: int, **_kw):
+                return {"ok": True, "version": "1.19.0", "csrf": True}
+
+            mig_mod = load_module("test_real_vanilla_mig_1", "ops/updater/vanilla_st_migration.py")
+            orig_migrate = mig_mod.migrate_to_vanilla_st
+
+            def run_migration(**kwargs):
+                kwargs.pop("ops_root", None)
+                kwargs.setdefault("service_manager", fake_service)
+                kwargs.setdefault("port_check_fn", lambda _p: True)
+                kwargs.setdefault("health_check_fn", fake_health)
+                kwargs.setdefault("liveware_fn", fake_liveware)
+                return orig_migrate(**kwargs)
+
+            stdout = io.StringIO()
+            stack.enter_context(mock.patch.dict(os.environ, {}, clear=False))
+            stack.enter_context(mock.patch.object(UPDATER, "run_vanilla_st_migration", side_effect=run_migration))
+            stack.enter_context(mock.patch.object(UPDATER, "install_update_check", return_value={"status": "installed"}))
+            stack.enter_context(mock.patch.object(UPDATER, "log"))
+            stack.enter_context(mock.patch("sys.stdout", stdout))
+
+            UPDATER.install(SimpleNamespace(
+                home=home,
+                install_root=home,
+                managed_home=None,
+                release_dir=release,
+                manifest_sha256=manifest_sha,
+                allow_candidate=True,
+            ))
+
+            output = json.loads(stdout.getvalue())
+            self.assertEqual(output["status"], "installed")
+            self.assertEqual(output["runtimeMode"], "vanilla-st")
+            self.assertEqual(output["runtime"]["port"], 8000)
+            self.assertTrue(output["runtime"]["health"])
+
+            # apps/sillytavern-vanilla installed with receipt; legacy apps/tavern-runtime preserved for rollback
+            self.assertTrue((home / "apps/sillytavern-vanilla/server.js").is_file())
+            self.assertTrue(BUNDLE.vanilla_st_matches(home, manifest))
+            self.assertTrue((home / "apps/tavern-runtime/native-runtime.json").is_file())
+
+            # Legacy native directory untouched byte-for-byte; user assets migrated to vanilla-st
+            self.assertEqual(tree_hashes(fx["legacy_native"]), legacy_before)
+            self.assertEqual((home / "tavern-state/vanilla-st/default-user/characters/Hero.png").read_bytes(), b"HERO-PNG-BYTES")
+            self.assertTrue((home / "tavern-state/vanilla-st/default-user/extensions/JS-Slash-Runner/manifest.json").is_file())
+
+            # nora-instance.json & config.yaml switched to 8000 vanilla-st + NORA_MCP_HERMES_HOME
+            inst = json.loads((home / "nora-instance.json").read_text(encoding="utf-8"))
+            self.assertEqual(inst["runtimeMode"], "vanilla-st")
+            self.assertEqual(inst["port"], 8000)
+            cfg = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))
+            env = cfg["mcp_servers"]["nora"]["env"]
+            self.assertEqual(env["NORA_MCP_BASE_URL"], "http://127.0.0.1:8000")
+            self.assertEqual(env["TAVERN_BASE_URL"], "http://127.0.0.1:8000")
+            self.assertEqual(env["NORA_MCP_RUNTIME_MODE"], "vanilla-st")
+            self.assertEqual(env["NORA_MCP_HERMES_HOME"], str(home))
+            self.assertEqual(cfg["model"]["default"], "hermes-main-model")
+
+            # Protected Hermes persona files untouched; ops/mcp/skill/AGENTS updated
+            self.assertEqual((home / "SOUL.md").read_text(encoding="utf-8"), "# My Custom Nora Soul\n")
+            self.assertEqual((home / "USER.md").read_text(encoding="utf-8"), "# My User Profile\n")
+            self.assertEqual((home / "clawchat/greeting.md").read_text(encoding="utf-8"), "My custom greeting\n")
+            self.assertIn("Managed Nora AGENTS v2", (home / "AGENTS.md").read_text(encoding="utf-8"))
+            self.assertEqual((home / "apps/tavern-ops/marker.txt").read_bytes(), b"# ops-v2\n")
+            self.assertEqual((home / "apps/nora-mcp/dist/server.js").read_bytes(), b"// mcp-v2\n")
+            self.assertEqual(lw_calls, ["unregister_legacy", "register_vanilla"])
+
+    def test_legacy_1x_to_20_health_failure_triggers_full_rollback(self):
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            base = Path(tmp).resolve()
+            fx = self._seed_legacy_1x_instance(base)
+            home = fx["home"]
+            legacy_before = tree_hashes(fx["legacy_native"])
+            orig_config = (home / "config.yaml").read_text(encoding="utf-8")
+            orig_instance = (home / "nora-instance.json").read_text(encoding="utf-8")
+            orig_agents = (home / "AGENTS.md").read_text(encoding="utf-8")
+            release = base / "release"
+            _, manifest_sha = build_release_bundle(
+                release,
+                include_vanilla_st=True,
+                vanilla_st_kwargs={"bundle_node_modules": True},
+            )
+            fake_service = FakeService()
+            lw_calls = []
+
+            def fake_liveware(*, action: str, **_kw):
+                lw_calls.append(action)
+                return {"ok": True, "status": "updated", "snapshot": []}
+
+            def fake_health(port: int, **_kw):
+                if port == 8000:
+                    return {"ok": False, "error": "simulated 8000 health timeout"}
+                return {"ok": True, "version": "1.9.9", "csrf": True}
+
+            mig_mod = load_module("test_real_vanilla_mig_rb", "ops/updater/vanilla_st_migration.py")
+            orig_migrate = mig_mod.migrate_to_vanilla_st
+
+            def run_migration(**kwargs):
+                kwargs.pop("ops_root", None)
+                kwargs.setdefault("service_manager", fake_service)
+                kwargs.setdefault("port_check_fn", lambda _p: True)
+                kwargs.setdefault("health_check_fn", fake_health)
+                kwargs.setdefault("liveware_fn", fake_liveware)
+                return orig_migrate(**kwargs)
+
+            stack.enter_context(mock.patch.dict(os.environ, {}, clear=False))
+            stack.enter_context(mock.patch.object(UPDATER, "run_vanilla_st_migration", side_effect=run_migration))
+            stack.enter_context(mock.patch.object(UPDATER, "log"))
+
+            with self.assertRaisesRegex(RuntimeError, "simulated 8000 health timeout"):
+                UPDATER.install(SimpleNamespace(
+                    home=home,
+                    install_root=home,
+                    managed_home=None,
+                    release_dir=release,
+                    manifest_sha256=manifest_sha,
+                    allow_candidate=True,
+                ))
+
+            # Everything rolled back cleanly to 1.x
+            self.assertFalse((home / "apps/sillytavern-vanilla").exists())
+            self.assertEqual((home / "apps/tavern-ops/marker.txt").read_text(encoding="utf-8"), "# ops-v1\n")
+            self.assertEqual((home / "apps/nora-mcp/dist/server.js").read_text(encoding="utf-8"), "// mcp-v1\n")
+            self.assertEqual((home / "skills/system/nora-updater/SKILL.md").read_text(encoding="utf-8"), "# Old 1.x skill\n")
+            self.assertEqual((home / "AGENTS.md").read_text(encoding="utf-8"), orig_agents)
+            self.assertEqual((home / "config.yaml").read_text(encoding="utf-8"), orig_config)
+            self.assertEqual((home / "nora-instance.json").read_text(encoding="utf-8"), orig_instance)
+            self.assertEqual(tree_hashes(fx["legacy_native"]), legacy_before)
+            self.assertIn("restore", fake_service.events)
+            self.assertTrue(fake_service.running)
+            self.assertIn("restore_legacy", lw_calls)
+
+    def test_20_to_20_inplace_upgrade_reuses_deps_preserves_user_data_and_rolls_back_on_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            release_v1 = base / "release-v1"
+            manifest_v1, _ = build_release_bundle(
+                release_v1,
+                version="2.5.0",
+                commit="1" * 40,
+                include_vanilla_st=True,
+                vanilla_st_kwargs={"server_js_body": b"// vanilla st 1.19.0 build 1\n"},
+            )
+            # v2 has same package-lock.json -> should reuse existing node_modules (zero npm ci!)
+            release_v2 = base / "release-v2"
+            manifest_v2, manifest_v2_sha = build_release_bundle(
+                release_v2,
+                version="2.6.0",
+                commit="2" * 40,
+                include_vanilla_st=True,
+                vanilla_st_kwargs={"server_js_body": b"// vanilla st 1.19.0 build 2\n"},
+                ops_marker=b"# ops-2.6.0\n",
+                mcp_marker=b"// mcp-2.6.0\n",
+                agents_content=b"# Managed Nora AGENTS 2.6.0\n",
+            )
+
+            # Case 1: Successful 2.0 -> 2.0 in-place upgrade
+            case1 = base / "case-success"
+            fx1 = self._seed_vanilla_20_instance(case1, release_v1, manifest_v1)
+            home1 = fx1["home"]
+            service1 = FakeService("[program:sillytavern-vanilla]\ncommand=node old\n")
+            npm_mock = mock.MagicMock(side_effect=AssertionError("npm ci must not run when package-lock matches"))
+
+            with ExitStack() as stack:
+                stdout = io.StringIO()
+                stack.enter_context(mock.patch.dict(os.environ, {}, clear=False))
+                stack.enter_context(mock.patch.object(UPDATER, "discover_vanilla_st_service", return_value=service1))
+                stack.enter_context(mock.patch.object(UPDATER, "verify_vanilla_st_health", return_value={"ok": True, "version": "1.19.0", "csrf": True}))
+                stack.enter_context(mock.patch.object(UPDATER, "refresh_liveware", return_value={"status": "updated", "mode": "vanilla-st"}))
+                stack.enter_context(mock.patch.object(UPDATER, "install_update_check", return_value={"status": "installed"}))
+                stack.enter_context(mock.patch.object(UPDATER, "_run_vanilla_npm_ci", npm_mock))
+                stack.enter_context(mock.patch.object(UPDATER, "log"))
+                stack.enter_context(mock.patch("sys.stdout", stdout))
+
+                UPDATER.install(SimpleNamespace(
+                    home=home1,
+                    install_root=home1,
+                    managed_home=None,
+                    release_dir=release_v2,
+                    manifest_sha256=manifest_v2_sha,
+                    allow_candidate=True,
+                ))
+
+            out1 = json.loads(stdout.getvalue())
+            self.assertEqual(out1["status"], "installed")
+            self.assertEqual(out1["runtimeMode"], "vanilla-st")
+            self.assertEqual(out1["dependencies"]["vanillaSt"], "reused")
+            npm_mock.assert_not_called()
+            self.assertTrue(BUNDLE.vanilla_st_matches(home1, manifest_v2))
+            self.assertEqual((home1 / "apps/sillytavern-vanilla/server.js").read_bytes(), b"// vanilla st 1.19.0 build 2\n")
+            self.assertTrue((home1 / "apps/sillytavern-vanilla/node_modules/express/package.json").is_file())
+            # Must NEVER install legacy apps/tavern-runtime
+            self.assertFalse((home1 / "apps/tavern-runtime").exists())
+            # User cards/chats/custom theme/preset/SOUL/USER/greeting preserved; missing baseline extensions supplemented
+            self.assertEqual((fx1["user_dir"] / "characters/Aria.png").read_bytes(), b"USER-ARIA-CARD")
+            self.assertEqual((fx1["user_dir"] / "themes/Nora Mobile Comfort.json").read_text(encoding="utf-8"), '{"name":"User Custom Theme"}\n')
+            self.assertEqual((fx1["user_dir"] / "OpenAI Settings/Nora-CN-RP-Default.json").read_text(encoding="utf-8"), '{"temperature":0.77}\n')
+            self.assertTrue((fx1["user_dir"] / "extensions/JS-Slash-Runner/manifest.json").is_file())
+            self.assertEqual((home1 / "SOUL.md").read_text(encoding="utf-8"), "# Preserved 2.0 Soul\n")
+            self.assertEqual((home1 / "USER.md").read_text(encoding="utf-8"), "# Preserved 2.0 User\n")
+            self.assertEqual((home1 / "clawchat/greeting.md").read_text(encoding="utf-8"), "Preserved 2.0 Greeting\n")
+            # config.yaml stays on 8000 + vanilla-st + NORA_MCP_HERMES_HOME (NEVER reverts to 8799!)
+            cfg1 = yaml.safe_load((home1 / "config.yaml").read_text(encoding="utf-8"))
+            env1 = cfg1["mcp_servers"]["nora"]["env"]
+            self.assertEqual(env1["NORA_MCP_BASE_URL"], "http://127.0.0.1:8000")
+            self.assertEqual(env1["TAVERN_BASE_URL"], "http://127.0.0.1:8000")
+            self.assertEqual(env1["NORA_MCP_RUNTIME_MODE"], "vanilla-st")
+            self.assertEqual(env1["NORA_MCP_HERMES_HOME"], str(home1))
+            self.assertIn("stop", service1.events)
+            self.assertIn("start", service1.events)
+
+            # Case 2: Health check fails during 2.0 -> 2.0 upgrade -> rolls back to v1 cleanly
+            case2 = base / "case-rollback"
+            fx2 = self._seed_vanilla_20_instance(case2, release_v1, manifest_v1)
+            home2 = fx2["home"]
+            service2 = FakeService("[program:sillytavern-vanilla]\ncommand=node old-2.0\n")
+            with ExitStack() as stack:
+                stack.enter_context(mock.patch.dict(os.environ, {}, clear=False))
+                stack.enter_context(mock.patch.object(UPDATER, "discover_vanilla_st_service", return_value=service2))
+                stack.enter_context(mock.patch.object(UPDATER, "verify_vanilla_st_health", return_value={"ok": False, "error": "csrf check failed"}))
+                stack.enter_context(mock.patch.object(UPDATER, "log"))
+
+                with self.assertRaisesRegex(RuntimeError, "csrf check failed"):
+                    UPDATER.install(SimpleNamespace(
+                        home=home2,
+                        install_root=home2,
+                        managed_home=None,
+                        release_dir=release_v2,
+                        manifest_sha256=manifest_v2_sha,
+                        allow_candidate=True,
+                    ))
+
+            self.assertTrue(BUNDLE.vanilla_st_matches(home2, manifest_v1))
+            self.assertEqual((home2 / "apps/sillytavern-vanilla/server.js").read_bytes(), b"// vanilla st 1.19.0 build 1\n")
+            self.assertEqual((home2 / "apps/tavern-ops/marker.txt").read_bytes(), b"# ops-2.0.0\n")
+            self.assertEqual((home2 / "apps/nora-mcp/dist/server.js").read_bytes(), b"// mcp-2.0.0\n")
+            self.assertIn("restore", service2.events)
+            self.assertTrue(service2.running)
+
+    def test_npm_ci_failure_aborts_before_stopping_service_or_mutating_files(self):
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            base = Path(tmp).resolve()
+            fx = self._seed_legacy_1x_instance(base)
+            home = fx["home"]
+            before_ops = (home / "apps/tavern-ops/marker.txt").read_text(encoding="utf-8")
+            release = base / "release"
+            # No bundled node_modules and no existing apps/sillytavern-vanilla -> must invoke _run_vanilla_npm_ci
+            _, manifest_sha = build_release_bundle(
+                release,
+                include_vanilla_st=True,
+                vanilla_st_kwargs={"bundle_node_modules": False},
+            )
+            mig_mock = mock.MagicMock(side_effect=AssertionError("migration must not run if npm ci fails"))
+
+            stack.enter_context(mock.patch.dict(os.environ, {}, clear=False))
+            stack.enter_context(mock.patch.object(UPDATER, "_run_vanilla_npm_ci", side_effect=RuntimeError("offline npm ci failed")))
+            stack.enter_context(mock.patch.object(UPDATER, "run_vanilla_st_migration", mig_mock))
+            stack.enter_context(mock.patch.object(UPDATER, "log"))
+
+            with self.assertRaisesRegex(RuntimeError, "offline npm ci failed"):
+                UPDATER.install(SimpleNamespace(
+                    home=home,
+                    install_root=home,
+                    managed_home=None,
+                    release_dir=release,
+                    manifest_sha256=manifest_sha,
+                    allow_candidate=True,
+                ))
+
+            mig_mock.assert_not_called()
+            self.assertFalse((home / "apps/sillytavern-vanilla").exists())
+            self.assertEqual((home / "apps/tavern-ops/marker.txt").read_text(encoding="utf-8"), before_ops)
+
+    def test_release_without_vanilla_st_keeps_legacy_1x_behavior(self):
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            base = Path(tmp).resolve()
+            fx = self._seed_legacy_1x_instance(base)
+            home = fx["home"]
+            release = base / "legacy-release"
+            _, manifest_sha = build_release_bundle(release, version="1.9.10", include_vanilla_st=False)
+
+            stdout = io.StringIO()
+            stack.enter_context(mock.patch.dict(os.environ, {}, clear=False))
+            stack.enter_context(mock.patch.object(UPDATER, "prepare_dependencies", return_value={"tavern": "reused", "mcp": "reused"}))
+            stack.enter_context(mock.patch.object(UPDATER, "dependency_marker", return_value={"schema": 1}))
+            stack.enter_context(mock.patch.object(UPDATER, "stop_unmanaged", return_value=[]))
+            stack.enter_context(mock.patch.object(UPDATER, "install_runtime", return_value={"native_pid": 999, "health": {"ok": True}}))
+            stack.enter_context(mock.patch.object(UPDATER, "refresh_liveware", return_value={"status": "updated"}))
+            stack.enter_context(mock.patch.object(UPDATER, "install_update_check", return_value={"status": "installed"}))
+            stack.enter_context(mock.patch.object(UPDATER, "log"))
+            stack.enter_context(mock.patch("sys.stdout", stdout))
+
+            UPDATER.install(SimpleNamespace(
+                home=home,
+                install_root=home,
+                managed_home=None,
+                release_dir=release,
+                manifest_sha256=manifest_sha,
+                allow_candidate=True,
+            ))
+
+            out = json.loads(stdout.getvalue())
+            self.assertEqual(out["status"], "installed")
+            self.assertNotIn("runtimeMode", out)
+            self.assertFalse((home / "apps/sillytavern-vanilla").exists())
+            cfg = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))
+            self.assertEqual(cfg["mcp_servers"]["nora"]["env"]["NORA_MCP_BASE_URL"], "http://127.0.0.1:8799")
+
+
+if __name__ == "__main__":
+    unittest.main()

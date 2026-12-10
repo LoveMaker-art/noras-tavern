@@ -241,13 +241,13 @@ def _discover_clawnest_dropin_service(
     vanilla_data: Path,
     sm_mod,
     manager_config: str | Path | None = None,
+    require_legacy_lifecycle: bool = True,
 ) -> _DropinVanillaService | None:
-    """Detect ClawNest 1.x container layout: supervisord watches <install_root>/.clawling/supervisord/*.conf
-    while legacy 8799 is controlled by apps/tavern-runtime/native_lifecycle.py.
-    """
-    native_lifecycle = install_root / "apps/tavern-runtime/native_lifecycle.py"
-    if not native_lifecycle.is_file():
-        return None
+    """Detect ClawNest container layout: supervisord watches <install_root>/.clawling/supervisord/*.conf."""
+    if require_legacy_lifecycle:
+        native_lifecycle = install_root / "apps/tavern-runtime/native_lifecycle.py"
+        if not native_lifecycle.is_file():
+            return None
     if manager_config is None:
         try:
             argv = Path("/proc/1/cmdline").read_bytes().split(b"\0")
@@ -648,6 +648,7 @@ def _update_hermes_config_for_vanilla(
         env = mcp.setdefault("env", {})
         if isinstance(env, dict):
             env["NORA_MCP_BASE_URL"] = f"http://127.0.0.1:{int(target_port)}"
+            env["TAVERN_BASE_URL"] = f"http://127.0.0.1:{int(target_port)}"
             env["NORA_MCP_RUNTIME_MODE"] = "vanilla-st"
             env["NORA_MCP_PROJECT_ROOT"] = str(vanilla_st_root)
             env["NORA_MCP_ST_ROOT"] = str(vanilla_st_root)
@@ -752,6 +753,7 @@ def migrate_to_vanilla_st(
     start_legacy_fn=None,
     stop_vanilla_fn=None,
     start_vanilla_fn=None,
+    allow_inflight_update: bool = False,
 ) -> dict:
     """Execute single-process smooth replacement to vanilla SillyTavern 1.19.0 with automatic rollback."""
     if authorized is not True:
@@ -831,7 +833,8 @@ def migrate_to_vanilla_st(
 
         try:
             # Preflight checks before mutating anything or stopping legacy 8799
-            _check_no_inflight_update(install_root)
+            if not allow_inflight_update:
+                _check_no_inflight_update(install_root)
             dropin_mode = False
             if service_manager is None and not (stop_legacy_fn is not None and start_vanilla_fn is not None):
                 sm_mod = _load_service_manager_module()

@@ -1148,7 +1148,130 @@ def require_config_input(path, source):
         raise error
 
 
-def render_mcp(hermes_home, install_root, port=8799, *, config_source=...):
+def detect_runtime_mode(hermes_home, install_root, *, binding=None, config_dict=None):
+    """Determine whether the target instance currently runs in 2.0 vanilla-st mode."""
+    if isinstance(binding, dict) and binding.get("runtimeMode") == "vanilla-st":
+        return "vanilla-st"
+    instance_file = Path(hermes_home) / "nora-instance.json"
+    if instance_file.is_file() and not instance_file.is_symlink():
+        try:
+            record = json.loads(instance_file.read_text(encoding="utf-8"))
+            if isinstance(record, dict) and record.get("runtimeMode") == "vanilla-st":
+                return "vanilla-st"
+        except (OSError, ValueError):
+            pass
+    if isinstance(config_dict, dict):
+        if (config_dict.get("nora_tavern") or {}).get("runtimeMode") == "vanilla-st":
+            return "vanilla-st"
+        env = ((config_dict.get("mcp_servers") or {}).get("nora") or {}).get("env") or {}
+        if isinstance(env, dict) and env.get("NORA_MCP_RUNTIME_MODE") == "vanilla-st":
+            return "vanilla-st"
+    try:
+        mode_marker = bound_state_root(hermes_home, install_root) / "vanilla-st-mode.json"
+        if mode_marker.is_file() and not mode_marker.is_symlink():
+            marker = json.loads(mode_marker.read_text(encoding="utf-8"))
+            if isinstance(marker, dict) and marker.get("mode") == "vanilla-st":
+                return "vanilla-st"
+    except Exception:
+        pass
+    return "legacy"
+
+
+def _run_vanilla_npm_ci(candidate, work):
+    """Install production dependencies for official vanilla SillyTavern with scripts disabled."""
+    command = None
+    if os.environ.get("TAVERN_NODE_EXECUTABLE"):
+        try:
+            command = standalone_npm_command()
+        except RuntimeError:
+            command = None
+    if command is None:
+        npm_bin = shutil.which("npm")
+        if not npm_bin:
+            raise resource_incomplete("缺少 npm，无法为原版 SillyTavern 准备依赖；当前安装尚未替换。")
+        command = [npm_bin]
+    full_cmd = [
+        *command,
+        "ci",
+        "--omit=dev",
+        "--ignore-scripts",
+        "--no-audit",
+        "--no-fund",
+        "--userconfig",
+        os.devnull,
+        "--cache",
+        str(Path(work) / "npm-cache"),
+    ]
+    log("在临时目录为原版 SillyTavern 准备锁定依赖，原服务继续运行")
+    if _standalone_execution is not None:
+        standalone_run(full_cmd, cwd=candidate, timeout=300, check=True, text=True)
+    else:
+        subprocess.run(full_cmd, cwd=candidate, timeout=300, check=True, text=True, capture_output=True)
+
+
+def prepare_vanilla_st_candidate(release_dir, work, install_root, manifest):
+    """Extract vanillaSt to work/vanilla-st-candidate and prepare dependencies before stopping services."""
+    from bundle import extract_vanilla_st, write_vanilla_st_receipt
+    candidate = Path(work) / "vanilla-st-candidate"
+    extract_vanilla_st(release_dir, candidate, manifest)
+    required = package_dependency_manifests(candidate)
+    current = Path(install_root) / "apps/sillytavern-vanilla"
+    modules_dir = candidate / "node_modules"
+    if not required or (modules_dir.is_dir() and all((modules_dir / rel).is_file() for rel in required)):
+        dep_mode = "bundled"
+    elif (same_file(candidate / "package-lock.json", current / "package-lock.json")
+          and (current / "node_modules").is_dir()
+          and all((current / "node_modules" / rel).is_file() for rel in required)):
+        shutil.copytree(current / "node_modules", modules_dir, symlinks=True, copy_function=link_or_copy)
+        dep_mode = "reused"
+    else:
+        before = {}
+        for name in ("package.json", "package-lock.json"):
+            if (candidate / name).is_file():
+                before[name] = file_sha(candidate / name)
+        _run_vanilla_npm_ci(candidate, work)
+        if (any(file_sha(candidate / name) != digest for name, digest in before.items())
+                or any(not (modules_dir / rel).is_file() for rel in required)):
+            raise resource_incomplete("原版 SillyTavern 依赖准备校验未通过，尚未停止服务或替换安装。")
+        dep_mode = "prepared-npm-ci"
+    write_vanilla_st_receipt(candidate, manifest)
+    return candidate, dep_mode
+
+
+def discover_vanilla_st_service(install_root, vanilla_st_root, service_module, *, manager_config=None):
+    service = service_module.ManagedService.discover(install_root, vanilla_st_root, manager_config=manager_config)
+    if service is not None:
+        return service
+    mig_path = Path(install_root) / "apps/tavern-ops/updater/vanilla_st_migration.py"
+    if not mig_path.is_file():
+        mig_path = HERE / "vanilla_st_migration.py"
+    if mig_path.is_file():
+        mig_mod = module_at("update_vanilla_dropin_discovery", mig_path)
+        return mig_mod._discover_clawnest_dropin_service(
+            Path(install_root),
+            vanilla_data=state_root(install_root) / "vanilla-st",
+            sm_mod=service_module,
+            manager_config=manager_config,
+            require_legacy_lifecycle=False,
+        )
+    return None
+
+
+def verify_vanilla_st_health(port, *, timeout_seconds=60.0):
+    mig_path = HERE / "vanilla_st_migration.py"
+    mig_mod = module_at("update_vanilla_health_mod", mig_path)
+    return mig_mod.verify_vanilla_st_health(int(port), timeout_seconds=timeout_seconds)
+
+
+def run_vanilla_st_migration(*, ops_root=None, **kwargs):
+    mig_path = (Path(ops_root) / "updater/vanilla_st_migration.py") if ops_root else (HERE / "vanilla_st_migration.py")
+    if not mig_path.is_file():
+        mig_path = HERE / "vanilla_st_migration.py"
+    mig_mod = module_at("update_vanilla_st_migration_runner", mig_path)
+    return mig_mod.migrate_to_vanilla_st(**kwargs)
+
+
+def render_mcp(hermes_home, install_root, port=None, *, config_source=..., runtime_mode=None):
     try:
         import yaml
     except ImportError as error:
@@ -1173,17 +1296,43 @@ def render_mcp(hermes_home, install_root, port=8799, *, config_source=...):
     current = servers.get("nora") if isinstance(servers.get("nora"), dict) else {}
     env = current.get("env") if isinstance(current.get("env"), dict) else {}
     active_state = bound_state_root(hermes_home, install_root)
-    env.update({
-        "NORA_MCP_PROJECT_ROOT": str(install_root / "apps/tavern-runtime"),
-        "NORA_MCP_ST_ROOT": str(install_root / "apps/tavern-runtime/engine/sillytavern"),
-        "NORA_MCP_STATE_ROOT": str(active_state),
-        "NORA_MCP_NATIVE_DATA_ROOT": str(active_state / "native"),
-        "NORA_MCP_USER_DATA_ROOT": str(active_state / "native/default-user"),
-        "NORA_MCP_CONFIG_PATH": str(active_state / "native-runtime/config.yaml"),
-        "NORA_MCP_UPLOAD_ROOT": str(active_state / "imports"),
-        "NORA_MCP_BASE_URL": f"http://127.0.0.1:{port}",
-        "NORA_MCP_MODE": "operator",
-    })
+    effective_mode = runtime_mode or detect_runtime_mode(hermes_home, install_root, config_dict=value)
+    if effective_mode == "vanilla-st":
+        effective_port = 8000 if port is None else int(port)
+        vanilla_st_root = Path(install_root) / "apps/sillytavern-vanilla"
+        vanilla_data_root = active_state / "vanilla-st"
+        vanilla_config_path = active_state / "vanilla-st-runtime/config.yaml"
+        if isinstance(value.get("nora_tavern"), dict):
+            value["nora_tavern"]["port"] = effective_port
+            value["nora_tavern"]["runtimeMode"] = "vanilla-st"
+            value["nora_tavern"]["appRoot"] = str(vanilla_st_root)
+        env.update({
+            "NORA_MCP_PROJECT_ROOT": str(vanilla_st_root),
+            "NORA_MCP_ST_ROOT": str(vanilla_st_root),
+            "NORA_MCP_STATE_ROOT": str(active_state),
+            "NORA_MCP_NATIVE_DATA_ROOT": str(vanilla_data_root),
+            "NORA_MCP_USER_DATA_ROOT": str(vanilla_data_root / "default-user"),
+            "NORA_MCP_CONFIG_PATH": str(vanilla_config_path),
+            "NORA_MCP_UPLOAD_ROOT": str(active_state / "imports"),
+            "NORA_MCP_BASE_URL": f"http://127.0.0.1:{effective_port}",
+            "TAVERN_BASE_URL": f"http://127.0.0.1:{effective_port}",
+            "NORA_MCP_RUNTIME_MODE": "vanilla-st",
+            "NORA_MCP_HERMES_HOME": str(Path(hermes_home).resolve()),
+            "NORA_MCP_MODE": "operator",
+        })
+    else:
+        effective_port = 8799 if port is None else int(port)
+        env.update({
+            "NORA_MCP_PROJECT_ROOT": str(install_root / "apps/tavern-runtime"),
+            "NORA_MCP_ST_ROOT": str(install_root / "apps/tavern-runtime/engine/sillytavern"),
+            "NORA_MCP_STATE_ROOT": str(active_state),
+            "NORA_MCP_NATIVE_DATA_ROOT": str(active_state / "native"),
+            "NORA_MCP_USER_DATA_ROOT": str(active_state / "native/default-user"),
+            "NORA_MCP_CONFIG_PATH": str(active_state / "native-runtime/config.yaml"),
+            "NORA_MCP_UPLOAD_ROOT": str(active_state / "imports"),
+            "NORA_MCP_BASE_URL": f"http://127.0.0.1:{effective_port}",
+            "NORA_MCP_MODE": "operator",
+        })
     servers["nora"] = {
         **current,
         "command": shutil.which("node") or "node",
@@ -1247,13 +1396,14 @@ def dependency_marker(app_root):
     }
 
 
-def roots_with_unmanaged_files(home, manifest):
+def roots_with_unmanaged_files(home, manifest, *, include_app=True):
     expected = set(manifest.get("artifacts") or {})
     roots = {
-        "app": Path(home) / "apps/tavern-runtime",
         "ops": Path(home) / "apps/tavern-ops",
         "nora-mcp": Path(home) / "apps/nora-mcp",
     }
+    if include_app:
+        roots["app"] = Path(home) / "apps/tavern-runtime"
     changed = set()
     for name, root in roots.items():
         if not root.is_dir():
@@ -1279,10 +1429,13 @@ def roots_with_unmanaged_files(home, manifest):
 def copy_host_backup(hermes_home, install_root, backup, service_snapshot):
     host = Path(filesystem_path(backup / "host"))
     host.mkdir(parents=True)
-    for name in ("config.yaml",):
+    for name in ("config.yaml", "nora-instance.json"):
         source = hermes_home / name
         if source.is_file():
             shutil.copy2(source, host / name)
+    mode_marker = state_root(install_root) / "vanilla-st-mode.json"
+    if mode_marker.is_file():
+        shutil.copy2(mode_marker, host / "vanilla-st-mode.json")
     marker = state_root(install_root) / "native-runtime/dependencies.json"
     if marker.is_file():
         (host / "native-runtime").mkdir()
@@ -1297,7 +1450,7 @@ def copy_host_backup(hermes_home, install_root, backup, service_snapshot):
             shutil.copy2(source, receipts / name)
 
 
-def restore_host(hermes_home, install_root, backup, *, restore_config):
+def restore_host(hermes_home, install_root, backup, *, restore_config, restore_vanilla_meta=False):
     host = Path(filesystem_path(backup / "host"))
     if restore_config:
         name = 'config.yaml'
@@ -1307,6 +1460,20 @@ def restore_host(hermes_home, install_root, backup, *, restore_config):
             shutil.copy2(saved, target)
         else:
             target.unlink(missing_ok=True)
+    if restore_vanilla_meta:
+        saved_inst = host / "nora-instance.json"
+        target_inst = hermes_home / "nora-instance.json"
+        if saved_inst.is_file():
+            shutil.copy2(saved_inst, target_inst)
+        else:
+            target_inst.unlink(missing_ok=True)
+        saved_mode = host / "vanilla-st-mode.json"
+        target_mode = state_root(install_root) / "vanilla-st-mode.json"
+        if saved_mode.is_file():
+            target_mode.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(saved_mode, target_mode)
+        else:
+            target_mode.unlink(missing_ok=True)
     marker = state_root(install_root) / "native-runtime/dependencies.json"
     saved_marker = host / "native-runtime/dependencies.json"
     if saved_marker.is_file():
@@ -1523,13 +1690,15 @@ def install_runtime(hermes_home, install_root, *, skip_content_check=False, port
         return runtime.start(port=port)
 
 
-def refresh_liveware(hermes_home, install_root, source):
+def refresh_liveware(hermes_home, install_root, source, *, mode="legacy", port=8799):
     try:
         source = Path(source)
         path = source / "updater/liveware_integration.py"
         if not path.is_file():
             path = source / "ops/updater/liveware_integration.py"
         integration = module_at("simple_liveware", path)
+        if mode == "vanilla-st":
+            return integration.repair(install_root, port=port, hermes_home=hermes_home, mode="vanilla-st")
         return integration.repair(install_root, hermes_home=hermes_home)
     except Exception as error:
         return {"status": "pending", "warnings": [str(error)]}
@@ -1901,6 +2070,389 @@ def python_only_repair_origin(home, root, manifest, manifest_sha256, recovery):
     return origin
 
 
+def _install_vanilla_st(
+    args,
+    *,
+    hermes_home,
+    install_root,
+    binding,
+    port,
+    update_root,
+    transaction_file,
+    work,
+    source,
+    manifest,
+    resolve,
+):
+    from bundle import extract_bundle, installed_roots, vanilla_st_matches
+    current_runtime_mode = detect_runtime_mode(hermes_home, install_root, binding=binding)
+    is_sunset_migration = current_runtime_mode != "vanilla-st"
+    legacy_port = port
+    target_port = 8000 if is_sunset_migration else (port or 8000)
+    roots = installed_roots(install_root)
+    old_app = roots["app"]
+    old_mcp = roots["nora-mcp"]
+    active_state = state_root(install_root)
+    bundle_report = extract_bundle(args.release_dir, source, manifest, roots=roots)
+    version = manifest["versions"]["tavern"]
+    changed = set(bundle_report["changedModules"])
+    root_changes = changed_roots(manifest, changed) | roots_with_unmanaged_files(install_root, manifest, include_app=False)
+    ops_changed = "ops" in root_changes or is_sunset_migration
+    mcp_changed = "nora-mcp" in root_changes or is_sunset_migration
+    vanilla_st_changed = not vanilla_st_matches(install_root, manifest)
+
+    dependencies = prepare_dependencies(
+        source,
+        old_app,
+        old_mcp,
+        app_changed=False,
+        mcp_changed=mcp_changed,
+    )
+    vanilla_candidate = None
+    if vanilla_st_changed:
+        vanilla_candidate, vanilla_dep_mode = prepare_vanilla_st_candidate(args.release_dir, work, install_root, manifest)
+        dependencies["vanillaSt"] = vanilla_dep_mode
+    else:
+        dependencies["vanillaSt"] = "unchanged"
+
+    template_path = source / "ops/installer/vanilla_st_template.py"
+    if not template_path.is_file():
+        template_path = HERE.parent / "installer/vanilla_st_template.py"
+    if not template_path.is_file():
+        template_path = HERE.parent / "install/vanilla_st_template.py"
+    template_mod = module_at("update_vanilla_st_template", template_path)
+    verify_target = vanilla_candidate if vanilla_candidate is not None else (install_root / "apps/sillytavern-vanilla")
+    template_mod.verify_offline_bundle(verify_target, expected_version=manifest["vanillaSt"]["version"])
+
+    resolve()
+    skills = prepare_skills(source, work / "skills", local=False)
+    module_at("update_skill_target_validation", HERE.parent / "scripts/install-hermes-skills.py").validate_updater_targets(hermes_home, skills)
+    agents_bytes = (source / "ops/skills/agents-tavern.md").read_bytes()
+    desired_agents = merged_agents(hermes_home, agents_bytes)
+    config_path = hermes_home / "config.yaml"
+    config_source = read_optional_bytes(config_path)
+    mcp_config = render_mcp(hermes_home, install_root, target_port, config_source=config_source, runtime_mode="vanilla-st")
+    agents_changed = not (hermes_home / "AGENTS.md").is_file() or (hermes_home / "AGENTS.md").read_bytes() != desired_agents
+    config_changed = config_source != mcp_config
+
+    service_module = module_at("simple_service_manager", source / "ops/updater/service_manager.py")
+    service = None
+    service_snapshot = None
+    if not is_sunset_migration:
+        service = discover_vanilla_st_service(install_root, install_root / "apps/sillytavern-vanilla", service_module)
+        service_snapshot = service.snapshot() if service else None
+
+    swaps = []
+    context = module_at("release_managed_context", source / "ops/updater/managed_context.py")
+    context_swaps, greeting_report = context.prepare_greeting(hermes_home, source, work / "greeting")
+    swaps.extend(context_swaps)
+    if ops_changed:
+        swaps.append(("ops", source / "ops", roots["ops"]))
+    if mcp_changed:
+        swaps.append(("nora-mcp", source / "nora-mcp", roots["nora-mcp"]))
+    if vanilla_candidate is not None:
+        swaps.append(("vanilla-st", vanilla_candidate, install_root / "apps/sillytavern-vanilla"))
+    host_hook = prepare_host_hook_swap(hermes_home, source, work / "host-hooks")
+    if host_hook:
+        swaps.append(host_hook)
+    gateway_patch = module_at("release_clawchat_greeting_patch", source / "ops/updater/clawchat_greeting_patch.py")
+    gateway_swaps, gateway_report = gateway_patch.prepare(hermes_home, work / "clawchat-greeting")
+    swaps.extend(gateway_swaps)
+    if gateway_report.get("status") == "pending":
+        log("ClawChat 欢迎消息顺序补丁未应用，插件保留原状：" + "; ".join(gateway_report.get("warnings", [])))
+    for relative, prepared in skills.items():
+        target = hermes_home / "skills" / relative
+        if not trees_equal(prepared, target):
+            swaps.append(("skill-" + relative.replace("/", "-"), prepared, target))
+    for retired in getattr(module_at("simple_skill_names", source / "ops/scripts/install-hermes-skills.py"), "RETIRED"):
+        target = hermes_home / "skills/creative" / retired
+        if target.exists():
+            swaps.append(("retired-" + retired, None, target))
+
+    host_changed = agents_changed or config_changed
+    if not is_sunset_migration and not swaps and not host_changed:
+        result = {
+            "status": "up-to-date",
+            "runtimeMode": "vanilla-st",
+            "version": version,
+            "delivery": bundle_report,
+            "dependencies": dependencies,
+            "clawchatGreeting": gateway_report,
+        }
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        log("已是最新版，无需替换文件。")
+        return
+
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    resolve()
+    backup = install_root / "tavern-backups" / f"{stamp}-{version}-{uuid.uuid4().hex[:8]}"
+    check_update_space(update_space_tasks(
+        hermes_home, install_root, backup, work, managed=False,
+        standalone_checker=False,
+        runtime_changed=bool(vanilla_st_changed or is_sunset_migration),
+        migration=False, partial_repair=False,
+        service_snapshot=service_snapshot, swaps=swaps))
+    Path(filesystem_path(backup)).mkdir(parents=True)
+    record_backup(install_root, backup, "prepared")
+    copy_host_backup(hermes_home, install_root, backup, service_snapshot)
+    if config_changed:
+        require_config_input(backup / "host/config.yaml", config_source)
+        require_config_input(config_path, config_source)
+    agents_backup = Path(filesystem_path(backup / "agents-rollback"))
+    snapshot_agents(hermes_home, agents_backup)
+
+    applied = []
+    runtime_stopped = False
+    committed = False
+    transaction = {
+        "schema": 1,
+        "status": "prepared",
+        "version": version,
+        "runtimeMode": "vanilla-st",
+        "backup": str(backup),
+    }
+    json_write(transaction_file, transaction)
+
+    try:
+        if not is_sunset_migration:
+            runtime_changed = vanilla_st_changed or ops_changed
+            if runtime_changed and service is not None:
+                log("停止原版 SillyTavern 以应用 2.0 就地升级")
+                service.stop()
+                runtime_stopped = True
+            for name, prepared, target in swaps:
+                saved = backup / "trees" / name
+                if prepared is None:
+                    saved.parent.mkdir(parents=True, exist_ok=True)
+                    if target.exists():
+                        os.replace(target, saved)
+                    applied.append((name, target, saved))
+                    continue
+                if recovery_module().needs_program_publication(name):
+                    with recovery_module().stage_program_for_publication(prepared, target) as program:
+                        swap_tree(program, target, saved)
+                else:
+                    swap_tree(prepared, target, saved)
+                applied.append((name, target, saved))
+            if gateway_swaps:
+                gateway_report = {**gateway_report, "status": "installed"}
+            if agents_changed:
+                install_agents(hermes_home, desired_agents)
+            if config_changed:
+                atomic(config_path, mcp_config, before_replace=lambda: require_config_input(config_path, config_source))
+
+            # Idempotent soft-furnishing supplement (never overwrites user themes/presets/cards/chats/SOUL/USER/greeting)
+            live_tpl = install_root / "apps/tavern-ops/installer/vanilla_st_template.py"
+            if live_tpl.is_file():
+                template_mod = module_at("update_vanilla_st_template_live", live_tpl)
+            vanilla_data = active_state / "vanilla-st"
+            vanilla_cfg = active_state / "vanilla-st-runtime/config.yaml"
+            template_mod.provision_vanilla_st_data(
+                vanilla_data,
+                source_root=source,
+                port=target_port,
+                config_path=vanilla_cfg,
+                existing_mode="incremental",
+            )
+
+            pid = None
+            if runtime_changed:
+                vanilla_st_root = install_root / "apps/sillytavern-vanilla"
+                if service is not None:
+                    node_bin = os.environ.get("TAVERN_NODE_EXECUTABLE") or shutil.which("node") or "/usr/bin/node"
+                    vanilla_cmd = [
+                        node_bin,
+                        str(vanilla_st_root / "server.js"),
+                        "--configPath", str(vanilla_cfg),
+                        "--dataRoot", str(vanilla_data),
+                        "--port", str(int(target_port)),
+                    ]
+                    new_sup_text = service.node_text(vanilla_cmd, str(vanilla_st_root))
+                    mode = service_snapshot.get("mode", 0o644) if isinstance(service_snapshot, dict) else 0o644
+                    service.install_text(new_sup_text, mode=mode)
+                    pid = service.start()
+                health = verify_vanilla_st_health(target_port, timeout_seconds=60.0)
+                if not (isinstance(health, dict) and health.get("ok") is True):
+                    raise RuntimeError("原版 SillyTavern 升级后健康检查未通过：" + str((health or {}).get("error") or "unknown"))
+                runtime_info = {"pid": pid, "port": int(target_port), "health": True, "mode": "vanilla-st", "version": health.get("version")}
+            else:
+                runtime_info = {"pid": None, "port": int(target_port), "health": port_open(target_port), "mode": "vanilla-st"}
+            liveware_needed = vanilla_st_changed or ops_changed or host_hook is not None
+            liveware = (refresh_liveware(hermes_home, install_root, install_root / "apps/tavern-ops", mode="vanilla-st", port=target_port)
+                        if liveware_needed else {"status": "unchanged"})
+            migration = {"status": "not-required"}
+        else:
+            # Branch A: Legacy 1.x -> 2.0 unified sunset replacement
+            for name, prepared, target in swaps:
+                saved = backup / "trees" / name
+                if prepared is None:
+                    saved.parent.mkdir(parents=True, exist_ok=True)
+                    if target.exists():
+                        os.replace(target, saved)
+                    applied.append((name, target, saved))
+                    continue
+                if recovery_module().needs_program_publication(name):
+                    with recovery_module().stage_program_for_publication(prepared, target) as program:
+                        swap_tree(program, target, saved)
+                else:
+                    swap_tree(prepared, target, saved)
+                applied.append((name, target, saved))
+            if gateway_swaps:
+                gateway_report = {**gateway_report, "status": "installed"}
+            if agents_changed:
+                install_agents(hermes_home, desired_agents)
+
+            log("执行 1.x → 2.0 原版 SillyTavern 单进程退场迁移")
+            mig_result = run_vanilla_st_migration(
+                ops_root=install_root / "apps/tavern-ops",
+                install_root=install_root,
+                hermes_home=hermes_home,
+                source_root=source,
+                vanilla_st_root=install_root / "apps/sillytavern-vanilla",
+                authorized=True,
+                target_port=target_port,
+                legacy_port=legacy_port,
+                legacy_native_dir=active_state / "native",
+                vanilla_data_root=active_state / "vanilla-st",
+                vanilla_config_path=active_state / "vanilla-st-runtime/config.yaml",
+                allow_inflight_update=True,
+            )
+            if not (isinstance(mig_result, dict) and mig_result.get("ok") is True):
+                err_msg = (mig_result or {}).get("error") or (mig_result or {}).get("code") or "2.0 退场迁移失败"
+                err = RuntimeError("2.0 退场迁移失败：" + str(err_msg))
+                err.code = (mig_result or {}).get("code") or "VANILLA_ST_MIGRATION_FAILED"
+                raise err
+            # Normalize full 2.0 MCP config (preserving 8000, TAVERN_BASE_URL, NORA_MCP_RUNTIME_MODE, NORA_MCP_HERMES_HOME)
+            final_mcp = render_mcp(hermes_home, install_root, target_port, runtime_mode="vanilla-st")
+            atomic(config_path, final_mcp)
+            migration = mig_result
+            liveware = mig_result.get("liveware") or {"status": "updated", "mode": "vanilla-st"}
+            health = mig_result.get("health") or {"ok": True}
+            runtime_info = {
+                "pid": None,
+                "port": int(target_port),
+                "health": bool(health.get("ok", True)),
+                "mode": "vanilla-st",
+                "version": health.get("version"),
+            }
+
+        resolve(validate_partial=False)
+        if ops_changed:
+            try:
+                update_check = install_update_check(hermes_home, install_root / "apps/tavern-ops")
+            except Exception as update_check_error:
+                update_check = {"status": "pending", "warnings": [str(update_check_error)]}
+        else:
+            update_check = {"status": "unchanged"}
+
+        installed = {
+            "schema": 2,
+            "version": version,
+            "commit": manifest["commit"],
+            "runtimeMode": "vanilla-st",
+            "vanillaSt": manifest["vanillaSt"],
+            "candidate": bool(manifest.get("candidate")),
+            "sourceDigest": manifest.get("sourceDigest"),
+            "releaseManifestSha256": args.manifest_sha256,
+            "installedAt": int(time.time()),
+            "backup": str(backup),
+            "migration": migration,
+            "liveware": liveware,
+            "updateCheck": update_check,
+            "delivery": bundle_report,
+            "dependencies": dependencies,
+            "clawchatGreeting": gateway_report,
+            "worldVerification": {"status": "not-required"},
+        }
+        json_write(update_root / "installed.json", installed)
+        json_write(update_root / "installed-manifest.json", manifest)
+        json_write(transaction_file, {**transaction, "status": "committed"})
+        committed = True
+        try:
+            record_backup(install_root, backup, "committed")
+            backup_retention = prune_backup_history(install_root, backup, hermes_home=hermes_home)
+            log(f"受管回退包保留最新 1 份，清理 {len(backup_retention['removed'])} 份；未归属或恢复现场继续保留。")
+        except Exception as retention_error:
+            backup_retention = {
+                "status": "pending",
+                "kept": str(backup),
+                "warnings": [str(retention_error)],
+            }
+            log(f"旧备份清理未完成，当前备份仍保留：{retention_error}")
+        reload_required = (
+            mcp_changed or agents_changed or config_changed or is_sunset_migration
+            or bool(gateway_swaps) or bool(context_swaps)
+            or any(name.startswith(("skill-", "host-hook-")) for name, _, _ in swaps)
+        )
+        result = {
+            "status": "installed",
+            "runtimeMode": "vanilla-st",
+            "version": version,
+            "backup": str(backup),
+            "dataImport": migration,
+            "runtime": runtime_info,
+            "liveware": liveware,
+            "updateCheck": update_check,
+            "backupRetention": backup_retention,
+            "clawchatGreeting": gateway_report,
+            "delivery": bundle_report,
+            "dependencies": dependencies,
+            "greeting": greeting_report,
+            "worldVerification": {"status": "not-required"},
+            "next": "请在 ClawChat 输入 /restart 重新加载网关、MCP 和技能。" if reload_required else "更新已生效。",
+        }
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        log("2.0 更新完成。" + ("请在 ClawChat 输入 /restart。" if reload_required else ""))
+        try:
+            shutil.rmtree(agents_backup)
+        except OSError as cleanup_error:
+            log(f"AGENTS 事务快照清理未完成：{cleanup_error}")
+        return
+    except BaseException as error:
+        _operation_evidence.freeze(
+            error,
+            nora_home=os.environ.get("NORA_TAVERN_HOME") or install_root.parent,
+            install_root=install_root / "apps",
+            context={"stage": "update_apply"},
+        )
+        if committed:
+            raise RuntimeError(f"更新已验证提交，但结果传递或收尾失败；请检查状态，不要重装：{error}; backup={backup}") from error
+        log("2.0 更新未完成，恢复更新前版本")
+        if not is_sunset_migration and runtime_stopped and service is not None:
+            try:
+                service.stop()
+            except Exception as stop_error:
+                raise RuntimeError("更新失败且无法停止新原版 SillyTavern 进程，请保留备份：" + str(backup)) from stop_error
+        try:
+            failed_root = backup / "failed-new"
+            for name, target, saved in reversed(applied):
+                restore_tree(target, saved, failed_root / name)
+            restore_host(hermes_home, install_root, backup, restore_config=True, restore_vanilla_meta=True)
+            restore_agents(hermes_home, agents_backup)
+        except BaseException as restore_error:
+            raise RuntimeError(f"更新失败：{error}; 文件恢复失败：{restore_error}; recovery=incomplete; backup={backup}") from restore_error
+        recovery = "restored"
+        if not is_sunset_migration and runtime_stopped and service is not None and service_snapshot is not None:
+            try:
+                service.restore(service_snapshot)
+                service.start()
+            except Exception as recovery_error:
+                recovery = "files-restored-start-failed: " + str(recovery_error)
+        json_write(transaction_file, {
+            **transaction,
+            "status": "restored" if recovery == "restored" else "recovery-failed",
+            "recovery": recovery,
+            "error": str(error),
+        })
+        try:
+            record_backup(install_root, backup, "restored" if recovery == "restored" else "recovery-failed")
+        except Exception as receipt_error:
+            log(f"回退包状态记录未更新，保留恢复现场：{receipt_error}")
+        failure = RuntimeError(f"{error}; recovery={recovery}; backup={backup}")
+        failure.code = getattr(error, "code", None)
+        raise failure from error
+
+
 def install(args):
     managed_home = getattr(args, "managed_home", None)
     def resolve(*, validate_partial=True):
@@ -1922,6 +2474,15 @@ def install(args):
     if not (hermes_home / "skills").is_dir():
         raise RuntimeError("目标目录不是 Hermes 安装目录：" + str(hermes_home))
     from bundle import extract_bundle, installed_roots, read_bundle
+    if bool(instance) or bool(binding and binding.get("desktopManaged")):
+        preflight_manifest = read_bundle(args.release_dir, args.manifest_sha256,
+                                         candidate=getattr(args, "allow_candidate", False))
+        if isinstance(preflight_manifest.get("vanillaSt"), dict):
+            error = RuntimeError(
+                "DESKTOP_SUNSET_UNSUPPORTED: 桌面端 1.x 已停止迭代，不支持应用云端 2.0 退场发布包；本机旧版程序与数据已完整保留，未做任何修改。"
+            )
+            error.code = "DESKTOP_SUNSET_UNSUPPORTED"
+            raise error
     with installer_lock(install_root):
         # Recheck after waiting for another updater, before downloading or writing.
         resolve()
@@ -1950,6 +2511,29 @@ def install(args):
             source = work / "source"
             manifest = read_bundle(args.release_dir, args.manifest_sha256,
                                    candidate=getattr(args, "allow_candidate", False))
+            has_vanilla_st = isinstance(manifest.get("vanillaSt"), dict)
+            is_desktop_managed = bool(instance) or bool(binding and binding.get("desktopManaged"))
+            if has_vanilla_st and is_desktop_managed:
+                error = RuntimeError(
+                    "DESKTOP_SUNSET_UNSUPPORTED: 桌面端 1.x 已停止迭代，不支持应用云端 2.0 退场发布包；本机旧版程序与数据已完整保留，未做任何修改。"
+                )
+                error.code = "DESKTOP_SUNSET_UNSUPPORTED"
+                raise error
+            if has_vanilla_st:
+                _install_vanilla_st(
+                    args,
+                    hermes_home=hermes_home,
+                    install_root=install_root,
+                    binding=binding,
+                    port=port,
+                    update_root=update_root,
+                    transaction_file=transaction_file,
+                    work=work,
+                    source=source,
+                    manifest=manifest,
+                    resolve=resolve,
+                )
+                return
             python_only = (python_only_repair_origin(
                 hermes_home, install_root, manifest, args.manifest_sha256, recovery_module())
                            if instance and not partial else None)

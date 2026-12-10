@@ -91,20 +91,25 @@ def instance_paths(home, *, config_path=None):
         raise RuntimeError('实例身份记录与当前Hermes不一致。')
     env=((config.get('mcp_servers') or {}).get('nora') or {}).get('env') or {}
     project=Path(env['NORA_MCP_PROJECT_ROOT']) if env.get('NORA_MCP_PROJECT_ROOT') else None
-    inferred=project.parent.parent if project is not None and project.name=='tavern-runtime' and project.parent.name=='apps' else None
+    inferred=project.parent.parent if project is not None and project.name in ('tavern-runtime','sillytavern-vanilla') and project.parent.name=='apps' else None
     root=declared.get('installRoot') or record.get('installRoot') or (str(inferred) if inferred else None)
     if not isinstance(root,str):raise RuntimeError('缺少当前实例 installRoot。')
+    runtime_mode=record.get('runtimeMode') or declared.get('runtimeMode') or env.get('NORA_MCP_RUNTIME_MODE')
+    default_app='apps/sillytavern-vanilla' if runtime_mode=='vanilla-st' else 'apps/tavern-runtime'
     paths={'installRoot':root,'stateRoot':declared.get('stateRoot') or env.get('NORA_MCP_STATE_ROOT') or str(Path(root)/'tavern-state'),
-           'appRoot':declared.get('appRoot') or (str(project) if project else None) or str(Path(root)/'apps/tavern-runtime')}
+           'appRoot':declared.get('appRoot') or (str(project) if project else None) or record.get('appRoot') or str(Path(root)/default_app)}
     for name,value in paths.items():
         if not isinstance(value,str) or not Path(value).expanduser().is_absolute() or Path(value).resolve()==Path(Path(value).anchor):
             raise RuntimeError(name+'必须是明确的非根目录绝对路径。')
         paths[name]=str(Path(value).expanduser().resolve())
     if record.get('installRoot') and paths['installRoot']!=str(Path(record['installRoot']).resolve()):
         raise RuntimeError('实例程序目录冲突。')
-    return {**paths,'hermesHome':str(home),'noraHome':record.get('noraHome',str(home)),
+    result={**paths,'hermesHome':str(home),'noraHome':record.get('noraHome',str(home)),
             'desktopManaged':bool(record) and record.get('deployment','desktop')=='desktop',
             'port':declared.get('port') or record.get('port')}
+    if runtime_mode in ('vanilla-st','legacy'):
+        result['runtimeMode']=runtime_mode
+    return result
 
 
 def state_root(home, root, *, config_path=None):
@@ -422,7 +427,8 @@ def resolve_update_target(hermes_home=None, install_root=None, *, managed_home=N
     """
     home = Path(hermes_home).expanduser().resolve() if hermes_home else default_hermes_home()
     binding = instance_paths(home)
-    if binding and Path(binding['appRoot']) != Path(binding['installRoot'])/'apps/tavern-runtime':
+    expected_app_rel = 'apps/sillytavern-vanilla' if binding and binding.get('runtimeMode') == 'vanilla-st' else 'apps/tavern-runtime'
+    if binding and Path(binding['appRoot']) != Path(binding['installRoot'])/expected_app_rel:
         raise RuntimeError('当前程序入口与发布包目录不一致；installRoot 应指向包含 apps 的程序根目录。未移动数据或开始更新。')
     managed_error = "此实例由诺拉启动器管理，禁止用 Tavern 单体更新器覆盖完整 Nora 系统。请在启动器中检查版本。"
     core_binding = binding is not None and not binding['desktopManaged']
@@ -459,12 +465,14 @@ def resolve_update_target(hermes_home=None, install_root=None, *, managed_home=N
                 raise ValueError("MCP env must be a mapping")
             if instance and env.get("NORA_MCP_BASE_URL") != f"http://127.0.0.1:{instance['port']}":
                 raise ValueError("MCP port differs from the managed instance")
+            is_vanilla_mcp = (bool(binding and binding.get('runtimeMode') == 'vanilla-st')
+                              or env.get("NORA_MCP_RUNTIME_MODE") == "vanilla-st")
             suffixes = {
-                "NORA_MCP_PROJECT_ROOT": "apps/tavern-runtime",
-                "NORA_MCP_ST_ROOT": "apps/tavern-runtime/engine/sillytavern",
+                "NORA_MCP_PROJECT_ROOT": "apps/sillytavern-vanilla" if is_vanilla_mcp else "apps/tavern-runtime",
+                "NORA_MCP_ST_ROOT": "apps/sillytavern-vanilla" if is_vanilla_mcp else "apps/tavern-runtime/engine/sillytavern",
                 "NORA_MCP_STATE_ROOT": "tavern-state",
-                "NORA_MCP_NATIVE_DATA_ROOT": "tavern-state/native",
-                "NORA_MCP_CONFIG_PATH": "tavern-state/native-runtime/config.yaml",
+                "NORA_MCP_NATIVE_DATA_ROOT": "tavern-state/vanilla-st" if is_vanilla_mcp else "tavern-state/native",
+                "NORA_MCP_CONFIG_PATH": "tavern-state/vanilla-st-runtime/config.yaml" if is_vanilla_mcp else "tavern-state/native-runtime/config.yaml",
                 "NORA_MCP_UPLOAD_ROOT": "tavern-state/imports",
             }
             for key, suffix in suffixes.items():
@@ -473,10 +481,10 @@ def resolve_update_target(hermes_home=None, install_root=None, *, managed_home=N
                 if binding:
                     expected = {
                         'NORA_MCP_PROJECT_ROOT': Path(binding['appRoot']),
-                        'NORA_MCP_ST_ROOT': Path(binding['appRoot']) / 'engine/sillytavern',
+                        'NORA_MCP_ST_ROOT': Path(binding['appRoot']) if is_vanilla_mcp else Path(binding['appRoot']) / 'engine/sillytavern',
                         'NORA_MCP_STATE_ROOT': Path(binding['stateRoot']),
-                        'NORA_MCP_NATIVE_DATA_ROOT': Path(binding['stateRoot']) / 'native',
-                        'NORA_MCP_CONFIG_PATH': Path(binding['stateRoot']) / 'native-runtime/config.yaml',
+                        'NORA_MCP_NATIVE_DATA_ROOT': Path(binding['stateRoot']) / ('vanilla-st' if is_vanilla_mcp else 'native'),
+                        'NORA_MCP_CONFIG_PATH': Path(binding['stateRoot']) / ('vanilla-st-runtime/config.yaml' if is_vanilla_mcp else 'native-runtime/config.yaml'),
                         'NORA_MCP_UPLOAD_ROOT': Path(binding['stateRoot']) / 'imports',
                     }[key]
                     if not Path(env[key]).is_absolute() or Path(env[key]).resolve() != expected:
@@ -489,8 +497,9 @@ def resolve_update_target(hermes_home=None, install_root=None, *, managed_home=N
                 add("MCP " + key, value.parents[len(parts) - 1])
             if "NORA_MCP_USER_DATA_ROOT" in env:
                 value = Path(env["NORA_MCP_USER_DATA_ROOT"]).expanduser()
-                native = Path(binding['stateRoot']) / 'native' if binding else None
-                if not value.is_absolute() or (value.parent.resolve() != native if native else value.parent.name != "native" or value.parent.parent.name != "tavern-state"):
+                data_subdir = "vanilla-st" if is_vanilla_mcp else "native"
+                native = Path(binding['stateRoot']) / data_subdir if binding else None
+                if not value.is_absolute() or (value.parent.resolve() != native if native else value.parent.name != data_subdir or value.parent.parent.name != "tavern-state"):
                     raise ValueError("invalid NORA_MCP_USER_DATA_ROOT")
                 if not binding:
                     add("MCP NORA_MCP_USER_DATA_ROOT", value.parents[2])
@@ -514,7 +523,8 @@ def resolve_update_target(hermes_home=None, install_root=None, *, managed_home=N
         known.append(Path(os.environ["NORA_TAVERN_HOME"]).expanduser() / "tavern")
     for root in known:
         if (root / "tavern-updates/installed.json").is_file() or (
-                (root / "apps/tavern-runtime").is_dir() and (root / "tavern-state").is_dir()):
+                ((root / "apps/tavern-runtime").is_dir() or (root / "apps/sillytavern-vanilla").is_dir())
+                and (root / "tavern-state").is_dir()):
             add("现有安装 " + str(root), root)
     if len(set(candidates.values())) > 1:
         details = "; ".join(label + "=" + str(value) for label, value in candidates.items())
@@ -530,10 +540,13 @@ def resolve_update_target(hermes_home=None, install_root=None, *, managed_home=N
     if (root / "tavern-updates/nora-system.json").exists() and not instance and not core_binding:
         raise RuntimeError(managed_error)
     app = root / "apps/tavern-runtime"
+    vanilla_app = root / "apps/sillytavern-vanilla"
+    vanilla_ready = (vanilla_app / "server.js").is_file() and (vanilla_app / "package.json").is_file()
     partial = validate_partial_repair(home, root, instance) if instance and validate_partial else None
     pending = not instance and pending_standalone_recovery(home, root)
     state = Path(binding['stateRoot']) if binding else root / 'tavern-state'
-    if (not partial and not pending and not any((app / entry).is_file() for entry in ("native-runtime.json", "server.py", "backend/server.py"))) or not state.is_dir():
+    if (not partial and not pending and not vanilla_ready
+            and not any((app / entry).is_file() for entry in ("native-runtime.json", "server.py", "backend/server.py"))) or not state.is_dir():
         raise RuntimeError("目标不是完整的已有酒馆安装，已停止更新：" + str(root))
     if state.is_symlink():
         raise RuntimeError("数据目录是符号链接，无法保证事务回滚，已停止更新：" + str(root / "tavern-state"))
@@ -780,6 +793,13 @@ def validate_shared_manifest(release, manifest):
                 or not isinstance(descriptor.get('size'), int) or isinstance(descriptor['size'], bool)
                 or descriptor['size'] != asset['size']):
             raise RuntimeError('共享资产引用与组件校验信息不一致。')
+    vanilla = manifest.get('vanillaSt')
+    if isinstance(vanilla, dict):
+        asset = release['asset_index'].get(vanilla.get('archive'))
+        if asset and asset.get('asset_release_tag') and (asset['digest'] != 'sha256:'+str(vanilla.get('sha256'))
+                or not isinstance(vanilla.get('size'), int) or isinstance(vanilla['size'], bool)
+                or vanilla['size'] != asset['size']):
+            raise RuntimeError('共享资产引用与原版 SillyTavern 校验信息不一致。')
 
 
 class ReleaseRedirect(urllib.request.HTTPRedirectHandler):
@@ -893,6 +913,57 @@ def checksums(directory):
     return sums
 
 
+def validate_vanilla_st_descriptor(descriptor):
+    expected_keys = {'schema', 'version', 'upstreamCommit', 'archive', 'sha256', 'size', 'packageLockSha256'}
+    if (not isinstance(descriptor, dict) or set(descriptor) != expected_keys
+            or descriptor.get('schema') != 'nora-vanilla-st-archive/1'
+            or not isinstance(descriptor.get('version'), str)
+            or not re.fullmatch(r'(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)', descriptor['version'])
+            or not isinstance(descriptor.get('upstreamCommit'), str)
+            or not re.fullmatch(r'[a-f0-9]{40}', descriptor['upstreamCommit'])
+            or not isinstance(descriptor.get('archive'), str)
+            or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*\.tar\.gz', descriptor['archive'])
+            or not isinstance(descriptor.get('sha256'), str)
+            or not re.fullmatch(r'[a-f0-9]{64}', descriptor['sha256'])
+            or type(descriptor.get('size')) is not int or not 0 < descriptor['size'] <= 512 * 1024 * 1024
+            or not isinstance(descriptor.get('packageLockSha256'), str)
+            or not re.fullmatch(r'[a-f0-9]{64}', descriptor['packageLockSha256'])):
+        raise RuntimeError("发布清单中的 vanillaSt 描述符无效")
+    return descriptor
+
+
+def vanilla_st_matches(home, manifest):
+    descriptor = manifest.get("vanillaSt") if isinstance(manifest, dict) else None
+    try:
+        descriptor = validate_vanilla_st_descriptor(descriptor)
+    except RuntimeError:
+        return False
+    app_root = Path(home) / "apps/sillytavern-vanilla"
+    receipt = app_root / ".nora-vanilla-st.json"
+    if app_root.is_symlink() or not app_root.is_dir():
+        return False
+    if receipt.is_symlink() or not receipt.is_file():
+        return False
+    try:
+        if receipt.stat().st_size > 65536:
+            return False
+        saved = json.loads(receipt.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(saved, dict):
+        return False
+    if (saved.get("sha256") != descriptor["sha256"]
+            or saved.get("version") != descriptor["version"]
+            or saved.get("upstreamCommit") != descriptor["upstreamCommit"]
+            or saved.get("packageLockSha256") != descriptor["packageLockSha256"]):
+        return False
+    for core_file in ("server.js", "package.json"):
+        candidate = app_root / core_file
+        if candidate.is_symlink() or not candidate.is_file():
+            return False
+    return True
+
+
 def verify_metadata(directory, expected_manifest=None, *, allow_candidate=False):
     directory = Path(directory)
     sums = checksums(directory)
@@ -907,6 +978,10 @@ def verify_metadata(directory, expected_manifest=None, *, allow_candidate=False)
     manifest = json.loads((directory / "release-manifest.json").read_text(encoding="utf-8"))
     if manifest.get("schema") != "tavern-release/v2" or (manifest.get("candidate") and not allow_candidate):
         raise RuntimeError("只允许安装正式 Tavern v2 发布包")
+    if "vanillaSt" in manifest:
+        descriptor = validate_vanilla_st_descriptor(manifest["vanillaSt"])
+        if sums.get(descriptor["archive"]) != descriptor["sha256"]:
+            raise RuntimeError("SHA256SUMS 缺少或与 vanillaSt 校验值不一致：" + descriptor["archive"])
     publication_tag(manifest)
     return manifest, manifest_sha, sums
 
@@ -932,10 +1007,18 @@ def matches(path, expected, expected_mode=None):
 
 
 def required_archives(home, manifest):
+    vanilla_descriptor = manifest.get("vanillaSt") if isinstance(manifest, dict) else None
+    need_vanilla = (isinstance(vanilla_descriptor, dict) and bool(vanilla_descriptor.get("archive"))
+                    and not vanilla_st_matches(home, manifest))
     native = Path(home, "apps/tavern-runtime/native-runtime.json").is_file()
+    vanilla_installed = (Path(home, "apps/sillytavern-vanilla/server.js").is_file()
+                         and Path(home, "apps/sillytavern-vanilla/package.json").is_file())
     modules = manifest.get("modules")
-    if not native or not isinstance(modules, dict) or not modules:
-        return list(FULL_ARCHIVES), "full"
+    if (not native and not vanilla_installed) or not isinstance(modules, dict) or not modules:
+        archives = list(FULL_ARCHIVES)
+        if need_vanilla:
+            archives.append(vanilla_descriptor["archive"])
+        return archives, "full"
     artifacts = manifest.get("artifacts") or {}
     modes = manifest.get("artifactModes") or {}
     changed = []
@@ -948,10 +1031,16 @@ def required_archives(home, manifest):
     # installed updater happens to have the same hash.
     runner = next((name for name, value in modules.items() if "ops/updater/update.py" in value.get("artifacts", [])), None)
     if not runner:
-        return list(FULL_ARCHIVES), "full"
+        archives = list(FULL_ARCHIVES)
+        if need_vanilla:
+            archives.append(vanilla_descriptor["archive"])
+        return archives, "full"
     selected = set(changed)
     selected.add(runner)
-    return sorted(modules[name]["name"] for name in selected), "incremental"
+    archives = sorted(modules[name]["name"] for name in selected)
+    if need_vanilla:
+        archives.append(vanilla_descriptor["archive"])
+    return archives, "incremental"
 
 
 def verify_archives(directory, names, sums):
@@ -1069,11 +1158,24 @@ def main():
             current = json.loads(installed.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             current = {}
+        vanilla_installed = (
+            (install_root / "apps/sillytavern-vanilla/server.js").is_file()
+            and (install_root / "apps/sillytavern-vanilla/package.json").is_file()
+        )
         required_install = (
-            install_root / "apps/tavern-runtime/native-runtime.json",
-            install_root / "apps/tavern-runtime/engine/sillytavern/server.js",
-            install_root / "apps/tavern-ops/updater/update.py",
-            install_root / "apps/nora-mcp/dist/server.js",
+            (
+                install_root / "apps/sillytavern-vanilla/server.js",
+                install_root / "apps/sillytavern-vanilla/package.json",
+                install_root / "apps/tavern-ops/updater/update.py",
+                install_root / "apps/nora-mcp/dist/server.js",
+            )
+            if current.get("runtimeMode") == "vanilla-st" or vanilla_installed
+            else (
+                install_root / "apps/tavern-runtime/native-runtime.json",
+                install_root / "apps/tavern-runtime/engine/sillytavern/server.js",
+                install_root / "apps/tavern-ops/updater/update.py",
+                install_root / "apps/nora-mcp/dist/server.js",
+            )
         )
         transaction = root / 'transaction.json'
         pending = json.loads(transaction.read_text(encoding='utf-8')) if transaction.is_file() else {}
@@ -1110,7 +1212,12 @@ def main():
             manifest, manifest_sha, sums = verify_metadata(bundle, args.manifest_sha256, allow_candidate=args.allow_candidate)
             archives, mode = required_archives(install_root, manifest)
             if all((bundle / name).is_file() for name in FULL_ARCHIVES):
-                archives, mode = list(FULL_ARCHIVES), "local"
+                archives = list(FULL_ARCHIVES)
+                vanilla_descriptor = manifest.get("vanillaSt")
+                if isinstance(vanilla_descriptor, dict) and vanilla_descriptor.get("archive"):
+                    if not vanilla_st_matches(install_root, manifest) or (bundle / vanilla_descriptor["archive"]).is_file():
+                        archives.append(vanilla_descriptor["archive"])
+                mode = "local"
         if args.target_manifest_sha256 and manifest_sha != args.target_manifest_sha256:
             raise RuntimeError('发布清单与本次固定目标校验值不一致，未修改安装。')
         if args.tag and publication_tag(manifest) != args.tag or args.target_commit and manifest.get('commit') != args.target_commit:

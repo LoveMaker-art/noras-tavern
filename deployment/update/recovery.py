@@ -30,7 +30,7 @@ CRON_RUNTIME_FIELDS = {'last_run_at','last_status','last_error','last_delivery_e
                        'last_delivery_unverified','failure_streak','next_run_at',
                        'run_claim','fire_claim','last_dispatch','last_fire_error','monitor_state'}
 SETUP_METADATA_KEY = 'install:tavern-updates/nora-system.json'
-PROGRAM_TARGETS = {'app': 'apps/tavern-runtime', 'ops': 'apps/tavern-ops', 'nora-mcp': 'apps/nora-mcp'}
+PROGRAM_TARGETS = {'app': 'apps/tavern-runtime', 'vanilla-st': 'apps/sillytavern-vanilla', 'ops': 'apps/tavern-ops', 'nora-mcp': 'apps/nora-mcp'}
 
 
 def cron_definition(path):

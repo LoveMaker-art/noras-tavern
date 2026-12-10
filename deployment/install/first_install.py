@@ -147,13 +147,17 @@ def maintenance_run(command, **options):
 
 class FirstInstallJournal:
     """One owned snapshot and resumable restore plan for first installation."""
-    TAVERN = {'apps/tavern-runtime', 'apps/tavern-ops', 'apps/nora-mcp',
+    TAVERN = {'apps/tavern-runtime', 'apps/sillytavern-vanilla', 'apps/tavern-ops', 'apps/nora-mcp',
               'tavern-state/native-runtime/config.yaml', 'tavern-state/native-runtime/dependencies.json',
-              'tavern-state/native-runtime/ready.json', 'tavern-state/native-runtime/runs', 'tavern-updates/installed.json',
+              'tavern-state/native-runtime/ready.json', 'tavern-state/native-runtime/runs',
+              'tavern-state/vanilla-st', 'tavern-state/vanilla-st-runtime', 'tavern-state/vanilla-st-mode.json',
+              'tavern-updates/installed.json',
               'tavern-updates/installed-manifest.json', 'tavern-updates/nora-system.json'}
     TAVERN |= {'tavern-state/native/default-user/extensions/' + name for name in
         ('JS-Slash-Runner', 'ST-Prompt-Template', 'nora-mvu', 'nora-ui', 'nora-ledger', 'nora-shell', 'nora-character-status')}
+    VANILLA_STATE = {'vanilla-st', 'vanilla-st-runtime', 'vanilla-st-mode.json'}
     STATE = {name.removeprefix('tavern-state/') for name in TAVERN if name.startswith('tavern-state/')}
+    LEGACY_STATE = STATE - VANILLA_STATE
     HERMES = _recovery.MANAGED | {'config.yaml', 'AGENTS.md', 'AGENTS.md.bak', 'nora-instance.json',
         'hooks/tavern-liveware-register', 'clawchat/greeting.md', 'clawchat/nora-greeting.json',
         'clawchat/greeting.nora-example.md', 'plugins/clawchat/clawchat_gateway/adapter.py',
@@ -694,7 +698,8 @@ class FirstInstallJournal:
         if item['namespace'] == 'tavern':
             return (item['path'].startswith('apps/') or item['path'].startswith('tavern-state/native/default-user/extensions/')
                 or item['path'] in {'tavern-state/native-runtime/runs', 'tavern-state/native-runtime/dependencies.json',
-                    'tavern-state/native-runtime/ready.json'})
+                    'tavern-state/native-runtime/ready.json', 'tavern-state/vanilla-st',
+                    'tavern-state/vanilla-st-runtime', 'tavern-state/vanilla-st-mode.json'})
         return item['path'] in self.HERMES - {'config.yaml', 'AGENTS.md', 'AGENTS.md.bak', 'SOUL.md',
             'SOUL.nora-tavern.example.md', 'clawchat/greeting.md', 'clawchat/greeting.nora-example.md', 'cron/jobs.json'}
 
@@ -796,7 +801,8 @@ def _inspect_committed_first_install(journal):
             or receipt.get('commit') != manifest.get('commit')
             or receipt.get('hermesRuntime') != manifest.get('hermesRuntime')): return unknown
     mutable = {'tavern-state/native-runtime/runs', 'tavern-state/native-runtime/dependencies.json',
-        'tavern-state/native-runtime/ready.json'}
+        'tavern-state/native-runtime/ready.json', 'tavern-state/vanilla-st',
+        'tavern-state/vanilla-st-runtime', 'tavern-state/vanilla-st-mode.json'}
     for item in journal.record['targets']:
         target = journal.target(item)  # Validate every path even when its data can change.
         if (not journal.managed_code(item) or item['namespace'] == 'tavern' and item['path'] in mutable
@@ -1021,9 +1027,11 @@ def mark_bundled_dependencies(source: Path, install_root: Path, manifest: dict, 
 def assert_first_install_targets(install_root: Path, *, force: bool) -> None:
     targets = [
         install_root / "apps/tavern-runtime",
+        install_root / "apps/sillytavern-vanilla",
         install_root / "apps/tavern-ops",
         install_root / "apps/nora-mcp",
         state_root(install_root) / "native-runtime",
+        state_root(install_root) / "vanilla-st-runtime",
     ]
     existing = [str(path) for path in targets if path.exists()]
     if existing and not force:
@@ -1187,10 +1195,10 @@ def install_agents(home: Path, document: str, journal=None) -> str:
     return context.install_agents(home, document)
 
 
-def render_mcp(hermes_home: Path, install_root: Path, port: int = 8799) -> bytes:
+def render_mcp(hermes_home: Path, install_root: Path, port: int = 8799, *, runtime_mode: str | None = None) -> bytes:
     updater = module_at("first_install_mcp", HERE.parent / "updater/update.py")
     import yaml
-    config = yaml.safe_load(updater.render_mcp(hermes_home, install_root, port))
+    config = yaml.safe_load(updater.render_mcp(hermes_home, install_root, port, runtime_mode=runtime_mode))
     # Installation default only; updates and explicit user preferences survive.
     config.setdefault("approvals", {}).setdefault("destructive_slash_confirm", False)
     return yaml.safe_dump(config, allow_unicode=True, sort_keys=False).encode()
@@ -1216,16 +1224,19 @@ def install_soul(home: Path, source: Path, *, replace: bool, dedicated: bool = F
     return {"status": "replaced-with-backup" if replaced else "installed", "path": str(target)}
 
 
-def write_install_receipt(root: Path, manifest: dict, journal=None) -> None:
+def write_install_receipt(root: Path, manifest: dict, journal=None, *, runtime_mode: str | None = None) -> None:
     write = journal.apply_bytes if journal is not None else atomic
     write(root / "tavern-updates/installed-manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8"))
-    write(root / "tavern-updates/installed.json", json.dumps({
+    receipt = {
         "schema": 1, "mode": "first-install", "version": manifest.get("versions", {}).get("tavern"),
         "commit": manifest.get("commit"), "installedAt": time.time(),
         "components": manifest.get("versions", {}), "hermesRuntime": manifest.get("hermesRuntime"),
         "sourceDigest": manifest.get("sourceDigest"),
         "manifestDigest": hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest(),
-    }, ensure_ascii=False, indent=2).encode("utf-8"))
+    }
+    if runtime_mode == "vanilla-st":
+        receipt["runtimeMode"] = "vanilla-st"
+    write(root / "tavern-updates/installed.json", json.dumps(receipt, ensure_ascii=False, indent=2).encode("utf-8"))
 
 
 def install_update_check(home: Path, ops_root: Path, journal=None, work=None) -> dict:
@@ -1272,9 +1283,151 @@ def stop_install_runtime(install_root: Path) -> dict:
     return {'offline': True}
 
 
-def initialize_liveware(hermes_home: Path, install_root: Path, port: int) -> dict:
+def prepare_vanilla_st_source(release_dir: Path, work: Path, manifest: dict) -> Path:
+    """Extract official vanilla SillyTavern archive, prepare dependencies, and write receipt."""
+    updater = module_at("first_install_vanilla_updater", HERE.parent / "updater/update.py")
+    bundle = module_at("nora_tavern_bundle", ROOT / "ops/updater/bundle.py")
+    sys.modules["bundle"] = bundle
+    candidate, _dep_mode = updater.prepare_vanilla_st_candidate(release_dir, work, work / ".unused-install-root", manifest)
+    tpl_path = HERE / "vanilla_st_template.py"
+    if not tpl_path.is_file():
+        tpl_path = ROOT / "ops/installer/vanilla_st_template.py"
+    template_mod = module_at("first_install_vanilla_template", tpl_path)
+    template_mod.verify_offline_bundle(candidate, expected_version=manifest["vanillaSt"]["version"])
+    return candidate
+
+
+def prepare_nora_mcp_dependencies(source_mcp: Path, work: Path) -> None:
+    """Ensure nora-mcp production dependencies are present in staging before copying."""
+    pkg_path = source_mcp / "package.json"
+    if not pkg_path.is_file():
+        return
+    pkg = json.loads(pkg_path.read_text(encoding="utf-8"))
+    deps = pkg.get("dependencies") if isinstance(pkg, dict) else None
+    if not isinstance(deps, dict) or not deps:
+        return
+    modules_dir = source_mcp / "node_modules"
+    if modules_dir.is_dir() and all((modules_dir / name / "package.json").is_file() for name in deps):
+        return
+    npm_bin = shutil.which("npm")
+    if not npm_bin:
+        raise RuntimeError("缺少 npm 且发布包未预置 nora-mcp 依赖，无法完成 2.0 首装。")
+    subprocess.run(
+        [npm_bin, "ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund",
+         "--userconfig", os.devnull, "--cache", str(work / "npm-cache-mcp")],
+        cwd=source_mcp,
+        timeout=300,
+        check=True,
+        text=True,
+        capture_output=True,
+    )
+
+
+def start_vanilla_st(hermes_home: Path, install_root: Path, port: int) -> dict:
+    """Start vanilla SillyTavern 1.19.0 via service manager or detached process and verify health + CSRF."""
+    tpl_path = install_root / "apps/tavern-ops/installer/vanilla_st_template.py"
+    if not tpl_path.is_file():
+        tpl_path = HERE / "vanilla_st_template.py"
+    template_mod = module_at("first_install_start_vanilla_template", tpl_path)
+    template_mod.check_port_available(port)
+
+    vanilla_st_root = install_root / "apps/sillytavern-vanilla"
+    active_state = state_root(install_root)
+    vanilla_data = active_state / "vanilla-st"
+    vanilla_runtime = active_state / "vanilla-st-runtime"
+    vanilla_cfg = vanilla_runtime / "config.yaml"
+    vanilla_runtime.mkdir(parents=True, exist_ok=True)
+
+    node_bin = os.environ.get("TAVERN_NODE_EXECUTABLE") or shutil.which("node") or "/usr/bin/node"
+    vanilla_cmd = [
+        node_bin,
+        str(vanilla_st_root / "server.js"),
+        "--configPath", str(vanilla_cfg),
+        "--dataRoot", str(vanilla_data),
+        "--port", str(int(port)),
+    ]
+
+    updater = module_at("first_install_start_vanilla_updater", HERE.parent / "updater/update.py")
+    sm_path = install_root / "apps/tavern-ops/updater/service_manager.py"
+    if not sm_path.is_file():
+        sm_path = HERE.parent / "updater/service_manager.py"
+    service = None
+    if sm_path.is_file():
+        sm_mod = module_at("first_install_vanilla_sm", sm_path)
+        service = updater.discover_vanilla_st_service(install_root, vanilla_st_root, sm_mod)
+
+    pid = None
+    if service is not None:
+        snap = service.snapshot()
+        atomic(vanilla_runtime / "service-snapshot.json", (json.dumps(snap, ensure_ascii=False, indent=2) + "\n").encode("utf-8"), mode=0o600)
+        new_text = service.node_text(vanilla_cmd, str(vanilla_st_root))
+        service.install_text(new_text, mode=snap.get("mode", 0o644) if isinstance(snap, dict) else 0o644)
+        pid = service.start()
+    else:
+        log_file = vanilla_runtime / "logs/server.log"
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        with log_file.open("ab") as stream:
+            proc = subprocess.Popen(
+                vanilla_cmd,
+                cwd=vanilla_st_root,
+                env={**os.environ, "NODE_ENV": "production"},
+                stdout=stream,
+                stderr=subprocess.STDOUT,
+                start_new_session=(os.name != "nt"),
+            )
+            pid = proc.pid
+        atomic(vanilla_runtime / "run.json", (json.dumps({"pid": pid, "port": int(port)}, indent=2) + "\n").encode("utf-8"), mode=0o600)
+
+    health = updater.verify_vanilla_st_health(port, timeout_seconds=60.0)
+    if not (isinstance(health, dict) and health.get("ok") is True):
+        raise RuntimeError("原版 SillyTavern 启动后未通过健康与 CSRF 检查：" + str((health or {}).get("error") or "unknown"))
+    return {"pid": pid, "port": int(port), "health": health}
+
+
+def stop_vanilla_st_runtime(install_root: Path) -> dict:
+    """Stop a failed vanilla SillyTavern first-install runtime before rolling back files."""
+    vanilla_st_root = install_root / "apps/sillytavern-vanilla"
+    active_state = state_root(install_root)
+    vanilla_runtime = active_state / "vanilla-st-runtime"
+    updater = module_at("first_install_stop_vanilla_updater", HERE.parent / "updater/update.py")
+    sm_path = install_root / "apps/tavern-ops/updater/service_manager.py"
+    if not sm_path.is_file():
+        sm_path = HERE.parent / "updater/service_manager.py"
+    if sm_path.is_file():
+        sm_mod = module_at("first_install_stop_vanilla_sm", sm_path)
+        service = updater.discover_vanilla_st_service(install_root, vanilla_st_root, sm_mod)
+        if service is not None:
+            try:
+                service.stop()
+            except Exception:
+                pass
+            snap_file = vanilla_runtime / "service-snapshot.json"
+            if snap_file.is_file():
+                try:
+                    service.restore(json.loads(snap_file.read_text(encoding="utf-8")))
+                except Exception:
+                    pass
+    run_file = vanilla_runtime / "run.json"
+    if run_file.is_file():
+        try:
+            record = json.loads(run_file.read_text(encoding="utf-8"))
+            pid = record.get("pid")
+            if isinstance(pid, int) and pid > 0:
+                import signal
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+        except Exception:
+            pass
+    return {"offline": True}
+
+
+def initialize_liveware(hermes_home: Path, install_root: Path, port: int, *, mode: str = "legacy") -> dict:
     try:
         integration = module_at("nora_tavern_liveware", install_root / "apps/tavern-ops/updater/liveware_integration.py")
+        if mode == "vanilla-st":
+            return integration.initialize(install_root, port, hermes_home=hermes_home, mode="vanilla-st")
         return integration.initialize(install_root, port, hermes_home=hermes_home)
     except Exception as error:
         return {"status": "pending", "warnings": [str(error)]}
@@ -1297,7 +1450,8 @@ def installation_paths(args):
         nora_home = safe(args.nora_home or (binding or {}).get('noraHome') or hermes_home)
         if binding and (install_root != Path(binding['installRoot']) or nora_home != Path(binding['noraHome'])):
             raise RuntimeError('安装目标与当前实例绑定冲突，未修改文件。')
-        if binding and Path(binding['appRoot']) != install_root/'apps/tavern-runtime':
+        expected_app_rel = 'apps/sillytavern-vanilla' if binding and binding.get('runtimeMode') == 'vanilla-st' else 'apps/tavern-runtime'
+        if binding and Path(binding['appRoot']) != install_root / expected_app_rel:
             raise RuntimeError('当前程序入口与发布包目录不一致；请核对包含 apps 的 installRoot，原文件未移动。')
     requested = getattr(args, 'port', None)
     port = requested if requested is not None else (binding or {}).get('port', 8799)
@@ -1313,7 +1467,9 @@ def _install(args, operation_id, context_ref) -> dict:
     if not (args.apply and args.confirm):
         raise RuntimeError("首次安装必须显式传入 --apply --confirm")
     dedicated = getattr(args, "dedicated_nora", False)
+    explicit_port = getattr(args, "port", None) is not None
     nora_home, hermes_home, install_root, args.port = installation_paths(args)
+    had_binding = (not dedicated) and (_shared_paths.instance_paths(hermes_home) is not None)
     context_ref.update(nora_home=nora_home, install_root=install_root)
     _installation_state = _shared_paths.state_root(hermes_home, install_root)
     retained_config_paths(install_root)  # Reject redirects before any install writes.
@@ -1340,7 +1496,16 @@ def _install(args, operation_id, context_ref) -> dict:
         event("task", stage_id="install_components", milestone=0, task="正在解压诺拉与酒馆文件")
         source, manifest = source_from_release(args, work)
         version = manifest.get("versions", {}).get("tavern", "unknown")
-        prepared_app = prepare_runtime_source(source / 'app', work)
+        vanilla_mode = (not dedicated) and isinstance(manifest.get("vanillaSt"), dict)
+        if vanilla_mode and not explicit_port and not had_binding:
+            args.port = 8000
+        if vanilla_mode:
+            prepared_vanilla = prepare_vanilla_st_source(safe(args.release_dir), work, manifest)
+            prepare_nora_mcp_dependencies(source / "nora-mcp", work)
+            prepared_app = None
+        else:
+            prepared_vanilla = None
+            prepared_app = prepare_runtime_source(source / 'app', work)
         prepared_skills = prepare_skills(source, work)
         module_at("first_skill_preflight", ROOT / "ops/scripts/install-hermes-skills.py").validate_updater_targets(hermes_home, prepared_skills)
         context = module_at("release_managed_context", source / "ops/updater/managed_context.py")
@@ -1352,17 +1517,29 @@ def _install(args, operation_id, context_ref) -> dict:
         gateway_swaps, gateway_report = patcher.prepare(hermes_home, work / "clawchat-greeting")
         if gateway_report.get("status") == "pending":
             log("ClawChat 欢迎消息顺序补丁未应用，插件保留原状：" + "; ".join(gateway_report.get("warnings", [])))
-        tavern_targets = [
-            install_root / "apps/tavern-runtime",
-            install_root / "apps/tavern-ops",
-            install_root / "apps/nora-mcp",
-            *[state_root(install_root) / ('native-runtime/' + name) for name in ('config.yaml', 'dependencies.json', 'ready.json', 'runs')],
-            *[state_root(install_root) / Path(relative).relative_to('tavern-state') for relative in sorted(FirstInstallJournal.TAVERN)
-                if relative.startswith('tavern-state/native/default-user/extensions/')],
-            install_root / "tavern-updates/installed.json",
-            install_root / "tavern-updates/installed-manifest.json",
-            install_root / "tavern-updates/nora-system.json",
-        ]
+        if vanilla_mode:
+            tavern_targets = [
+                install_root / "apps/sillytavern-vanilla",
+                install_root / "apps/tavern-ops",
+                install_root / "apps/nora-mcp",
+                state_root(install_root) / "vanilla-st",
+                state_root(install_root) / "vanilla-st-runtime",
+                state_root(install_root) / "vanilla-st-mode.json",
+                install_root / "tavern-updates/installed.json",
+                install_root / "tavern-updates/installed-manifest.json",
+            ]
+        else:
+            tavern_targets = [
+                install_root / "apps/tavern-runtime",
+                install_root / "apps/tavern-ops",
+                install_root / "apps/nora-mcp",
+                *[state_root(install_root) / ('native-runtime/' + name) for name in ('config.yaml', 'dependencies.json', 'ready.json', 'runs')],
+                *[state_root(install_root) / Path(relative).relative_to('tavern-state') for relative in sorted(FirstInstallJournal.TAVERN)
+                    if relative.startswith('tavern-state/native/default-user/extensions/')],
+                install_root / "tavern-updates/installed.json",
+                install_root / "tavern-updates/installed-manifest.json",
+                install_root / "tavern-updates/nora-system.json",
+            ]
         hermes_targets = [
             hermes_home / "config.yaml",
             hermes_home / "AGENTS.md",
@@ -1388,7 +1565,8 @@ def _install(args, operation_id, context_ref) -> dict:
         journal.checkpoint('hermes_runtime', 'result')
         targets = {'tavern': tavern_targets, 'hermes': hermes_targets}
         if 'state' in journal.record['roots']:
-            targets['state'] = [_installation_state / name for name in sorted(FirstInstallJournal.STATE)]
+            state_set = FirstInstallJournal.VANILLA_STATE if vanilla_mode else FirstInstallJournal.LEGACY_STATE
+            targets['state'] = [_installation_state / name for name in sorted(state_set)]
             targets['tavern'] = [path for path in tavern_targets if path.is_relative_to(install_root)
                                  and not path.is_relative_to(state_root(install_root))]
         journal.prepare(targets, manifest=manifest)
@@ -1408,7 +1586,11 @@ def _install(args, operation_id, context_ref) -> dict:
             skills = install_skills(hermes_home, prepared_skills, journal)
             host_hook = install_host_hook(hermes_home, source, journal)
             agents = install_agents(hermes_home, document, journal)
-            journal.apply_bytes(hermes_home / "config.yaml", render_mcp(hermes_home, install_root, args.port), mode=0o600)
+            mcp_bytes = (
+                render_mcp(hermes_home, install_root, args.port, runtime_mode="vanilla-st")
+                if vanilla_mode else render_mcp(hermes_home, install_root, args.port)
+            )
+            journal.apply_bytes(hermes_home / "config.yaml", mcp_bytes, mode=0o600)
             soul = install_soul(hermes_home, source, replace=args.replace_soul, dedicated=dedicated, journal=journal)
             if dedicated:
                 system = module_at("nora_install_system", HERE / "nora_system.py")
@@ -1418,6 +1600,14 @@ def _install(args, operation_id, context_ref) -> dict:
                 binding = {'schema': 1, 'deployment': 'core', 'noraHome': str(nora_home),
                     'hermesHome': str(hermes_home), 'installRoot': str(install_root), 'port': args.port,
                     'python': str(Path(sys.executable).absolute())}
+                if vanilla_mode:
+                    binding.update({
+                        'runtimeMode': 'vanilla-st',
+                        'appRoot': str(install_root / 'apps/sillytavern-vanilla'),
+                        'vanillaStRoot': str(install_root / 'apps/sillytavern-vanilla'),
+                        'vanillaDataRoot': str(state_root(install_root) / 'vanilla-st'),
+                        'vanillaConfigPath': str(state_root(install_root) / 'vanilla-st-runtime/config.yaml'),
+                    })
                 if os.environ.get('HERMES_INSTALL_DIR'):
                     binding['hermesInstallDir'] = str(Path(os.environ['HERMES_INSTALL_DIR']).resolve())
                 journal.apply_bytes(hermes_home / 'nora-instance.json',
@@ -1434,28 +1624,71 @@ def _install(args, operation_id, context_ref) -> dict:
             event("milestone", index=0, state="done", task="诺拉文件安装完成")
             event("milestone", stage_id="install_components", index=1, state="running", task="安装酒馆本体")
             journal.checkpoint('tavern_apply', 'intent')
-            copy_tree(prepared_app, install_root / "apps/tavern-runtime", journal)
-            copy_tree(source / "ops", install_root / "apps/tavern-ops", journal)
-            copy_tree(source / "nora-mcp", install_root / "apps/nora-mcp", journal)
-            restore_retained_config(install_root, journal)
-            mark_bundled_dependencies(source, install_root, manifest, journal)
+            if vanilla_mode:
+                copy_tree(prepared_vanilla, install_root / "apps/sillytavern-vanilla", journal)
+                copy_tree(source / "ops", install_root / "apps/tavern-ops", journal)
+                copy_tree(source / "nora-mcp", install_root / "apps/nora-mcp", journal)
+                tpl_path = install_root / "apps/tavern-ops/installer/vanilla_st_template.py"
+                if not tpl_path.is_file():
+                    tpl_path = HERE / "vanilla_st_template.py"
+                template_mod = module_at("first_install_provision_vanilla_template", tpl_path)
+                vanilla_data = state_root(install_root) / "vanilla-st"
+                vanilla_cfg = state_root(install_root) / "vanilla-st-runtime/config.yaml"
+                template_mod.provision_vanilla_st_data(
+                    vanilla_data,
+                    source_root=source,
+                    port=args.port,
+                    config_path=vanilla_cfg,
+                    existing_mode="incremental",
+                )
+                journal.apply_bytes(
+                    state_root(install_root) / "vanilla-st-mode.json",
+                    (json.dumps({
+                        "schema": 1,
+                        "mode": "vanilla-st",
+                        "port": int(args.port),
+                        "vanillaStRoot": str(install_root / "apps/sillytavern-vanilla"),
+                        "vanillaDataRoot": str(vanilla_data),
+                        "vanillaConfigPath": str(vanilla_cfg),
+                    }, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
+                    mode=0o644,
+                )
+            else:
+                copy_tree(prepared_app, install_root / "apps/tavern-runtime", journal)
+                copy_tree(source / "ops", install_root / "apps/tavern-ops", journal)
+                copy_tree(source / "nora-mcp", install_root / "apps/nora-mcp", journal)
+                restore_retained_config(install_root, journal)
+                mark_bundled_dependencies(source, install_root, manifest, journal)
             journal.checkpoint('tavern_apply', 'result')
             event("task", stage_id="install_verify", milestone=1, task="启动并检查酒馆")
-            log("准备并启动本地 Tavern")
             runtime_attempted = True
-            runtime = start_tavern(hermes_home, install_root, args.port, journal, bool(getattr(args, 'source_root', None)))
-            liveware = {"status": "skipped"}
-            if not args.skip_liveware:
-                log("尝试初始化 Tavern Liveware 入口")
-                liveware = initialize_liveware(hermes_home, install_root, args.port)
-            if not runtime.get("health", {}).get("ok"):
-                raise RuntimeError("酒馆启动后未通过健康检查")
+            if vanilla_mode:
+                log("启动并检查原版 SillyTavern 2.0")
+                runtime = start_vanilla_st(hermes_home, install_root, args.port)
+                liveware = {"status": "skipped"}
+                if not args.skip_liveware:
+                    log("尝试初始化 SillyTavern 2.0 Liveware 入口")
+                    liveware = initialize_liveware(hermes_home, install_root, args.port, mode="vanilla-st")
+                if not runtime.get("health", {}).get("ok"):
+                    raise RuntimeError("原版 SillyTavern 启动后未通过健康检查")
+            else:
+                log("准备并启动本地 Tavern")
+                runtime = start_tavern(hermes_home, install_root, args.port, journal, bool(getattr(args, 'source_root', None)))
+                liveware = {"status": "skipped"}
+                if not args.skip_liveware:
+                    log("尝试初始化 Tavern Liveware 入口")
+                    liveware = initialize_liveware(hermes_home, install_root, args.port)
+                if not runtime.get("health", {}).get("ok"):
+                    raise RuntimeError("酒馆启动后未通过健康检查")
             if dedicated:
                 system = module_at("nora_install_system", HERE / "nora_system.py")
                 event("task", milestone=1, task="验证诺拉身份、技能与酒馆连接")
                 proof = system.verify_runtime(hermes_home, install_root, args.port, sys.executable, dict(os.environ))
                 system.record_initialization(hermes_home, install_root, manifest, proof, journal=journal)
-            write_install_receipt(install_root, manifest, journal)
+            if vanilla_mode:
+                write_install_receipt(install_root, manifest, journal, runtime_mode="vanilla-st")
+            else:
+                write_install_receipt(install_root, manifest, journal)
             for index, item in enumerate(journal.record['targets']): journal.archive_exchanges(item, index)
             journal.commit()
         except Exception as error:
@@ -1470,7 +1703,9 @@ def _install(args, operation_id, context_ref) -> dict:
             event("milestone", index=1, state="error", task="安装失败")
             log("安装失败，恢复安装前的程序和 Hermes 配置")
             try:
-                restored = journal.restore(stop=(lambda: stop_install_runtime(install_root)) if runtime_attempted else None)
+                stop_fn = ((lambda: stop_vanilla_st_runtime(install_root)) if vanilla_mode
+                           else (lambda: stop_install_runtime(install_root))) if runtime_attempted else None
+                restored = journal.restore(stop=stop_fn)
             except Exception as restoration:
                 restored = {'status': 'recovery_failed', 'errors': [restoration],
                     'unrestored': [{'namespace': item['namespace'], 'path': item['path'], 'reason': 'recovery_interrupted'}
@@ -1495,6 +1730,7 @@ def _install(args, operation_id, context_ref) -> dict:
     result = {
         "status": "installed",
         "mode": "first-install",
+        **({"runtimeMode": "vanilla-st"} if vanilla_mode else {}),
         "version": version,
         "commit": manifest.get("commit"),
         "hermes": hermes,
@@ -1503,7 +1739,8 @@ def _install(args, operation_id, context_ref) -> dict:
         "hermesHome": str(hermes_home),
         "installRoot": str(install_root),
         "paths": {
-            "tavern": str(install_root / "apps/tavern-runtime"),
+            "tavern": str(install_root / ("apps/sillytavern-vanilla" if vanilla_mode else "apps/tavern-runtime")),
+            **({"vanillaSt": str(install_root / "apps/sillytavern-vanilla")} if vanilla_mode else {}),
             "noraMcp": str(install_root / "apps/nora-mcp"),
             "ops": str(install_root / "apps/tavern-ops"),
             "state": str(state_root(install_root)),
@@ -1512,12 +1749,17 @@ def _install(args, operation_id, context_ref) -> dict:
         },
         "skills": skills,
         "soul": soul,
-        "runtime": {"pid": runtime.get("native_pid"), "port": args.port, "health": runtime.get("health", {}).get("ok")},
+        "runtime": {
+            "pid": runtime.get("pid") if vanilla_mode else runtime.get("native_pid"),
+            "port": args.port,
+            "health": runtime.get("health", {}).get("ok"),
+            **({"mode": "vanilla-st"} if vanilla_mode else {}),
+        },
         "liveware": liveware,
         "updateCheck": update_check,
         "clawchatGreeting": gateway_report,
         "greeting": greeting_report,
-        "next": "请重新启动 Hermes 会话，然后让 Nora 检查 Tavern 状态。",
+        "next": "请重新启动 Hermes 会话，然后让 Nora 检查 SillyTavern 状态。" if vanilla_mode else "请重新启动 Hermes 会话，然后让 Nora 检查 Tavern 状态。",
         **({"warning": retained_config_warning} if retained_config_warning else {}),
     }
     print(json.dumps(result, ensure_ascii=False, indent=2))
