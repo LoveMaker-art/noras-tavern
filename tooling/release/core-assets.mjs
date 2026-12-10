@@ -36,7 +36,36 @@ export function checkedFile(file,expected){
     return file;
 }
 
-export function verifyCoreDirectory(root,{commit,target,allowCandidate=false,componentsOnly=false}={}) {
+export function verifyVanillaStDescriptor(root, product, { requireVanillaSt = false } = {}) {
+ if (!Object.hasOwn(product, 'vanillaSt') || product.vanillaSt === undefined) {
+  assert.ok(!requireVanillaSt, 'Vanilla SillyTavern descriptor is required');
+  return null;
+ }
+ const descriptor = product.vanillaSt;
+ assert.ok(descriptor && typeof descriptor === 'object' && !Array.isArray(descriptor), 'Invalid vanillaSt descriptor');
+ assert.deepEqual(
+  Object.keys(descriptor).sort(),
+  ['archive', 'packageLockSha256', 'schema', 'sha256', 'size', 'upstreamCommit', 'version'],
+  'Unexpected vanillaSt descriptor fields',
+ );
+ assert.equal(descriptor.schema, 'nora-vanilla-st-archive/1', 'Invalid vanillaSt schema');
+ assert.match(descriptor.version || '', /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/, 'Invalid vanillaSt version');
+ assert.match(descriptor.upstreamCommit || '', /^[a-f0-9]{40}$/, 'Invalid vanillaSt upstreamCommit');
+ assert.match(descriptor.archive || '', /^[A-Za-z0-9][A-Za-z0-9._-]*\.tar\.gz$/, 'Unsafe vanillaSt archive name');
+ assert.match(descriptor.sha256 || '', /^[a-f0-9]{64}$/, 'Invalid vanillaSt sha256');
+ assert.ok(Number.isSafeInteger(descriptor.size) && descriptor.size > 0, 'Invalid vanillaSt size');
+ assert.match(descriptor.packageLockSha256 || '', /^[a-f0-9]{64}$/, 'Invalid vanillaSt packageLockSha256');
+ checkedFile(path.join(root, descriptor.archive), { sha256: descriptor.sha256, size: descriptor.size });
+ const sumsPath = path.join(root, 'SHA256SUMS');
+ if (fs.existsSync(sumsPath)) {
+  const expectedLine = `${descriptor.sha256}  ${descriptor.archive}`;
+  const lines = fs.readFileSync(sumsPath, 'utf8').split(/\r?\n/);
+  assert.ok(lines.includes(expectedLine), 'SHA256SUMS is missing verified vanillaSt entry');
+ }
+ return descriptor;
+}
+
+export function verifyCoreDirectory(root,{commit,target,allowCandidate=false,componentsOnly=false,requireVanillaSt=false}={}) {
  const product=json(path.join(root,'release-manifest.json'));
  assert.equal(product.schema,'tavern-release/v2');assert.match(product.commit,/^[a-f0-9]{40}$/);
  if(commit)assert.equal(product.commit,commit,'Different core source');
@@ -46,6 +75,7 @@ export function verifyCoreDirectory(root,{commit,target,allowCandidate=false,com
  assert.ok(!Object.keys(product.sourceFiles||{}).some(name=>name.startsWith('launcher/')),'Core contains desktop author source');
  for(const part of ['app','ops','nora-mcp']){const entry=product.archives[part];checkedFile(path.join(root,entry.name),entry);}
  for(const entry of Object.values(product.modules||{}))checkedFile(path.join(root,entry.name),entry);
+ verifyVanillaStDescriptor(root,product,{requireVanillaSt});
  const selected=componentsOnly?[]:target?[target]:targets;
  const systemRoot=fs.existsSync(path.join(root,'system-assets'))?path.join(root,'system-assets'):root;
  for(const id of selected){
@@ -59,6 +89,7 @@ export function verifyCoreDirectory(root,{commit,target,allowCandidate=false,com
   assert.equal(platformProduct.commit,product.commit);assert.deepEqual(platformProduct.sourceFiles,product.sourceFiles,'Platform source differs');
   assert.deepEqual(platformProduct.externalInputs,product.externalInputs,'Platform shared input differs');
   assert.equal(platformProduct.launcherVersion,product.launcherVersion);assert.deepEqual(platformProduct.legacyAppDelivery,product.legacyAppDelivery,'Platform delivery adapter differs');
+  if(product.vanillaSt!==undefined)assert.deepEqual(platformProduct.vanillaSt,product.vanillaSt,'Platform vanillaSt descriptor differs');
  }
  const pin=verifyLegacyDelivery(root,product,{complete:!target});
  const allowed=new Set(target?[]:Object.keys(pin.assets).filter(name=>name!=='release-manifest.json'));

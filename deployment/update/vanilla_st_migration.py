@@ -167,13 +167,35 @@ class _DropinVanillaService:
         self.rpc = xmlrpc.client.ServerProxy("http://localhost/RPC2", transport=transport).supervisor
 
     def snapshot(self) -> dict:
+        descriptor = {"file": str(self.file), "name": self.name, "kind": "supervisord-dropin"}
         if self.file.is_file():
             return {
+                "descriptor": descriptor,
                 "existed": True,
                 "text": self.file.read_text(encoding="utf-8"),
                 "mode": self.file.stat().st_mode & 0o777,
             }
-        return {"existed": False, "text": None, "mode": 0o644}
+        return {"descriptor": descriptor, "existed": False, "text": "", "mode": 0o644}
+
+    def _reload_and_sync_group(self) -> None:
+        result = self.rpc.reloadConfig()
+        if not (isinstance(result, (list, tuple)) and result and isinstance(result[0], (list, tuple)) and len(result[0]) == 3):
+            return
+        added, changed, removed = result[0]
+        if self.name in removed or self.name in changed:
+            try:
+                self.rpc.stopProcessGroup(self.name, True)
+            except Exception:
+                pass
+            try:
+                self.rpc.removeProcessGroup(self.name)
+            except Exception:
+                pass
+        if self.name in added or self.name in changed:
+            try:
+                self.rpc.addProcessGroup(self.name)
+            except Exception:
+                pass
 
     def node_text(self, command: list[str], directory: str) -> str:
         lines = [
@@ -200,7 +222,7 @@ class _DropinVanillaService:
 
     def install_text(self, text: str, *, mode: int = 0o644, **_kw) -> None:
         _atomic_write_bytes(self.file, text.encode("utf-8"), mode=mode)
-        self.rpc.reloadConfig()
+        self._reload_and_sync_group()
 
     def stop(self) -> None:
         try:
@@ -215,7 +237,7 @@ class _DropinVanillaService:
         try:
             state = str(self.rpc.getProcessInfo(self.name).get("statename", "")).lower()
         except Exception:
-            self.rpc.reloadConfig()
+            self._reload_and_sync_group()
             state = str(self.rpc.getProcessInfo(self.name).get("statename", "")).lower()
         if state not in ("running", "starting"):
             self.rpc.startProcess(self.name, True)
@@ -232,7 +254,7 @@ class _DropinVanillaService:
             _atomic_write_bytes(self.file, snap["text"].encode("utf-8"), mode=snap.get("mode", 0o644))
         else:
             self.file.unlink(missing_ok=True)
-        self.rpc.reloadConfig()
+        self._reload_and_sync_group()
 
 
 def _discover_clawnest_dropin_service(
@@ -241,13 +263,13 @@ def _discover_clawnest_dropin_service(
     vanilla_data: Path,
     sm_mod,
     manager_config: str | Path | None = None,
+    require_legacy_lifecycle: bool = True,
 ) -> _DropinVanillaService | None:
-    """Detect ClawNest 1.x container layout: supervisord watches <install_root>/.clawling/supervisord/*.conf
-    while legacy 8799 is controlled by apps/tavern-runtime/native_lifecycle.py.
-    """
-    native_lifecycle = install_root / "apps/tavern-runtime/native_lifecycle.py"
-    if not native_lifecycle.is_file():
-        return None
+    """Detect ClawNest container layout: supervisord watches <install_root>/.clawling/supervisord/*.conf."""
+    if require_legacy_lifecycle:
+        native_lifecycle = install_root / "apps/tavern-runtime/native_lifecycle.py"
+        if not native_lifecycle.is_file():
+            return None
     if manager_config is None:
         try:
             argv = Path("/proc/1/cmdline").read_bytes().split(b"\0")
@@ -648,6 +670,7 @@ def _update_hermes_config_for_vanilla(
         env = mcp.setdefault("env", {})
         if isinstance(env, dict):
             env["NORA_MCP_BASE_URL"] = f"http://127.0.0.1:{int(target_port)}"
+            env["TAVERN_BASE_URL"] = f"http://127.0.0.1:{int(target_port)}"
             env["NORA_MCP_RUNTIME_MODE"] = "vanilla-st"
             env["NORA_MCP_PROJECT_ROOT"] = str(vanilla_st_root)
             env["NORA_MCP_ST_ROOT"] = str(vanilla_st_root)
@@ -752,6 +775,7 @@ def migrate_to_vanilla_st(
     start_legacy_fn=None,
     stop_vanilla_fn=None,
     start_vanilla_fn=None,
+    allow_inflight_update: bool = False,
 ) -> dict:
     """Execute single-process smooth replacement to vanilla SillyTavern 1.19.0 with automatic rollback."""
     if authorized is not True:
@@ -831,7 +855,8 @@ def migrate_to_vanilla_st(
 
         try:
             # Preflight checks before mutating anything or stopping legacy 8799
-            _check_no_inflight_update(install_root)
+            if not allow_inflight_update:
+                _check_no_inflight_update(install_root)
             dropin_mode = False
             if service_manager is None and not (stop_legacy_fn is not None and start_vanilla_fn is not None):
                 sm_mod = _load_service_manager_module()

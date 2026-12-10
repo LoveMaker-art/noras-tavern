@@ -1,7 +1,7 @@
 ---
 name: nora-updater
-description: Check or update this project’s Nora/Tavern core and read its maintenance results. Independent SillyTavern (ST) updates belong to the ST product skills.
-version: 3.5.0
+description: Check or update the unified 2.0 Nora core (official vanilla SillyTavern runtime + Nora companion/MCP/skills), deliver pre-upgrade sunset disclosures, read maintenance results, and run owner-confirmed legacy archive/cleanup commands.
+version: 4.0.0
 author: Tavern Project
 license: AGPL-3.0-only
 metadata:
@@ -12,15 +12,58 @@ metadata:
 
 # Nora Updater
 
-Use for checks and owner-authorized updates of this project’s Nora/Tavern core.
+Use for checks, owner-authorized updates of the unified 2.0 Nora core (including
+the managed official zero-modification SillyTavern runtime on cloud instances),
+reading maintenance results, and running owner-confirmed legacy asset commands.
 
-## Select the product first
+## Unified 2.0 core scope and retirement policy
 
-Identify the product and instance before running commands. For an independent
-SillyTavern (ST) request, use the installed ST product skills. If they do not
-support that installation or updating, report the missing capability and stop;
-never run this core updater for ST. For an ambiguous “update” request, ask which
-product the owner means before a version check or submission.
+- **Unified cloud core**: Cloud core updates now package and deliver the
+  official zero-modification SillyTavern (`1.19.0`, default port `8000`)
+  together with Nora's skills, MCP manager, and operations scripts in one
+  release. Do not refuse a cloud Nora 2.0 SillyTavern core update as a separate
+  product. Only completely external, unmanaged third-party SillyTavern
+  installations outside this Nora instance remain separate.
+- **Legacy NoraTavern permanently retired**: The legacy 1.x forked NoraTavern
+  backend (port `8799`) and legacy Story Profile web UI are permanently retired.
+  They are **never** packaged or offered inside `nora-skill-library` (which
+  hosts only lightweight pure skills ≤10 MB). If the owner asks to reinstall
+  legacy NoraTavern via the skill library, explain this clearly.
+- **Desktop 1.x protection (`DESKTOP_SUNSET_UNSUPPORTED`)**: Managed 1.x
+  desktop installations have ended iteration for 2.0 sunset releases. When a
+  release includes `vanillaSt`, the updater rejects a managed desktop instance
+  before stopping services or writing files with `DESKTOP_SUNSET_UNSUPPORTED`,
+  leaving the local 1.x installation untouched.
+
+## Pre-upgrade sunset disclosures (mandatory before `--apply --confirm`)
+
+Before executing `--apply --confirm` on a legacy 1.x cloud instance (where
+`runtimeMode != "vanilla-st"`), Nora **must** explain all 4 items below in
+plain, player-friendly language (avoid internal terms such as `dataRoot`,
+`manifest.json`, `JSONL`, `CSRF`, `MCP`, `supervisord`) and wait for the
+owner's explicit confirmation in this conversation:
+
+1. **底座统一切换为官方原版 SillyTavern**：酒馆底座将切换为官方零魔改原版
+   SillyTavern（端口 `8000`）；旧版魔改 NoraTavern 彻底退役，不会放进技能库
+   （`nora-skill-library`）。
+2. **旧数据原地只读冷归档、内容无损迁入**：旧版数据目录原地只读留存、绝不自动
+   删除；你原有的角色卡、聊天记录、世界书、预设与模型配置会无损迁入新目录，
+   后续随时可以打包导出旧数据归档。
+3. **入口合并为单一入口**：旧的 `Tavern` 与 `Story Profile` 两个入口将被注销，
+   合并为一个单一的 `SillyTavern` 入口。
+4. **故事档案随旧版退役、诺拉与你的既有设定完整保留**：旧版故事档案
+   （Story Profile）网页随旧版一并下线退役；你原有的诺拉人设（`SOUL.md`）、
+   用户档案（`USER.md`）与开场设定（`greeting.md`）完整保留，不会被清空。
+   同时提醒切换过程通常需要超过 10 秒，如健康核验失败会自动回滚回旧版。
+
+Never skip these 4 disclosures or auto-supply `--confirm` for a 1.x → 2.0
+upgrade.
+
+For an instance already running 2.0 (`runtimeMode == "vanilla-st"`), explain
+that the update performs an in-place 2.0 upgrade preserving user themes,
+presets, characters, chats, `SOUL.md`, `USER.md`, `greeting.md`, and the port
+`8000` binding, and still obtain explicit owner confirmation before running
+`--apply --confirm`.
 
 ## Resolve the execution environment
 
@@ -46,8 +89,30 @@ In PowerShell, prefix a quoted executable with `&`.
 Use the verified interpreter to run this skill's `scripts/update.py`:
 
 - `--check`: check core versions without querying or opening the APP, or applying updates.
-- `--apply --confirm`: submit a core update only after the owner explicitly authorizes it in this Nora conversation.
+- `--apply --confirm`: submit a core update only after presenting the required disclosures and receiving explicit owner authorization in this Nora conversation.
 - `--status`: read the last independent task and its canonical operation result.
+
+## Post-upgrade legacy asset operations
+
+After a 1.x → 2.0 upgrade, legacy user data (`tavern-state/native`) remains
+read-only in place and is never deleted automatically; the retired legacy
+program (`apps/tavern-runtime`) is kept temporarily so 60s rollback remains
+safe. Use the verified Hermes Python to run `$HERMES_HOME/scripts/nora-instance.py`
+when the owner explicitly requests either follow-up action:
+
+- **Read-only cold archive export**:
+  `"$NORA_PYTHON" "$HERMES_HOME/scripts/nora-instance.py" archive-legacy-state --output <path.tar.gz>`
+  Packages `tavern-state/native` into a verified `.tar.gz` archive (rejecting
+  symlinks or path escapes), prints file size, entry count and SHA-256, and
+  never modifies or deletes the original directory.
+- **Explicit disk cleanup of retired legacy runtime**:
+  `"$NORA_PYTHON" "$HERMES_HOME/scripts/nora-instance.py" cleanup-legacy-runtime --confirm`
+  Run only after 2.0 has been verified stable and the owner explicitly confirms
+  freeing disk space. It enforces four hard gates (`--confirm`,
+  `nora-instance.json` `runtimeMode == "vanilla-st"`, port `8000` health check
+  passing with no in-flight update/migration lock, and no live process bound to
+  `apps/tavern-runtime`), deletes **only** `apps/tavern-runtime`, and never
+  touches `tavern-state/native` (`legacyStatePreserved: true`).
 
 ## Keep core and APP updates separate
 

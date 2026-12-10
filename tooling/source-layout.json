@@ -192,6 +192,10 @@
     [
       "tooling/maintenance-input.mjs",
       "ops/maintenance-input.mjs"
+    ],
+    [
+      "tooling/vanilla-st-input.mjs",
+      "ops/vanilla-st-input.mjs"
     ]
   ]
 }

@@ -1,11 +1,19 @@
 """Resolve and operate the explicitly configured Nora instance on its host."""
 import argparse
+from contextlib import contextmanager
+import hashlib
 import json
 import os
 from pathlib import Path
+import shlex
+import shutil
+import stat
 import subprocess
 import sys
+import tarfile
+import tempfile
 from urllib.parse import urlparse
+import urllib.request
 
 
 def query_configuration(home):
@@ -204,9 +212,522 @@ def _load_service_manager(root):
     raise RuntimeError("未找到 service_manager.py，无法控制原版 SillyTavern 托管进程。")
 
 
+class LegacyAssetError(RuntimeError):
+    def __init__(self, code, message, *, extra=None):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.extra = dict(extra) if extra else {}
+
+    def to_payload(self, operation):
+        payload = {
+            "ok": False,
+            "operation": operation,
+            "code": self.code,
+            "error": self.message,
+            "legacyStatePreserved": True,
+        }
+        payload.update(self.extra)
+        return payload
+
+
+def _path_is_within(path, root):
+    return path == root or root in path.parents
+
+
+def _collect_safe_tree(root_dir):
+    """Walk root_dir strictly read-only, rejecting any symlink or special file."""
+    root_dir = Path(root_dir)
+    if root_dir.is_symlink():
+        raise LegacyAssetError("SYMLINK_ESCAPE_REJECTED", f"拒绝符号链接路径：{root_dir}")
+    if not root_dir.exists():
+        raise LegacyAssetError("LEGACY_STATE_NOT_FOUND", f"旧版数据目录不存在：{root_dir}")
+    root_stat = root_dir.lstat()
+    if not stat.S_ISDIR(root_stat.st_mode):
+        raise LegacyAssetError("LEGACY_STATE_NOT_FOUND", f"旧版数据路径不是有效目录：{root_dir}")
+    root_resolved = root_dir.resolve()
+    entries = []
+
+    def walk(current_dir):
+        with os.scandir(current_dir) as iterator:
+            children = sorted(iterator, key=lambda item: item.name)
+        for child in children:
+            child_path = Path(child.path)
+            st = child.stat(follow_symlinks=False)
+            if stat.S_ISLNK(st.st_mode):
+                raise LegacyAssetError("SYMLINK_ESCAPE_REJECTED", f"旧版数据目录包含符号链接，已拒绝归档：{child.path}")
+            resolved = child_path.resolve()
+            if not _path_is_within(resolved, root_resolved):
+                raise LegacyAssetError("SYMLINK_ESCAPE_REJECTED", f"旧版数据路径发生越界逃逸：{child.path}")
+            rel_posix = resolved.relative_to(root_resolved).as_posix()
+            if stat.S_ISDIR(st.st_mode):
+                entries.append((rel_posix, resolved, True))
+                walk(resolved)
+            elif stat.S_ISREG(st.st_mode):
+                entries.append((rel_posix, resolved, False))
+            else:
+                raise LegacyAssetError("UNSUPPORTED_FILE_TYPE", f"旧版数据目录包含不支持的特殊文件：{child.path}")
+
+    walk(root_resolved)
+    return root_resolved, entries
+
+
+def _sha256_file(path):
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for chunk in iter(lambda: stream.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def archive_legacy_state(state_root, output_path):
+    """Read-only archive export of <state_root>/native into a verified .tar.gz."""
+    if not isinstance(output_path, (str, os.PathLike)) or not str(output_path).strip():
+        raise LegacyAssetError("INVALID_OUTPUT_PATH", "archive-legacy-state 必须通过 --output 指定输出归档路径。")
+
+    raw_output = Path(output_path).expanduser()
+    if raw_output.is_symlink():
+        raise LegacyAssetError("SYMLINK_ESCAPE_REJECTED", f"拒绝写入符号链接输出路径：{raw_output}")
+    if raw_output.exists() and raw_output.is_dir():
+        raise LegacyAssetError("INVALID_OUTPUT_PATH", f"输出路径不能是目录：{raw_output}")
+
+    state_resolved = Path(state_root).expanduser().resolve()
+    legacy_dir = state_resolved / "native"
+    legacy_resolved, entries = _collect_safe_tree(legacy_dir)
+
+    output_resolved = raw_output.resolve(strict=False)
+    if _path_is_within(output_resolved, legacy_resolved):
+        raise LegacyAssetError("INVALID_OUTPUT_PATH", "输出归档路径不能位于旧版数据目录内部，原目录必须保持只读。")
+    if raw_output.parent.is_symlink():
+        raise LegacyAssetError("SYMLINK_ESCAPE_REJECTED", f"输出父目录为符号链接，已拒绝写入：{raw_output.parent}")
+
+    output_resolved.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".legacy-state-archive-", suffix=".tmp", dir=output_resolved.parent)
+    tmp_path = Path(tmp_name)
+    entry_count = 0
+    file_count = 0
+    try:
+        os.close(fd)
+        with tarfile.open(tmp_path, "w:gz") as archive:
+            root_info = tarfile.TarInfo(name="native")
+            root_info.type = tarfile.DIRTYPE
+            root_info.mode = 0o755
+            root_info.uid = 0
+            root_info.gid = 0
+            root_info.uname = ""
+            root_info.gname = ""
+            archive.addfile(root_info)
+            entry_count += 1
+
+            for rel_posix, full_path, is_dir in entries:
+                st = full_path.lstat()
+                if stat.S_ISLNK(st.st_mode):
+                    raise LegacyAssetError("SYMLINK_ESCAPE_REJECTED", f"归档过程中检测到符号链接：{full_path}")
+                info = tarfile.TarInfo(name=f"native/{rel_posix}")
+                info.mtime = int(st.st_mtime)
+                info.mode = stat.S_IMODE(st.st_mode)
+                info.uid = 0
+                info.gid = 0
+                info.uname = ""
+                info.gname = ""
+                if is_dir:
+                    info.type = tarfile.DIRTYPE
+                    archive.addfile(info)
+                    entry_count += 1
+                else:
+                    if not stat.S_ISREG(st.st_mode):
+                        raise LegacyAssetError("UNSUPPORTED_FILE_TYPE", f"不支持的文件类型：{full_path}")
+                    info.type = tarfile.REGTYPE
+                    info.size = st.st_size
+                    with full_path.open("rb") as stream:
+                        archive.addfile(info, stream)
+                    entry_count += 1
+                    file_count += 1
+        with tmp_path.open("rb") as sync_stream:
+            os.fsync(sync_stream.fileno())
+        os.chmod(tmp_path, 0o600)
+        archive_size = tmp_path.stat().st_size
+        archive_sha256 = _sha256_file(tmp_path)
+        os.replace(tmp_path, output_resolved)
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+
+    return {
+        "ok": True,
+        "operation": "archive-legacy-state",
+        "source": str(legacy_resolved),
+        "output": str(output_resolved),
+        "size": archive_size,
+        "entries": entry_count,
+        "files": file_count,
+        "sha256": archive_sha256,
+        "legacyStatePreserved": True,
+    }
+
+
+def _verify_vanilla_st_health(root, port):
+    """Verify vanilla SillyTavern /version and /csrf-token on local port."""
+    import importlib.util
+    here = Path(__file__).resolve().parent
+    candidates = (
+        Path(root) / "apps/tavern-ops/updater/liveware_integration.py",
+        here.parent / "updater/liveware_integration.py",
+        here.parent / "shared/liveware_integration.py",
+    )
+    for script in candidates:
+        if script.is_file():
+            spec = importlib.util.spec_from_file_location("nora_vanilla_health_check", script)
+            if spec and spec.loader:
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                if hasattr(module, "verify_vanilla_st_health"):
+                    return module.verify_vanilla_st_health(port)
+
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    version_req = urllib.request.Request(
+        f"http://127.0.0.1:{int(port)}/version",
+        headers={"Accept": "application/json", "Cache-Control": "no-store"},
+    )
+    with opener.open(version_req, timeout=10) as response:
+        payload = response.read(65537)
+        if response.status != 200 or len(payload) > 65536:
+            raise RuntimeError("SillyTavern 版本接口不可用")
+    version_data = json.loads(payload)
+    pkg_version = version_data.get("pkgVersion") if isinstance(version_data, dict) else None
+    if not isinstance(pkg_version, str) or not pkg_version.strip():
+        raise RuntimeError("SillyTavern 未返回有效的 pkgVersion")
+
+    csrf_req = urllib.request.Request(
+        f"http://127.0.0.1:{int(port)}/csrf-token",
+        headers={"Accept": "application/json", "Cache-Control": "no-store"},
+    )
+    with opener.open(csrf_req, timeout=10) as response:
+        payload = response.read(65537)
+        if response.status != 200 or len(payload) > 65536:
+            raise RuntimeError("SillyTavern CSRF 接口不可用")
+    csrf_data = json.loads(payload)
+    token = csrf_data.get("token") if isinstance(csrf_data, dict) else None
+    if not isinstance(token, str) or not token.strip():
+        raise RuntimeError("SillyTavern 未返回有效的 CSRF token")
+    return {"ok": True, "version": pkg_version.strip(), "csrf": True}
+
+
+@contextmanager
+def _hold_inflight_locks(install_root, state_root, nora_home):
+    """Verify no update/migration transaction is active and hold existing locks non-blockingly."""
+    tx_path = Path(install_root) / "tavern-updates/transaction.json"
+    if tx_path.is_file():
+        try:
+            tx_record = json.loads(tx_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raise LegacyAssetError("INFLIGHT_OPERATION_LOCKED", "无法确认系统更新事务状态，拒绝清理旧程序。")
+        if isinstance(tx_record, dict):
+            tx_status = str(tx_record.get("status") or "")
+            if tx_status and tx_status not in ("committed", "restored", "rolled_back", "completed"):
+                raise LegacyAssetError(
+                    "INFLIGHT_OPERATION_LOCKED",
+                    f"检测到进行中的系统更新事务（状态：{tx_status}），拒绝清理旧程序。",
+                )
+
+    mig_task = Path(state_root) / "vanilla-st-migration-task.json"
+    if mig_task.is_file():
+        try:
+            task_record = json.loads(mig_task.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raise LegacyAssetError("INFLIGHT_OPERATION_LOCKED", "无法确认 2.0 迁移任务状态，拒绝清理旧程序。")
+        if isinstance(task_record, dict) and str(task_record.get("status") or "") in ("running", "in_progress", "pending"):
+            raise LegacyAssetError(
+                "INFLIGHT_OPERATION_LOCKED",
+                "检测到进行中的 2.0 迁移任务，拒绝清理旧程序。",
+            )
+
+    lock_paths = (
+        Path(install_root) / "tavern-installer.lock",
+        Path(state_root) / "vanilla-st-migration.lock",
+        Path(nora_home) / "installer/operations/.writer.lock",
+    )
+    handles = []
+    try:
+        for lock_path in lock_paths:
+            if not lock_path.is_file() or lock_path.is_symlink():
+                continue
+            handle = lock_path.open("r+b")
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    handle.seek(0)
+                    if lock_path.stat().st_size == 0:
+                        handle.write(b"\0")
+                        handle.flush()
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                handle.close()
+                raise LegacyAssetError(
+                    "INFLIGHT_OPERATION_LOCKED",
+                    f"检测到进行中的更新或迁移锁（{lock_path.name}），拒绝清理旧程序。",
+                )
+            handles.append(handle)
+        yield
+    finally:
+        for handle in reversed(handles):
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+            handle.close()
+
+
+def _cmdline_references_target(argv, cwd, target):
+    target_str = str(target)
+    if cwd is not None and _path_is_within(cwd, target):
+        return True
+    for raw in argv or ():
+        if not raw:
+            continue
+        candidates = [raw]
+        if "=" in raw:
+            candidates.append(raw.split("=", 1)[1])
+        for token in candidates:
+            if not token:
+                continue
+            if token == target_str or token.startswith(target_str + os.sep):
+                return True
+            try:
+                candidate = Path(token)
+                if candidate.is_absolute():
+                    if _path_is_within(candidate.resolve(), target):
+                        return True
+                elif cwd is not None:
+                    if _path_is_within((cwd / candidate).resolve(), target):
+                        return True
+            except (OSError, RuntimeError, ValueError):
+                continue
+    return False
+
+
+def _find_legacy_runtime_processes(legacy_runtime):
+    """Return sorted list of live PIDs bound to legacy apps/tavern-runtime."""
+    target = Path(legacy_runtime).resolve()
+    current_pid = os.getpid()
+    active_pids = set()
+
+    try:
+        import psutil
+    except ImportError:
+        psutil = None
+
+    if psutil is not None:
+        for proc in psutil.process_iter(["pid", "status"]):
+            pid = proc.info.get("pid")
+            if not pid or pid == current_pid:
+                continue
+            try:
+                if proc.info.get("status") == psutil.STATUS_ZOMBIE:
+                    continue
+                try:
+                    cwd_raw = proc.cwd()
+                    cwd = Path(cwd_raw).resolve() if cwd_raw else None
+                except (OSError, psutil.Error):
+                    cwd = None
+                try:
+                    argv = proc.cmdline()
+                except (OSError, psutil.Error):
+                    argv = []
+                if _cmdline_references_target(argv, cwd, target):
+                    active_pids.add(int(pid))
+            except (OSError, psutil.Error):
+                continue
+        return sorted(active_pids)
+
+    proc_root = Path("/proc")
+    if proc_root.is_dir() and (proc_root / "self").exists():
+        for entry in proc_root.iterdir():
+            if not entry.name.isdigit():
+                continue
+            pid = int(entry.name)
+            if pid == current_pid:
+                continue
+            try:
+                stat_text = (entry / "stat").read_text(encoding="utf-8", errors="replace")
+                state = stat_text.rsplit(")", 1)[1].split()[0]
+                if state in ("Z", "X"):
+                    continue
+                try:
+                    cwd = (entry / "cwd").resolve(strict=True)
+                except OSError:
+                    cwd = None
+                argv = [os.fsdecode(part) for part in (entry / "cmdline").read_bytes().split(b"\0") if part]
+                if _cmdline_references_target(argv, cwd, target):
+                    active_pids.add(pid)
+            except (OSError, IndexError, ValueError):
+                continue
+        return sorted(active_pids)
+
+    if os.name != "nt":
+        try:
+            proc_list = subprocess.run(
+                ["ps", "-ax", "-o", "pid=,command="],
+                capture_output=True, text=True, timeout=15, check=False,
+            )
+            if proc_list.returncode == 0:
+                for line in proc_list.stdout.splitlines():
+                    stripped = line.strip()
+                    if not stripped:
+                        continue
+                    parts = stripped.split(None, 1)
+                    if len(parts) < 2 or not parts[0].isdigit():
+                        continue
+                    pid = int(parts[0])
+                    if pid == current_pid:
+                        continue
+                    try:
+                        argv = shlex.split(parts[1])
+                    except ValueError:
+                        argv = parts[1].split()
+                    if _cmdline_references_target(argv, None, target):
+                        active_pids.add(pid)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return sorted(active_pids)
+
+
+def _directory_bytes(directory):
+    total = 0
+    for dirpath, _dirnames, filenames in os.walk(directory, followlinks=False):
+        for name in filenames:
+            full = Path(dirpath) / name
+            try:
+                st = full.lstat()
+                if stat.S_ISREG(st.st_mode):
+                    total += st.st_size
+            except OSError:
+                continue
+    return total
+
+
+def cleanup_legacy_runtime(home, config, *, confirm=False):
+    """Remove retired apps/tavern-runtime only when all 4 hard gates pass."""
+    # Gate 1: explicit --confirm required
+    if confirm is not True:
+        raise LegacyAssetError(
+            "CONFIRMATION_REQUIRED",
+            "清理旧版酒馆程序（apps/tavern-runtime）必须显式传入 --confirm 确认，未删除任何文件。",
+        )
+
+    # Gate 2: nora-instance.json must declare runtimeMode == "vanilla-st"
+    home_resolved = Path(home).resolve()
+    instance_file = home_resolved / "nora-instance.json"
+    if instance_file.is_symlink() or not instance_file.is_file():
+        raise LegacyAssetError(
+            "NOT_VANILLA_ST_MODE",
+            "缺少有效的 nora-instance.json（runtimeMode=vanilla-st），拒绝清理旧程序。",
+        )
+    try:
+        record = json.loads(instance_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise LegacyAssetError(
+            "NOT_VANILLA_ST_MODE",
+            "无法读取 nora-instance.json，拒绝清理旧程序。",
+        )
+    if (not isinstance(record, dict) or record.get("schema") != 1
+            or record.get("runtimeMode") != "vanilla-st"
+            or config.get("runtimeMode") != "vanilla-st"
+            or config.get("desktopManaged")):
+        raise LegacyAssetError(
+            "NOT_VANILLA_ST_MODE",
+            "当前实例未处于 2.0 原版 SillyTavern（runtimeMode=vanilla-st）模式，拒绝清理旧程序。",
+        )
+
+    install_root = Path(config["installRoot"]).resolve()
+    state_root = Path(config["stateRoot"]).resolve()
+    nora_home = Path(config["noraHome"]).resolve()
+    active_app = Path(config["appRoot"]).resolve()
+    legacy_runtime = install_root / "apps/tavern-runtime"
+
+    if legacy_runtime.is_symlink():
+        raise LegacyAssetError(
+            "SYMLINK_ESCAPE_REJECTED",
+            f"拒绝清理符号链接路径：{legacy_runtime}",
+        )
+    legacy_resolved = legacy_runtime.resolve(strict=False)
+    if legacy_resolved == active_app or _path_is_within(state_root, legacy_resolved) or _path_is_within(legacy_resolved, state_root):
+        raise LegacyAssetError(
+            "NOT_VANILLA_ST_MODE",
+            "旧程序路径与活动程序或数据目录重叠，拒绝清理。",
+        )
+
+    # Gate 3: no in-flight update/migration lock + vanilla ST health check passes
+    with _hold_inflight_locks(install_root, state_root, nora_home):
+        try:
+            _verify_vanilla_st_health(install_root, config["port"])
+        except Exception as error:
+            raise LegacyAssetError(
+                "VANILLA_ST_UNHEALTHY",
+                f"原版 SillyTavern（端口 {config['port']}）健康检查未通过，拒绝清理旧程序：{error}",
+            ) from None
+
+        # Gate 4: no live process bound to apps/tavern-runtime
+        active_pids = _find_legacy_runtime_processes(legacy_runtime)
+        if active_pids:
+            raise LegacyAssetError(
+                "LEGACY_RUNTIME_PROCESS_ACTIVE",
+                f"检测到仍有存活进程占用旧版酒馆程序目录（PID: {active_pids}），拒绝清理。",
+                extra={"activePids": active_pids},
+            )
+
+        if not legacy_runtime.exists():
+            return {
+                "ok": True,
+                "operation": "cleanup-legacy-runtime",
+                "path": str(legacy_resolved),
+                "removed": False,
+                "alreadyAbsent": True,
+                "freedBytes": 0,
+                "legacyStatePreserved": True,
+            }
+        if not legacy_runtime.is_dir():
+            raise LegacyAssetError(
+                "INVALID_LEGACY_RUNTIME",
+                f"旧版程序路径不是目录，拒绝清理：{legacy_runtime}",
+            )
+
+        freed_bytes = _directory_bytes(legacy_runtime)
+        shutil.rmtree(legacy_runtime)
+
+    return {
+        "ok": True,
+        "operation": "cleanup-legacy-runtime",
+        "path": str(legacy_resolved),
+        "removed": True,
+        "alreadyAbsent": False,
+        "freedBytes": freed_bytes,
+        "legacyStatePreserved": True,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("operation", choices=("check", "status", "start", "stop", "recover-existing", "initialize", "startup", "app-link"))
+    parser.add_argument(
+        "operation",
+        choices=(
+            "check", "status", "start", "stop",
+            "recover-existing", "initialize", "startup", "app-link",
+            "archive-legacy-state", "cleanup-legacy-runtime",
+        ),
+    )
+    parser.add_argument("--output", dest="output", default=None)
+    parser.add_argument("--confirm", action="store_true")
     args = parser.parse_args()
     home = Path(os.environ.get("HERMES_HOME", Path(__file__).resolve().parents[1])).resolve()
     config = configuration(home)
@@ -218,6 +739,22 @@ def main():
             payload["runtimeMode"] = "vanilla-st"
         print(json.dumps(payload))
         return 0
+    if args.operation == "archive-legacy-state":
+        try:
+            result = archive_legacy_state(config["stateRoot"], args.output)
+            print(json.dumps(result, ensure_ascii=False))
+            return 0
+        except LegacyAssetError as error:
+            print(json.dumps(error.to_payload("archive-legacy-state"), ensure_ascii=False))
+            return 1
+    if args.operation == "cleanup-legacy-runtime":
+        try:
+            result = cleanup_legacy_runtime(home, config, confirm=args.confirm)
+            print(json.dumps(result, ensure_ascii=False))
+            return 0
+        except LegacyAssetError as error:
+            print(json.dumps(error.to_payload("cleanup-legacy-runtime"), ensure_ascii=False))
+            return 1
     env = {**os.environ, "HERMES_HOME": str(home), "TAVERN_DATA_ROOT": str(root),
            "TAVERN_STATE_DIR": config['stateRoot'], "TAVERN_APP_DIR": config['appRoot']}
     if args.operation == "app-link":

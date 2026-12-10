@@ -6,6 +6,7 @@ import {configurePublication,readPublicationCompatibility,writeSystemRelease} fr
 import {buildCommand} from './build-commands.mjs';
 import {assertNoraSystemArtifacts,collectRuntimeFiles,createReleaseSource,digest,groupRuntimeModules,materializeUpdaterDependencies,UPDATER_DEPENDENCY_ROOT} from './release-source.mjs';
 import {readMaintenancePin} from '../maintenance-input.mjs';
+import {resolveVanillaStReleaseAsset,writeVanillaStReleaseAsset} from '../vanilla-st-input.mjs';
 import {declareLegacyApp,deliveryAsset} from './legacy-app-delivery.mjs';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
 const candidate=process.argv.includes('--candidate');
@@ -13,6 +14,8 @@ const explicitOption=name=>{const positions=process.argv.flatMap((value,index)=>
 for(const removed of ['--app-only','--launcher-baseline','--candidate-telemetry'])if(process.argv.includes(removed))throw Error('Desktop construction is outside this core repository');
 const publicationTag=explicitOption('--publication-tag'),compatibilityFile=explicitOption('--update-compatibility');
 const runtimeManifestPath=explicitOption('--hermes-runtime-manifest');
+const vanillaStArchive=explicitOption('--vanilla-st-archive');
+const requireVanillaSt=process.argv.includes('--require-vanilla-st');
 const componentsOnly=!runtimeManifestPath;
 if(runtimeManifestPath&&process.argv.includes('--components-only'))throw Error('Component builds do not accept a runtime manifest');
 const { stage, files, identity } = createReleaseSource(root, { candidate });
@@ -37,6 +40,12 @@ function copyPackageFile(source, target) {
 
 
 try {
+    const vanillaStAsset = resolveVanillaStReleaseAsset({
+        directory: stage,
+        cache: process.env.NORA_VANILLA_ST_CACHE || path.join(root, '.cache/vanilla-st'),
+        archivePath: vanillaStArchive,
+        requireVanillaSt,
+    });
     // Advertise the actual immutable APP delivery, separately from its minimum floor.
     const mcp = path.join(stage, 'nora-mcp');
         run('npm', ['ci', '--no-audit', '--no-fund', ...(process.argv.includes('--offline') ? ['--offline'] : [])]);
@@ -196,6 +205,12 @@ try {
             size: dependencyBytes.length,
             nodeMajor: Number(String(runtimeManifest.nodeVersion || '').match(/v?(\d+)/)?.[1] || 0),
         };
+    }
+    if (vanillaStAsset) {
+        const writtenVanillaSt = writeVanillaStReleaseAsset(vanillaStAsset, release);
+        identity.vanillaSt = writtenVanillaSt.descriptor;
+        checksums.push(writtenVanillaSt.checksumLine);
+        runtimePayloadNames.push(writtenVanillaSt.descriptor.archive);
     }
     const payloadManifest = Buffer.from(JSON.stringify(identity, null, 2) + '\n');
     fs.writeFileSync(path.join(release, 'release-manifest.json'), payloadManifest);
