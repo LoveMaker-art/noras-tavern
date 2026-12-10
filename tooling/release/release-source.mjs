@@ -35,7 +35,7 @@ export const NORA_SYSTEM_REQUIRED_FILES = [
     'ops/installer/mcp_probe.mjs',
     'ops/updater/clawchat_greeting_patch.py', 'ops/updater/clawchat-greeting-order.patch',
     'ops/scripts/nora-instance.py', 'ops/scripts/nora-tavern-update-check.py',
-    'ops/scripts/nora-tavern-card-send.py', 'ops/skills/agents-tavern.md',
+    'ops/scripts/nora-tavern-card-send.py', 'ops/scripts/st-edge-proxy.mjs', 'ops/skills/agents-tavern.md',
     ...MODEL_SKILL_SCRIPTS,
     ...['hermes_model_config.py', 'hermes_model_probe.py', 'hermes_model_state.py'].map(name => `ops/installer/${name}`),
     ...['scripts/library.py', 'scripts/activate.py', 'references/sources.json']
@@ -271,6 +271,7 @@ export function collectRuntimeFiles(stage, sourceFiles) {
         'ops/scripts/nora-tavern-update-check.py',
         'ops/scripts/nora-instance.py',
         'ops/scripts/nora-tavern-card-send.py',
+        'ops/scripts/st-edge-proxy.mjs',
         'ops/skills/INSTALL.md',
         'ops/skills/agents-tavern.md',
         'ops/skills/system/tavern-updater/scripts/update.py',

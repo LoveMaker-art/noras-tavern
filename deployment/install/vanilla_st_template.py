@@ -223,10 +223,168 @@ def _copy_extension_tree(src: Path, dst: Path) -> None:
         raise
 
 
+def seed_default_assets(
+    st_source_dir: str | Path | None,
+    user_dir: str | Path,
+) -> dict:
+    """Seed missing default backgrounds and default user avatar from official ST content.
+
+    Never overwrites existing user files and never copies sample English character cards.
+    """
+    backgrounds_added = 0
+    user_avatar_added = False
+    if not st_source_dir:
+        return {"backgroundsAdded": 0, "userAvatarAdded": False}
+    st_root = Path(st_source_dir).expanduser().resolve()
+    content_dir = st_root / "default" / "content"
+    if not content_dir.is_dir():
+        return {"backgroundsAdded": 0, "userAvatarAdded": False}
+
+    target_user = Path(user_dir).expanduser().resolve()
+    bg_src = content_dir / "backgrounds"
+    bg_dst = target_user / "backgrounds"
+    if bg_src.is_dir():
+        bg_dst.mkdir(parents=True, exist_ok=True)
+        for item in sorted(bg_src.iterdir()):
+            if not item.is_file() or item.is_symlink():
+                continue
+            dest = bg_dst / item.name
+            if not dest.exists():
+                _atomic_write_bytes(dest, item.read_bytes(), mode=0o644)
+                backgrounds_added += 1
+
+    avatar_src = content_dir / "user-default.png"
+    avatars_dst = target_user / "User Avatars"
+    if avatar_src.is_file() and not avatar_src.is_symlink():
+        avatars_dst.mkdir(parents=True, exist_ok=True)
+        dest_avatar = avatars_dst / "user-default.png"
+        if not dest_avatar.exists():
+            _atomic_write_bytes(dest_avatar, avatar_src.read_bytes(), mode=0o644)
+            user_avatar_added = True
+
+    return {
+        "backgroundsAdded": backgrounds_added,
+        "userAvatarAdded": user_avatar_added,
+    }
+
+
+def sync_vanilla_st_config_defaults(
+    config_path: str | Path,
+    data_root: str | Path,
+    *,
+    port: int = DEFAULT_PORT,
+    manifest: dict | None = None,
+) -> dict:
+    """Ensure managed performance & cloud-safety keys exist in an existing vanilla ST config.yaml."""
+    cfg_path = Path(config_path).expanduser().resolve()
+    desired = render_config_dict(data_root, port=port, manifest=manifest)
+    if cfg_path.is_file():
+        existing = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+        if not isinstance(existing, dict):
+            existing = {}
+    else:
+        existing = {}
+
+    merged = copy.deepcopy(existing)
+    # Fill any missing baseline defaults without clobbering user customizations
+    merged = _fill_missing_defaults(merged, desired)
+    # Enforce cloud-safe performance & zero-browser defaults
+    perf = merged.get("performance")
+    if not isinstance(perf, dict):
+        perf = {}
+        merged["performance"] = perf
+    perf["lazyLoadCharacters"] = True
+    perf.setdefault("useDiskCache", True)
+    req_comp = perf.get("requestCompression")
+    if not isinstance(req_comp, dict):
+        req_comp = {}
+        perf["requestCompression"] = req_comp
+    req_comp["enabled"] = True
+
+    browser = merged.get("browserLaunch")
+    if not isinstance(browser, dict):
+        browser = {}
+        merged["browserLaunch"] = browser
+    browser["enabled"] = False
+
+    merged["listen"] = False
+    listen_addr = merged.get("listenAddress")
+    if not isinstance(listen_addr, dict):
+        listen_addr = {}
+        merged["listenAddress"] = listen_addr
+    listen_addr["ipv4"] = "127.0.0.1"
+    listen_addr.setdefault("ipv6", "[::]")
+    merged["whitelistMode"] = False
+    merged["enableForwardedWhitelist"] = False
+    merged["whitelist"] = ["::1", "127.0.0.1"]
+    merged["hostWhitelist"] = {"enabled": False, "scan": False, "hosts": []}
+    extensions = merged.get("extensions")
+    if not isinstance(extensions, dict):
+        extensions = {}
+        merged["extensions"] = extensions
+    extensions["enabled"] = True
+    extensions["autoUpdate"] = False
+    ext_models = extensions.get("models")
+    if not isinstance(ext_models, dict):
+        ext_models = {}
+        extensions["models"] = ext_models
+    ext_models["autoDownload"] = False
+    merged["enableDownloadableTokenizers"] = False
+    merged["enableServerPlugins"] = False
+    merged["enableServerPluginsAutoUpdate"] = False
+
+    merged["dataRoot"] = str(Path(data_root).expanduser().resolve())
+    merged["port"] = int(port)
+    _atomic_write_bytes(
+        cfg_path,
+        yaml.safe_dump(merged, sort_keys=False, allow_unicode=True).encode("utf-8"),
+        mode=0o644,
+    )
+    return merged
+
+
+def build_vanilla_st_launch_command(
+    install_root: str | Path,
+    vanilla_st_root: str | Path,
+    config_path: str | Path,
+    data_root: str | Path,
+    port: int,
+    *,
+    node_bin: str | None = None,
+) -> list[str]:
+    """Build the managed launch command for vanilla SillyTavern.
+
+    Uses the zero-patch local edge accelerator wrapper (st-edge-proxy.mjs) when
+    installed under apps/tavern-ops/scripts/, passing ``--st-entry <root>/server.js``
+    so existing supervisord discovery (matching ``server.js`` + app path) stays
+    100% compatible. Falls back to launching ``server.js`` directly if absent.
+    """
+    node = node_bin or os.environ.get("TAVERN_NODE_EXECUTABLE") or shutil.which("node") or "/usr/bin/node"
+    st_entry = Path(vanilla_st_root) / "server.js"
+    proxy_script = Path(install_root) / "apps" / "tavern-ops" / "scripts" / "st-edge-proxy.mjs"
+    if proxy_script.is_file():
+        return [
+            str(node),
+            str(proxy_script),
+            "--st-entry", str(st_entry),
+            "--config-path", str(config_path),
+            "--data-root", str(data_root),
+            "--port", str(int(port)),
+        ]
+    return [
+        str(node),
+        str(st_entry),
+        "--configPath", str(config_path),
+        "--dataRoot", str(data_root),
+        "--port", str(int(port)),
+    ]
+
+
 def provision_vanilla_st_data(
     data_root: str | Path,
     *,
     source_root: str | Path,
+    st_source_dir: str | Path | None = None,
     manifest_path: str | Path | None = None,
     port: int = DEFAULT_PORT,
     config_path: str | Path | None = None,
@@ -250,14 +408,20 @@ def provision_vanilla_st_data(
     for rel_dir in STANDARD_USER_DIRECTORIES:
         (user_dir / rel_dir).mkdir(parents=True, exist_ok=True)
 
-    # 1. Write resource-guarded config.yaml
+    # 0. Seed missing default backgrounds & user-default.png avatar (non-destructive)
+    seeded_assets = seed_default_assets(st_source_dir, user_dir)
+
+    # 1. Write or incrementally update resource-guarded config.yaml
     cfg_path = Path(config_path).expanduser().resolve() if config_path else (data_root / "config.yaml")
-    cfg_dict = render_config_dict(data_root, port=port, manifest=manifest)
-    _atomic_write_bytes(
-        cfg_path,
-        yaml.safe_dump(cfg_dict, sort_keys=False, allow_unicode=True).encode("utf-8"),
-        mode=0o644,
-    )
+    if cfg_path.is_file():
+        sync_vanilla_st_config_defaults(cfg_path, data_root, port=port, manifest=manifest)
+    else:
+        cfg_dict = render_config_dict(data_root, port=port, manifest=manifest)
+        _atomic_write_bytes(
+            cfg_path,
+            yaml.safe_dump(cfg_dict, sort_keys=False, allow_unicode=True).encode("utf-8"),
+            mode=0o644,
+        )
 
     # 2. Install manifest-driven extensions incrementally
     installed_extensions: list[str] = []
@@ -339,6 +503,7 @@ def provision_vanilla_st_data(
         "installedPreset": installed_preset,
         "settingsAction": settings_action,
         "existingFilesPreserved": had_existing_data,
+        "seededAssets": seeded_assets,
     }
 
 
@@ -364,6 +529,7 @@ def install_vanilla_st(
     provisioned = provision_vanilla_st_data(
         data_root,
         source_root=source_root,
+        st_source_dir=st_source_dir,
         manifest_path=manifest_path,
         port=port,
         config_path=config_path,

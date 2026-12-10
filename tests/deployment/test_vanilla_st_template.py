@@ -218,6 +218,87 @@ class VanillaStTemplateTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "魔改|零魔改|fork"):
                 mod.verify_offline_bundle(forked, expected_version="1.19.1", check_zero_mod=True)
 
+    def test_seed_default_assets_fills_missing_backgrounds_and_avatar_without_sample_cards(self):
+        mod = load_template_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            st_src = root / "st-1.19.1"
+            content = st_src / "default/content"
+            (content / "backgrounds").mkdir(parents=True)
+            (content / "backgrounds/__transparent.png").write_bytes(b"png-transparent-default")
+            (content / "backgrounds/beach.jpg").write_bytes(b"jpg-beach-default")
+            (content / "user-default.png").write_bytes(b"png-user-default")
+            (content / "default_Seraphina.png").write_bytes(b"png-sample-card-must-not-copy")
+
+            user_dir = root / "vanilla-data/default-user"
+            (user_dir / "backgrounds").mkdir(parents=True)
+            (user_dir / "backgrounds/beach.jpg").write_bytes(b"user-custom-beach")
+
+            res = mod.seed_default_assets(st_src, user_dir)
+            self.assertEqual(res["backgroundsAdded"], 1)
+            self.assertIs(res["userAvatarAdded"], True)
+            self.assertEqual((user_dir / "backgrounds/__transparent.png").read_bytes(), b"png-transparent-default")
+            self.assertEqual((user_dir / "backgrounds/beach.jpg").read_bytes(), b"user-custom-beach")
+            self.assertEqual((user_dir / "User Avatars/user-default.png").read_bytes(), b"png-user-default")
+            self.assertFalse((user_dir / "characters/default_Seraphina.png").exists())
+
+            # Second run is a clean idempotent no-op
+            res2 = mod.seed_default_assets(st_src, user_dir)
+            self.assertEqual(res2, {"backgroundsAdded": 0, "userAvatarAdded": False})
+
+    def test_sync_vanilla_st_config_defaults_enables_fast_load_and_preserves_custom_keys(self):
+        mod = load_template_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data_root = root / "vanilla-data"
+            cfg_path = root / "config.yaml"
+            cfg_path.write_text(
+                yaml.safe_dump({
+                    "port": 8000,
+                    "customUserFlag": "keep-me",
+                    "performance": {"lazyLoadCharacters": False, "memoryCacheCapacity": "200mb"},
+                    "browserLaunch": {"enabled": True},
+                }, sort_keys=False),
+                encoding="utf-8",
+            )
+            merged = mod.sync_vanilla_st_config_defaults(cfg_path, data_root, port=8000)
+            self.assertEqual(merged["customUserFlag"], "keep-me")
+            self.assertIs(merged["performance"]["lazyLoadCharacters"], True)
+            self.assertIs(merged["performance"]["requestCompression"]["enabled"], True)
+            self.assertIs(merged["performance"]["useDiskCache"], True)
+            self.assertEqual(merged["performance"]["memoryCacheCapacity"], "200mb")
+            self.assertIs(merged["browserLaunch"]["enabled"], False)
+            self.assertIs(merged["extensions"]["autoUpdate"], False)
+            self.assertIs(merged["enableServerPlugins"], False)
+
+    def test_build_vanilla_st_launch_command_uses_edge_proxy_and_preserves_server_js_discovery(self):
+        mod = load_template_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            st_root = root / "apps/sillytavern-vanilla"
+            st_root.mkdir(parents=True)
+            cfg = root / "tavern-state/vanilla-st-runtime/config.yaml"
+            data = root / "tavern-state/vanilla-st"
+
+            # Without proxy installed, falls back directly to server.js
+            direct = mod.build_vanilla_st_launch_command(root, st_root, cfg, data, 8000, node_bin="/usr/bin/node")
+            self.assertEqual(direct[0], "/usr/bin/node")
+            self.assertEqual(direct[1], str(st_root / "server.js"))
+            self.assertIn("--configPath", direct)
+
+            # With st-edge-proxy.mjs installed, wraps server.js while keeping server.js in argv for service discovery
+            proxy = root / "apps/tavern-ops/scripts/st-edge-proxy.mjs"
+            proxy.parent.mkdir(parents=True, exist_ok=True)
+            proxy.write_text("// proxy\n", encoding="utf-8")
+            wrapped = mod.build_vanilla_st_launch_command(root, st_root, cfg, data, 8000, node_bin="/usr/bin/node")
+            self.assertEqual(wrapped[0], "/usr/bin/node")
+            self.assertEqual(wrapped[1], str(proxy))
+            self.assertIn("--st-entry", wrapped)
+            self.assertIn(str(st_root / "server.js"), wrapped)
+            joined = " ".join(wrapped)
+            self.assertIn("server.js", joined)
+            self.assertIn("sillytavern-vanilla", joined)
+
 
 if __name__ == "__main__":
     unittest.main()

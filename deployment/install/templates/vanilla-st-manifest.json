@@ -45,7 +45,17 @@
     },
     "enableDownloadableTokenizers": false,
     "enableServerPlugins": false,
-    "enableServerPluginsAutoUpdate": false
+    "enableServerPluginsAutoUpdate": false,
+    "browserLaunch": {
+      "enabled": false
+    },
+    "performance": {
+      "lazyLoadCharacters": true,
+      "useDiskCache": true,
+      "requestCompression": {
+        "enabled": true
+      }
+    }
   },
   "extensions": [
     {
