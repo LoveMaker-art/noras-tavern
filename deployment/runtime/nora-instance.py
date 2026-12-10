@@ -111,7 +111,19 @@ def _configuration(home, config, record):
         raise RuntimeError('数据目录与受管程序重叠；请将 stateRoot 指向独立的数据目录，原文件未移动。')
     if declared.get('stateRoot') and mcp.get('NORA_MCP_STATE_ROOT') and state != absolute(mcp['NORA_MCP_STATE_ROOT'], 'MCP.stateRoot'):
         raise RuntimeError('实例数据目录冲突，未修改任何文件。')
-    app = absolute(str(declared.get('appRoot') or project or root / 'apps/tavern-runtime'), 'appRoot')
+    explicit_modes = {
+        value for value in (
+            record.get('runtimeMode'),
+            declared.get('runtimeMode'),
+            mcp.get('NORA_MCP_RUNTIME_MODE'),
+        )
+        if value in ('vanilla-st', 'legacy')
+    }
+    if len(explicit_modes) > 1:
+        raise RuntimeError('实例运行模式冲突，未修改任何文件。')
+    runtime_mode = next(iter(explicit_modes), None)
+    app_fallback = record.get('appRoot') if runtime_mode == 'vanilla-st' else None
+    app = absolute(str(declared.get('appRoot') or project or app_fallback or root / 'apps/tavern-runtime'), 'appRoot')
     if declared.get('appRoot') and project and app != absolute(project, 'MCP.appRoot'):
         raise RuntimeError('实例程序入口冲突，未修改任何文件。')
     ports = []
@@ -135,6 +147,8 @@ def _configuration(home, config, record):
               'installRoot': str(root), 'stateRoot': str(state), 'appRoot': str(app),
               'port': ports[0], 'desktopManaged': desktop,
               'serviceOwner': 'desktop' if desktop else declared.get('serviceOwner', 'external')}
+    if runtime_mode:
+        result['runtimeMode'] = runtime_mode
     for key in ('hermesInstallDir', 'python'):
         value = declared.get(key) or record.get(key)
         if value:
@@ -172,6 +186,24 @@ def verify_hermes_python(home, binding):
     return {**binding, 'hermesInstallDir': str(actual), 'python': str(Path(sys.executable).absolute())}
 
 
+def _load_service_manager(root):
+    import importlib.util
+    here = Path(__file__).resolve().parent
+    candidates = (
+        Path(root) / "apps/tavern-ops/updater/service_manager.py",
+        here.parent / "updater/service_manager.py",
+        here.parent / "shared/service_manager.py",
+    )
+    for script in candidates:
+        if script.is_file():
+            spec = importlib.util.spec_from_file_location("nora_vanilla_service_manager", script)
+            if spec and spec.loader:
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                return module
+    raise RuntimeError("未找到 service_manager.py，无法控制原版 SillyTavern 托管进程。")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("operation", choices=("check", "status", "start", "stop", "recover-existing", "initialize", "startup", "app-link"))
@@ -179,8 +211,12 @@ def main():
     home = Path(os.environ.get("HERMES_HOME", Path(__file__).resolve().parents[1])).resolve()
     config = configuration(home)
     root, port = Path(config["installRoot"]), config["port"]
+    runtime_mode = config.get("runtimeMode", "legacy")
     if args.operation == "check":
-        print(json.dumps({"ok": True, "port": port}))
+        payload = {"ok": True, "port": port}
+        if runtime_mode == "vanilla-st":
+            payload["runtimeMode"] = "vanilla-st"
+        print(json.dumps(payload))
         return 0
     env = {**os.environ, "HERMES_HOME": str(home), "TAVERN_DATA_ROOT": str(root),
            "TAVERN_STATE_DIR": config['stateRoot'], "TAVERN_APP_DIR": config['appRoot']}
@@ -190,7 +226,9 @@ def main():
         spec = importlib.util.spec_from_file_location("nora_entry", script)
         integration = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(integration)
-        entry = integration.verified_entry(root, port, hermes_home=home)
+        entry = (integration.verified_entry(root, port, hermes_home=home, mode="vanilla-st")
+                 if runtime_mode == "vanilla-st"
+                 else integration.verified_entry(root, port, hermes_home=home))
         if entry.get("status") != "ready":
             print(json.dumps(entry, ensure_ascii=False))
             return 1
@@ -201,9 +239,64 @@ def main():
         script = root / "apps/tavern-ops/updater/liveware_integration.py"
         command = [str(script), "--home", str(root), "--hermes-home", str(home),
                    "--port", str(port)]
-        if config['desktopManaged'] and args.operation != 'initialize':
+        if runtime_mode == "vanilla-st":
+            command += ["--mode", "vanilla-st"]
+        elif config['desktopManaged'] and args.operation != 'initialize':
             command.append("--no-start-runtime")
         command.append(args.operation)
+    elif runtime_mode == "vanilla-st" and args.operation == "status":
+        import importlib.util
+        script = root / "apps/tavern-ops/updater/liveware_integration.py"
+        spec = importlib.util.spec_from_file_location("nora_vanilla_status", script)
+        integration = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(integration)
+        try:
+            health = integration.verify_vanilla_st_health(port)
+            print(json.dumps({"ok": True, "mode": "vanilla-st", "port": port, "health": health}, ensure_ascii=False))
+            return 0
+        except Exception as error:
+            print(json.dumps({"ok": False, "mode": "vanilla-st", "port": port, "error": integration.safe_error(error)}, ensure_ascii=False))
+            return 1
+    elif runtime_mode == "vanilla-st" and args.operation in ("start", "stop"):
+        try:
+            sm = _load_service_manager(root)
+            service = sm.ManagedService.discover(root, Path(config["appRoot"]))
+            if service is None:
+                print(json.dumps({
+                    "ok": False,
+                    "mode": "vanilla-st",
+                    "operation": args.operation,
+                    "port": port,
+                    "error": "未找到托管原版 SillyTavern 的 supervisord 服务，未执行操作。",
+                }, ensure_ascii=False))
+                return 1
+            if args.operation == "start":
+                pid = service.start()
+                print(json.dumps({
+                    "ok": True,
+                    "mode": "vanilla-st",
+                    "operation": "start",
+                    "port": port,
+                    "pid": pid,
+                }, ensure_ascii=False))
+            else:
+                service.stop()
+                print(json.dumps({
+                    "ok": True,
+                    "mode": "vanilla-st",
+                    "operation": "stop",
+                    "port": port,
+                }, ensure_ascii=False))
+            return 0
+        except Exception as error:
+            print(json.dumps({
+                "ok": False,
+                "mode": "vanilla-st",
+                "operation": args.operation,
+                "port": port,
+                "error": str(error),
+            }, ensure_ascii=False))
+            return 1
     else:
         command = [str(Path(config['appRoot']) / 'native_lifecycle.py'), args.operation]
         if args.operation != "stop":

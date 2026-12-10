@@ -19,6 +19,10 @@ ROLES = {
     "console": ("Tavern", ""),
     "actor": ("Story Profile", "/_liveware/story-profile"),
 }
+VANILLA_ROLES = {
+    "sillytavern": ("SillyTavern", ""),
+}
+LEGACY_RETIRED_NAMES = frozenset({"tavern", "story profile"})
 ASSET_RELEASE_PATTERN = re.compile(r"^[a-f0-9]{12,64}$", re.IGNORECASE)
 LIVEWARE_DOMAIN_PATTERN = re.compile(r"^[A-Za-z0-9-]+\.apps\.clawling\.io$")
 LIVEWARE_APP_ID_PATTERN = re.compile(r"^app-[A-Za-z0-9]+$")
@@ -82,6 +86,60 @@ def release_launcher_url(domain, release):
     if not isinstance(release, str) or not ASSET_RELEASE_PATTERN.fullmatch(release):
         raise ValueError("Tavern 资源版本无效")
     return f"https://{domain}/?{urlencode({'release': release.lower()})}"
+
+
+def vanilla_launcher_url(domain):
+    if not isinstance(domain, str) or not LIVEWARE_DOMAIN_PATTERN.fullmatch(domain):
+        raise ValueError("Liveware App 域名无效")
+    return f"https://{domain}/"
+
+
+def verify_vanilla_st_health(port=8000):
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    version_req = urllib.request.Request(
+        f"http://127.0.0.1:{int(port)}/version",
+        headers={"Accept": "application/json", "Cache-Control": "no-store"},
+    )
+    with opener.open(version_req, timeout=10) as response:
+        payload = response.read(65537)
+        if response.status != 200 or len(payload) > 65536:
+            raise RuntimeError("SillyTavern 版本接口不可用")
+    version_data = json.loads(payload)
+    pkg_version = version_data.get("pkgVersion") if isinstance(version_data, dict) else None
+    if not isinstance(pkg_version, str) or not pkg_version.strip():
+        raise RuntimeError("SillyTavern 未返回有效的 pkgVersion")
+
+    csrf_req = urllib.request.Request(
+        f"http://127.0.0.1:{int(port)}/csrf-token",
+        headers={"Accept": "application/json", "Cache-Control": "no-store"},
+    )
+    with opener.open(csrf_req, timeout=10) as response:
+        payload = response.read(65537)
+        if response.status != 200 or len(payload) > 65536:
+            raise RuntimeError("SillyTavern CSRF 接口不可用")
+    csrf_data = json.loads(payload)
+    token = csrf_data.get("token") if isinstance(csrf_data, dict) else None
+    if not isinstance(token, str) or not token.strip():
+        raise RuntimeError("SillyTavern 未返回有效的 CSRF token")
+    return {"ok": True, "version": pkg_version.strip(), "csrf": True}
+
+
+def unregister_legacy_entries(home, *, hermes_home=None):
+    rows = listed_apps(home, hermes_home=hermes_home)
+    retired = [
+        item for item in rows
+        if normalized_name(item.get("name")) in LEGACY_RETIRED_NAMES and item.get("app_id")
+    ]
+    unregistered = []
+    seen = set()
+    for item in retired:
+        app_id = item["app_id"]
+        if app_id in seen:
+            continue
+        seen.add(app_id)
+        launcher(home, "unregister_app", app_id=app_id, hermes_home=hermes_home)
+        unregistered.append(item.get("name") or app_id)
+    return {"ok": True, "unregistered": unregistered, "snapshot": retired}
 
 
 def listed_apps(home, *, hermes_home=None):
@@ -219,7 +277,7 @@ def created_identity(output, title):
     return app_identity({"appId": app_id.group(1), "domain": domain.group(1)}, title)
 
 
-def resolve_identity(home, document, role, title, available, *, create_missing, hermes_home=None):
+def resolve_identity(home, document, role, title, available, *, create_missing, hermes_home=None, policy=None):
     saved = document.get(role, {}) if isinstance(document.get(role), dict) else {}
     saved_id = saved.get("app_id")
     by_id = [item for item in available if saved_id and item.get("appId") == saved_id]
@@ -240,7 +298,18 @@ def resolve_identity(home, document, role, title, available, *, create_missing, 
         raise RuntimeError(title + " 上次创建结果不确定，等待平台列表确认；不会重复创建")
     pending[role] = {"started_at": int(time.time())}
     atomic_json(state_root(home,hermes_home=hermes_home) / 'apps.json', document)
-    output = cli(home, "app", "create", title, "--agent-type", "hermes", hermes_home=hermes_home)
+    create_args = ["app", "create", title, "--agent-type", "hermes"]
+    if policy:
+        create_args.extend(["--policy", str(policy)])
+    try:
+        output = cli(home, *create_args, hermes_home=hermes_home)
+    except Exception as create_err:
+        if "quota exceeded" in str(create_err).lower():
+            pending.pop(role, None)
+            if not pending:
+                document.pop("_creating", None)
+            atomic_json(state_root(home, hermes_home=hermes_home) / "apps.json", document)
+        raise
     identity = created_identity(output, title)
     if identity:
         available = [*available, {
@@ -314,7 +383,9 @@ def bind_with_retry(home, app_id, target, attempts=5, *, hermes_home=None):
     raise RuntimeError(f"Liveware 隧道绑定连续失败 {attempts} 次：{error}")
 
 
-def reconcile(home, port=8799, *, create_missing=False, hermes_home=None):
+def reconcile(home, port=8799, *, create_missing=False, hermes_home=None, mode="legacy"):
+    if mode == "vanilla-st":
+        return _reconcile_vanilla_locked(home, port, create_missing=create_missing, hermes_home=hermes_home)
     with registration_lock(home,hermes_home=hermes_home):
         ready_path = state_root(home,hermes_home=hermes_home) / 'liveware-ready.json'
         atomic_json(ready_path, {"status": "pending"})
@@ -331,6 +402,139 @@ def reconcile(home, port=8799, *, create_missing=False, hermes_home=None):
             return result
         except Exception as error:
             return {"status": "local-installed-liveware-pending", "warnings": [safe_error(error)]}
+
+
+def _reconcile_vanilla_locked(home, port=8000, *, create_missing=False, hermes_home=None):
+    with registration_lock(home, hermes_home=hermes_home):
+        ready_path = state_root(home, hermes_home=hermes_home) / "liveware-ready.json"
+        atomic_json(ready_path, {"status": "pending", "mode": "vanilla-st"})
+        try:
+            health = verify_vanilla_st_health(port)
+            owner = authenticate(home, hermes_home=hermes_home)
+            result = _reconcile_vanilla(
+                home,
+                port,
+                create_missing=create_missing,
+                owner=owner,
+                version=health["version"],
+                hermes_home=hermes_home,
+            )
+            if result.get("status") == "updated":
+                atomic_json(ready_path, {
+                    "status": "ready",
+                    "mode": "vanilla-st",
+                    "owner": owner,
+                    "host": socket.gethostname(),
+                    "port": int(port),
+                    "version": health["version"],
+                })
+            return result
+        except Exception as error:
+            return {"status": "local-installed-liveware-pending", "mode": "vanilla-st", "warnings": [safe_error(error)]}
+
+
+def delete_legacy_platform_apps(home, document, available, *, hermes_home=None):
+    """Delete retired legacy Tavern & Story Profile Liveware platform apps to release instance app quota.
+
+    Strictly scopes deletion to legacy console/actor IDs recorded in apps.json or exact names
+    'Tavern' / 'Story Profile'; never touches unrelated user Liveware apps (e.g., Liveware Sample).
+    """
+    legacy_names = {normalized_name(title) for title, _ in ROLES.values()}
+    legacy_ids = {
+        document.get(role, {}).get("app_id")
+        for role in ROLES
+        if isinstance(document.get(role), dict) and document.get(role, {}).get("app_id")
+    }
+    to_delete = []
+    for item in available:
+        app_id = item.get("appId")
+        if not app_id:
+            continue
+        if app_id in legacy_ids or normalized_name(item.get("name")) in legacy_names:
+            to_delete.append(app_id)
+    if not to_delete:
+        return available
+    deleted = set()
+    for app_id in sorted(set(to_delete)):
+        cli(home, "app", "delete", app_id, hermes_home=hermes_home)
+        deleted.add(app_id)
+    for role in ROLES:
+        document.pop(role, None)
+    atomic_json(state_root(home, hermes_home=hermes_home) / "apps.json", document)
+    return [item for item in available if item.get("appId") not in deleted]
+
+
+def _reconcile_vanilla(home, port=8000, *, create_missing=False, owner, version, hermes_home=None):
+    home = Path(home)
+    path = state_root(home, hermes_home=hermes_home) / "apps.json"
+    if not path.is_file() and not create_missing:
+        return {"status": "not-configured", "mode": "vanilla-st", "warnings": ["未找到既有 SillyTavern Liveware App；需要首次初始化"]}
+    document = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    if not isinstance(document, dict):
+        return {"status": "local-installed-liveware-pending", "mode": "vanilla-st", "warnings": ["Liveware 身份文件格式无效"]}
+    warnings = []
+    try:
+        available = active_apps(home, hermes_home=hermes_home)
+    except Exception as error:
+        return {
+            "status": "local-installed-liveware-pending",
+            "mode": "vanilla-st",
+            "warnings": ["无法读取 Liveware App：" + safe_error(error)],
+            "version": version,
+        }
+
+    if document.get("_owner") != owner:
+        document.pop("_creating", None)
+        document["_owner"] = owner
+        atomic_json(path, document)
+
+    role, (title, prefix) = next(iter(VANILLA_ROLES.items()))
+    identity = None
+    try:
+        # First check if SillyTavern already exists without deleting legacy apps prematurely
+        identity, available = resolve_identity(
+            home, document, role, title, available, create_missing=False, hermes_home=hermes_home,
+        )
+        if identity is None and create_missing:
+            # Vanilla ST 8000 is already verified healthy; delete retired Tavern & Story Profile
+            # platform apps first so ClawNest instance app quota (e.g. 3 apps) is freed cleanly.
+            available = delete_legacy_platform_apps(home, document, available, hermes_home=hermes_home)
+            identity, available = resolve_identity(
+                home, document, role, title, available, create_missing=True, hermes_home=hermes_home, policy="private",
+            )
+    except Exception as error:
+        warnings.append(f"{title} 身份恢复失败：{error}")
+
+    if identity is None:
+        if not warnings:
+            warnings.append(title + " 缺少可恢复的 Liveware App")
+        return {"status": "local-installed-liveware-pending", "mode": "vanilla-st", "warnings": warnings, "version": version}
+
+    pending = document.get("_creating", {})
+    if document.get(role) != identity or role in pending or document.get("_mode") != "vanilla-st":
+        pending.pop(role, None)
+        document[role] = identity
+        document["_mode"] = "vanilla-st"
+        atomic_json(path, document)
+
+    app_id, domain = identity["app_id"], identity["domain"]
+    try:
+        bind_with_retry(home, app_id, f"http://127.0.0.1:{int(port)}{prefix}", hermes_home=hermes_home)
+        # Ensure legacy Tavern and Story Profile launcher entries never linger after switching to 2.0
+        unregister_legacy_entries(home, hermes_home=hermes_home)
+        desired = {"app_id": app_id, "name": title, "url": vanilla_launcher_url(domain)}
+        launcher_rows = listed_apps(home, hermes_home=hermes_home)
+        sync_launcher(home, desired, launcher_rows, {item.get("appId") for item in available}, hermes_home=hermes_home)
+    except Exception as error:
+        warnings.append(f"{title} 刷新失败：{error}")
+
+    return {
+        "status": "updated" if not warnings else "local-installed-liveware-pending",
+        "mode": "vanilla-st",
+        "warnings": warnings,
+        "version": version,
+        "entry": {"app_id": app_id, "name": title, "url": vanilla_launcher_url(domain)},
+    }
 
 
 def _reconcile(home, port=8799, *, create_missing=False, owner, hermes_home=None):
@@ -401,15 +605,21 @@ def _reconcile(home, port=8799, *, create_missing=False, owner, hermes_home=None
     }
 
 
-def refresh(home, port=8799, *, hermes_home=None):
+def refresh(home, port=8799, *, hermes_home=None, mode="legacy"):
+    if mode == "vanilla-st":
+        return reconcile(home, port, create_missing=False, hermes_home=hermes_home, mode="vanilla-st")
     return reconcile(home, port, create_missing=False, hermes_home=hermes_home)
 
 
-def repair(home, port=8799, *, hermes_home=None):
+def repair(home, port=8799, *, hermes_home=None, mode="legacy"):
+    if mode == "vanilla-st":
+        return reconcile(home, port, create_missing=True, hermes_home=hermes_home, mode="vanilla-st")
     return reconcile(home, port, create_missing=True, hermes_home=hermes_home)
 
 
-def initialize(home, port=8799, *, hermes_home=None):
+def initialize(home, port=8799, *, hermes_home=None, mode="legacy"):
+    if mode == "vanilla-st":
+        return repair(home, port, hermes_home=hermes_home, mode="vanilla-st")
     return repair(home, port, hermes_home=hermes_home)
 
 
@@ -437,17 +647,21 @@ def start_runtime(home, *, port=8799, hermes_home=None):
     return result.returncode
 
 
-def ensure(home, port=8799, *, hermes_home=None, start_local=True):
+def ensure(home, port=8799, *, hermes_home=None, start_local=True, mode="legacy"):
     home = Path(home)
     for delay in RETRY_DELAYS:
         if delay:
             time.sleep(delay)
         try:
-            if start_local:
-                start_runtime(home, port=port, hermes_home=hermes_home)
-            elif not runtime_running(home, port, hermes_home=hermes_home):
-                return {"status": "tavern-stopped"}
-            result = repair(home, port, hermes_home=hermes_home)
+            if mode == "vanilla-st":
+                verify_vanilla_st_health(port)
+                result = repair(home, port, hermes_home=hermes_home, mode="vanilla-st")
+            else:
+                if start_local:
+                    start_runtime(home, port=port, hermes_home=hermes_home)
+                elif not runtime_running(home, port, hermes_home=hermes_home):
+                    return {"status": "tavern-stopped"}
+                result = repair(home, port, hermes_home=hermes_home)
         except Exception as error:
             result = {"status": "local-installed-liveware-pending", "warnings": [safe_error(error)]}
         if result.get("status") == "updated":
@@ -456,9 +670,33 @@ def ensure(home, port=8799, *, hermes_home=None, start_local=True):
     return result
 
 
-def verified_entry(home, port=8799, *, hermes_home=None):
+def verified_entry(home, port=8799, *, hermes_home=None, mode="legacy"):
     with registration_lock(home,hermes_home=hermes_home):
         try:
+            if mode == "vanilla-st":
+                health = verify_vanilla_st_health(port)
+                owner = authenticate(home, hermes_home=hermes_home)
+                document = json.loads((state_root(home, hermes_home=hermes_home) / "apps.json").read_text(encoding="utf-8"))
+                if document.get("_owner") != owner:
+                    raise RuntimeError("Entry ownership has not been verified for this instance")
+                ready = json.loads((state_root(home, hermes_home=hermes_home) / "liveware-ready.json").read_text(encoding="utf-8"))
+                expected_ready = {
+                    "status": "ready", "mode": "vanilla-st", "owner": owner,
+                    "host": socket.gethostname(), "port": int(port), "version": health["version"],
+                }
+                if ready != expected_ready:
+                    raise RuntimeError("This instance has not completed SillyTavern tunnel and launcher reconciliation")
+                available, rows = active_apps(home, hermes_home=hermes_home), listed_apps(home, hermes_home=hermes_home)
+                app = document["sillytavern"]
+                title = VANILLA_ROLES["sillytavern"][0]
+                matches = [item for item in available if item.get("appId") == app.get("app_id")]
+                if len(matches) != 1 or app_identity(matches[0], title) != app:
+                    raise RuntimeError(title + " identity is not verified")
+                url = vanilla_launcher_url(app["domain"])
+                matches = [item for item in rows if item.get("app_id") == app["app_id"]]
+                if len(matches) != 1 or matches[0].get("url") != url or matches[0].get("name") != title:
+                    raise RuntimeError(title + " launcher is not ready")
+                return {"status": "ready", "mode": "vanilla-st", "owner": owner, "url": url, "urls": {"sillytavern": url}}
             release = runtime_asset_release(port)
             owner = authenticate(home, hermes_home=hermes_home)
             document = json.loads((state_root(home,hermes_home=hermes_home) / 'apps.json').read_text(encoding="utf-8"))
@@ -484,10 +722,36 @@ def verified_entry(home, port=8799, *, hermes_home=None):
             return {"status": "pending", "warnings": [safe_error(error)]}
 
 
-def startup(home, port=8799, *, hermes_home=None, start_local=True):
+def startup(home, port=8799, *, hermes_home=None, start_local=True, mode="legacy"):
     with registration_lock(home, worker=True,hermes_home=hermes_home) as acquired:
         if not acquired:
             return {"status": "already-running"}
+        if mode == "vanilla-st":
+            # In vanilla-st mode, supervisord/container owns port 8000; never revive legacy 8799.
+            for delay in RETRY_DELAYS:
+                if delay:
+                    time.sleep(delay)
+                try:
+                    verify_vanilla_st_health(port)
+                    break
+                except Exception as error:
+                    print(safe_error(error), file=sys.stderr, flush=True)
+            else:
+                return {"status": "runtime-start-failed", "mode": "vanilla-st"}
+            result = ensure(home, port, hermes_home=hermes_home, start_local=False, mode="vanilla-st")
+            if result.get("status") != "updated":
+                return result
+            for delay in RETRY_DELAYS:
+                if delay:
+                    time.sleep(delay)
+                try:
+                    from liveware_notice import notify_ready
+                    notice = notify_ready(home, verified_entry(home, port, hermes_home=hermes_home, mode="vanilla-st"), hermes_home=hermes_home)
+                    if notice.get("status") in ("sent", "already-sent"):
+                        return {**result, "notice": notice}
+                except Exception as error:
+                    print(safe_error(error), file=sys.stderr, flush=True)
+            return {**result, "notice": {"status": "pending"}}
         # Local availability must not depend on activation or message delivery.
         for delay in RETRY_DELAYS:
             if delay:
@@ -527,25 +791,38 @@ def main():
     parser.add_argument("--home", type=Path, required=True)
     parser.add_argument("--hermes-home", type=Path)
     parser.add_argument("--port", type=int, default=8799)
+    parser.add_argument("--mode", choices=("legacy", "vanilla-st"), default="legacy")
     parser.add_argument("--no-start-runtime", action="store_true")
     parser.add_argument("operation", choices=("ensure", "startup", "entry", "initialize", "recover-existing", "refresh"))
     args = parser.parse_args()
+    vanilla = args.mode == "vanilla-st"
     if args.operation == "startup":
-        result = startup(args.home, args.port, hermes_home=args.hermes_home, start_local=not args.no_start_runtime)
+        result = (startup(args.home, args.port, hermes_home=args.hermes_home, start_local=not args.no_start_runtime, mode="vanilla-st")
+                  if vanilla else startup(args.home, args.port, hermes_home=args.hermes_home, start_local=not args.no_start_runtime))
     elif args.operation == "entry":
-        result = verified_entry(args.home, args.port, hermes_home=args.hermes_home)
+        result = (verified_entry(args.home, args.port, hermes_home=args.hermes_home, mode="vanilla-st")
+                  if vanilla else verified_entry(args.home, args.port, hermes_home=args.hermes_home))
     elif args.operation == "ensure":
-        result = ensure(args.home, args.port, hermes_home=args.hermes_home, start_local=not args.no_start_runtime)
+        result = (ensure(args.home, args.port, hermes_home=args.hermes_home, start_local=not args.no_start_runtime, mode="vanilla-st")
+                  if vanilla else ensure(args.home, args.port, hermes_home=args.hermes_home, start_local=not args.no_start_runtime))
     elif args.operation == "initialize":
-        result = initialize(args.home, args.port, hermes_home=args.hermes_home)
+        result = (initialize(args.home, args.port, hermes_home=args.hermes_home, mode="vanilla-st")
+                  if vanilla else initialize(args.home, args.port, hermes_home=args.hermes_home))
     else:
         if args.operation == "recover-existing":
-            if not args.no_start_runtime:
+            if vanilla:
+                try:
+                    verify_vanilla_st_health(args.port)
+                except Exception:
+                    print(json.dumps({"status": "tavern-stopped", "mode": "vanilla-st"}))
+                    return
+            elif not args.no_start_runtime:
                 start_runtime(args.home, port=args.port, hermes_home=args.hermes_home)
             elif not runtime_running(args.home, args.port, hermes_home=args.hermes_home):
                 print(json.dumps({"status": "tavern-stopped"}))
                 return
-        result = refresh(args.home, args.port, hermes_home=args.hermes_home)
+        result = (refresh(args.home, args.port, hermes_home=args.hermes_home, mode="vanilla-st")
+                  if vanilla else refresh(args.home, args.port, hermes_home=args.hermes_home))
     print(json.dumps(result, ensure_ascii=False))
     if result.get("status") not in ("updated", "ready", "already-running", "tavern-stopped"):
         raise SystemExit(1)

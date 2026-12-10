@@ -1,0 +1,1121 @@
+"""Single-process smooth replacement from legacy 1.x Tavern (8799) to vanilla ST 1.19.0 (8000).
+
+Implements US-002 deterministic controls:
+- Explicit pre-authorization gate with four mandatory disclosures
+- Single-instance exclusive lock & durable task tracking (dedupes concurrent triggers)
+- Read-only preservation of legacy data directory (/opt/data/tavern-state/native)
+- SHA-256 asset deduplication and conflict-preserving ``-legacy-<YYYYMMDD>`` copies
+- Model whitelist merge into vanilla ``settings.json`` (never clobbering mobile theme or plugins)
+- Union merge of ``secrets.json`` with strict ``0600`` permissions (never overwriting existing new keys)
+- Zero mutation of protected Hermes files (SOUL.md, USER.md, greeting.md, Hermes main model)
+- Atomic switch of supervisord, MCP config, nora-instance.json, and Liveware entries
+- Automatic rollback to legacy 8799 on any start/health/CSRF failure within 60s
+"""
+from __future__ import annotations
+
+from contextlib import contextmanager
+import copy
+import datetime as dt
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+import uuid
+
+import yaml
+
+
+HERE = Path(__file__).resolve().parent
+INSTALLER_DIR = HERE.parent / "installer"
+if not (INSTALLER_DIR / "vanilla_st_template.py").is_file():
+    INSTALLER_DIR = HERE.parent / "install"
+
+FOUR_DISCLOSURES = (
+    "酒馆底座将切换为官方零魔改原版 SillyTavern（端口 8000）；",
+    "旧版酒馆数据目录原地只读留存绝不删除，角色卡、聊天记录、世界书、预设与模型配置将无损迁入新目录；",
+    "旧 Tavern 与 Story Profile 两个 Liveware 入口将被注销，并新建单一 SillyTavern 入口；",
+    "故事档案（Story Profile）网页在灰度期暂下线升级，老用户既有 SOUL.md 与 USER.md 完整保留不被清空。",
+)
+
+STANDARD_MIGRATION_SUBDIRS = (
+    "characters",
+    "chats",
+    "worlds",
+    "User Avatars",
+    "backgrounds",
+    "OpenAI Settings",
+    "NovelAI Settings",
+    "KoboldAI Settings",
+    "TextGen Settings",
+    "instruct",
+    "context",
+    "sysprompt",
+    "reasoning",
+)
+
+TOP_LEVEL_MODEL_WHITELIST = (
+    "main_api",
+    "api_server",
+    "proxies",
+    "selected_proxy",
+)
+
+# Verified against SillyTavern 1.19.0 in Phase 1.1 sandbox spike probe.
+OAI_MODEL_WHITELIST = (
+    "chat_completion_source",
+    "custom_url",
+    "custom_model",
+    "openai_model",
+    "claude_model",
+    "google_model",
+    "vertexai_model",
+    "ai21_model",
+    "mistralai_model",
+    "cohere_model",
+    "perplexity_model",
+    "groq_model",
+    "chutes_model",
+    "siliconflow_model",
+    "siliconflow_endpoint",
+    "minimax_model",
+    "minimax_endpoint",
+    "electronhub_model",
+    "nanogpt_model",
+    "nanogpt_provider",
+    "deepseek_model",
+    "aimlapi_model",
+    "xai_model",
+    "pollinations_model",
+    "pollinations_endpoint",
+    "cometapi_model",
+    "moonshot_model",
+    "fireworks_model",
+    "zai_model",
+    "zai_endpoint",
+    "workers_ai_model",
+    "workers_ai_account_id",
+    "azure_base_url",
+    "azure_deployment_name",
+    "azure_api_version",
+    "azure_openai_model",
+    "openrouter_model",
+    "openrouter_use_fallback",
+    "openrouter_providers",
+    "openrouter_allow_fallbacks",
+    "reverse_proxy",
+    "proxy_password",
+    "custom_include_body",
+    "custom_exclude_body",
+    "custom_include_headers",
+    "vertexai_auth_mode",
+    "vertexai_region",
+    "vertexai_express_project_id",
+    "openai_max_context",
+    "openai_max_tokens",
+    "stream_openai",
+)
+
+NORA_ONLY_SECRET_KEYS = frozenset({"api_key_nora_mvu"})
+
+
+def redact_error(error: object) -> str:
+    text = getattr(error, "stderr", None) or str(error)
+    if isinstance(text, bytes):
+        text = text.decode("utf-8", errors="replace")
+    text = re.sub(r"eyJ[A-Za-z0-9_.-]+|sk-[A-Za-z0-9_-]+", "<REDACTED>", text)
+    text = re.sub(r"(?i)(bearer|access[_-]?token|token)([\s=:\"']+)[^\s\"',}]+", r"\1\2<REDACTED>", text)
+    return text.strip()[:1200]
+
+
+def _load_template_module():
+    path = INSTALLER_DIR / "vanilla_st_template.py"
+    spec = importlib.util.spec_from_file_location("nora_vanilla_st_template", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"无法加载原版 ST 模板模块：{path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class ServiceManagerUnavailableError(RuntimeError):
+    code = "SERVICE_MANAGER_UNAVAILABLE"
+
+
+class _DropinVanillaService:
+    """Manage a drop-in supervisord unit (sillytavern-vanilla.conf) on ClawNest 1.x pods.
+
+    Used when legacy 8799 is owned by native_lifecycle.py rather than an existing supervisord
+    program, while supervisord watches ``<install_root>/.clawling/supervisord/*.conf``.
+    """
+
+    def __init__(self, conf_path: Path, socket_path: str, *, name: str = "sillytavern-vanilla", log_path: Path | None = None, sm_mod=None):
+        import xmlrpc.client
+        self.file = Path(conf_path)
+        self.name = name
+        self.socket_path = socket_path
+        self.log_path = Path(log_path) if log_path else None
+        transport = sm_mod.UnixTransport(socket_path)
+        self.rpc = xmlrpc.client.ServerProxy("http://localhost/RPC2", transport=transport).supervisor
+
+    def snapshot(self) -> dict:
+        if self.file.is_file():
+            return {
+                "existed": True,
+                "text": self.file.read_text(encoding="utf-8"),
+                "mode": self.file.stat().st_mode & 0o777,
+            }
+        return {"existed": False, "text": None, "mode": 0o644}
+
+    def node_text(self, command: list[str], directory: str) -> str:
+        lines = [
+            f"[program:{self.name}]",
+            f"command={shlex.join(command)}",
+            f"directory={directory}",
+            "autostart=true",
+            "autorestart=true",
+            "startsecs=5",
+            "stopasgroup=true",
+            "killasgroup=true",
+            "stopwaitsecs=20",
+            'environment=NODE_ENV="production"',
+        ]
+        if self.log_path is not None:
+            self.log_path.parent.mkdir(parents=True, exist_ok=True)
+            lines.extend([
+                f"stdout_logfile={self.log_path}",
+                "stdout_logfile_maxbytes=5MB",
+                "stdout_logfile_backups=2",
+                "redirect_stderr=true",
+            ])
+        return "\n".join(lines) + "\n"
+
+    def install_text(self, text: str, *, mode: int = 0o644, **_kw) -> None:
+        _atomic_write_bytes(self.file, text.encode("utf-8"), mode=mode)
+        self.rpc.reloadConfig()
+
+    def stop(self) -> None:
+        try:
+            info = self.rpc.getProcessInfo(self.name)
+            state = str(info.get("statename", "")).lower()
+            if state in ("running", "starting"):
+                self.rpc.stopProcess(self.name, True)
+        except Exception:
+            pass
+
+    def start(self) -> int:
+        try:
+            state = str(self.rpc.getProcessInfo(self.name).get("statename", "")).lower()
+        except Exception:
+            self.rpc.reloadConfig()
+            state = str(self.rpc.getProcessInfo(self.name).get("statename", "")).lower()
+        if state not in ("running", "starting"):
+            self.rpc.startProcess(self.name, True)
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            info = self.rpc.getProcessInfo(self.name)
+            if str(info.get("statename", "")).lower() == "running" and info.get("pid"):
+                return int(info["pid"])
+            time.sleep(0.2)
+        raise RuntimeError("原版 SillyTavern 托管进程未能在 30 秒内进入运行态")
+
+    def restore(self, snap: dict) -> None:
+        if isinstance(snap, dict) and snap.get("existed") and snap.get("text") is not None:
+            _atomic_write_bytes(self.file, snap["text"].encode("utf-8"), mode=snap.get("mode", 0o644))
+        else:
+            self.file.unlink(missing_ok=True)
+        self.rpc.reloadConfig()
+
+
+def _discover_clawnest_dropin_service(
+    install_root: Path,
+    *,
+    vanilla_data: Path,
+    sm_mod,
+    manager_config: str | Path | None = None,
+) -> _DropinVanillaService | None:
+    """Detect ClawNest 1.x container layout: supervisord watches <install_root>/.clawling/supervisord/*.conf
+    while legacy 8799 is controlled by apps/tavern-runtime/native_lifecycle.py.
+    """
+    native_lifecycle = install_root / "apps/tavern-runtime/native_lifecycle.py"
+    if not native_lifecycle.is_file():
+        return None
+    if manager_config is None:
+        try:
+            argv = Path("/proc/1/cmdline").read_bytes().split(b"\0")
+        except OSError:
+            return None
+        if not argv or Path(os.fsdecode(argv[0])).name != "supervisord":
+            return None
+        values = [os.fsdecode(value) for value in argv if value]
+        manager_config = next(
+            (values[index + 1] for index, value in enumerate(values[:-1]) if value in ("-c", "--configuration")),
+            None,
+        )
+        if not manager_config:
+            return None
+    main_cfg = Path(manager_config)
+    if not main_cfg.is_file():
+        return None
+    document = sm_mod.parse(main_cfg.read_text(encoding="utf-8"))
+    socket_path = document.get("unix_http_server", "file", fallback="").strip()
+    if not socket_path:
+        return None
+    include_patterns = shlex.split(document.get("include", "files", fallback=""))
+    target_dir = (install_root / ".clawling/supervisord").resolve()
+    matched = False
+    for pattern in include_patterns:
+        pat_path = Path(pattern)
+        if not pat_path.is_absolute():
+            pat_path = (main_cfg.parent / pat_path).resolve()
+        if pat_path.parent.resolve() == target_dir:
+            matched = True
+            break
+    if not matched:
+        return None
+    target_dir.mkdir(parents=True, exist_ok=True)
+    log_path = install_root / "tavern-state/vanilla-st-runtime/logs/server.log"
+    return _DropinVanillaService(
+        target_dir / "sillytavern-vanilla.conf",
+        socket_path,
+        name="sillytavern-vanilla",
+        log_path=log_path,
+        sm_mod=sm_mod,
+    )
+
+
+def _run_legacy_native_lifecycle(
+    install_root: Path,
+    hermes_home: Path,
+    operation: str,
+    *,
+    port: int | None = None,
+) -> None:
+    script = install_root / "apps/tavern-runtime/native_lifecycle.py"
+    cmd = [sys.executable, "-B", str(script), operation]
+    if operation != "stop" and port is not None:
+        cmd.extend(["--port", str(int(port))])
+    env = {
+        **os.environ,
+        "HERMES_HOME": str(hermes_home),
+        "TAVERN_DATA_ROOT": str(install_root),
+        "TAVERN_STATE_DIR": str(install_root / "tavern-state"),
+        "TAVERN_APP_DIR": str(install_root / "apps/tavern-runtime"),
+    }
+    res = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=60, check=False)
+    if res.returncode != 0:
+        raise RuntimeError(redact_error(res.stderr or res.stdout or f"native_lifecycle {operation} exit {res.returncode}"))
+
+
+def _load_service_manager_module():
+    candidates = (
+        HERE / "service_manager.py",
+        HERE.parent / "shared/service_manager.py",
+    )
+    for path in candidates:
+        if path.is_file():
+            spec = importlib.util.spec_from_file_location("nora_vanilla_service_manager", path)
+            if spec and spec.loader:
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                return module
+    raise RuntimeError("无法加载 service_manager.py")
+
+
+def _load_liveware_module():
+    candidates = (
+        HERE / "liveware_integration.py",
+        HERE.parent / "shared/liveware_integration.py",
+    )
+    for path in candidates:
+        if path.is_file():
+            spec = importlib.util.spec_from_file_location("nora_vanilla_liveware", path)
+            if spec and spec.loader:
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                return module
+    raise RuntimeError("无法加载 liveware_integration.py")
+
+
+def _atomic_write_bytes(path: Path, data: bytes, mode: int = 0o600) -> None:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix="." + path.name + ".", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(tmp_name, mode)
+        os.replace(tmp_name, path)
+    finally:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+
+
+def _atomic_write_json(path: Path, payload: dict, mode: int = 0o600) -> None:
+    encoded = (json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    _atomic_write_bytes(path, encoded, mode=mode)
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+@contextmanager
+def migration_lock(state_dir: str | Path, name: str = "vanilla-st-migration.lock"):
+    """Non-blocking single-instance exclusive lock for 2.0 replacement."""
+    state_dir = Path(state_dir)
+    state_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = state_dir / name
+    handle = lock_path.open("a+b")
+    acquired = False
+    try:
+        if os.name == "nt":
+            import msvcrt
+            handle.seek(0)
+            if lock_path.stat().st_size == 0:
+                handle.write(b"\0")
+                handle.flush()
+            handle.seek(0)
+            try:
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                acquired = True
+            except OSError:
+                acquired = False
+        else:
+            import fcntl
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                acquired = True
+            except BlockingIOError:
+                acquired = False
+        yield acquired
+    finally:
+        if acquired:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+        handle.close()
+
+
+def _read_json_safe(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _check_no_inflight_update(install_root: Path) -> None:
+    tx_path = install_root / "tavern-updates/transaction.json"
+    if not tx_path.is_file():
+        return
+    record = _read_json_safe(tx_path)
+    status = str(record.get("status") or "")
+    if status and status not in ("committed", "restored", "rolled_back", "completed"):
+        raise RuntimeError(f"检测到在途系统更新任务（状态：{status}），请等待该任务结束后再执行 2.0 替换。")
+
+
+def migrate_standard_assets(
+    legacy_user_dir: Path,
+    target_user_dir: Path,
+    *,
+    date_tag: str | None = None,
+) -> dict:
+    """Copy standard ST assets read-only from legacy to target with SHA-256 dedupe & conflict preservation."""
+    ymd = date_tag or dt.date.today().strftime("%Y%m%d")
+    counts = {
+        "characters": 0,
+        "chats": 0,
+        "worlds": 0,
+        "avatars": 0,
+        "backgrounds": 0,
+        "presets": 0,
+        "other": 0,
+        "duplicatesSkipped": 0,
+        "conflictsRenamed": 0,
+    }
+    category_map = {
+        "characters": "characters",
+        "chats": "chats",
+        "worlds": "worlds",
+        "User Avatars": "avatars",
+        "backgrounds": "backgrounds",
+        "OpenAI Settings": "presets",
+        "NovelAI Settings": "presets",
+        "KoboldAI Settings": "presets",
+        "TextGen Settings": "presets",
+    }
+
+    legacy_root = legacy_user_dir.resolve()
+    target_root = target_user_dir.resolve()
+    if not legacy_root.is_dir():
+        return counts
+
+    for subdir in STANDARD_MIGRATION_SUBDIRS:
+        src_base = legacy_root / subdir
+        if not src_base.is_dir() or src_base.is_symlink():
+            continue
+        bucket = category_map.get(subdir, "other")
+        for item in sorted(src_base.rglob("*")):
+            if item.is_symlink() or not item.is_file():
+                continue
+            resolved = item.resolve()
+            if not resolved.is_relative_to(legacy_root):
+                continue
+            rel = item.relative_to(legacy_root)
+            dst = target_root / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            src_hash = _sha256_file(item)
+            if not dst.exists():
+                shutil.copy2(item, dst)
+                counts[bucket] += 1
+                continue
+            if dst.is_file() and _sha256_file(dst) == src_hash:
+                counts["duplicatesSkipped"] += 1
+                continue
+            # Conflict with different content: keep both by appending -legacy-<YYYYMMDD>
+            stem, suffix = dst.stem, dst.suffix
+            candidate = dst.with_name(f"{stem}-legacy-{ymd}{suffix}")
+            counter = 2
+            while candidate.exists():
+                if candidate.is_file() and _sha256_file(candidate) == src_hash:
+                    counts["duplicatesSkipped"] += 1
+                    candidate = None
+                    break
+                candidate = dst.with_name(f"{stem}-legacy-{ymd}-{counter}{suffix}")
+                counter += 1
+            if candidate is not None:
+                shutil.copy2(item, candidate)
+                counts[bucket] += 1
+                counts["conflictsRenamed"] += 1
+    return counts
+
+
+def merge_model_settings_whitelist(template_settings: dict, legacy_settings: dict) -> tuple[dict, str]:
+    """Merge ONLY whitelisted model connection & selected-model fields into vanilla settings.
+
+    Never copies ``extension_settings`` (preventing legacy ``nora_ui`` or disabled-list pollution)
+    and never overwrites vanilla mobile ``power_user`` styling.
+    """
+    merged = copy.deepcopy(template_settings)
+    if not isinstance(legacy_settings, dict) or not legacy_settings:
+        return merged, "none"
+
+    copied_any = False
+    for key in TOP_LEVEL_MODEL_WHITELIST:
+        if key in legacy_settings and legacy_settings[key] not in (None, "", []):
+            merged[key] = copy.deepcopy(legacy_settings[key])
+            if key in ("api_server", "proxies"):
+                copied_any = True
+
+    legacy_oai = legacy_settings.get("oai_settings")
+    if isinstance(legacy_oai, dict):
+        target_oai = merged.setdefault("oai_settings", {})
+        for key in OAI_MODEL_WHITELIST:
+            if key in legacy_oai and legacy_oai[key] not in (None, ""):
+                target_oai[key] = copy.deepcopy(legacy_oai[key])
+                if key.endswith("_model") or key in ("custom_url", "azure_base_url", "reverse_proxy"):
+                    copied_any = True
+
+    if copied_any:
+        return merged, "merged"
+
+    # Legacy user might only have Nora-specific model profiles without standard ST fields
+    nora_ui = (legacy_settings.get("extension_settings") or {}).get("nora_ui")
+    if isinstance(nora_ui, dict) and (nora_ui.get("modelProfiles") or nora_ui.get("activeModel")):
+        return merged, "needs-reselect"
+    return merged, "none"
+
+
+def _has_nonempty_secret(value) -> bool:
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, list):
+        return any(isinstance(entry, dict) and str(entry.get("value") or "").strip() for entry in value)
+    return bool(value)
+
+
+def merge_secrets_union(legacy_secrets_path: Path, target_secrets_path: Path) -> dict:
+    """Union-merge secrets.json: preserve existing target keys, add missing legacy keys, chmod 0600."""
+    target_data = _read_json_safe(target_secrets_path) if target_secrets_path.is_file() else {}
+    legacy_data = _read_json_safe(legacy_secrets_path) if legacy_secrets_path.is_file() else {}
+
+    merged = copy.deepcopy(target_data)
+    added_keys: list[str] = []
+    preserved_keys: list[str] = []
+
+    for key, value in legacy_data.items():
+        if key in NORA_ONLY_SECRET_KEYS:
+            continue
+        if not _has_nonempty_secret(value):
+            continue
+        if key in merged and _has_nonempty_secret(merged[key]):
+            preserved_keys.append(key)
+            continue
+        merged[key] = copy.deepcopy(value)
+        added_keys.append(key)
+
+    for forbidden in NORA_ONLY_SECRET_KEYS:
+        merged.pop(forbidden, None)
+
+    if merged or target_secrets_path.is_file():
+        _atomic_write_json(target_secrets_path, merged, mode=0o600)
+    return {"addedCount": len(added_keys), "preservedCount": len(preserved_keys)}
+
+
+def verify_vanilla_st_health(port: int, *, timeout_seconds: float = 60.0, poll_interval: float = 0.5) -> dict:
+    """Poll vanilla ST standard /version and /csrf-token endpoints on 127.0.0.1."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    deadline = time.monotonic() + max(0.1, float(timeout_seconds))
+    last_error = "vanilla ST did not respond before timeout"
+    while True:
+        try:
+            req_ver = urllib.request.Request(
+                f"http://127.0.0.1:{int(port)}/version",
+                headers={"Accept": "application/json", "Cache-Control": "no-store"},
+            )
+            with opener.open(req_ver, timeout=5) as res:
+                if res.status != 200:
+                    raise RuntimeError(f"/version status {res.status}")
+                ver_data = json.loads(res.read(65536))
+            pkg_version = str((ver_data or {}).get("pkgVersion") or "")
+            if not pkg_version:
+                raise RuntimeError("/version missing pkgVersion")
+
+            req_csrf = urllib.request.Request(
+                f"http://127.0.0.1:{int(port)}/csrf-token",
+                headers={"Accept": "application/json", "Cache-Control": "no-store"},
+            )
+            with opener.open(req_csrf, timeout=5) as res:
+                if res.status != 200:
+                    raise RuntimeError(f"/csrf-token status {res.status}")
+                csrf_data = json.loads(res.read(65536))
+            token = str((csrf_data or {}).get("token") or "")
+            if not token:
+                raise RuntimeError("/csrf-token missing token")
+            return {"ok": True, "version": pkg_version, "csrf": True}
+        except Exception as err:
+            last_error = redact_error(err)
+        if time.monotonic() >= deadline:
+            return {"ok": False, "error": last_error}
+        time.sleep(min(poll_interval, max(0.05, deadline - time.monotonic())))
+
+
+def _update_hermes_config_for_vanilla(
+    hermes_config_path: Path,
+    *,
+    hermes_home: Path,
+    target_port: int,
+    vanilla_st_root: Path,
+    vanilla_data_root: Path,
+    vanilla_config_path: Path,
+) -> None:
+    """Update ONLY nora_tavern and mcp_servers.nora.env; never touch Hermes main model/providers."""
+    if not hermes_config_path.is_file():
+        return
+    config = yaml.safe_load(hermes_config_path.read_text(encoding="utf-8"))
+    if not isinstance(config, dict):
+        return
+    updated = copy.deepcopy(config)
+    nora_tavern = updated.get("nora_tavern")
+    if isinstance(nora_tavern, dict):
+        nora_tavern["port"] = int(target_port)
+        nora_tavern["runtimeMode"] = "vanilla-st"
+        nora_tavern["appRoot"] = str(vanilla_st_root)
+    mcp = (updated.get("mcp_servers") or {}).get("nora")
+    if isinstance(mcp, dict):
+        env = mcp.setdefault("env", {})
+        if isinstance(env, dict):
+            env["NORA_MCP_BASE_URL"] = f"http://127.0.0.1:{int(target_port)}"
+            env["NORA_MCP_RUNTIME_MODE"] = "vanilla-st"
+            env["NORA_MCP_PROJECT_ROOT"] = str(vanilla_st_root)
+            env["NORA_MCP_ST_ROOT"] = str(vanilla_st_root)
+            env["NORA_MCP_CONFIG_PATH"] = str(vanilla_config_path)
+            env["NORA_MCP_NATIVE_DATA_ROOT"] = str(vanilla_data_root)
+            env["NORA_MCP_USER_DATA_ROOT"] = str(vanilla_data_root / "default-user")
+            env["NORA_MCP_HERMES_HOME"] = str(hermes_home)
+    _atomic_write_bytes(
+        hermes_config_path,
+        yaml.safe_dump(updated, sort_keys=False, allow_unicode=True).encode("utf-8"),
+        mode=0o600,
+    )
+
+
+def _update_instance_record_for_vanilla(
+    instance_path: Path,
+    *,
+    hermes_home: Path,
+    install_root: Path,
+    target_port: int,
+    vanilla_st_root: Path,
+    vanilla_data_root: Path,
+    vanilla_config_path: Path,
+    legacy_native_dir: Path,
+) -> None:
+    record = _read_json_safe(instance_path) if instance_path.is_file() else {
+        "schema": 1,
+        "deployment": "core",
+        "noraHome": str(hermes_home),
+        "hermesHome": str(hermes_home),
+        "installRoot": str(install_root),
+    }
+    record.update({
+        "port": int(target_port),
+        "runtimeMode": "vanilla-st",
+        "appRoot": str(vanilla_st_root),
+        "vanillaStRoot": str(vanilla_st_root),
+        "vanillaDataRoot": str(vanilla_data_root),
+        "vanillaConfigPath": str(vanilla_config_path),
+        "legacyDataRoot": str(legacy_native_dir),
+    })
+    _atomic_write_json(instance_path, record, mode=0o600)
+
+
+def _restore_file_snapshot(path: Path, content: bytes | None) -> None:
+    if content is None:
+        path.unlink(missing_ok=True)
+    else:
+        _atomic_write_bytes(path, content, mode=0o600)
+
+
+def _default_liveware_handler(install_root: Path, hermes_home: Path, target_port: int, legacy_port: int):
+    lw = _load_liveware_module()
+
+    def handle(*, action: str, snapshot=None, **_kwargs):
+        if action == "unregister_legacy":
+            return lw.unregister_legacy_entries(install_root, hermes_home=hermes_home)
+        if action == "register_vanilla":
+            res = lw.reconcile(
+                install_root,
+                port=target_port,
+                create_missing=True,
+                hermes_home=hermes_home,
+                mode="vanilla-st",
+            )
+            return {"ok": res.get("status") == "updated", **res}
+        if action == "restore_legacy":
+            res = lw.reconcile(
+                install_root,
+                port=legacy_port,
+                create_missing=True,
+                hermes_home=hermes_home,
+                mode="legacy",
+            )
+            return {"ok": res.get("status") == "updated", **res}
+        raise ValueError(f"Unsupported liveware action: {action}")
+
+    return handle
+
+
+def migrate_to_vanilla_st(
+    *,
+    install_root: str | Path,
+    hermes_home: str | Path,
+    source_root: str | Path,
+    vanilla_st_root: str | Path,
+    authorized: bool = False,
+    target_port: int = 8000,
+    legacy_port: int = 8799,
+    vanilla_data_root: str | Path | None = None,
+    vanilla_config_path: str | Path | None = None,
+    legacy_native_dir: str | Path | None = None,
+    manifest_path: str | Path | None = None,
+    node_executable: str | None = None,
+    health_timeout_seconds: float = 60.0,
+    check_zero_mod: bool = True,
+    service_manager=None,
+    port_check_fn=None,
+    health_check_fn=None,
+    liveware_fn=None,
+    stop_legacy_fn=None,
+    start_legacy_fn=None,
+    stop_vanilla_fn=None,
+    start_vanilla_fn=None,
+) -> dict:
+    """Execute single-process smooth replacement to vanilla SillyTavern 1.19.0 with automatic rollback."""
+    if authorized is not True:
+        return {
+            "ok": False,
+            "code": "AUTHORIZATION_REQUIRED",
+            "status": "rejected",
+            "disclosures": list(FOUR_DISCLOSURES),
+            "message": "执行 2.0 单进程替换前必须先向用户明示四项变更并获得显式确认。",
+        }
+
+    install_root = Path(install_root).expanduser().resolve()
+    hermes_home = Path(hermes_home).expanduser().resolve()
+    source_root = Path(source_root).expanduser().resolve()
+    vanilla_st_root = Path(vanilla_st_root).expanduser().resolve()
+    state_dir = install_root / "tavern-state"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    legacy_native = Path(legacy_native_dir).expanduser().resolve() if legacy_native_dir else (state_dir / "native")
+    vanilla_data = Path(vanilla_data_root).expanduser().resolve() if vanilla_data_root else (state_dir / "vanilla-st")
+    vanilla_cfg = Path(vanilla_config_path).expanduser().resolve() if vanilla_config_path else (state_dir / "vanilla-st-runtime/config.yaml")
+    task_file = state_dir / "vanilla-st-migration-task.json"
+    mode_marker_path = state_dir / "vanilla-st-mode.json"
+
+    with migration_lock(state_dir) as acquired:
+        if not acquired:
+            existing = _read_json_safe(task_file)
+            return {
+                "ok": True,
+                "alreadyRunning": True,
+                "taskId": existing.get("taskId") or "unknown",
+                "status": existing.get("status") or "running",
+                "stage": existing.get("stage") or "running",
+            }
+
+        started = time.monotonic()
+        task_id = f"vst-mig-{int(time.time())}-{uuid.uuid4().hex[:8]}"
+        task_state = {
+            "schema": 1,
+            "taskId": task_id,
+            "status": "running",
+            "stage": "preflight",
+            "targetPort": int(target_port),
+            "legacyPort": int(legacy_port),
+            "startedAt": dt.datetime.now(dt.timezone.utc).isoformat(),
+            "durationMs": 0,
+            "migratedCounts": {},
+            "modelMigrationStatus": "none",
+            "rollback": {"triggered": False, "restored": False, "legacyHealthy": None, "reason": ""},
+            "errorCode": None,
+        }
+
+        def record_stage(stage: str, **updates) -> None:
+            task_state["stage"] = stage
+            task_state["durationMs"] = int((time.monotonic() - started) * 1000)
+            task_state.update(updates)
+            _atomic_write_json(task_file, task_state, mode=0o600)
+
+        record_stage("preflight")
+        template_mod = _load_template_module()
+        manifest = template_mod.load_manifest(manifest_path)
+
+        # Snapshot mutable control-plane files before any destructive switch
+        instance_path = hermes_home / "nora-instance.json"
+        hermes_cfg_path = hermes_home / "config.yaml"
+        instance_snapshot = instance_path.read_bytes() if instance_path.is_file() else None
+        hermes_cfg_snapshot = hermes_cfg_path.read_bytes() if hermes_cfg_path.is_file() else None
+        mode_marker_snapshot = mode_marker_path.read_bytes() if mode_marker_path.is_file() else None
+        sup_snapshot = None
+        lw_handler = liveware_fn or _default_liveware_handler(install_root, hermes_home, target_port, legacy_port)
+        health_fn = health_check_fn or (lambda port, **kw: verify_vanilla_st_health(port, **kw))
+
+        legacy_stopped = False
+        legacy_liveware_unregistered = False
+        legacy_liveware_snapshot = None
+        control_plane_mutated = False
+        failure_stage = "preflight"
+
+        try:
+            # Preflight checks before mutating anything or stopping legacy 8799
+            _check_no_inflight_update(install_root)
+            dropin_mode = False
+            if service_manager is None and not (stop_legacy_fn is not None and start_vanilla_fn is not None):
+                sm_mod = _load_service_manager_module()
+                service_manager = sm_mod.ManagedService.discover(
+                    install_root,
+                    install_root / "apps/tavern-runtime",
+                )
+                if service_manager is None:
+                    dropin = _discover_clawnest_dropin_service(
+                        install_root,
+                        vanilla_data=vanilla_data,
+                        sm_mod=sm_mod,
+                    )
+                    if dropin is not None:
+                        service_manager = dropin
+                        dropin_mode = True
+                        if stop_legacy_fn is None:
+                            stop_legacy_fn = lambda: _run_legacy_native_lifecycle(install_root, hermes_home, "stop")
+                        if start_legacy_fn is None:
+                            start_legacy_fn = lambda: _run_legacy_native_lifecycle(install_root, hermes_home, "start", port=legacy_port)
+                if service_manager is None:
+                    raise ServiceManagerUnavailableError(
+                        "未发现受管 supervisord 服务且未提供显式生命周期回调，无法执行单进程替换（已中止，原实例零改动）。"
+                    )
+            if port_check_fn is not None:
+                if not port_check_fn(target_port):
+                    raise template_mod.PortConflictError(f"目标端口 {target_port} 已被未知进程占用，已中止替换。")
+            else:
+                template_mod.check_port_available(target_port)
+
+            template_mod.verify_offline_bundle(
+                vanilla_st_root,
+                expected_version=manifest["upstreamVersion"],
+                check_zero_mod=check_zero_mod,
+            )
+            if service_manager is not None:
+                sup_snapshot = service_manager.snapshot()
+            # 1. Stop legacy 8799 so single container avoids dual-process OOM
+            failure_stage = "stop-legacy"
+            record_stage(failure_stage)
+            if stop_legacy_fn is not None:
+                stop_legacy_fn()
+            elif service_manager is not None:
+                service_manager.stop()
+            legacy_stopped = True
+
+            # 2. Unregister legacy Tavern & Story Profile Liveware entries
+            failure_stage = "unregister-legacy-liveware"
+            record_stage(failure_stage)
+            unreg_res = lw_handler(action="unregister_legacy")
+            legacy_liveware_snapshot = (unreg_res or {}).get("snapshot")
+            legacy_liveware_unregistered = True
+
+            # 3. Provision vanilla ST 1.19.0 soft-furnishing & config.yaml
+            failure_stage = "provision-vanilla-st"
+            record_stage(failure_stage)
+            template_mod.provision_vanilla_st_data(
+                vanilla_data,
+                source_root=source_root,
+                manifest_path=manifest_path,
+                port=target_port,
+                config_path=vanilla_cfg,
+                existing_mode="incremental",
+            )
+
+            # 4. Read-only asset migration + model whitelist merge + secrets 0600 union merge
+            failure_stage = "migrate-assets"
+            record_stage(failure_stage)
+            legacy_user_dir = legacy_native / "default-user"
+            target_user_dir = vanilla_data / "default-user"
+            migrated_counts = migrate_standard_assets(legacy_user_dir, target_user_dir)
+
+            legacy_settings = _read_json_safe(legacy_user_dir / "settings.json")
+            current_vanilla_settings = _read_json_safe(target_user_dir / "settings.json")
+            merged_settings, model_status = merge_model_settings_whitelist(current_vanilla_settings, legacy_settings)
+            _atomic_write_json(target_user_dir / "settings.json", merged_settings, mode=0o644)
+
+            secrets_result = merge_secrets_union(
+                legacy_user_dir / "secrets.json",
+                target_user_dir / "secrets.json",
+            )
+            if model_status == "none" and secrets_result["addedCount"] > 0:
+                model_status = "needs-reselect"
+            record_stage("migrate-assets", migratedCounts=migrated_counts, modelMigrationStatus=model_status)
+
+            # 5. Atomically switch supervisor, nora-instance.json, startup mode marker, and MCP config
+            failure_stage = "switch-control-plane"
+            record_stage(failure_stage)
+            control_plane_mutated = True
+            if service_manager is not None:
+                node_bin = node_executable or shutil.which("node") or "/usr/bin/node"
+                vanilla_cmd = [
+                    node_bin,
+                    str(vanilla_st_root / "server.js"),
+                    "--configPath", str(vanilla_cfg),
+                    "--dataRoot", str(vanilla_data),
+                    "--port", str(int(target_port)),
+                ]
+                new_sup_text = service_manager.node_text(vanilla_cmd, str(vanilla_st_root))
+                if isinstance(sup_snapshot, dict) and sup_snapshot.get("mode") is not None:
+                    service_manager.install_text(new_sup_text, mode=sup_snapshot["mode"])
+                else:
+                    service_manager.install_text(new_sup_text)
+
+            _update_instance_record_for_vanilla(
+                instance_path,
+                hermes_home=hermes_home,
+                install_root=install_root,
+                target_port=target_port,
+                vanilla_st_root=vanilla_st_root,
+                vanilla_data_root=vanilla_data,
+                vanilla_config_path=vanilla_cfg,
+                legacy_native_dir=legacy_native,
+            )
+            _atomic_write_json(
+                mode_marker_path,
+                {
+                    "schema": 1,
+                    "mode": "vanilla-st",
+                    "port": int(target_port),
+                    "vanillaStRoot": str(vanilla_st_root),
+                    "vanillaDataRoot": str(vanilla_data),
+                    "vanillaConfigPath": str(vanilla_cfg),
+                },
+                mode=0o644,
+            )
+            _update_hermes_config_for_vanilla(
+                hermes_cfg_path,
+                hermes_home=hermes_home,
+                target_port=target_port,
+                vanilla_st_root=vanilla_st_root,
+                vanilla_data_root=vanilla_data,
+                vanilla_config_path=vanilla_cfg,
+            )
+
+            # 6. Start vanilla ST 8000 and verify /version + /csrf-token within 60s
+            failure_stage = "start-vanilla-st"
+            record_stage(failure_stage)
+            if service_manager is not None:
+                service_manager.start()
+            elif start_vanilla_fn is not None:
+                start_vanilla_fn()
+
+            failure_stage = "verify-vanilla-health"
+            record_stage(failure_stage)
+            health = health_fn(target_port, timeout_seconds=health_timeout_seconds)
+            if not (isinstance(health, dict) and health.get("ok") is True):
+                err_msg = redact_error((health or {}).get("error") or "Vanilla ST health/CSRF check failed")
+                raise RuntimeError(err_msg)
+
+            # 7. Register single SillyTavern Liveware entry
+            failure_stage = "register-vanilla-liveware"
+            record_stage(failure_stage)
+            lw_res = lw_handler(action="register_vanilla", port=target_port)
+            if isinstance(lw_res, dict) and lw_res.get("ok") is False:
+                raise RuntimeError(redact_error(lw_res.get("warnings") or lw_res.get("error") or "Liveware SillyTavern 注册失败"))
+
+            record_stage("completed", status="completed", errorCode=None)
+            return {
+                "ok": True,
+                "taskId": task_id,
+                "status": "completed",
+                "targetPort": int(target_port),
+                "migratedCounts": migrated_counts,
+                "modelMigrationStatus": model_status,
+                "liveware": lw_res,
+                "health": health,
+                "durationMs": task_state["durationMs"],
+            }
+
+        except Exception as exc:
+            safe_reason = redact_error(exc)
+            rollback_info = {
+                "triggered": False,
+                "restored": False,
+                "legacyHealthy": None,
+                "reason": safe_reason,
+            }
+            if legacy_stopped or control_plane_mutated or legacy_liveware_unregistered:
+                rollback_info["triggered"] = True
+                try:
+                    if service_manager is not None:
+                        try:
+                            service_manager.stop()
+                        except Exception:
+                            pass
+                    elif stop_vanilla_fn is not None:
+                        try:
+                            stop_vanilla_fn()
+                        except Exception:
+                            pass
+
+                    if service_manager is not None and sup_snapshot is not None:
+                        service_manager.restore(sup_snapshot)
+
+                    _restore_file_snapshot(instance_path, instance_snapshot)
+                    _restore_file_snapshot(hermes_cfg_path, hermes_cfg_snapshot)
+                    _restore_file_snapshot(mode_marker_path, mode_marker_snapshot)
+
+                    if start_legacy_fn is not None:
+                        start_legacy_fn()
+                    elif service_manager is not None and not dropin_mode:
+                        service_manager.start()
+
+                    legacy_health = health_fn(legacy_port, timeout_seconds=30)
+                    legacy_healthy = bool(isinstance(legacy_health, dict) and legacy_health.get("ok") is True)
+                    rollback_info["legacyHealthy"] = legacy_healthy
+
+                    liveware_restored = True
+                    lw_restore_err = ""
+                    if legacy_liveware_unregistered:
+                        lw_restore = lw_handler(action="restore_legacy", snapshot=legacy_liveware_snapshot)
+                        liveware_restored = bool(isinstance(lw_restore, dict) and lw_restore.get("ok") is True)
+                        rollback_info["legacyLivewareRestored"] = liveware_restored
+                        if not liveware_restored:
+                            lw_restore_err = redact_error(
+                                (lw_restore.get("warnings") or lw_restore.get("error") or lw_restore.get("status"))
+                                if isinstance(lw_restore, dict)
+                                else "restore_legacy returned non-ok"
+                            )
+
+                    rollback_info["restored"] = bool(legacy_healthy and liveware_restored)
+                    if not rollback_info["restored"]:
+                        rb_issues = []
+                        if not legacy_healthy:
+                            rb_issues.append(
+                                redact_error(
+                                    (legacy_health or {}).get("error")
+                                    if isinstance(legacy_health, dict)
+                                    else "legacy health check failed"
+                                )
+                            )
+                        if not liveware_restored:
+                            rb_issues.append(lw_restore_err or "legacy Liveware restore failed")
+                        rollback_info["rollbackError"] = "; ".join(item for item in rb_issues if item)
+                except Exception as rb_err:
+                    rollback_info["restored"] = False
+                    rollback_info["rollbackError"] = redact_error(rb_err)
+
+            final_status = "rolled_back" if rollback_info["restored"] else "failed"
+            error_code = getattr(exc, "code", None) or failure_stage.upper().replace("-", "_")
+            record_stage(
+                failure_stage,
+                status=final_status,
+                rollback=rollback_info,
+                errorCode=error_code,
+            )
+            return {
+                "ok": False,
+                "code": error_code,
+                "taskId": task_id,
+                "status": final_status,
+                "failureStage": failure_stage,
+                "error": safe_reason,
+                "rollback": rollback_info,
+                "durationMs": task_state["durationMs"],
+            }
+
+
+def main(argv: list[str] | None = None) -> int:
+    import argparse
+    parser = argparse.ArgumentParser(description="Single-process migration to vanilla SillyTavern 1.19.0")
+    parser.add_argument("--install-root", type=Path, required=True)
+    parser.add_argument("--hermes-home", type=Path, required=True)
+    parser.add_argument("--source-root", type=Path, required=True)
+    parser.add_argument("--vanilla-st-root", type=Path, required=True)
+    parser.add_argument("--target-port", type=int, default=8000)
+    parser.add_argument("--legacy-port", type=int, default=8799)
+    parser.add_argument("--health-timeout", type=float, default=60.0)
+    parser.add_argument("--authorized", action="store_true")
+    args = parser.parse_args(argv)
+    result = migrate_to_vanilla_st(
+        install_root=args.install_root,
+        hermes_home=args.hermes_home,
+        source_root=args.source_root,
+        vanilla_st_root=args.vanilla_st_root,
+        authorized=args.authorized,
+        target_port=args.target_port,
+        legacy_port=args.legacy_port,
+        health_timeout_seconds=args.health_timeout,
+    )
+    print(json.dumps(result, ensure_ascii=False))
+    return 0 if result.get("ok") else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

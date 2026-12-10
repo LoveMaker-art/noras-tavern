@@ -1,0 +1,401 @@
+"""Manifest-driven provisioning for offline-bundled vanilla SillyTavern 1.19.0.
+
+Verified against SillyTavern 1.19.0 (Phase 1.1 sandbox spike):
+- Disabled third-party extension key: ``extension_settings.disabledExtensions``
+  with entries formatted as ``third-party/<dirName>``.
+- Resource-guard keys in ``config.yaml`` preserved by ST ``initConfig``:
+  ``extensions.autoUpdate: false``, ``extensions.models.autoDownload: false``,
+  ``enableDownloadableTokenizers: false``, ``enableServerPlugins: false``,
+  ``enableServerPluginsAutoUpdate: false``.
+"""
+from __future__ import annotations
+
+import copy
+import errno
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import tempfile
+
+import yaml
+
+
+TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
+DEFAULT_MANIFEST_PATH = TEMPLATES_DIR / "vanilla-st-manifest.json"
+DEFAULT_PORT = 8000
+EXPECTED_UPSTREAM_VERSION = "1.19.0"
+
+STANDARD_USER_DIRECTORIES = (
+    "characters",
+    "chats",
+    "worlds",
+    "User Avatars",
+    "backgrounds",
+    "OpenAI Settings",
+    "NovelAI Settings",
+    "KoboldAI Settings",
+    "TextGen Settings",
+    "themes",
+    "extensions",
+    "instruct",
+    "context",
+    "sysprompt",
+    "reasoning",
+    "backups",
+)
+
+FORK_MOD_MARKERS = (
+    "src/nora-world-core",
+    "src/nora-story-ledger",
+    "public/nora-entry.js",
+    "public/dist/nora",
+)
+
+
+class PortConflictError(RuntimeError):
+    """Raised when the target loopback port is already occupied by an unknown process."""
+
+    code = "PORT_CONFLICT"
+
+
+def _atomic_write_bytes(path: Path, data: bytes, mode: int = 0o644) -> None:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix="." + path.name + ".", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(tmp_name, mode)
+        os.replace(tmp_name, path)
+    finally:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+
+
+def _atomic_write_json(path: Path, payload: dict, mode: int = 0o644) -> None:
+    encoded = (json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    _atomic_write_bytes(path, encoded, mode=mode)
+
+
+def load_manifest(manifest_path: str | Path | None = None) -> dict:
+    """Load and validate the declarative vanilla ST soft-furnishing manifest."""
+    path = Path(manifest_path) if manifest_path is not None else DEFAULT_MANIFEST_PATH
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or data.get("schema") != "nora-vanilla-st-manifest/1":
+        raise RuntimeError(f"Invalid vanilla SillyTavern manifest: {path}")
+    if not isinstance(data.get("extensions"), list):
+        raise RuntimeError("Manifest field 'extensions' must be a list")
+    if not isinstance(data.get("configDefaults"), dict):
+        raise RuntimeError("Manifest field 'configDefaults' must be a mapping")
+    return data
+
+
+def _template_path(filename: str, manifest_path: str | Path | None = None) -> Path:
+    if manifest_path is not None:
+        candidate = Path(manifest_path).resolve().parent / filename
+        if candidate.is_file():
+            return candidate
+    return TEMPLATES_DIR / filename
+
+
+def verify_offline_bundle(
+    st_source_dir: str | Path,
+    *,
+    expected_version: str = EXPECTED_UPSTREAM_VERSION,
+    check_zero_mod: bool = True,
+) -> dict:
+    """Verify an offline-bundled official SillyTavern 1.19.0 runtime tree."""
+    root = Path(st_source_dir).expanduser().resolve()
+    if not root.is_dir():
+        raise RuntimeError(f"离线原版 SillyTavern 目录不存在：{root}")
+    pkg_path = root / "package.json"
+    server_js = root / "server.js"
+    if not pkg_path.is_file() or not server_js.is_file():
+        raise RuntimeError(f"离线原版 SillyTavern 缺少 package.json 或 server.js：{root}")
+    pkg = json.loads(pkg_path.read_text(encoding="utf-8"))
+    if pkg.get("name") != "sillytavern" or str(pkg.get("version") or "") != str(expected_version):
+        raise RuntimeError(
+            f"离线原版 SillyTavern 版本不匹配：期望 sillytavern@{expected_version}，实际 {pkg.get('name')}@{pkg.get('version')}"
+        )
+    if check_zero_mod:
+        found_mods = [marker for marker in FORK_MOD_MARKERS if (root / marker).exists()]
+        if found_mods:
+            raise RuntimeError(
+                "检测到旧魔改源码痕迹，违反零魔改上游原版 SillyTavern 约束：" + ", ".join(found_mods)
+            )
+    return {
+        "root": str(root),
+        "name": pkg["name"],
+        "version": pkg["version"],
+        "zeroMod": True if check_zero_mod else False,
+    }
+
+
+def check_port_available(port: int, *, probe_fn=None) -> bool:
+    """Abort if an unknown process is already listening on 127.0.0.1:<port>.
+
+    Never kills or signals unknown processes.
+    """
+    port = int(port)
+    if not 1024 <= port <= 65535:
+        raise ValueError(f"Invalid loopback port: {port}")
+    if probe_fn is not None:
+        occupied = bool(probe_fn(port))
+    else:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.settimeout(0.5)
+            code = sock.connect_ex(("127.0.0.1", port))
+            if code == 0:
+                occupied = True
+            elif code in (errno.ECONNREFUSED, 10061):
+                occupied = False
+            else:
+                raise PortConflictError(
+                    f"端口 {port} 状态无法安全确认（错误码 {code}），已中止启动且未结束任何未知进程。"
+                )
+    if occupied:
+        raise PortConflictError(
+            f"目标端口 {port} 已被未知进程占用，已中止部署/启动；为保护宿主环境，绝不强杀未知进程。"
+        )
+    return True
+
+
+def render_config_dict(
+    data_root: str | Path,
+    *,
+    port: int = DEFAULT_PORT,
+    manifest: dict | None = None,
+) -> dict:
+    """Build vanilla ST config.yaml dict with mandatory cloud resource guards."""
+    manifest = manifest or load_manifest()
+    config = copy.deepcopy(manifest.get("configDefaults") or {})
+    config["dataRoot"] = str(Path(data_root).expanduser().resolve())
+    config["port"] = int(port)
+    config["listen"] = False
+    listen_addr = config.setdefault("listenAddress", {})
+    listen_addr["ipv4"] = "127.0.0.1"
+    listen_addr.setdefault("ipv6", "[::]")
+    # Loopback-only behind ClawNest Liveware private tunnel: do not 403 on forwarded mobile IPs or Liveware app Host.
+    config["whitelistMode"] = False
+    config["enableForwardedWhitelist"] = False
+    config["whitelist"] = ["::1", "127.0.0.1"]
+    config["hostWhitelist"] = {"enabled": False, "scan": False, "hosts": []}
+    # Mandatory resource guards (US-001): never auto-update or auto-download background models/plugins.
+    extensions = config.setdefault("extensions", {})
+    extensions["enabled"] = True
+    extensions["autoUpdate"] = False
+    models = extensions.setdefault("models", {})
+    models["autoDownload"] = False
+    config["enableDownloadableTokenizers"] = False
+    config["enableServerPlugins"] = False
+    config["enableServerPluginsAutoUpdate"] = False
+    return config
+
+
+def _fill_missing_defaults(existing: dict, defaults: dict) -> dict:
+    """Recursively fill only missing keys without overwriting existing user preferences."""
+    merged = copy.deepcopy(existing)
+    for key, value in defaults.items():
+        if key not in merged:
+            merged[key] = copy.deepcopy(value)
+        elif isinstance(merged[key], dict) and isinstance(value, dict):
+            merged[key] = _fill_missing_defaults(merged[key], value)
+    return merged
+
+
+def _copy_extension_tree(src: Path, dst: Path) -> None:
+    if not src.is_dir():
+        raise RuntimeError(f"Manifest extension source directory not found: {src}")
+    manifest_file = src / "manifest.json"
+    if not manifest_file.is_file():
+        raise RuntimeError(f"Manifest extension missing manifest.json: {src}")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp_dir = Path(tempfile.mkdtemp(prefix="." + dst.name + ".", dir=dst.parent))
+    try:
+        shutil.copytree(src, tmp_dir, dirs_exist_ok=True, symlinks=False)
+        os.replace(tmp_dir, dst)
+    except Exception:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
+
+
+def provision_vanilla_st_data(
+    data_root: str | Path,
+    *,
+    source_root: str | Path,
+    manifest_path: str | Path | None = None,
+    port: int = DEFAULT_PORT,
+    config_path: str | Path | None = None,
+    existing_mode: str = "incremental",
+) -> dict:
+    """Provision vanilla ST dataRoot, resource-guarded config.yaml, and manifest soft-furnishing.
+
+    In ``incremental`` mode (default), any existing user files, cards, chats, and settings keys
+    are preserved byte-for-byte; only missing baseline extensions, theme, preset, and missing
+    default keys are supplemented.
+    """
+    if existing_mode != "incremental":
+        raise ValueError(f"Unsupported existing_mode: {existing_mode}")
+
+    manifest = load_manifest(manifest_path)
+    source_root = Path(source_root).expanduser().resolve()
+    data_root = Path(data_root).expanduser().resolve()
+    user_dir = data_root / "default-user"
+    had_existing_data = user_dir.exists() and any(user_dir.iterdir())
+
+    for rel_dir in STANDARD_USER_DIRECTORIES:
+        (user_dir / rel_dir).mkdir(parents=True, exist_ok=True)
+
+    # 1. Write resource-guarded config.yaml
+    cfg_path = Path(config_path).expanduser().resolve() if config_path else (data_root / "config.yaml")
+    cfg_dict = render_config_dict(data_root, port=port, manifest=manifest)
+    _atomic_write_bytes(
+        cfg_path,
+        yaml.safe_dump(cfg_dict, sort_keys=False, allow_unicode=True).encode("utf-8"),
+        mode=0o644,
+    )
+
+    # 2. Install manifest-driven extensions incrementally
+    installed_extensions: list[str] = []
+    skipped_extensions: list[str] = []
+    disabled_by_manifest: list[str] = []
+    ext_root = user_dir / "extensions"
+    for entry in manifest["extensions"]:
+        ext_id = str(entry["id"])
+        target_name = str(entry.get("targetDirName") or ext_id)
+        if "/" in target_name or "\\" in target_name or target_name in (".", ".."):
+            raise RuntimeError(f"Unsafe manifest extension targetDirName: {target_name}")
+        target_dir = ext_root / target_name
+        if target_dir.exists():
+            skipped_extensions.append(ext_id)
+        else:
+            src_rel = entry.get("sourceRelPath")
+            if not src_rel:
+                raise RuntimeError(f"Manifest extension missing sourceRelPath: {ext_id}")
+            src_dir = (source_root / src_rel).resolve()
+            if not src_dir.is_relative_to(source_root):
+                raise RuntimeError(f"Manifest extension source escapes source_root: {src_rel}")
+            _copy_extension_tree(src_dir, target_dir)
+            installed_extensions.append(ext_id)
+        if entry.get("enabledByDefault") is False:
+            disabled_by_manifest.append(f"third-party/{target_name}")
+
+    # 3. Install mobile theme and Chinese RP preset (non-destructive)
+    theme_spec = manifest["mobileTheme"]
+    theme_src = _template_path(theme_spec["templateFile"], manifest_path)
+    theme_dst = user_dir / "themes" / theme_spec["filename"]
+    installed_theme = False
+    if not theme_dst.exists():
+        _atomic_write_bytes(theme_dst, theme_src.read_bytes(), mode=0o644)
+        installed_theme = True
+
+    preset_spec = manifest["defaultPreset"]
+    preset_src = _template_path(preset_spec["templateFile"], manifest_path)
+    preset_dst = user_dir / "OpenAI Settings" / preset_spec["filename"]
+    installed_preset = False
+    if not preset_dst.exists():
+        _atomic_write_bytes(preset_dst, preset_src.read_bytes(), mode=0o644)
+        installed_preset = True
+
+    # 4. Seed or incrementally supplement settings.json without overwriting existing user values
+    settings_template_path = _template_path(manifest["settingsTemplateFile"], manifest_path)
+    template_settings = json.loads(settings_template_path.read_text(encoding="utf-8"))
+    settings_path = user_dir / "settings.json"
+    if settings_path.is_file():
+        existing_settings = json.loads(settings_path.read_text(encoding="utf-8"))
+        if not isinstance(existing_settings, dict):
+            raise RuntimeError(f"Existing settings.json is not a JSON object: {settings_path}")
+        final_settings = _fill_missing_defaults(existing_settings, template_settings)
+        settings_action = "supplemented"
+    else:
+        final_settings = copy.deepcopy(template_settings)
+        settings_action = "created"
+
+    # Record disabled extensions declared with enabledByDefault=false in ST 1.19.0 key
+    ext_settings = final_settings.setdefault("extension_settings", {})
+    disabled_list = ext_settings.get("disabledExtensions")
+    if not isinstance(disabled_list, list):
+        disabled_list = []
+    for ext_ref in disabled_by_manifest:
+        if ext_ref not in disabled_list:
+            disabled_list.append(ext_ref)
+    ext_settings["disabledExtensions"] = disabled_list
+
+    _atomic_write_json(settings_path, final_settings, mode=0o644)
+
+    return {
+        "ok": True,
+        "upstreamVersion": manifest["upstreamVersion"],
+        "dataRoot": str(data_root),
+        "configPath": str(cfg_path),
+        "port": int(port),
+        "installedExtensions": installed_extensions,
+        "skippedExtensions": skipped_extensions,
+        "installedTheme": installed_theme,
+        "installedPreset": installed_preset,
+        "settingsAction": settings_action,
+        "existingFilesPreserved": had_existing_data,
+    }
+
+
+def install_vanilla_st(
+    *,
+    st_source_dir: str | Path,
+    data_root: str | Path,
+    source_root: str | Path,
+    config_path: str | Path | None = None,
+    manifest_path: str | Path | None = None,
+    port: int = DEFAULT_PORT,
+    check_zero_mod: bool = True,
+    port_probe_fn=None,
+) -> dict:
+    """Validate target port and offline ST 1.19.0 bundle, then provision vanilla ST data."""
+    manifest = load_manifest(manifest_path)
+    check_port_available(port, probe_fn=port_probe_fn)
+    bundle = verify_offline_bundle(
+        st_source_dir,
+        expected_version=manifest["upstreamVersion"],
+        check_zero_mod=check_zero_mod,
+    )
+    provisioned = provision_vanilla_st_data(
+        data_root,
+        source_root=source_root,
+        manifest_path=manifest_path,
+        port=port,
+        config_path=config_path,
+        existing_mode="incremental",
+    )
+    return {
+        **provisioned,
+        "bundle": bundle,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    import argparse
+    parser = argparse.ArgumentParser(description="Provision manifest-driven vanilla SillyTavern 1.19.0")
+    parser.add_argument("--st-source", type=Path, required=True)
+    parser.add_argument("--data-root", type=Path, required=True)
+    parser.add_argument("--source-root", type=Path, required=True)
+    parser.add_argument("--config-path", type=Path)
+    parser.add_argument("--manifest", type=Path)
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    args = parser.parse_args(argv)
+    result = install_vanilla_st(
+        st_source_dir=args.st_source,
+        data_root=args.data_root,
+        source_root=args.source_root,
+        config_path=args.config_path,
+        manifest_path=args.manifest,
+        port=args.port,
+    )
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

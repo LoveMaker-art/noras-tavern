@@ -1,0 +1,92 @@
+{
+  "chat_completion_source": "custom",
+  "openai_max_context": 32768,
+  "openai_max_tokens": 4096,
+  "temperature": 1.0,
+  "frequency_penalty": 0,
+  "presence_penalty": 0,
+  "top_p": 0.95,
+  "top_k": 0,
+  "min_p": 0,
+  "repetition_penalty": 1,
+  "stream_openai": true,
+  "wi_format": "{0}",
+  "new_chat_prompt": "[开始新的故事]",
+  "new_example_chat_prompt": "[示例对话]",
+  "continue_nudge_prompt": "[请紧接上一条消息自然续写，不要重复已有内容。]",
+  "impersonation_prompt": "[以 {{user}} 的视角写出下一段回应，保持前文文风，不要替 {{char}} 行动或发言。]",
+  "prompts": [
+    {
+      "identifier": "main",
+      "name": "主提示词（中文沉浸式 RP）",
+      "system_prompt": true,
+      "role": "system",
+      "content": "你是沉浸式中文互动故事的叙事与角色扮演引擎。请严格遵循角色卡设定、已激活的世界书与角色专属格式要求，自然推进剧情，保持角色性格、动机与语气一致，不要替 {{user}} 决定行动、对白或内心想法。"
+    },
+    {
+      "identifier": "worldInfoBefore",
+      "name": "World Info (before)",
+      "system_prompt": true,
+      "marker": true
+    },
+    {
+      "identifier": "charDescription",
+      "name": "Char Description",
+      "system_prompt": true,
+      "marker": true
+    },
+    {
+      "identifier": "charPersonality",
+      "name": "Char Personality",
+      "system_prompt": true,
+      "marker": true
+    },
+    {
+      "identifier": "scenario",
+      "name": "Scenario",
+      "system_prompt": true,
+      "marker": true
+    },
+    {
+      "identifier": "worldInfoAfter",
+      "name": "World Info (after)",
+      "system_prompt": true,
+      "marker": true
+    },
+    {
+      "identifier": "dialogueExamples",
+      "name": "Chat Examples",
+      "system_prompt": true,
+      "marker": true
+    },
+    {
+      "identifier": "chatHistory",
+      "name": "Chat History",
+      "system_prompt": true,
+      "marker": true
+    },
+    {
+      "identifier": "jailbreak",
+      "name": "后置格式提醒",
+      "system_prompt": true,
+      "role": "system",
+      "content": "若角色卡或脚本规定了状态栏、变量或特定排版格式，请优先完整遵循；正文使用自然流畅的中文叙事。"
+    }
+  ],
+  "prompt_order": [
+    {
+      "character_id": 100000,
+      "order": [
+        { "identifier": "main", "enabled": true },
+        { "identifier": "worldInfoBefore", "enabled": true },
+        { "identifier": "charDescription", "enabled": true },
+        { "identifier": "charPersonality", "enabled": true },
+        { "identifier": "scenario", "enabled": true },
+        { "identifier": "worldInfoAfter", "enabled": true },
+        { "identifier": "dialogueExamples", "enabled": true },
+        { "identifier": "chatHistory", "enabled": true },
+        { "identifier": "jailbreak", "enabled": true }
+      ]
+    }
+  ]
+}

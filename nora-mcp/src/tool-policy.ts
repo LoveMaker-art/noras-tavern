@@ -5,6 +5,8 @@ import { z } from "zod";
 import type { NoraMcpConfig } from "./config.js";
 import { NoraRequestError } from "./errors.js";
 import type { NoraHttpClient } from "./http.js";
+import { verifyVanillaStInstance } from "./st/instance-verify.js";
+import { recordToolAudit } from "./st/audit-log.js";
 
 export const READ_TOOLS = new Set([
   "nora.backup.list", "nora.backup.read", "nora.backup.restore_preview",
@@ -14,8 +16,10 @@ export const READ_TOOLS = new Set([
   "nora.status", "nora.control_map", "nora.config_locations", "nora.local_index",
   "nora.world.list", "nora.world.inspect", "nora.world.open_plan", "nora.world.snapshot", "nora.world.delete_preview", "nora.operation.get",
   "nora.story.card", "nora.story.progress", "nora.story.checkpoint.status", "nora.mvu_model.get", "nora.ledger.status", "nora.session.read",
+  "nora.persona.read_soul",
   "st.character.list", "st.character.inspect", "st.character.chats", "st.worldbook.list", "st.worldbook.inspect", "st.worldbook.entries",
   "st.mvu.settings.get", "st.mvu.entries", "st.extension.registry", "st.plugin.registry", "st.regex.registry", "st.quick_reply.registry",
+  "st.card.preflight", "st.appearance.get", "st.chat.read_recent", "st.chat.search", "st.logs.read",
 ]);
 export const WRITE_TOOLS = new Set([
   "nora.backup.download", "nora.backup.protect", "nora.backup.delete", "nora.backup.restore",
@@ -27,15 +31,54 @@ export const WRITE_TOOLS = new Set([
   "nora.world.create", "nora.world.import", "nora.world.import_library", "nora.world.repair", "nora.world.delete", "nora.operation.retry",
   "nora.story.checkpoint", "nora.story.reflect_preview", "nora.story.learn", "nora.story.refresh", "nora.mvu_model.configure",
   "nora.ledger.configure", "nora.ledger.compress", "nora.ledger.reset", "nora.session.edit",
+  "nora.persona.update_soul",
+  "st.extension.install", "st.extension.set_enabled", "st.character.import", "st.appearance.update", "st.preset.apply",
+]);
+
+const VANILLA_ST_CONFIRM_TOOLS = new Set([
+  "nora.persona.update_soul",
+  "st.extension.install",
+  "st.extension.set_enabled",
+  "st.character.import",
+  "st.appearance.update",
+  "st.preset.apply",
+]);
+
+const SKIP_INSTANCE_ASSERT_TOOLS = new Set([
+  "nora.status",
+  "nora.control_map",
+  "nora.config_locations",
+  "nora.persona.read_soul",
+  "nora.persona.update_soul",
 ]);
 export function allowedTool(name: string, mode: NoraMcpConfig["mode"]): boolean {
   return READ_TOOLS.has(name) || (mode === "operator" && WRITE_TOOLS.has(name));
 }
-export async function assertInstance(config: NoraMcpConfig, http: NoraHttpClient): Promise<void> {
+async function assertLegacyInstance(config: Pick<NoraMcpConfig, "userDataRoot">, http: Pick<NoraHttpClient, "get">): Promise<void> {
   const remote = await http.get("/api/nora-worlds-v2/status") as { userDataRoot?: string };
   if (!remote?.userDataRoot) throw new NoraRequestError("Backend instance identity is required before writes.", "NORA_INSTANCE_UNVERIFIED");
   const [expected, actual] = await Promise.all([fs.realpath(config.userDataRoot), fs.realpath(remote.userDataRoot)]);
   if (expected !== actual) throw new NoraRequestError("HTTP backend and data directory are different instances.", "NORA_INSTANCE_MISMATCH");
+}
+export async function assertInstance(config: NoraMcpConfig, http: NoraHttpClient): Promise<void> {
+  const mode = config.runtimeMode || "auto";
+  if (mode === "vanilla-st") {
+    await verifyVanillaStInstance(config, http);
+    return;
+  }
+  if (mode === "legacy") {
+    await assertLegacyInstance(config, http);
+    return;
+  }
+  try {
+    await assertLegacyInstance(config, http);
+  } catch (error) {
+    if (error instanceof NoraRequestError && error.status === 404 && config.configPath && config.baseUrl) {
+      await verifyVanillaStInstance(config, http);
+      return;
+    }
+    throw error;
+  }
 }
 export function createToolRegistrar(server: McpServer, config: NoraMcpConfig, http: NoraHttpClient) {
   return function tool<S extends z.ZodRawShape>(name: string, description: string, schema: S,
@@ -45,19 +88,51 @@ export function createToolRegistrar(server: McpServer, config: NoraMcpConfig, ht
     return server.registerTool<z.ZodRawShape, z.ZodRawShape>(name, { description, inputSchema: schema, annotations: {
       readOnlyHint: readOnly, destructiveHint: !readOnly, idempotentHint: readOnly, openWorldHint: !readOnly,
     } }, async (args): Promise<CallToolResult> => {
+      const started = Date.now();
       try {
-        if (!readOnly && args.confirm !== true) throw new NoraRequestError("This write requires the user's confirmation.", "NORA_CONFIRMATION_REQUIRED");
+        if (!readOnly && args.confirm !== true) {
+          const code = VANILLA_ST_CONFIRM_TOOLS.has(name) ? "CONFIRMATION_REQUIRED" : "NORA_CONFIRMATION_REQUIRED";
+          throw new NoraRequestError("This write requires the user's confirmation.", code);
+        }
         const modelAction = ["nora.story.checkpoint", "nora.story.reflect_preview", "nora.story.learn", "nora.story.refresh", "nora.ledger.compress", "nora.session.edit"].includes(name)
           || (name === "nora.ledger.configure" && args.enabled === true);
         if (modelAction && args.allowModelCall !== true) throw new NoraRequestError("This operation can call a model, including background compression. Explicit allowModelCall is required.", "NORA_MODEL_CALL_NOT_AUTHORIZED");
-        // Metadata/diagnostics remain available when disconnected. All domain
-        // reads and writes must address the same filesystem/HTTP instance.
-        if (!["nora.status", "nora.control_map", "nora.config_locations"].includes(name)) await assertInstance(config, http);
-        return await handler(args as z.infer<z.ZodObject<S>>);
+        // Metadata/diagnostics and local HERMES_HOME persona tools remain available when disconnected.
+        // All ST/Tavern domain reads and writes must address the same filesystem/HTTP instance.
+        if (!SKIP_INSTANCE_ASSERT_TOOLS.has(name)) await assertInstance(config, http);
+        const result = await handler(args as z.infer<z.ZodObject<S>>);
+        let reloadRequired = false;
+        const firstText = result.content?.[0]?.type === "text" ? result.content[0].text : "";
+        if (firstText) {
+          try {
+            const parsed = JSON.parse(firstText) as { reloadRequired?: boolean };
+            reloadRequired = parsed?.reloadRequired === true;
+          } catch {
+            // ignore non-JSON
+          }
+        }
+        await recordToolAudit(config, {
+          ts: new Date().toISOString(),
+          tool: name,
+          ok: result.isError !== true,
+          durationMs: Date.now() - started,
+          reloadRequired,
+          errorCode: null,
+        });
+        return result;
       } catch (error) {
         const request = error instanceof NoraRequestError ? error : null;
+        const errorCode = request?.code || "NORA_TOOL_FAILED";
+        await recordToolAudit(config, {
+          ts: new Date().toISOString(),
+          tool: name,
+          ok: false,
+          durationMs: Date.now() - started,
+          reloadRequired: false,
+          errorCode,
+        });
         return { isError: true, content: [{ type: "text", text: JSON.stringify({
-          ok: false, code: request?.code || "NORA_TOOL_FAILED", outcome: request?.outcome || "rejected",
+          ok: false, code: errorCode, outcome: request?.outcome || "rejected",
           message: request?.message || "Operation failed. Check input and instance; do not blindly retry writes.",
           ...request?.details,
         }) }] };

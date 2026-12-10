@@ -24,8 +24,19 @@ because Tavern's frontend is slow.
 ## Liveware setup or binding recovery
 
 Load `clawchat-liveware` for current platform procedures. Keep `clawchat-core`
-for platform operations it owns. Tavern's maintained scripts remain under
-`$HERMES_HOME/skills/creative/tavern/scripts`:
+for platform operations it owns.
+
+- **Vanilla SillyTavern 2.0 instances**: only a single `SillyTavern` Liveware
+  entry is exposed on the configured vanilla ST port (default `8000`). Startup
+  and binding recovery (`nora-instance.py startup` / `recover-existing`) must
+  preserve that single `SillyTavern` entry and **never** revive legacy port
+  `8799` or recreate retired `Tavern` / `Story Profile` entries. When checking
+  a 2.0 single-process upgrade or rollback, note that migration takes >10s,
+  uses a single-instance exclusive lock (repeated triggers query the existing
+  task ID rather than starting a second run), keeps legacy data read-only, and
+  automatically rolls back to `8799` if the 60s health check fails.
+
+Tavern's maintained legacy scripts remain under `$HERMES_HOME/skills/creative/tavern/scripts`:
 
 - `provision.sh` is explicit first initialization. It may create missing Apps,
   records each confirmed identity, starts the runtime and aligns its two entries.

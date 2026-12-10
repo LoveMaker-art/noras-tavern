@@ -7,11 +7,17 @@ import { loadConfig } from "./config.js";
 import { NoraControlPlane } from "./nora-control-plane.js";
 import { NoraHttpClient } from "./http.js";
 import { StInspectionPlane } from "./st/inspection-plane.js";
+import { verifyVanillaStInstance } from "./st/instance-verify.js";
+import { VanillaStControlPlane } from "./st/vanilla-control-plane.js";
+import { readRecentVanillaChat, searchVanillaChat } from "./st/chat-reader.js";
+import { readVanillaStLogs } from "./st/logs-reader.js";
+import { readSoulFile, updateSoulFile } from "./st/persona-soul.js";
 import { createToolRegistrar, READ_TOOLS, WRITE_TOOLS } from "./tool-policy.js";
 
 const config = loadConfig();
 const http = new NoraHttpClient(config.baseUrl, config.timeoutMs);
 const control = new StInspectionPlane(config, http);
+const vanilla = new VanillaStControlPlane(config, http);
 const nora = new NoraControlPlane(config, http);
 const mcp = new McpServer({
   name: "nora-mcp",
@@ -129,8 +135,156 @@ server.tool(
   async () => textResult(await control.quickReplyRegistry()),
 );
 
+server.tool(
+  "st.card.preflight",
+  "Read-only static dependency preflight for a PNG or JSON community character card. Never writes files or installs extensions.",
+  {
+    filePath: z.string().min(1),
+  },
+  async ({ filePath }) => textResult(await vanilla.preflightCard(filePath)),
+);
+
+server.tool(
+  "st.extension.install",
+  "Safely install a third-party frontend extension into vanilla SillyTavern via an isolated staging clone (60s timeout, manifest check, disabled by default before publishing). Requires confirm: true.",
+  {
+    url: z.string().min(1),
+    branch: z.string().min(1).max(120).optional(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await vanilla.installExtension(request)),
+);
+
+server.tool(
+  "st.extension.set_enabled",
+  "Enable or disable an installed vanilla SillyTavern extension via extension_settings.disabledExtensions with readback verification. Requires confirm: true.",
+  {
+    extensionName: z.string().min(1).max(200),
+    enabled: z.boolean(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await vanilla.setExtensionEnabled(request)),
+);
+
+server.tool(
+  "st.character.import",
+  "Import a character card (PNG/JSON/CHARX/YAML/YML/BYAF) from uploadRoot via official SillyTavern /api/characters/import and verify presence on readback. Requires confirm: true.",
+  {
+    filePath: z.string().min(1),
+    preservedName: z.string().min(1).max(120).optional(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await vanilla.importCharacter(request)),
+);
+
+server.tool(
+  "st.appearance.get",
+  "Read current whitelisted SillyTavern appearance (power_user), available themes, and active/available Chat Completion presets without exposing secrets.",
+  {},
+  async () => textResult(await vanilla.getAppearance()),
+);
+
+server.tool(
+  "st.appearance.update",
+  "Whitelist-merge SillyTavern mobile appearance/theme/font/CSS fields into power_user without touching model endpoints or extension switches. Requires confirm: true.",
+  {
+    themeName: z.string().min(1).max(160).optional(),
+    fontScale: z.number().min(0.5).max(2.5).optional(),
+    chatWidth: z.number().min(25).max(100).optional(),
+    fastUiMode: z.boolean().optional(),
+    blurStrength: z.number().min(0).max(30).optional(),
+    shadowWidth: z.number().min(0).max(10).optional(),
+    avatarStyle: z.number().int().min(0).max(3).optional(),
+    chatDisplay: z.number().int().min(0).max(2).optional(),
+    noShadows: z.boolean().optional(),
+    customCss: z.string().max(50000).optional(),
+    colors: z.record(z.string()).optional(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await vanilla.updateAppearance(request)),
+);
+
+server.tool(
+  "st.preset.apply",
+  "Select a Chat Completion preset and whitelisted sampling parameters via read-merge-save without modifying model endpoints or extension switches. Optionally imports a preset JSON file from uploadRoot first. Requires confirm: true.",
+  {
+    presetName: z.string().min(1).max(160),
+    importFilePath: z.string().min(1).optional(),
+    temperature: z.number().min(0).max(5).optional(),
+    topP: z.number().min(0).max(1).optional(),
+    topK: z.number().int().min(0).max(500).optional(),
+    freqPen: z.number().min(-2).max(2).optional(),
+    presPen: z.number().min(-2).max(2).optional(),
+    maxTokens: z.number().int().min(1).max(128000).optional(),
+    maxContext: z.number().int().min(512).max(2000000).optional(),
+    stream: z.boolean().optional(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await vanilla.applyPreset(request)),
+);
+
+server.tool(
+  "st.chat.read_recent",
+  "Read bounded recent chat messages from vanilla SillyTavern (default 15, max 20 turns, <=6000 chars total, partial-line safe). Returns candidate characters when ambiguous, zero extra model calls, zero writes to USER.md/MEMORY.md.",
+  {
+    avatar: z.string().min(1).max(200).optional(),
+    character: z.string().min(1).max(200).optional(),
+    chatFile: z.string().min(1).max(260).optional(),
+    limit: z.number().int().min(1).max(20).optional(),
+    maxChars: z.number().int().min(500).max(6000).optional(),
+  },
+  async (request) => textResult(await readRecentVanillaChat(config, request), true),
+);
+
+server.tool(
+  "st.chat.search",
+  "Read-only keyword search across earlier vanilla SillyTavern chat history (max 5 hits, <=6000 chars total, partial-line safe). Zero extra model calls and zero memory writes.",
+  {
+    avatar: z.string().min(1).max(200).optional(),
+    character: z.string().min(1).max(200).optional(),
+    chatFile: z.string().min(1).max(260).optional(),
+    query: z.string().trim().min(1).max(128),
+    maxHits: z.number().int().min(1).max(5).optional(),
+    contextBefore: z.number().int().min(0).max(2).optional(),
+    contextAfter: z.number().int().min(0).max(2).optional(),
+    maxChars: z.number().int().min(500).max(6000).optional(),
+  },
+  async (request) => textResult(await searchVanillaChat(config, request), true),
+);
+
+server.tool(
+  "st.logs.read",
+  "Read bounded, code-layer redacted SillyTavern logs for troubleshooting. Hard-blocks secrets.json/.env/traversal and redacts sk-*, Bearer, and eyJ* tokens.",
+  {
+    file: z.string().min(1).max(260).optional(),
+    tailLines: z.number().int().min(1).max(300).optional(),
+    maxChars: z.number().int().min(500).max(12000).optional(),
+    filter: z.string().trim().max(120).optional(),
+  },
+  async (request) => textResult(await readVanillaStLogs(config, request)),
+);
+
+server.tool(
+  "nora.persona.read_soul",
+  "Read Nora's current HERMES_HOME/SOUL.md persona file (read-only).",
+  {},
+  async () => textResult(await readSoulFile(config)),
+);
+
+server.tool(
+  "nora.persona.update_soul",
+  "Update Nora's HERMES_HOME/SOUL.md persona file atomically with automatic prior backup. Requires confirm: true; code-layer hard-blocks touching AGENTS.md or USER.md.",
+  {
+    content: z.string().min(1).max(65536),
+    targetFile: z.string().optional(),
+    reason: z.string().trim().min(1).max(500).optional(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await updateSoulFile(config, request)),
+);
+
 server.tool("nora.status", "Check Nora Tavern product endpoints and embedded ST core controls.", {}, async () => {
-  return textResult(await nora.status(() => control.doctor()));
+  return textResult(await nora.status(() => control.doctor(), () => verifyVanillaStInstance(config, http)));
 });
 
 server.tool("nora.control_map", "Explain the single Nora MCP control surface: nora.* for product logic, st.* for embedded ST core logic.", {}, async () => {
