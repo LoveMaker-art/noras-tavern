@@ -18,6 +18,7 @@ function createFakeStTree(root, { version = "1.19.1", configYaml = null } = {}) 
   const pub = path.join(root, "public");
   fs.mkdirSync(path.join(pub, "css"), { recursive: true });
   fs.mkdirSync(path.join(pub, "lib"), { recursive: true });
+  fs.mkdirSync(path.join(pub, "locales"), { recursive: true });
   fs.mkdirSync(path.join(pub, "webfonts", "NotoSans"), { recursive: true });
   fs.mkdirSync(path.join(pub, "scripts", "extensions", "third-party", "demo-ext"), { recursive: true });
 
@@ -28,6 +29,7 @@ function createFakeStTree(root, { version = "1.19.1", configYaml = null } = {}) 
   fs.writeFileSync(path.join(pub, "style.css"), `@import url(css/popup.css);\nbody{color:#fff;background:url(img/noise.png);}\n${"/* pad */\n".repeat(60)}`);
   fs.writeFileSync(path.join(pub, "css", "user.css"), `/* user override */\n`);
   fs.writeFileSync(path.join(pub, "lib", "jquery.min.js"), `/* jquery */\n${"a".repeat(2048)}\n`);
+  fs.writeFileSync(path.join(pub, "locales", "zh-cn.json"), JSON.stringify({ hello: "你好".repeat(200) }));
   fs.writeFileSync(path.join(pub, "scripts", "utils.js"), `export const ok = true;\n${"// pad\n".repeat(120)}`);
   fs.writeFileSync(path.join(pub, "scripts", "extensions", "third-party", "demo-ext", "index.js"), `export const ext = 1;\n`);
   fs.writeFileSync(
@@ -166,13 +168,15 @@ test("createEdgeProxyServer bundles CSS, accelerates core static assets, invalid
       version: "1.19.1",
       configYaml: "basicAuthMode: false\nenableUserAccounts: false\n",
     });
-    const edge = createEdgeProxyServer({ stRoot, upstreamPort, configPath });
+    const telemetryLogPath = path.join(tmp, "logs", "edge-telemetry.jsonl");
+    const edge = createEdgeProxyServer({ stRoot, upstreamPort, configPath, telemetryLogPath });
     edgeServer = edge.server;
     await new Promise((r) => edgeServer.listen(0, "127.0.0.1", r));
     const edgePort = edgeServer.address().port;
 
-    // 1. Root HTML: bundled CSS (with @import inlined), preloader, modulepreload, version cookie
-    const rootRes = await httpRequest({ port: edgePort, reqPath: "/", headers: { "Accept-Encoding": "br, gzip" } });
+    // 1. Root HTML: bundled CSS (with @import inlined), preloader, telemetry beacon, modulepreload, version cookie
+    // Also verify query strings (e.g. Liveware mobile entry `/?_lw=1`) still receive accelerated HTML
+    const rootRes = await httpRequest({ port: edgePort, reqPath: "/?_lw=1", headers: { "Accept-Encoding": "br, gzip" } });
     assert.equal(rootRes.status, 200);
     assert.equal(rootRes.headers["content-encoding"], "br");
     assert.match(String(rootRes.headers["set-cookie"] || ""), /nora_st_ver=1\.19\.1/);
@@ -184,6 +188,7 @@ test("createEdgeProxyServer bundles CSS, accelerates core static assets, invalid
     assert.ok(!html.includes('href="css/fontawesome.min.css"'));
     assert.ok(!html.includes('rel="preload" as="style" href="style.css"'));
     assert.ok(html.includes('id="nora-edge-preloader"'));
+    assert.ok(html.includes('id="nora-edge-telemetry"'));
     assert.ok(html.includes('<link rel="modulepreload" href="/scripts/utils.js">'));
 
     // 2. Version upgrade cookie triggers Clear-Site-Data: "cache"
@@ -221,6 +226,13 @@ test("createEdgeProxyServer bundles CSS, accelerates core static assets, invalid
       headers: { "If-None-Match": libRes.headers.etag },
     });
     assert.equal(lib304.status, 304);
+
+    // 4b. Static locales (/locales/zh-cn.json) served from RAM cache with strong Cache-Control
+    const locRes = await httpRequest({ port: edgePort, reqPath: "/locales/zh-cn.json", headers: { "Accept-Encoding": "br" } });
+    assert.equal(locRes.status, 200);
+    assert.equal(locRes.headers["x-nora-edge"], "cache");
+    assert.equal(locRes.headers["cache-control"], "public, max-age=604800, immutable");
+    assert.equal(locRes.headers["content-encoding"], "br");
 
     // 5. Dynamic / user / third-party / API requests bypass cache and proxy cleanly to upstream
     const userCss = await httpRequest({ port: edgePort, reqPath: "/css/user.css" });
@@ -263,6 +275,29 @@ test("createEdgeProxyServer bundles CSS, accelerates core static assets, invalid
     } finally {
       await new Promise((r) => authEdge.server.close(r));
     }
+
+    // 8. Telemetry beacon writes client_boot JSONL and enforces 64KB size cap
+    const telRes = await httpRequest({
+      port: edgePort,
+      method: "POST",
+      reqPath: "/__nora_edge/telemetry",
+      headers: { "Content-Type": "application/json", "User-Agent": "MobileSafariTest/1.0" },
+      body: JSON.stringify({ sid: "abc123", stage: "ready", readyMs: 4210 }),
+    });
+    assert.equal(telRes.status, 204);
+
+    const bigRes = await httpRequest({
+      port: edgePort,
+      method: "POST",
+      reqPath: "/__nora_edge/telemetry",
+      headers: { "Content-Type": "application/json" },
+      body: "x".repeat(70 * 1024),
+    });
+    assert.equal(bigRes.status, 413);
+
+    const logLines = fs.readFileSync(telemetryLogPath, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    assert.ok(logLines.some((r) => r.type === "client_boot" && r.sid === "abc123" && r.readyMs === 4210 && r.ua.includes("MobileSafariTest")));
+    assert.ok(logLines.some((r) => r.type === "server_req" && r.path === "/api/characters/all"));
 
     assert.ok(upstreamCalls.some((c) => c.url === "/api/characters/all" && c.method === "POST"));
     assert.ok(!upstreamCalls.some((c) => c.url === "/lib/jquery.min.js"));
