@@ -1,10 +1,10 @@
 {
   "schema": "nora-vanilla-st-upstream/1",
   "repository": "SillyTavern/SillyTavern",
-  "tag": "1.19.0",
-  "commit": "7e8663cd9c184a550b37238218bdd32c6efc68e9",
-  "archiveName": "nora-vanilla-st-1.19.0.tar.gz",
-  "treeDigest": "2cde863a1bd34316a6eac3042c0dc05dd6a5932ec9ce46cec98b09fa75a57ec5",
-  "packageLockSha256": "5ee4095a82d2b326e30290480b33529553cba60d2f418bc086ed3c08d874d888",
-  "fileCount": 1010
+  "tag": "1.19.1",
+  "commit": "82b64a45c34facbc98ff4b9f33c067d3ccab6a17",
+  "archiveName": "nora-vanilla-st-1.19.1.tar.gz",
+  "treeDigest": "8ceb58cd49598ab06089cf353fca714299a04fdce55fe3df80fff755b9c97118",
+  "packageLockSha256": "a295d25687263c7807018119333eeb93d22c531f998a753a76f8613b09af1877",
+  "fileCount": 1012
 }

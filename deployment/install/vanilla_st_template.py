@@ -1,6 +1,6 @@
-"""Manifest-driven provisioning for offline-bundled vanilla SillyTavern 1.19.0.
+"""Manifest-driven provisioning for offline-bundled vanilla SillyTavern 1.19.1.
 
-Verified against SillyTavern 1.19.0 (Phase 1.1 sandbox spike):
+Verified against SillyTavern 1.19.1 (upstream zero-modification baseline):
 - Disabled third-party extension key: ``extension_settings.disabledExtensions``
   with entries formatted as ``third-party/<dirName>``.
 - Resource-guard keys in ``config.yaml`` preserved by ST ``initConfig``:
@@ -25,7 +25,7 @@ import yaml
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 DEFAULT_MANIFEST_PATH = TEMPLATES_DIR / "vanilla-st-manifest.json"
 DEFAULT_PORT = 8000
-EXPECTED_UPSTREAM_VERSION = "1.19.0"
+EXPECTED_UPSTREAM_VERSION = "1.19.1"
 
 STANDARD_USER_DIRECTORIES = (
     "characters",
@@ -108,7 +108,7 @@ def verify_offline_bundle(
     expected_version: str = EXPECTED_UPSTREAM_VERSION,
     check_zero_mod: bool = True,
 ) -> dict:
-    """Verify an offline-bundled official SillyTavern 1.19.0 runtime tree."""
+    """Verify an offline-bundled official SillyTavern 1.19.1 runtime tree."""
     root = Path(st_source_dir).expanduser().resolve()
     if not root.is_dir():
         raise RuntimeError(f"离线原版 SillyTavern 目录不存在：{root}")
@@ -315,7 +315,7 @@ def provision_vanilla_st_data(
         final_settings = copy.deepcopy(template_settings)
         settings_action = "created"
 
-    # Record disabled extensions declared with enabledByDefault=false in ST 1.19.0 key
+    # Record disabled extensions declared with enabledByDefault=false in ST 1.19.1 key
     ext_settings = final_settings.setdefault("extension_settings", {})
     disabled_list = ext_settings.get("disabledExtensions")
     if not isinstance(disabled_list, list):
@@ -353,7 +353,7 @@ def install_vanilla_st(
     check_zero_mod: bool = True,
     port_probe_fn=None,
 ) -> dict:
-    """Validate target port and offline ST 1.19.0 bundle, then provision vanilla ST data."""
+    """Validate target port and offline ST 1.19.1 bundle, then provision vanilla ST data."""
     manifest = load_manifest(manifest_path)
     check_port_available(port, probe_fn=port_probe_fn)
     bundle = verify_offline_bundle(
@@ -377,7 +377,7 @@ def install_vanilla_st(
 
 def main(argv: list[str] | None = None) -> int:
     import argparse
-    parser = argparse.ArgumentParser(description="Provision manifest-driven vanilla SillyTavern 1.19.0")
+    parser = argparse.ArgumentParser(description="Provision manifest-driven vanilla SillyTavern 1.19.1")
     parser.add_argument("--st-source", type=Path, required=True)
     parser.add_argument("--data-root", type=Path, required=True)
     parser.add_argument("--source-root", type=Path, required=True)

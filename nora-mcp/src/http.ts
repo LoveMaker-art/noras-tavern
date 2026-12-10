@@ -1,6 +1,6 @@
 import { NoraRequestError } from "./errors.js";
 
-export interface RequestOptions { timeoutMs?: number; binary?: boolean; binaryKind?: "chat-backup"; }
+export interface RequestOptions { timeoutMs?: number; binary?: boolean; binaryKind?: "chat-backup"; acceptTextOk?: boolean; }
 
 /** One cookie session and single-flight CSRF handshake for Nora and ST adapters. */
 export class NoraHttpClient {
@@ -72,6 +72,10 @@ export class NoraHttpClient {
       }
       let value: unknown;
       try { value = text ? JSON.parse(text) : {}; } catch {
+        const contentType = (response.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+        if (options.acceptTextOk && response.ok && contentType !== "text/html") {
+          return { ok: true, text: text.trim() };
+        }
         throw new NoraRequestError(`Expected JSON from ${method} ${route}`, "NORA_INVALID_RESPONSE", response.status, writes && (response.ok || response.status >= 500) ? "unknown" : "rejected");
       }
       if (!response.ok || (isRecord(value) && (value.ok === false || Boolean(value.error)))) {

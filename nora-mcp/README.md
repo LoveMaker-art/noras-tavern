@@ -1,4 +1,6 @@
-# nora-mcp 0.3.1
+# st-mcp 0.4.0 (compatibility package `nora-mcp`)
+
+面向官方原版 SillyTavern 1.19.1 的完整 12 域受控 MCP 控制面（逻辑与运行身份统一为 `st-mcp`，同时保留 `nora-mcp` bin 别名、`NORA_MCP_*` 环境变量兼容与存量 1.x Nora Tavern 控制面）。环境变量优先读取 `ST_MCP_*`，未设置时自动回退 `NORA_MCP_*`。
 
 `nora.story.progress` 按已确认世界／分支ID或唯一名称，只读来源有效的账本；同名／多分支返回候选。默认overview不附聊天，可按facts／objects／threads和query精准读取；整次JSON默认3000字符、上限6000，必要时显式补读最多10条近期完整消息并共用额度。游标绑定源修订。关键词最多128字符；近期原文逐条标出实际用户轮次，本页未返回区间按0起消息ID明确回报，不把不连续窗口算成完整历史。查询不调整理模型、不启用插件、不写记忆。剧情不常驻MEMORY.md；USER偏好同步保留，旧酒馆剧情托管块仅由受维护后端备份清理。
 

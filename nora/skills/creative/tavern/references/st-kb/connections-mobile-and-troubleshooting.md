@@ -1,0 +1,56 @@
+# 模型连接、手机端美化、作者注释与高频报错诊断（ST 1.19.1）
+
+## 1. 模型连接（API 源）与 Connection Profiles（零密钥边界）
+
+SillyTavern 1.19.1 支持在顶栏第 2 个图标（插头）配置主 API：
+
+- **Chat Completion（`main_api: "openai"`）** 下可切换多种 `chat_completion_source`：
+  - `openai`、`claude`、`makersuite`（Google AI Studio / Gemini）、`deepseek`、`openrouter`、`xai`、`moonshot`、`siliconflow`、`minimax`、`groq`、`mistralai`、`custom`（OpenAI 兼容中转站，配合 `custom_url` 与 `custom_model`）。
+- **Connection Profiles（连接方案）**：内置 `connection-manager` 扩展允许把“API 源 + 模型 + 预设 + 端点”存为命名方案，一键切换不同模型组合（例如“DeepSeek 日常”“Claude 精写”）。
+- **零凭据铁律**：
+  - 所有 API Key 存储在 ST 的 `secrets.json` 中，**Nora 与 `st-mcp` 永不读取、永不回显、永不索要、永不写入任何 API Key 或令牌**。
+  - 若玩家需要新填或更换 API Key，请直接引导玩家打开 SillyTavern 网页 → 顶栏第 2 个（插头图标）自行粘贴保存；Nora 仅可用 `st.connection.get` 查看当前非密钥连接状态，或经确认后用 `st.connection.update` 切换模型名、API 源、非敏感端点或已有连接方案。
+
+---
+
+## 2. 手机端阅读排版与美化技巧
+
+云端玩家大多用手机浏览器打开 SillyTavern，常见问题是字体太小、侧边距浪费、毛玻璃掉帧：
+
+- **Nora 2.0 默认精装主题**：`Nora Mobile Comfort`（针对竖屏优化了字体缩放与聊天宽度）。
+- **关键可调项（全部走 `st.appearance.get` / `st.appearance.update` 白名单合并，绝不碰模型配置或插件开关）**：
+  - `fontScale`（字体缩放，手机端推荐 `1.05–1.25`）；
+  - `chatWidth`（聊天区宽度百分比，手机端推荐 `92–100`）；
+  - `fastUiMode`（极速渲染模式：开启后关闭重型模糊特效，显著改善老手机/长对话卡顿）；
+  - `blurStrength` / `noShadows`（降低毛玻璃模糊与阴影减轻发热）；
+  - `avatarStyle`（`0`=圆、`1`=方、`2`=圆角矩形、`3`=隐藏头像节省横屏空间）；
+  - `chatDisplay`（`0`=默认气泡、`1`=无气泡文档阅读流、`2`=紧凑模式）；
+  - `customCss`（受安全检查保护的纯样式微调）。
+- **背景图管理**：使用 `st.background.list` 与 `st.background.manage`（`import` 限制常见图片格式 ≤ 12 MiB、`set_default`、`delete`）。
+- **重要提醒**：修改外观、预设或背景后，回复首行加粗 `**请先刷新 SillyTavern 页面再继续操作**`，并提醒玩家**刷新前不要在旧网页里点保存**，避免旧页面缓存覆盖刚写入的新配置。
+
+---
+
+## 3. Author's Note（作者注释）与聊天管理
+
+- **Author's Note（作者注释）**：每个聊天独立的隐藏提示条，按指定深度（默认 `depth: 4`，即倒数第 4 条消息前）与频率（`interval: 1` 表示每轮都注入，`0` 表示关闭）插入对话流。
+  - 最适合用途：临时切换剧情基调（“当前进入雨夜悬疑氛围，回复偏向克制短句”）、提醒当前场景人物站位、纠正模型最近两轮的口癖漂移。
+  - 对应工具：`st.chat.authors_note`（`action: "get"` 只读；`action: "update"` 需 `confirm: true`，仅改聊天头元数据，绝不改写任何历史剧情消息）。
+- **聊天记录管理与轻读聊**：
+  - 陪聊看剧情：只读 `st.chat.read_recent`（近期 10–20 轮，≤ 6,000 字）或 `st.chat.search`（关键词检索，≤ 5 处），严格告知已读/未读范围，虚构剧情绝不写入 `MEMORY.md`。
+  - 文件管理：`st.chat.manage` 支持 `rename` / `export` / `delete`（均需 `confirm: true`，导出至受控目录；**不代发或代重生成剧情消息**，游玩体验留在 ST 网页）。
+
+---
+
+## 4. 高频报错大白话诊断树
+
+遇到玩家反馈故障时，先做只读检查（`st.logs.read` + 对应状态工具），再按现象用大白话给出原因与下一步：
+
+| 玩家现象 | 优先只读核查 | 常见原因与大白话建议 |
+| --- | --- | --- |
+| **发消息一直转圈 / 报 401 / 403 / 429 / 502** | `st.connection.get` + `st.logs.read` | 401/403 多为 API 密钥过期或额度不足（请玩家在酒馆网页连接页检查密钥）；429 为服务商限流/余额不足；502/超时为中转站或网络波动，稍等再试或换备用连接方案 |
+| **回复写一半突然截断** | `st.preset.inspect` | 预设里的「最大回复长度（Max Tokens）」偏小，或流式连接被中转站中途掐断；可确认后调大 `maxTokens` |
+| **模型突然胡言乱语 / 疯狂复读** | `st.preset.inspect` + `st.chat.read_recent` | 温度过高（>1.3）或重复惩罚过高，或上下文塞满无用 HTML 历史；调回温和采样参数、开 `promptOnly` 清理旧状态栏 |
+| **角色突然失忆 / 设定没生效** | `st.worldbook.list` + `st.worldbook.entries` + `st.character.inspect` | 世界书未启用、关键词未命中、蓝灯/预算被挤掉，或刚改配置还没刷新网页（详见 [world-info.md](world-info.md)） |
+| **状态栏乱码 / 变空白 / 样式失效** | `st.extension.registry` + `st.regex.registry` + `st.logs.read` | 依赖插件未开、正则冲突、或触及 ST 1.19.1 `<style>` 安全过滤（详见 [regex-and-quick-replies.md](regex-and-quick-replies.md) 与 [extensions-and-community-cards.md](extensions-and-community-cards.md)） |
+| **酒馆网页彻底打不开 / 502 网关错误** | 转交 `tavern-ops` 技能 | 属于底层服务进程或入口连接故障，按 `tavern-ops` 检查酒馆运行状态，勿在 `tavern` 里盲猜 |

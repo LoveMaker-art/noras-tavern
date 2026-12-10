@@ -102,20 +102,20 @@ def build_first_install_release(release_dir: Path, *, include_vanilla_st: bool =
         "artifactModes": modes,
     }
     if include_vanilla_st:
-        pkg_bytes = json.dumps({"name": "sillytavern", "version": "1.19.0", "dependencies": {"express": "4.21.0"}}).encode("utf-8")
-        lock_bytes = json.dumps({"name": "sillytavern", "version": "1.19.0", "lockfileVersion": 3, "packages": {}}).encode("utf-8")
+        pkg_bytes = json.dumps({"name": "sillytavern", "version": "1.19.1", "dependencies": {"express": "4.21.0"}}).encode("utf-8")
+        lock_bytes = json.dumps({"name": "sillytavern", "version": "1.19.1", "lockfileVersion": 3, "packages": {}}).encode("utf-8")
         vst_files = {
-            "SillyTavern-1.19.0/package.json": pkg_bytes,
-            "SillyTavern-1.19.0/package-lock.json": lock_bytes,
-            "SillyTavern-1.19.0/server.js": b"// official vanilla SillyTavern 1.19.0\n",
-            "SillyTavern-1.19.0/node_modules/express/package.json": b'{"name":"express","version":"4.21.0"}\n',
+            "SillyTavern-1.19.1/package.json": pkg_bytes,
+            "SillyTavern-1.19.1/package-lock.json": lock_bytes,
+            "SillyTavern-1.19.1/server.js": b"// official vanilla SillyTavern 1.19.1\n",
+            "SillyTavern-1.19.1/node_modules/express/package.json": b'{"name":"express","version":"4.21.0"}\n',
         }
-        vst_name = "nora-vanilla-st-1.19.0.tar.gz"
+        vst_name = "nora-vanilla-st-1.19.1.tar.gz"
         vst_sha, vst_size = make_tar_gz(release_dir / vst_name, vst_files)
         manifest["vanillaSt"] = {
             "schema": "nora-vanilla-st-archive/1",
-            "version": "1.19.0",
-            "upstreamCommit": "7e8663cd9c184a550b37238218bdd32c6efc68e9",
+            "version": "1.19.1",
+            "upstreamCommit": "82b64a45c34facbc98ff4b9f33c067d3ccab6a17",
             "archive": vst_name,
             "sha256": vst_sha,
             "size": vst_size,
@@ -170,7 +170,7 @@ class VanillaStFirstInstallTests(unittest.TestCase):
                 self.assertTrue((install_root / "apps/sillytavern-vanilla/server.js").is_file())
                 self.assertTrue((install_root / "tavern-state/vanilla-st-runtime/config.yaml").is_file())
                 self.assertFalse((install_root / "apps/tavern-runtime").exists())
-                return {"pid": 51500, "port": port, "health": {"ok": True, "version": "1.19.0", "csrf": True}}
+                return {"pid": 51500, "port": port, "health": {"ok": True, "version": "1.19.1", "csrf": True}}
 
             def fake_init_liveware(hermes_home, install_root, port, *, mode="legacy"):
                 liveware_calls.append((hermes_home, install_root, port, mode))

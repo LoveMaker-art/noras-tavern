@@ -2,9 +2,9 @@
 
 A 2.0 unified core release contains:
 
-- `release-manifest.json` (including the `vanillaSt` descriptor for official SillyTavern `1.19.0`)
+- `release-manifest.json` (including the `vanillaSt` descriptor for official SillyTavern `1.19.1`)
 - `SHA256SUMS`
-- `nora-vanilla-st-1.19.0.tar.gz` (official zero-modification SillyTavern archive verified by `vanillaSt.sha256` and `vanillaSt.size`)
+- `nora-vanilla-st-1.19.1.tar.gz` (official zero-modification SillyTavern archive verified by `vanillaSt.sha256` and `vanillaSt.size`)
 - `nora-tavern-app.tar.gz`
 - `nora-tavern-ops.tar.gz`
 - `nora-tavern-nora-mcp.tar.gz`

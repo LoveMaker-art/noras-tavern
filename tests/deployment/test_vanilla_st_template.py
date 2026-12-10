@@ -1,4 +1,4 @@
-"""Automated tests for US-001: manifest-driven vanilla SillyTavern 1.19.0 template."""
+"""Automated tests for US-001: manifest-driven vanilla SillyTavern 1.19.1 template."""
 from __future__ import annotations
 
 import importlib.util
@@ -32,7 +32,7 @@ class VanillaStTemplateTests(unittest.TestCase):
         mod = load_template_module()
         manifest = mod.load_manifest()
         self.assertEqual(manifest["schema"], "nora-vanilla-st-manifest/1")
-        self.assertEqual(manifest["upstreamVersion"], "1.19.0")
+        self.assertEqual(manifest["upstreamVersion"], "1.19.1")
         self.assertEqual(manifest["deliveryMode"], "offline-bundled")
         self.assertEqual(manifest["disabledExtensionsKey"], "extension_settings.disabledExtensions")
         ext_ids = [item["id"] for item in manifest["extensions"]]
@@ -196,10 +196,10 @@ class VanillaStTemplateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             clean = Path(tmp) / "vanilla-st"
             clean.mkdir()
-            (clean / "package.json").write_text(json.dumps({"name": "sillytavern", "version": "1.19.0"}), encoding="utf-8")
+            (clean / "package.json").write_text(json.dumps({"name": "sillytavern", "version": "1.19.1"}), encoding="utf-8")
             (clean / "server.js").write_text("// official\n", encoding="utf-8")
-            info = mod.verify_offline_bundle(clean, expected_version="1.19.0", check_zero_mod=True)
-            self.assertEqual(info["version"], "1.19.0")
+            info = mod.verify_offline_bundle(clean, expected_version="1.19.1", check_zero_mod=True)
+            self.assertEqual(info["version"], "1.19.1")
             self.assertTrue(info["zeroMod"])
 
             # Wrong version fails
@@ -207,16 +207,16 @@ class VanillaStTemplateTests(unittest.TestCase):
             wrong.mkdir()
             (wrong / "package.json").write_text(json.dumps({"name": "sillytavern", "version": "1.18.0"}), encoding="utf-8")
             (wrong / "server.js").write_text("// old\n", encoding="utf-8")
-            with self.assertRaisesRegex(RuntimeError, "1.19.0"):
-                mod.verify_offline_bundle(wrong, expected_version="1.19.0", check_zero_mod=True)
+            with self.assertRaisesRegex(RuntimeError, "1.19.1"):
+                mod.verify_offline_bundle(wrong, expected_version="1.19.1", check_zero_mod=True)
 
             # Forked directory with Nora mod markers fails zero-mod check
             forked = Path(tmp) / "forked-st"
             (forked / "src/nora-world-core").mkdir(parents=True)
-            (forked / "package.json").write_text(json.dumps({"name": "sillytavern", "version": "1.19.0"}), encoding="utf-8")
+            (forked / "package.json").write_text(json.dumps({"name": "sillytavern", "version": "1.19.1"}), encoding="utf-8")
             (forked / "server.js").write_text("// forked\n", encoding="utf-8")
             with self.assertRaisesRegex(RuntimeError, "魔改|零魔改|fork"):
-                mod.verify_offline_bundle(forked, expected_version="1.19.0", check_zero_mod=True)
+                mod.verify_offline_bundle(forked, expected_version="1.19.1", check_zero_mod=True)
 
 
 if __name__ == "__main__":

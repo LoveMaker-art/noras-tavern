@@ -1,6 +1,6 @@
 {
   "schema": "nora-vanilla-st-manifest/1",
-  "upstreamVersion": "1.19.0",
+  "upstreamVersion": "1.19.1",
   "deliveryMode": "offline-bundled",
   "defaultPort": 8000,
   "disabledExtensionsKey": "extension_settings.disabledExtensions",

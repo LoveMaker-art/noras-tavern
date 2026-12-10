@@ -1,29 +1,29 @@
 ---
 name: tavern
-description: Manage vanilla SillyTavern (2.0 default: card dependency preflight, safe extension install/toggle, official card import, whitelisted mobile appearance/presets, read-only chat companionship, redacted log diagnostics, verbal SOUL.md persona edits) and legacy Nora Tavern worlds/chats/backups/models/plugins.
-version: 2.0.0
+description: Manage official SillyTavern 1.19.1 via st-mcp (full 12-domain control: characters, worldbooks, presets/Prompt Manager, regex, quick replies, extensions, user personas, chat management & Author's Note, groups, backgrounds, appearance, non-secret model connections, read-only chat companionship, redacted logs, verbal SOUL.md edits, and on-demand ST 1.19.1 knowledge base) and legacy Nora Tavern worlds/chats/backups/models/plugins.
+version: 2.1.0
 author: ClawChat Tavern
 license: AGPL-3.0-only
 metadata:
   hermes:
     category: creative
-    tags: [tavern, sillytavern, 原版酒馆, 酒馆, 导卡, 插件, 美化, 预设, 陪聊, 排障, 世界, 聊天, MVU]
-    revision: vanilla-st-manager-20261210
+    tags: [tavern, sillytavern, st-mcp, 原版酒馆, 酒馆, 导卡, 世界书, 预设, 正则, 快捷回复, 插件, 人设, 群聊, 美化, 陪聊, 排障, 世界, 聊天, MVU]
+    revision: st-mcp-full-control-kb-20261210
 ---
 
 # Tavern Skill（原版 SillyTavern 玩卡管家主技能）
 
-Operate the installed SillyTavern / Tavern through Nora MCP. **Vanilla SillyTavern 2.0 (`st.*` + `nora.persona.*`) is the default primary workflow**; legacy Nora Tavern (`nora.*` Worlds / Ledgers / Story Profile) workflows remain available for instances still running 1.x.
+Operate the installed SillyTavern / Tavern through **`st-mcp`** (configured under Hermes `mcp_servers.nora` for zero-break compatibility). **Official Vanilla SillyTavern 1.19.1 (`st.*` + `nora.persona.*`) is the default primary workflow**; legacy Nora Tavern (`nora.*` Worlds / Ledgers / Story Profile) workflows remain available for instances still running 1.x.
 
 Keep the user's request at its original scope: a query stays a query; a write changes only the explicitly approved target. Runtime/service outages belong to `tavern-ops`; version changes belong to `nora-updater`.
 
 ## When to Use
 
-Use for all SillyTavern player-assistant tasks:
-- Checking community PNG/JSON card dependencies, safely installing and toggling third-party frontend extensions, and importing character cards;
-- Reading and whitelist-merging mobile appearance themes, typography, and Chat Completion presets;
+Use for all SillyTavern 1.19.1 player-assistant tasks:
+- Answering SillyTavern 1.19.1 usage, UI navigation, World Info, Prompt Manager/macro, regex, extension, and troubleshooting questions using the on-demand `references/st-kb/` knowledge base;
+- Managing character cards (preflight, import, edit, export, delete), World Info (books, entries, global active list), presets & Prompt Manager, global/character regex scripts, Quick Replies, third-party extensions (install, toggle, update, uninstall, non-secret settings), player User Personas, groups, backgrounds, mobile appearance, chat management & Author's Note, and non-secret model connections;
 - Reading recent chat turns or searching earlier passages for real-time companionship without background summary models;
-- Troubleshooting status bar / extension errors via redacted logs;
+- Troubleshooting status bar / extension / rendering errors via redacted logs;
 - Grayscale verbal Nora persona updates (`SOUL.md`) when the Story Profile web entry is offline;
 - Legacy 1.x Nora Tavern world, library, ledger, backup, and Story Profile operations when connected to a 1.x instance.
 
@@ -31,7 +31,7 @@ Plain conversation with no SillyTavern/Tavern action needs no product skill.
 
 ## Prerequisites
 
-The Hermes MCP server named `nora` must be configured for the intended local instance (`127.0.0.1` loopback). Reuse the installed server configuration; if unavailable, diagnose with `tavern-ops` rather than creating a second connection or requesting keys in chat. Connectivity failure does not authorize restarting, rebinding, model changes, or upgrades.
+The Hermes `st-mcp` server (registered under key `nora` for compatibility) must be configured for the intended local instance (`127.0.0.1` loopback). Reuse the installed server configuration; if unavailable, diagnose with `tavern-ops` rather than creating a second connection or requesting keys in chat. Connectivity failure does not authorize restarting, rebinding, model changes, or upgrades.
 
 ## How to Run
 
@@ -43,7 +43,14 @@ Read the matching reference before executing its workflow via `skill_view(name="
 
 | Requested outcome | Reference |
 | --- | --- |
-| **Default (2.0 Vanilla SillyTavern)**: card dependency preflight, safe extension install/toggle, official card import, mobile appearance & preset whitelist merge, recent chat & keyword search companionship, redacted log diagnostics, verbal `SOUL.md` persona update | [vanilla SillyTavern manager](references/vanilla-st.md) |
+| **Default (2.0 Vanilla SillyTavern `st-mcp` SOP)**: full 12-domain control tools, confirm gates, readback rules, companionship & log diagnostics | [vanilla SillyTavern manager](references/vanilla-st.md) |
+| **ST 1.19.1 Knowledge Base Index**: topic router, top-bar 9-icon UI map & plain-language glossary | [st-kb overview](references/st-kb/README.md) |
+| **ST 1.19.1 KB**: character cards (V2/V3/CharX), alternate greetings, character worldbook, User Personas & groups | [st-kb characters & personas](references/st-kb/characters-and-personas.md) |
+| **ST 1.19.1 KB**: World Info blue/green lights, primary/secondary keys, `@D` depth, Order, Recursion, Sticky/Cooldown/Delay & trigger debugging | [st-kb world info](references/st-kb/world-info.md) |
+| **ST 1.19.1 KB**: Chat Completion Prompt Manager order, sampling params, Text Completion templates & ST 1.19 macros | [st-kb presets & macros](references/st-kb/presets-and-macros.md) |
+| **ST 1.19.1 KB**: global vs character regex, Placement, Markdown Only vs Prompt Only, depth filters & Quick Replies / slash commands | [st-kb regex & quick replies](references/st-kb/regex-and-quick-replies.md) |
+| **ST 1.19.1 KB**: extensions, JS-Slash-Runner / ST-Prompt-Template / MVU synergy, safe install & `1.19.1` `<style>` security rules | [st-kb extensions & cards](references/st-kb/extensions-and-community-cards.md) |
+| **ST 1.19.1 KB**: API sources & Connection Profiles, mobile layout & themes, Author's Note, chat management & plain-language error diagnosis | [st-kb connections & troubleshooting](references/st-kb/connections-mobile-and-troubleshooting.md) |
 | Legacy 1.x: author/import preset JSON, edit large fields, delete/save templates or apply to a World | [presets](references/presets.md) |
 | Legacy 1.x: find/save/apply/delete library material; export assets; clean duplicate cards | [worlds: library](references/worlds.md#reusable-library-material) |
 | Legacy 1.x: create/import/restart/repair/delete a World; edit World content; text models | [worlds](references/worlds.md) |

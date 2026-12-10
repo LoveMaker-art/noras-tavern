@@ -1,6 +1,6 @@
-# Vanilla SillyTavern 2.0 Manager Reference
+# Vanilla SillyTavern 1.19.1 Manager Reference (`st-mcp`)
 
-This reference governs Nora's default 2.0 workflows on official unmodified SillyTavern (`127.0.0.1`, default port `8000`) through `nora-mcp`.
+This reference governs Nora's default 2.0 workflows on official unmodified SillyTavern `1.19.1` (`127.0.0.1`, default port `8000`) through `st-mcp`. For deep feature explanations, UI navigation, and player troubleshooting trees, load the matching topic on demand from [references/st-kb/README.md](st-kb/README.md).
 
 ## 1. Player-Facing Contract & Six Hard Guardrails
 
@@ -107,3 +107,24 @@ During 2.0 grayscale while the `Story Profile` web UI is temporarily offline, us
    - The backend automatically saves a private backup of the prior `SOUL.md` before atomically writing the new content.
    - Code-layer guardrails hard-block touching `AGENTS.md` or clearing/modifying `USER.md`.
 4. Report the confirmation (and that the previous persona was backed up) in plain language.
+
+---
+
+## 7. Complete 12-Domain `st-mcp` Control Surface Reference
+
+All mutating tools below enforce `confirm: true` in code, perform readback verification, log zero-raw-text audit receipts, never expose `secrets.json`/`.env` or API keys, and return `reloadRequired: true` whenever browser state needs refresh (lead reply with `**请先刷新 SillyTavern 页面再继续操作**`). Never use MCP to send or regenerate story messages.
+
+| Domain | Read Tools | Controlled Write Tools (`confirm: true`) | On-Demand KB |
+| --- | --- | --- | --- |
+| **1. Character Cards** | `st.card.preflight`, `st.character.list`, `st.character.inspect`, `st.character.chats` | `st.character.import`, `st.character.update`, `st.character.delete` (defaults `deleteChats: false`), `st.character.export` | [characters-and-personas.md](st-kb/characters-and-personas.md) |
+| **2. World Info (Worldbooks)** | `st.worldbook.list`, `st.worldbook.inspect`, `st.worldbook.entries` | `st.worldbook.create`, `st.worldbook.upsert_entry`, `st.worldbook.delete_entry`, `st.worldbook.delete`, `st.worldbook.set_global` | [world-info.md](st-kb/world-info.md) |
+| **3. Presets & Prompt Manager** | `st.preset.list`, `st.preset.inspect` | `st.preset.apply`, `st.preset.save`, `st.preset.delete` | [presets-and-macros.md](st-kb/presets-and-macros.md) |
+| **4. Regex Scripts** | `st.regex.registry` | `st.regex.upsert` (global & character), `st.regex.set_enabled`, `st.regex.delete` | [regex-and-quick-replies.md](st-kb/regex-and-quick-replies.md) |
+| **5. Quick Replies** | `st.quick_reply.registry` | `st.quick_reply.upsert_set`, `st.quick_reply.delete_set` | [regex-and-quick-replies.md](st-kb/regex-and-quick-replies.md) |
+| **6. Extensions & MVU** | `st.extension.registry`, `st.extension.settings_get` (strips sensitive keys), `st.plugin.registry`, `st.mvu.settings.get`, `st.mvu.entries` | `st.extension.install` (>10s, disabled by default), `st.extension.set_enabled`, `st.extension.update` (>10s), `st.extension.uninstall` (blocks built-in/reserved), `st.extension.settings_update` (rejects sensitive keys) | [extensions-and-community-cards.md](st-kb/extensions-and-community-cards.md) |
+| **7. Player User Personas** | `st.user_persona.list` | `st.user_persona.upsert`, `st.user_persona.delete` (strictly isolated from `SOUL.md`) | [characters-and-personas.md](st-kb/characters-and-personas.md) |
+| **8. Chats & Author's Note** | `st.chat.read_recent`, `st.chat.search`, `st.chat.authors_note` (`action: "get"`) | `st.chat.manage` (`rename`/`export`/`delete` only—never sends story turns), `st.chat.authors_note` (`action: "update"`) | [connections-mobile-and-troubleshooting.md](st-kb/connections-mobile-and-troubleshooting.md) |
+| **9. Groups** | `st.group.list` | `st.group.upsert`, `st.group.delete` | [characters-and-personas.md](st-kb/characters-and-personas.md) |
+| **10. Backgrounds** | `st.background.list` | `st.background.manage` (`import` ≤12 MiB / `set_default` / `delete`) | [connections-mobile-and-troubleshooting.md](st-kb/connections-mobile-and-troubleshooting.md) |
+| **11. Mobile Appearance** | `st.appearance.get` | `st.appearance.update` | [connections-mobile-and-troubleshooting.md](st-kb/connections-mobile-and-troubleshooting.md) |
+| **12. Non-Secret Connections & Logs** | `st.connection.get` (excludes all secrets), `st.logs.read`, `nora.persona.read_soul` | `st.connection.update` (source/model/sanitized URL/existing profile only), `nora.persona.update_soul` | [connections-mobile-and-troubleshooting.md](st-kb/connections-mobile-and-troubleshooting.md) |

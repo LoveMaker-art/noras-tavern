@@ -1,6 +1,6 @@
 ---
 name: tavern-ops
-description: Diagnose and restore Tavern, MCP and Liveware services.
+description: Diagnose and restore SillyTavern/Tavern, st-mcp and Liveware services.
 version: 1.25.1
 author: ClawChat Tavern
 license: AGPL-3.0-only
@@ -20,7 +20,7 @@ An application bug report does not itself authorize a restart or source change.
 
 ## When to Use
 
-Use for service outages, local/public connection failures, missing MCP tools,
+Use for service outages, local/public connection failures, missing `st-mcp` tools,
 logs and explicitly requested environment restoration. Specific world or plugin
 operations remain in `tavern` unless evidence points to an environment failure.
 
@@ -28,7 +28,7 @@ operations remain in `tavern` unless evidence points to an environment failure.
 
 Use Hermes `terminal`, `read_file` and `search_files` on the host owning the
 installation. Resolve the active HERMES_HOME and existing lifecycle scripts.
-Nora MCP is optional for this skill: connection diagnosis must work when it is
+`st-mcp` (registered under `mcp_servers.nora` for compatibility) is optional for this skill: connection diagnosis must work when it is
 down. Liveware work additionally needs the installed `clawchat-liveware` skill
 and its setup requirements; preserve the platform-managed skills/configuration.
 
@@ -57,10 +57,10 @@ Its port and root come from the instance file, not a guessed default.
 
 ## Procedure
 
-1. Identify the failing layer: product operation, local Tavern process, Hermes
-   MCP connection, or public Liveware delivery. Inspect the smallest relevant
+1. Identify the failing layer: product operation, local SillyTavern/Tavern process, Hermes
+   `st-mcp` connection, or public Liveware delivery. Inspect the smallest relevant
    evidence using [diagnostics](references/diagnostics.md). This skill must remain
-   usable when Nora MCP is unavailable; use the existing host tools then.
+   usable when `st-mcp` is unavailable; use the existing host tools then.
 2. State what the evidence establishes and what is still unknown. A live process
    is not proof that a particular card or public URL works.
 3. For a requested repair, identify the precise instance and proposed change.

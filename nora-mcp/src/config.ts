@@ -32,37 +32,46 @@ export interface NoraMcpConfig {
   logDirs: string[];
 }
 
-function envNumber(name: string, fallback: number): number {
-  const raw = process.env[name];
+function readMcpEnv(suffix: string): string | undefined {
+  const primary = process.env[`ST_MCP_${suffix}`];
+  if (primary !== undefined && primary !== "") return primary;
+  const legacy = process.env[`NORA_MCP_${suffix}`];
+  if (legacy !== undefined && legacy !== "") return legacy;
+  return undefined;
+}
+
+function envNumber(suffix: string, fallback: number): number {
+  const raw = readMcpEnv(suffix);
   if (!raw) return fallback;
   const parsed = Number(raw);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
 export function loadConfig(): NoraMcpConfig {
-  const mode = process.env.NORA_MCP_MODE || "read-only";
-  if (mode !== "read-only" && mode !== "operator") throw new Error("NORA_MCP_MODE must be read-only or operator.");
-  const runtimeMode = process.env.NORA_MCP_RUNTIME_MODE || "auto";
+  const mode = readMcpEnv("MODE") || "read-only";
+  if (mode !== "read-only" && mode !== "operator") throw new Error("ST_MCP_MODE (or NORA_MCP_MODE) must be read-only or operator.");
+  const runtimeMode = readMcpEnv("RUNTIME_MODE") || "auto";
   if (runtimeMode !== "auto" && runtimeMode !== "legacy" && runtimeMode !== "vanilla-st") {
-    throw new Error("NORA_MCP_RUNTIME_MODE must be auto, legacy, or vanilla-st.");
+    throw new Error("ST_MCP_RUNTIME_MODE (or NORA_MCP_RUNTIME_MODE) must be auto, legacy, or vanilla-st.");
   }
-  if (!process.env.NORA_MCP_STATE_ROOT) throw new Error("NORA_MCP_STATE_ROOT is required; refusing to guess a test or production directory.");
-  const projectRoot = path.resolve(process.env.NORA_MCP_PROJECT_ROOT || defaultProjectRoot);
-  const stRoot = path.resolve(process.env.NORA_MCP_ST_ROOT || path.join(projectRoot, "app", "engine", "sillytavern"));
-  const stateRoot = path.resolve(process.env.NORA_MCP_STATE_ROOT);
+  const rawStateRoot = readMcpEnv("STATE_ROOT");
+  if (!rawStateRoot) throw new Error("ST_MCP_STATE_ROOT (or NORA_MCP_STATE_ROOT) is required; refusing to guess a test or production directory.");
+  const projectRoot = path.resolve(readMcpEnv("PROJECT_ROOT") || defaultProjectRoot);
+  const stRoot = path.resolve(readMcpEnv("ST_ROOT") || path.join(projectRoot, "app", "engine", "sillytavern"));
+  const stateRoot = path.resolve(rawStateRoot);
   const defaultNativeDir = runtimeMode === "vanilla-st" ? path.join(stateRoot, "vanilla-st") : path.join(stateRoot, "native");
-  const nativeDataRoot = path.resolve(process.env.NORA_MCP_NATIVE_DATA_ROOT || defaultNativeDir);
-  const userDataRoot = path.resolve(process.env.NORA_MCP_USER_DATA_ROOT || path.join(nativeDataRoot, "default-user"));
+  const nativeDataRoot = path.resolve(readMcpEnv("NATIVE_DATA_ROOT") || defaultNativeDir);
+  const userDataRoot = path.resolve(readMcpEnv("USER_DATA_ROOT") || path.join(nativeDataRoot, "default-user"));
   const defaultConfigPath = runtimeMode === "vanilla-st"
     ? path.join(stateRoot, "vanilla-st-runtime", "config.yaml")
     : path.join(stateRoot, "native-runtime", "config.yaml");
-  const configPath = path.resolve(process.env.NORA_MCP_CONFIG_PATH || defaultConfigPath);
+  const configPath = path.resolve(readMcpEnv("CONFIG_PATH") || defaultConfigPath);
   const defaultBaseUrl = runtimeMode === "vanilla-st" ? "http://127.0.0.1:8000" : "http://127.0.0.1:8799";
-  const baseUrl = String(process.env.NORA_MCP_BASE_URL || defaultBaseUrl).replace(/\/+$/, "");
+  const baseUrl = String(readMcpEnv("BASE_URL") || defaultBaseUrl).replace(/\/+$/, "");
   assertLoopbackUrl(baseUrl);
-  const rawHermesHome = process.env.NORA_MCP_HERMES_HOME || process.env.HERMES_HOME || "";
+  const rawHermesHome = readMcpEnv("HERMES_HOME") || process.env.HERMES_HOME || "";
   const hermesHome = rawHermesHome.trim() ? path.resolve(rawHermesHome.trim()) : null;
-  const rawLogDirs = process.env.NORA_MCP_LOG_DIRS || "";
+  const rawLogDirs = readMcpEnv("LOG_DIRS") || "";
   const logDirs = rawLogDirs.trim()
     ? rawLogDirs.split(path.delimiter).map((item) => item.trim()).filter(Boolean).map((item) => path.resolve(item))
     : [
@@ -81,12 +90,12 @@ export function loadConfig(): NoraMcpConfig {
     nativeDataRoot,
     userDataRoot,
     baseUrl,
-    timeoutMs: envNumber("NORA_MCP_TIMEOUT_MS", 30000),
-    modelTimeoutMs: envNumber("NORA_MCP_MODEL_TIMEOUT_MS", 390000),
-    gitTimeoutMs: envNumber("NORA_MCP_GIT_TIMEOUT_MS", 60000),
+    timeoutMs: envNumber("TIMEOUT_MS", 30000),
+    modelTimeoutMs: envNumber("MODEL_TIMEOUT_MS", 390000),
+    gitTimeoutMs: envNumber("GIT_TIMEOUT_MS", 60000),
     mode,
     runtimeMode,
-    uploadRoot: path.resolve(process.env.NORA_MCP_UPLOAD_ROOT || path.join(stateRoot, "imports")),
+    uploadRoot: path.resolve(readMcpEnv("UPLOAD_ROOT") || path.join(stateRoot, "imports")),
     hermesHome,
     logDirs,
   };

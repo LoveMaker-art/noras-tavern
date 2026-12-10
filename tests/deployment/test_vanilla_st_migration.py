@@ -57,9 +57,9 @@ class VanillaStMigrationTests(unittest.TestCase):
             )
         vanilla_st_root.mkdir(parents=True, exist_ok=True)
         (vanilla_st_root / "package.json").write_text(
-            json.dumps({"name": "sillytavern", "version": "1.19.0"}), encoding="utf-8"
+            json.dumps({"name": "sillytavern", "version": "1.19.1"}), encoding="utf-8"
         )
-        (vanilla_st_root / "server.js").write_text("// vanilla st 1.19.0\n", encoding="utf-8")
+        (vanilla_st_root / "server.js").write_text("// vanilla st 1.19.1\n", encoding="utf-8")
 
         # Seed legacy 1.x user assets
         (legacy_user / "characters").mkdir(parents=True, exist_ok=True)
