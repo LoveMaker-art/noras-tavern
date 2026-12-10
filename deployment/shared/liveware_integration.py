@@ -299,7 +299,7 @@ def resolve_identity(home, document, role, title, available, *, create_missing, 
     pending[role] = {"started_at": int(time.time())}
     atomic_json(state_root(home,hermes_home=hermes_home) / 'apps.json', document)
     try:
-        output = cli(home, "app", "create", title, "--agent-type", "hermes", hermes_home=hermes_home)
+        output = cli(home, "app", "create", title, "--agent-type", "hermes", "--policy", "private", hermes_home=hermes_home)
     except Exception as create_err:
         if "quota exceeded" in str(create_err).lower():
             pending.pop(role, None)

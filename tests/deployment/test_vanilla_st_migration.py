@@ -1276,6 +1276,10 @@ class VanillaStMigrationTests(unittest.TestCase):
                 )
             self.assertEqual(res["status"], "updated", res)
             self.assertEqual(res["entry"]["app_id"], "app-newst123")
+            create_calls = [c for c in cli_calls if c[:2] == ("app", "create")]
+            self.assertTrue(create_calls)
+            self.assertIn("--policy", create_calls[0])
+            self.assertIn("private", create_calls[0])
             deleted_ids = {c[2] for c in cli_calls if c[:2] == ("app", "delete")}
             self.assertEqual(deleted_ids, {"app-old-tavern", "app-old-profile"})
             self.assertNotIn("app-sample", deleted_ids)
