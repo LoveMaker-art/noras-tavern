@@ -41,6 +41,13 @@ async function createExtPersonaMock(t) {
             community_widget: {
                 theme: 'dark',
                 maxItems: 5,
+                author: 'Community Dev',
+                authors_note: 'Keep short',
+                max_tokens: 1024,
+                token_budget: 2048,
+                hotkey: 'Ctrl+Shift+K',
+                keywords: ['magic', 'lore'],
+                keysecondary: ['tower'],
                 apiKey: 'sk-should-be-stripped',
                 nested: {
                     authToken: 'secret-token',
@@ -92,9 +99,17 @@ test('Extension update, uninstall (protects reserved built-ins), and credential-
     assert.equal(pulledDir, path.join(mock.userDataRoot, 'extensions', 'community-widget'));
 
     // settings_get recursively strips sensitive keys (key/token/secret/password/auth)
+    // while preserving legitimate non-secret LLM/ST fields (author, authors_note, max_tokens, token_budget, hotkey, keywords, keysecondary)
     const got = await plane.getExtensionSettings({ extensionKey: 'community_widget' });
     assert.equal(got.ok, true);
     assert.equal(got.settings.theme, 'dark');
+    assert.equal(got.settings.author, 'Community Dev');
+    assert.equal(got.settings.authors_note, 'Keep short');
+    assert.equal(got.settings.max_tokens, 1024);
+    assert.equal(got.settings.token_budget, 2048);
+    assert.equal(got.settings.hotkey, 'Ctrl+Shift+K');
+    assert.deepEqual(got.settings.keywords, ['magic', 'lore']);
+    assert.deepEqual(got.settings.keysecondary, ['tower']);
     assert.equal(got.settings.nested.safeFlag, true);
     assert.equal('apiKey' in got.settings, false);
     assert.equal('authToken' in got.settings.nested, false);
@@ -107,6 +122,10 @@ test('Extension update, uninstall (protects reserved built-ins), and credential-
         { code: 'NORA_SENSITIVE_FIELD_DENIED' },
     );
     await assert.rejects(
+        plane.updateExtensionSettings({ extensionKey: 'community_widget', patch: { auth: 'basic' }, confirm: true }),
+        { code: 'NORA_SENSITIVE_FIELD_DENIED' },
+    );
+    await assert.rejects(
         plane.updateExtensionSettings({ extensionKey: 'community_widget', patch: { note: 'Bearer super-secret' }, confirm: true }),
         { code: 'NORA_SENSITIVE_FIELD_DENIED' },
     );
@@ -115,15 +134,18 @@ test('Extension update, uninstall (protects reserved built-ins), and credential-
         { code: 'NORA_EXTENSION_SETTINGS_RESERVED' },
     );
 
-    // Safe settings_update merges cleanly without clobbering unrelated settings
+    // Safe settings_update merges legitimate non-secret fields cleanly without clobbering unrelated settings
     const patched = await plane.updateExtensionSettings({
         extensionKey: 'community_widget',
-        patch: { maxItems: 12, showBadge: true },
+        patch: { maxItems: 12, showBadge: true, authors_note: 'Updated note', token_budget: 4096, hotkey: 'Alt+K', keywords: ['hero'] },
         confirm: true,
     });
     assert.equal(patched.ok, true);
     assert.equal(mock.getSettings().extension_settings.community_widget.maxItems, 12);
     assert.equal(mock.getSettings().extension_settings.community_widget.theme, 'dark');
+    assert.equal(mock.getSettings().extension_settings.community_widget.authors_note, 'Updated note');
+    assert.equal(mock.getSettings().extension_settings.community_widget.token_budget, 4096);
+    assert.equal(mock.getSettings().extension_settings.community_widget.hotkey, 'Alt+K');
 
     // uninstall MUST hard-block reserved built-in extensions
     for (const reserved of ['JS-Slash-Runner', 'third-party/JS-Slash-Runner', 'ST-Prompt-Template', 'regex']) {

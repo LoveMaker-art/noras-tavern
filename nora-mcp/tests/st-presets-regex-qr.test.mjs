@@ -17,6 +17,14 @@ async function createPresetMock(t) {
         path.join(userDataRoot, 'OpenAI Settings', 'Nora-CN-RP-Default.json'),
         JSON.stringify({
             temperature: 0.9,
+            openai_max_tokens: 4096,
+            max_tokens: 4096,
+            ban_eos_token: false,
+            add_bos_token: true,
+            skip_special_tokens: true,
+            custom_token_bans: '',
+            tokenizer: 'cl100k_base',
+            author: 'Nora',
             prompts: [
                 { identifier: 'main', name: 'Main Prompt', role: 'system', content: 'Write vividly.' },
                 { identifier: 'nsfw', name: 'Auxiliary', role: 'system', content: 'Stay consistent.' },
@@ -140,22 +148,47 @@ test('Preset list, inspect, save (sampling + Prompt Manager), and delete enforce
     const inspected = await plane.inspectPreset({ name: 'Nora-CN-RP-Default', apiId: 'openai' });
     assert.equal(inspected.ok, true);
     assert.equal(inspected.preset.temperature, 0.9);
+    assert.equal(inspected.preset.openai_max_tokens, 4096);
+    assert.equal(inspected.preset.max_tokens, 4096);
+    assert.equal(inspected.preset.ban_eos_token, false);
+    assert.equal(inspected.preset.add_bos_token, true);
+    assert.equal(inspected.preset.skip_special_tokens, true);
+    assert.equal(inspected.preset.custom_token_bans, '');
+    assert.equal(inspected.preset.tokenizer, 'cl100k_base');
+    assert.equal(inspected.preset.author, 'Nora');
+    assert.deepEqual(inspected.redactedKeys, []);
 
-    // Reject secret injection in preset save
-    await assert.rejects(
-        plane.savePreset({
-            name: 'Evil',
-            preset: { api_key: 'sk-123456' },
-            confirm: true,
-        }),
-        { code: 'NORA_SENSITIVE_FIELD_DENIED' },
-    );
+    // Reject secret injection in preset save across credential key variants
+    for (const secretPatch of [
+        { api_key: 'sk-123456' },
+        { apiKey: 'plain-key' },
+        { access_token: 'abc' },
+        { auth_token: 'abc' },
+        { token: 'abc' },
+        { secret: 'abc' },
+        { password: 'abc' },
+        { passwd: 'abc' },
+        { credential: 'abc' },
+        { cookie: 'abc' },
+        { bearer: 'abc' },
+        { authorization: 'abc' },
+        { private_key: 'abc' },
+    ]) {
+        await assert.rejects(
+            plane.savePreset({
+                name: 'Evil',
+                preset: secretPatch,
+                confirm: true,
+            }),
+            { code: 'NORA_SENSITIVE_FIELD_DENIED' },
+        );
+    }
 
-    // Save with Prompt Manager upsert, reorder, and sampling override
+    // Save with Prompt Manager upsert, reorder, and sampling override including openai_max_tokens
     const saved = await plane.savePreset({
         name: 'Nora-CN-RP-Default',
         apiId: 'openai',
-        sampling: { temperature: 1.05, top_p: 0.92 },
+        sampling: { temperature: 1.05, top_p: 0.92, openai_max_tokens: 2048 },
         prompts: [
             { identifier: 'style_guard', name: 'Style Guard', role: 'system', content: 'Keep pacing tight.' },
         ],
@@ -175,6 +208,10 @@ test('Preset list, inspect, save (sampling + Prompt Manager), and delete enforce
     const after = await plane.inspectPreset({ name: 'Nora-CN-RP-Default', apiId: 'openai' });
     assert.equal(after.preset.temperature, 1.05);
     assert.equal(after.preset.top_p, 0.92);
+    assert.equal(after.preset.openai_max_tokens, 2048);
+    assert.equal(after.preset.ban_eos_token, false);
+    assert.equal(after.preset.skip_special_tokens, true);
+    assert.equal(after.preset.tokenizer, 'cl100k_base');
     assert.deepEqual(after.preset.prompts.map(p => p.identifier), ['main', 'style_guard']);
     assert.deepEqual(after.preset.prompt_order[0].order.map(o => o.identifier), ['style_guard', 'main']);
 

@@ -30,8 +30,162 @@ export const RESERVED_EXTENSION_NAMES = new Set([
   "token-counter",
 ]);
 
-const SENSITIVE_KEY_PATTERN = /(key|token|secret|password|passwd|auth|credential|cookie|bearer)/i;
+const ALWAYS_SENSITIVE_WORDS = new Set([
+  "secret",
+  "secrets",
+  "password",
+  "passwd",
+  "passphrase",
+  "credential",
+  "credentials",
+  "cookie",
+  "cookies",
+  "bearer",
+  "authorization",
+  "oauth",
+  "auth",
+  "jwt",
+  "apikey",
+  "apikeys",
+  "authtoken",
+  "accesstoken",
+  "refreshtoken",
+  "bearertoken",
+  "sessiontoken",
+  "csrftoken",
+  "xsrftoken",
+  "livewaretoken",
+  "secretkey",
+  "privatekey",
+  "accesskey",
+  "clientsecret",
+  "secretid",
+  "authheader",
+  "authkey",
+  "authpass",
+  "authuser",
+]);
+
+const FLAT_SENSITIVE_COMPOUND_PATTERN =
+  /(apikey|secret|password|passwd|passphrase|credential|cookie|bearer|authorization|authtoken|accesstoken|refreshtoken|privatekey|secretkey|oauth)/i;
+
+const CREDENTIAL_QUALIFIER_WORDS = new Set([
+  "api",
+  "access",
+  "refresh",
+  "private",
+  "signing",
+  "encryption",
+  "master",
+  "client",
+  "session",
+  "csrf",
+  "xsrf",
+  "liveware",
+  "bot",
+  "webhook",
+  "ssh",
+  "gpg",
+  "tls",
+  "ssl",
+]);
+
+const LLM_TOKEN_CONTEXT_WORDS = new Set([
+  "max",
+  "min",
+  "eos",
+  "bos",
+  "pad",
+  "unk",
+  "sep",
+  "cls",
+  "special",
+  "ban",
+  "bans",
+  "banned",
+  "budget",
+  "count",
+  "counts",
+  "limit",
+  "limits",
+  "padding",
+  "prob",
+  "probability",
+  "probabilities",
+  "length",
+  "size",
+  "cost",
+  "ratio",
+  "rate",
+  "speed",
+  "window",
+  "context",
+  "prompt",
+  "completion",
+  "output",
+  "input",
+  "reply",
+  "response",
+  "reasoning",
+  "thinking",
+  "stop",
+  "num",
+  "total",
+  "per",
+  "message",
+  "spaces",
+  "bias",
+  "logit",
+  "target",
+  "threshold",
+  "chunk",
+  "overlap",
+  "reserve",
+  "reserved",
+  "overhead",
+]);
+
+const NON_SECRET_KEY_CONTEXT_WORDS = new Set([
+  "hot",
+  "shortcut",
+  "word",
+  "words",
+  "secondary",
+  "board",
+  "map",
+  "bind",
+  "binds",
+  "binding",
+  "bindings",
+  "code",
+  "combo",
+  "press",
+  "down",
+  "up",
+  "sort",
+  "group",
+  "filter",
+  "primary",
+  "foreign",
+  "display",
+  "label",
+  "index",
+  "cache",
+  "storage",
+  "frame",
+  "frames",
+]);
+
 const SENSITIVE_VALUE_PATTERN = /(?:\bsk-[A-Za-z0-9_-]{4,}|\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_.-]+|\bBearer\s+\S+)/i;
+
+function splitKeyWords(rawKey: string): string[] {
+  return String(rawKey || "")
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+}
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -75,7 +229,26 @@ export async function saveStSettings(
 }
 
 export function isSensitiveKeyName(key: string): boolean {
-  return SENSITIVE_KEY_PATTERN.test(key);
+  const words = splitKeyWords(key);
+  if (words.length === 0) return false;
+
+  if (words.some((w) => ALWAYS_SENSITIVE_WORDS.has(w))) return true;
+  const flat = words.join("");
+  if (FLAT_SENSITIVE_COMPOUND_PATTERN.test(flat)) return true;
+
+  const hasCredentialQualifier = words.some((w) => CREDENTIAL_QUALIFIER_WORDS.has(w));
+
+  if (words.includes("token") || words.includes("tokens")) {
+    if (hasCredentialQualifier) return true;
+    return !words.some((w) => LLM_TOKEN_CONTEXT_WORDS.has(w));
+  }
+
+  if (words.includes("key") || words.includes("keys")) {
+    if (hasCredentialQualifier) return true;
+    return !(words.length > 1 && words.some((w) => NON_SECRET_KEY_CONTEXT_WORDS.has(w)));
+  }
+
+  return false;
 }
 
 export function assertNoSensitiveFields(value: unknown, currentPath = ""): void {

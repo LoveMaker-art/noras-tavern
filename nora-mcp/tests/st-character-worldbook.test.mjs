@@ -135,7 +135,7 @@ test('Character update, export, and delete enforce confirm, safe paths, default 
         { code: 'NORA_PATH_TRAVERSAL_DENIED' },
     );
 
-    // Update character with readback verify
+    // Update character with readback verify (including non-secret extensions like author/hotkey/token_budget)
     const updated = await plane.updateCharacter({
         avatar: 'Alice.png',
         description: 'Brave knight',
@@ -143,6 +143,7 @@ test('Character update, export, and delete enforce confirm, safe paths, default 
         alternateGreetings: ['Alt 1', 'Alt 2'],
         tags: ['fantasy', 'knight'],
         worldbook: 'Realm',
+        extensions: { author: 'Nora', authors_note: 'Keep steady', hotkey: 'Ctrl+K', token_budget: 1024 },
         confirm: true,
     });
     assert.equal(updated.ok, true);
@@ -153,6 +154,14 @@ test('Character update, export, and delete enforce confirm, safe paths, default 
     assert.equal(stored.data.first_mes, 'Welcome back!');
     assert.deepEqual(stored.data.alternate_greetings, ['Alt 1', 'Alt 2']);
     assert.equal(stored.data.extensions.world, 'Realm');
+    assert.equal(stored.data.extensions.author, 'Nora');
+    assert.equal(stored.data.extensions.token_budget, 1024);
+
+    // Sensitive credential keys inside character extensions remain blocked
+    await assert.rejects(
+        plane.updateCharacter({ avatar: 'Alice.png', extensions: { api_key: 'sk-blocked' }, confirm: true }),
+        { code: 'NORA_SENSITIVE_FIELD_DENIED' },
+    );
 
     // Export character to controlled exports dir
     await assert.rejects(
