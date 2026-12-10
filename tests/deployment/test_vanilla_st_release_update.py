@@ -1184,6 +1184,114 @@ class UpdateVanillaStLifecycleTests(unittest.TestCase):
                 ],
             )
 
+    def test_task_backend_accepts_committed_vanilla_st_transaction_for_next_update_and_verify(self):
+        tb = load_module("test_tb_vanilla_tx", "ops/updater/task_backend.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            home = base / "opt/data"
+            (home / "tavern-updates").mkdir(parents=True)
+            (home / "skills").mkdir(parents=True)
+            (home / "config.yaml").write_text("nora_tavern:\n  port: 8000\n", encoding="utf-8")
+            (home / "apps/nora-mcp/dist").mkdir(parents=True)
+            (home / "apps/tavern-ops").mkdir(parents=True)
+            (home / "apps/sillytavern-vanilla").mkdir(parents=True)
+            (home / "apps/sillytavern-vanilla/server.js").write_text("// st\n", encoding="utf-8")
+            (home / "apps/sillytavern-vanilla/package.json").write_text('{"name":"sillytavern","version":"1.19.0"}\n', encoding="utf-8")
+            (home / "tavern-state/vanilla-st/default-user").mkdir(parents=True)
+            (home / "tavern-state/vanilla-st-runtime").mkdir(parents=True)
+            (home / "apps/nora-mcp/dist/server.js").write_text("// mcp\n", encoding="utf-8")
+            (home / "apps/tavern-ops/flag.txt").write_text("ok\n", encoding="utf-8")
+            (home / "nora-instance.json").write_text(json.dumps({
+                "schema": 1,
+                "deployment": "core",
+                "noraHome": str(home),
+                "hermesHome": str(home),
+                "installRoot": str(home),
+                "port": 8000,
+                "runtimeMode": "vanilla-st",
+                "appRoot": str(home / "apps/sillytavern-vanilla"),
+            }), encoding="utf-8")
+
+            commit = "a" * 40
+            manifest = {
+                "schema": "tavern-release/v2",
+                "commit": commit,
+                "versions": {"tavern": "2.7.3"},
+                "artifacts": {
+                    "nora-mcp/dist/server.js": UPDATER.file_sha(home / "apps/nora-mcp/dist/server.js"),
+                    "ops/flag.txt": UPDATER.file_sha(home / "apps/tavern-ops/flag.txt"),
+                },
+            }
+            manifest_file = home / "tavern-updates/installed-manifest.json"
+            manifest_file.write_text(json.dumps(manifest), encoding="utf-8")
+            (home / "tavern-updates/installed.json").write_text(json.dumps({
+                "schema": 2,
+                "version": "2.7.3",
+                "commit": commit,
+                "runtimeMode": "vanilla-st",
+                "releaseManifestSha256": UPDATER.file_sha(manifest_file),
+            }), encoding="utf-8")
+
+            # Prior 2.0 committed transaction.json WITHOUT operationId / recoveryPlan
+            (home / "tavern-updates/transaction.json").write_text(json.dumps({
+                "schema": 1,
+                "status": "committed",
+                "version": "2.7.3",
+                "runtimeMode": "vanilla-st",
+                "backup": str(home / "tavern-backups/20261210-072903-2.7.3"),
+            }), encoding="utf-8")
+
+            fake_args = SimpleNamespace(
+                nora_home=home,
+                hermes_home=home,
+                install_root=home,
+                port=8000,
+                operation_id="new-op-id-2222",
+            )
+            orig_health = UPDATER.verify_vanilla_st_health
+            orig_port = UPDATER.standalone_port
+            try:
+                UPDATER.verify_vanilla_st_health = lambda port, timeout_seconds=3.0: {"ok": True}
+                UPDATER.standalone_port = lambda _h, _r: 8000
+                obs = tb.effects(fake_args, UPDATER)
+                self.assertEqual(obs["effectState"], "untouched")
+                self.assertEqual(obs["recoveryOutcome"], "not-required")
+                self.assertEqual(obs["reason"], "vanilla_st_committed_verified")
+
+                # Same-operation committed vanilla-st transaction -> canResume=True & verify_committed passes
+                (home / "tavern-updates/transaction.json").write_text(json.dumps({
+                    "schema": 1,
+                    "status": "committed",
+                    "version": "2.7.3",
+                    "runtimeMode": "vanilla-st",
+                    "backup": str(home / "tavern-backups/20261210-085500-2.7.3"),
+                    "operationId": "new-op-id-2222",
+                }), encoding="utf-8")
+                obs_same = tb.effects(fake_args, UPDATER)
+                self.assertEqual(obs_same["effectState"], "changed")
+                self.assertTrue(obs_same["canResume"])
+
+                fake_gate = SimpleNamespace(operation_id="new-op-id-2222", assert_active=lambda: None)
+                orig_require = UPDATER._operation_control.require_operation
+                orig_delegate = getattr(sys, "_nora_operation_delegate", None)
+                try:
+                    UPDATER._operation_control.require_operation = lambda: fake_gate
+                    sys._nora_operation_delegate = fake_gate
+                    verified = tb.verify_committed(fake_args, UPDATER)
+                    self.assertTrue(verified["updateVerified"])
+                    self.assertTrue(verified["operationVerified"])
+                    self.assertEqual(verified["runtimeMode"], "vanilla-st")
+                finally:
+                    UPDATER._operation_control.require_operation = orig_require
+                    if orig_delegate is None:
+                        if hasattr(sys, "_nora_operation_delegate"):
+                            delattr(sys, "_nora_operation_delegate")
+                    else:
+                        sys._nora_operation_delegate = orig_delegate
+            finally:
+                UPDATER.verify_vanilla_st_health = orig_health
+                UPDATER.standalone_port = orig_port
+
 
 if __name__ == "__main__":
     unittest.main()

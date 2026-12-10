@@ -2216,6 +2216,8 @@ def _install_vanilla_st(
     applied = []
     runtime_stopped = False
     vanilla_committed = False
+    gate = getattr(sys, "_nora_operation_delegate", None)
+    active_operation_id = getattr(gate, "operation_id", None) or os.environ.get("NORA_OPERATION_ID")
     transaction = {
         "schema": 1,
         "status": "prepared",
@@ -2223,6 +2225,8 @@ def _install_vanilla_st(
         "runtimeMode": "vanilla-st",
         "backup": str(backup),
     }
+    if isinstance(active_operation_id, str) and active_operation_id.strip():
+        transaction["operationId"] = active_operation_id.strip()
     json_write(transaction_file, transaction)
 
     try:
