@@ -298,7 +298,15 @@ def resolve_identity(home, document, role, title, available, *, create_missing, 
         raise RuntimeError(title + " 上次创建结果不确定，等待平台列表确认；不会重复创建")
     pending[role] = {"started_at": int(time.time())}
     atomic_json(state_root(home,hermes_home=hermes_home) / 'apps.json', document)
-    output = cli(home, "app", "create", title, "--agent-type", "hermes", hermes_home=hermes_home)
+    try:
+        output = cli(home, "app", "create", title, "--agent-type", "hermes", hermes_home=hermes_home)
+    except Exception as create_err:
+        if "quota exceeded" in str(create_err).lower():
+            pending.pop(role, None)
+            if not pending:
+                document.pop("_creating", None)
+            atomic_json(state_root(home, hermes_home=hermes_home) / "apps.json", document)
+        raise
     identity = created_identity(output, title)
     if identity:
         available = [*available, {
@@ -422,6 +430,37 @@ def _reconcile_vanilla_locked(home, port=8000, *, create_missing=False, hermes_h
             return {"status": "local-installed-liveware-pending", "mode": "vanilla-st", "warnings": [safe_error(error)]}
 
 
+def delete_legacy_platform_apps(home, document, available, *, hermes_home=None):
+    """Delete retired legacy Tavern & Story Profile Liveware platform apps to release instance app quota.
+
+    Strictly scopes deletion to legacy console/actor IDs recorded in apps.json or exact names
+    'Tavern' / 'Story Profile'; never touches unrelated user Liveware apps (e.g., Liveware Sample).
+    """
+    legacy_names = {normalized_name(title) for title, _ in ROLES.values()}
+    legacy_ids = {
+        document.get(role, {}).get("app_id")
+        for role in ROLES
+        if isinstance(document.get(role), dict) and document.get(role, {}).get("app_id")
+    }
+    to_delete = []
+    for item in available:
+        app_id = item.get("appId")
+        if not app_id:
+            continue
+        if app_id in legacy_ids or normalized_name(item.get("name")) in legacy_names:
+            to_delete.append(app_id)
+    if not to_delete:
+        return available
+    deleted = set()
+    for app_id in sorted(set(to_delete)):
+        cli(home, "app", "delete", app_id, hermes_home=hermes_home)
+        deleted.add(app_id)
+    for role in ROLES:
+        document.pop(role, None)
+    atomic_json(state_root(home, hermes_home=hermes_home) / "apps.json", document)
+    return [item for item in available if item.get("appId") not in deleted]
+
+
 def _reconcile_vanilla(home, port=8000, *, create_missing=False, owner, version, hermes_home=None):
     home = Path(home)
     path = state_root(home, hermes_home=hermes_home) / "apps.json"
@@ -449,9 +488,17 @@ def _reconcile_vanilla(home, port=8000, *, create_missing=False, owner, version,
     role, (title, prefix) = next(iter(VANILLA_ROLES.items()))
     identity = None
     try:
+        # First check if SillyTavern already exists without deleting legacy apps prematurely
         identity, available = resolve_identity(
-            home, document, role, title, available, create_missing=create_missing, hermes_home=hermes_home,
+            home, document, role, title, available, create_missing=False, hermes_home=hermes_home,
         )
+        if identity is None and create_missing:
+            # Vanilla ST 8000 is already verified healthy; delete retired Tavern & Story Profile
+            # platform apps first so ClawNest instance app quota (e.g. 3 apps) is freed cleanly.
+            available = delete_legacy_platform_apps(home, document, available, hermes_home=hermes_home)
+            identity, available = resolve_identity(
+                home, document, role, title, available, create_missing=True, hermes_home=hermes_home,
+            )
     except Exception as error:
         warnings.append(f"{title} 身份恢复失败：{error}")
 

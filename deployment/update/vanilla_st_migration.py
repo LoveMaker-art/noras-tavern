@@ -715,7 +715,7 @@ def _default_liveware_handler(install_root: Path, hermes_home: Path, target_port
             res = lw.reconcile(
                 install_root,
                 port=legacy_port,
-                create_missing=False,
+                create_missing=True,
                 hermes_home=hermes_home,
                 mode="legacy",
             )

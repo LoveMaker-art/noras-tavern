@@ -1226,6 +1226,64 @@ class VanillaStMigrationTests(unittest.TestCase):
             )
             self.assertFalse(conf_file.exists())
 
+    def test_reconcile_vanilla_deletes_legacy_platform_apps_to_free_quota_without_touching_unrelated(self):
+        lw = load_module("nora_liveware_quota_test", UPDATER / "liveware_integration.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "opt-data"
+            state = root / "tavern-state"
+            state.mkdir(parents=True)
+            (state / "apps.json").write_text(json.dumps({
+                "console": {"name": "Tavern", "app_id": "app-old-tavern", "domain": "app-old-tavern.apps.clawling.io"},
+                "actor": {"name": "Story Profile", "app_id": "app-old-profile", "domain": "app-old-profile.apps.clawling.io"},
+                "_owner": {"user_id": "u1", "instance_id": "i1"},
+            }), encoding="utf-8")
+
+            cli_calls = []
+            active = [
+                {"appId": "app-sample", "name": "Liveware Sample", "domain": "app-sample.apps.clawling.io", "status": "active"},
+                {"appId": "app-old-tavern", "name": "Tavern", "domain": "app-old-tavern.apps.clawling.io", "status": "active"},
+                {"appId": "app-old-profile", "name": "Story Profile", "domain": "app-old-profile.apps.clawling.io", "status": "active"},
+            ]
+
+            def fake_cli(_home, *args, **_kw):
+                cli_calls.append(args)
+                if args[:2] == ("app", "delete"):
+                    target = args[2]
+                    nonlocal active
+                    active = [a for a in active if a["appId"] != target]
+                    return "deleted"
+                if args[:2] == ("app", "create"):
+                    # Enforce ClawNest 3-app quota strictly!
+                    if len(active) >= 3:
+                        raise RuntimeError("instance app quota exceeded")
+                    return "appId  app-newst123\ndomain app-newst123.apps.clawling.io\n"
+                if args[:2] == ("tunnel", "bind"):
+                    return "bound"
+                raise AssertionError(args)
+
+            with patch.object(lw, "active_apps", side_effect=lambda *_a, **_kw: list(active)), \
+                 patch.object(lw, "cli", side_effect=fake_cli), \
+                 patch.object(lw, "unregister_legacy_entries", return_value={"ok": True, "removed": []}), \
+                 patch.object(lw, "listed_apps", return_value=[]), \
+                 patch.object(lw, "sync_launcher", return_value=[]):
+                res = lw._reconcile_vanilla(
+                    root,
+                    port=8000,
+                    create_missing=True,
+                    owner={"user_id": "u1", "instance_id": "i1"},
+                    version="1.19.0",
+                    hermes_home=root,
+                )
+            self.assertEqual(res["status"], "updated", res)
+            self.assertEqual(res["entry"]["app_id"], "app-newst123")
+            deleted_ids = {c[2] for c in cli_calls if c[:2] == ("app", "delete")}
+            self.assertEqual(deleted_ids, {"app-old-tavern", "app-old-profile"})
+            self.assertNotIn("app-sample", deleted_ids)
+            saved = json.loads((state / "apps.json").read_text(encoding="utf-8"))
+            self.assertNotIn("console", saved)
+            self.assertNotIn("actor", saved)
+            self.assertEqual(saved["sillytavern"]["app_id"], "app-newst123")
+
 
 if __name__ == "__main__":
     unittest.main()
