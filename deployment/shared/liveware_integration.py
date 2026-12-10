@@ -277,7 +277,7 @@ def created_identity(output, title):
     return app_identity({"appId": app_id.group(1), "domain": domain.group(1)}, title)
 
 
-def resolve_identity(home, document, role, title, available, *, create_missing, hermes_home=None):
+def resolve_identity(home, document, role, title, available, *, create_missing, hermes_home=None, policy=None):
     saved = document.get(role, {}) if isinstance(document.get(role), dict) else {}
     saved_id = saved.get("app_id")
     by_id = [item for item in available if saved_id and item.get("appId") == saved_id]
@@ -298,8 +298,11 @@ def resolve_identity(home, document, role, title, available, *, create_missing, 
         raise RuntimeError(title + " 上次创建结果不确定，等待平台列表确认；不会重复创建")
     pending[role] = {"started_at": int(time.time())}
     atomic_json(state_root(home,hermes_home=hermes_home) / 'apps.json', document)
+    create_args = ["app", "create", title, "--agent-type", "hermes"]
+    if policy:
+        create_args.extend(["--policy", str(policy)])
     try:
-        output = cli(home, "app", "create", title, "--agent-type", "hermes", "--policy", "private", hermes_home=hermes_home)
+        output = cli(home, *create_args, hermes_home=hermes_home)
     except Exception as create_err:
         if "quota exceeded" in str(create_err).lower():
             pending.pop(role, None)
@@ -497,7 +500,7 @@ def _reconcile_vanilla(home, port=8000, *, create_missing=False, owner, version,
             # platform apps first so ClawNest instance app quota (e.g. 3 apps) is freed cleanly.
             available = delete_legacy_platform_apps(home, document, available, hermes_home=hermes_home)
             identity, available = resolve_identity(
-                home, document, role, title, available, create_missing=True, hermes_home=hermes_home,
+                home, document, role, title, available, create_missing=True, hermes_home=hermes_home, policy="private",
             )
     except Exception as error:
         warnings.append(f"{title} 身份恢复失败：{error}")
