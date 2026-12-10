@@ -72,9 +72,10 @@ export class NoraHttpClient {
       }
       let value: unknown;
       try { value = text ? JSON.parse(text) : {}; } catch {
-        const contentType = (response.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
-        if (options.acceptTextOk && response.ok && contentType !== "text/html") {
-          return { ok: true, text: text.trim() };
+        const trimmed = text.trim();
+        const looksLikeHtmlDoc = /^<(?:!doctype\s+html|html\b|head\b|body\b)/i.test(trimmed);
+        if (options.acceptTextOk && response.ok && !looksLikeHtmlDoc) {
+          return { ok: true, text: trimmed };
         }
         throw new NoraRequestError(`Expected JSON from ${method} ${route}`, "NORA_INVALID_RESPONSE", response.status, writes && (response.ok || response.status >= 500) ? "unknown" : "rejected");
       }
