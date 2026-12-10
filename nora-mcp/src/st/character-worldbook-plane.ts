@@ -196,7 +196,12 @@ export class StCharacterWorldbookPlane {
     setField("scenario", request.scenario, "scenario", true);
     setField("first_mes", request.firstMes, "firstMes", true);
     setField("mes_example", request.mesExample, "mesExample", true);
-    setField("creator_notes", request.creatorNotes, "creatorNotes", false);
+    if (request.creatorNotes !== undefined) {
+      topPatch.creatorcomment = request.creatorNotes;
+      topPatch.creator_notes = request.creatorNotes;
+      dataPatch.creator_notes = request.creatorNotes;
+      updatedFields.push("creatorNotes");
+    }
     setField("system_prompt", request.systemPrompt, "systemPrompt", false);
     setField("post_history_instructions", request.postHistoryInstructions, "postHistoryInstructions", false);
     setField("alternate_greetings", request.alternateGreetings, "alternateGreetings", false);
@@ -254,6 +259,16 @@ export class StCharacterWorldbookPlane {
     }
     if (request.name !== undefined && after.name !== request.name && afterData.name !== request.name) {
       throw new NoraRequestError("Character name failed readback verification.", "NORA_CHARACTER_VERIFY_FAILED");
+    }
+    if (request.creatorNotes !== undefined && after.creatorcomment !== request.creatorNotes && afterData.creator_notes !== request.creatorNotes) {
+      throw new NoraRequestError("Character creatorNotes failed readback verification.", "NORA_CHARACTER_VERIFY_FAILED");
+    }
+    if (request.depthPrompt !== undefined) {
+      const afterExts = isRecord(afterData.extensions) ? afterData.extensions : {};
+      const afterDp = isRecord(afterExts.depth_prompt) ? afterExts.depth_prompt : {};
+      if (afterDp.prompt !== request.depthPrompt.prompt) {
+        throw new NoraRequestError("Character depthPrompt failed readback verification.", "NORA_CHARACTER_VERIFY_FAILED");
+      }
     }
 
     return {
