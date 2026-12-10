@@ -1339,13 +1339,14 @@ def start_vanilla_st(hermes_home: Path, install_root: Path, port: int) -> dict:
     vanilla_runtime.mkdir(parents=True, exist_ok=True)
 
     node_bin = os.environ.get("TAVERN_NODE_EXECUTABLE") or shutil.which("node") or "/usr/bin/node"
-    vanilla_cmd = [
-        node_bin,
-        str(vanilla_st_root / "server.js"),
-        "--configPath", str(vanilla_cfg),
-        "--dataRoot", str(vanilla_data),
-        "--port", str(int(port)),
-    ]
+    vanilla_cmd = template_mod.build_vanilla_st_launch_command(
+        install_root,
+        vanilla_st_root,
+        vanilla_cfg,
+        vanilla_data,
+        int(port),
+        node_bin=node_bin,
+    )
 
     updater = module_at("first_install_start_vanilla_updater", HERE.parent / "updater/update.py")
     sm_path = install_root / "apps/tavern-ops/updater/service_manager.py"

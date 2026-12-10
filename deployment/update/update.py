@@ -2283,11 +2283,13 @@ def _install_vanilla_st(
             live_tpl = install_root / "apps/tavern-ops/installer/vanilla_st_template.py"
             if live_tpl.is_file():
                 template_mod = module_at("update_vanilla_st_template_live", live_tpl)
+            vanilla_st_root = install_root / "apps/sillytavern-vanilla"
             vanilla_data = active_state / "vanilla-st"
             vanilla_cfg = active_state / "vanilla-st-runtime/config.yaml"
             template_mod.provision_vanilla_st_data(
                 vanilla_data,
                 source_root=source,
+                st_source_dir=vanilla_st_root,
                 port=target_port,
                 config_path=vanilla_cfg,
                 existing_mode="incremental",
@@ -2295,16 +2297,16 @@ def _install_vanilla_st(
 
             pid = None
             if runtime_changed:
-                vanilla_st_root = install_root / "apps/sillytavern-vanilla"
                 if service is not None:
                     node_bin = os.environ.get("TAVERN_NODE_EXECUTABLE") or shutil.which("node") or "/usr/bin/node"
-                    vanilla_cmd = [
-                        node_bin,
-                        str(vanilla_st_root / "server.js"),
-                        "--configPath", str(vanilla_cfg),
-                        "--dataRoot", str(vanilla_data),
-                        "--port", str(int(target_port)),
-                    ]
+                    vanilla_cmd = template_mod.build_vanilla_st_launch_command(
+                        install_root,
+                        vanilla_st_root,
+                        vanilla_cfg,
+                        vanilla_data,
+                        int(target_port),
+                        node_bin=node_bin,
+                    )
                     new_sup_text = service.node_text(vanilla_cmd, str(vanilla_st_root))
                     mode = service_snapshot.get("mode", 0o644) if isinstance(service_snapshot, dict) else 0o644
                     service.install_text(new_sup_text, mode=mode)

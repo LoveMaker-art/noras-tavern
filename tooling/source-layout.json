@@ -150,6 +150,10 @@
       "ops/scripts/nora-tavern-update-check.sh"
     ],
     [
+      "deployment/runtime/st-edge-proxy.mjs",
+      "ops/scripts/st-edge-proxy.mjs"
+    ],
+    [
       "tooling/release/package-release.mjs",
       "ops/scripts/package-release.mjs"
     ],

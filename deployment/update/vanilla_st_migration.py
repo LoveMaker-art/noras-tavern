@@ -916,6 +916,7 @@ def migrate_to_vanilla_st(
             template_mod.provision_vanilla_st_data(
                 vanilla_data,
                 source_root=source_root,
+                st_source_dir=vanilla_st_root,
                 manifest_path=manifest_path,
                 port=target_port,
                 config_path=vanilla_cfg,
@@ -948,13 +949,14 @@ def migrate_to_vanilla_st(
             control_plane_mutated = True
             if service_manager is not None:
                 node_bin = node_executable or shutil.which("node") or "/usr/bin/node"
-                vanilla_cmd = [
-                    node_bin,
-                    str(vanilla_st_root / "server.js"),
-                    "--configPath", str(vanilla_cfg),
-                    "--dataRoot", str(vanilla_data),
-                    "--port", str(int(target_port)),
-                ]
+                vanilla_cmd = template_mod.build_vanilla_st_launch_command(
+                    install_root,
+                    vanilla_st_root,
+                    vanilla_cfg,
+                    vanilla_data,
+                    int(target_port),
+                    node_bin=node_bin,
+                )
                 new_sup_text = service_manager.node_text(vanilla_cmd, str(vanilla_st_root))
                 if isinstance(sup_snapshot, dict) and sup_snapshot.get("mode") is not None:
                     service_manager.install_text(new_sup_text, mode=sup_snapshot["mode"])
