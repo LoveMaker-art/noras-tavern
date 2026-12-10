@@ -6,6 +6,7 @@ const LOOPBACK_HOSTS = new Set(["127.0.0.1", "[::1]", "::1"]);
 
 const FORBIDDEN_CREDENTIAL_BASENAMES = new Set([
   "secrets.json",
+  "cookie-secret.txt",
   ".env",
   "id_rsa",
   "id_ed25519",

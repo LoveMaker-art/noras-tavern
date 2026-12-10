@@ -282,11 +282,12 @@ def _discover_clawnest_dropin_service(
     if not matched:
         return None
     target_dir.mkdir(parents=True, exist_ok=True)
+    log_path = install_root / "tavern-state/vanilla-st-runtime/logs/server.log"
     return _DropinVanillaService(
         target_dir / "sillytavern-vanilla.conf",
         socket_path,
         name="sillytavern-vanilla",
-        log_path=vanilla_data / "server.log",
+        log_path=log_path,
         sm_mod=sm_mod,
     )
 
