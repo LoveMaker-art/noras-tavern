@@ -853,11 +853,36 @@ def migrate_to_vanilla_st(
                         start_legacy_fn()
 
                     legacy_health = health_fn(legacy_port, timeout_seconds=30)
-                    rollback_info["legacyHealthy"] = bool(isinstance(legacy_health, dict) and legacy_health.get("ok") is True)
+                    legacy_healthy = bool(isinstance(legacy_health, dict) and legacy_health.get("ok") is True)
+                    rollback_info["legacyHealthy"] = legacy_healthy
 
+                    liveware_restored = True
+                    lw_restore_err = ""
                     if legacy_liveware_unregistered:
-                        lw_handler(action="restore_legacy", snapshot=legacy_liveware_snapshot)
-                    rollback_info["restored"] = True
+                        lw_restore = lw_handler(action="restore_legacy", snapshot=legacy_liveware_snapshot)
+                        liveware_restored = bool(isinstance(lw_restore, dict) and lw_restore.get("ok") is True)
+                        rollback_info["legacyLivewareRestored"] = liveware_restored
+                        if not liveware_restored:
+                            lw_restore_err = redact_error(
+                                (lw_restore.get("warnings") or lw_restore.get("error") or lw_restore.get("status"))
+                                if isinstance(lw_restore, dict)
+                                else "restore_legacy returned non-ok"
+                            )
+
+                    rollback_info["restored"] = bool(legacy_healthy and liveware_restored)
+                    if not rollback_info["restored"]:
+                        rb_issues = []
+                        if not legacy_healthy:
+                            rb_issues.append(
+                                redact_error(
+                                    (legacy_health or {}).get("error")
+                                    if isinstance(legacy_health, dict)
+                                    else "legacy health check failed"
+                                )
+                            )
+                        if not liveware_restored:
+                            rb_issues.append(lw_restore_err or "legacy Liveware restore failed")
+                        rollback_info["rollbackError"] = "; ".join(item for item in rb_issues if item)
                 except Exception as rb_err:
                     rollback_info["restored"] = False
                     rollback_info["rollbackError"] = redact_error(rb_err)

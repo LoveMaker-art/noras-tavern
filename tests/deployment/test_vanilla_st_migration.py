@@ -949,6 +949,199 @@ class VanillaStMigrationTests(unittest.TestCase):
             self.assertEqual((fx["hermes_home"] / "nora-instance.json").read_bytes(), inst_before)
             self.assertEqual((fx["hermes_home"] / "config.yaml").read_bytes(), cfg_before)
 
+    def test_rollback_reports_failed_when_legacy_health_or_liveware_restore_fails(self):
+        mod = load_module("nora_vanilla_migration_rb_fail", UPDATER / "vanilla_st_migration.py")
+
+        class StubSupervisor:
+            def snapshot(self):
+                return {"text": "[program:tavern]\n", "mode": 0o644}
+
+            def stop(self):
+                pass
+
+            def node_text(self, command, directory):
+                return f"[program:tavern]\ncommand={' '.join(command)}\ndirectory={directory}\n"
+
+            def install_text(self, text, **_kw):
+                pass
+
+            def start(self):
+                return 5200
+
+            def restore(self, snap):
+                pass
+
+        # Case A: legacy 8799 fails health check during rollback
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = self._build_fixture(Path(tmp))
+            res = mod.migrate_to_vanilla_st(
+                install_root=fx["install_root"],
+                hermes_home=fx["hermes_home"],
+                source_root=fx["source_root"],
+                vanilla_st_root=fx["vanilla_st_root"],
+                authorized=True,
+                target_port=8000,
+                legacy_port=8799,
+                health_timeout_seconds=0.5,
+                service_manager=StubSupervisor(),
+                port_check_fn=lambda _p: True,
+                health_check_fn=lambda port, **_kw: (
+                    {"ok": False, "error": "vanilla failed"}
+                    if port == 8000
+                    else {"ok": False, "error": "legacy 8799 dead Bearer sk-rb123"}
+                ),
+                liveware_fn=lambda *, action, **_kw: {"ok": True, "status": "updated", "snapshot": []},
+            )
+            self.assertFalse(res["ok"])
+            self.assertEqual(res["status"], "failed")
+            self.assertTrue(res["rollback"]["triggered"])
+            self.assertFalse(res["rollback"]["legacyHealthy"])
+            self.assertFalse(res["rollback"]["restored"])
+            self.assertIn("rollbackError", res["rollback"])
+            self.assertNotIn("sk-rb123", json.dumps(res))
+
+        # Case B: legacy 8799 is healthy, but restore_legacy Liveware returns ok=False
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = self._build_fixture(Path(tmp))
+
+            def lw_restore_fail(*, action, **_kw):
+                if action == "unregister_legacy":
+                    return {"ok": True, "snapshot": [{"app_id": "app-old", "name": "Tavern"}]}
+                if action == "restore_legacy":
+                    return {"ok": False, "status": "local-installed-liveware-pending", "warnings": ["tunnel bind failed"]}
+                raise AssertionError(action)
+
+            res = mod.migrate_to_vanilla_st(
+                install_root=fx["install_root"],
+                hermes_home=fx["hermes_home"],
+                source_root=fx["source_root"],
+                vanilla_st_root=fx["vanilla_st_root"],
+                authorized=True,
+                target_port=8000,
+                legacy_port=8799,
+                health_timeout_seconds=0.5,
+                service_manager=StubSupervisor(),
+                port_check_fn=lambda _p: True,
+                health_check_fn=lambda port, **_kw: {"ok": False, "error": "vanilla failed"} if port == 8000 else {"ok": True},
+                liveware_fn=lw_restore_fail,
+            )
+            self.assertFalse(res["ok"])
+            self.assertEqual(res["status"], "failed")
+            self.assertTrue(res["rollback"]["triggered"])
+            self.assertTrue(res["rollback"]["legacyHealthy"])
+            self.assertFalse(res["rollback"]["legacyLivewareRestored"])
+            self.assertFalse(res["rollback"]["restored"])
+            self.assertIn("rollbackError", res["rollback"])
+
+    def test_nora_instance_vanilla_start_stop_uses_managed_service_and_never_native_lifecycle(self):
+        import io
+        from contextlib import redirect_stdout
+
+        nora_instance = load_module("nora_instance_vanilla_ctl", ROOT / "ops/scripts/nora-instance.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            install_root = base / "opt-data"
+            hermes_home = base / "hermes"
+            vanilla_root = install_root / "apps/sillytavern-vanilla"
+            vanilla_root.mkdir(parents=True)
+            hermes_home.mkdir(parents=True)
+            (hermes_home / "nora-instance.json").write_text(json.dumps({
+                "schema": 1,
+                "deployment": "core",
+                "noraHome": str(hermes_home),
+                "hermesHome": str(hermes_home),
+                "installRoot": str(install_root),
+                "appRoot": str(vanilla_root),
+                "port": 8000,
+                "runtimeMode": "vanilla-st",
+            }), encoding="utf-8")
+            (hermes_home / "config.yaml").write_text(yaml.safe_dump({
+                "nora_tavern": {
+                    "installRoot": str(install_root),
+                    "stateRoot": str(install_root / "tavern-state"),
+                    "appRoot": str(vanilla_root),
+                    "port": 8000,
+                    "runtimeMode": "vanilla-st",
+                },
+                "mcp_servers": {
+                    "nora": {
+                        "env": {
+                            "NORA_MCP_BASE_URL": "http://127.0.0.1:8000",
+                            "NORA_MCP_PROJECT_ROOT": str(vanilla_root),
+                            "NORA_MCP_STATE_ROOT": str(install_root / "tavern-state"),
+                            "NORA_MCP_RUNTIME_MODE": "vanilla-st",
+                        }
+                    }
+                },
+            }), encoding="utf-8")
+
+            events = []
+
+            class StubService:
+                @classmethod
+                def discover(cls, home, app):
+                    events.append(("discover", Path(home).resolve(), Path(app).resolve()))
+                    return cls()
+
+                def start(self):
+                    events.append(("start",))
+                    return 9876
+
+                def stop(self):
+                    events.append(("stop",))
+
+            fake_sm = SimpleNamespace(ManagedService=StubService)
+            env_patch = {"HERMES_HOME": str(hermes_home)}
+
+            # start
+            buf = io.StringIO()
+            with patch.dict(os.environ, env_patch, clear=False), \
+                 patch.object(sys, "argv", ["nora-instance.py", "start"]), \
+                 patch.object(nora_instance, "_load_service_manager", return_value=fake_sm, create=True), \
+                 patch.object(nora_instance.subprocess, "run") as mock_run, \
+                 redirect_stdout(buf):
+                rc = nora_instance.main()
+            self.assertEqual(rc, 0)
+            mock_run.assert_not_called()
+            out = json.loads(buf.getvalue())
+            self.assertTrue(out["ok"])
+            self.assertEqual(out["mode"], "vanilla-st")
+            self.assertEqual(out["operation"], "start")
+            self.assertEqual(out["pid"], 9876)
+
+            # stop
+            buf = io.StringIO()
+            with patch.dict(os.environ, env_patch, clear=False), \
+                 patch.object(sys, "argv", ["nora-instance.py", "stop"]), \
+                 patch.object(nora_instance, "_load_service_manager", return_value=fake_sm, create=True), \
+                 patch.object(nora_instance.subprocess, "run") as mock_run, \
+                 redirect_stdout(buf):
+                rc = nora_instance.main()
+            self.assertEqual(rc, 0)
+            mock_run.assert_not_called()
+            out = json.loads(buf.getvalue())
+            self.assertTrue(out["ok"])
+            self.assertEqual(out["operation"], "stop")
+
+            # fail-closed when supervisord service is not discovered
+            class NoService:
+                @classmethod
+                def discover(cls, home, app):
+                    return None
+
+            buf = io.StringIO()
+            with patch.dict(os.environ, env_patch, clear=False), \
+                 patch.object(sys, "argv", ["nora-instance.py", "start"]), \
+                 patch.object(nora_instance, "_load_service_manager", return_value=SimpleNamespace(ManagedService=NoService), create=True), \
+                 patch.object(nora_instance.subprocess, "run") as mock_run, \
+                 redirect_stdout(buf):
+                rc = nora_instance.main()
+            self.assertEqual(rc, 1)
+            mock_run.assert_not_called()
+            out = json.loads(buf.getvalue())
+            self.assertFalse(out["ok"])
+            self.assertEqual(out["mode"], "vanilla-st")
+
 
 if __name__ == "__main__":
     unittest.main()

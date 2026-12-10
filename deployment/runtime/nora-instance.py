@@ -186,6 +186,24 @@ def verify_hermes_python(home, binding):
     return {**binding, 'hermesInstallDir': str(actual), 'python': str(Path(sys.executable).absolute())}
 
 
+def _load_service_manager(root):
+    import importlib.util
+    here = Path(__file__).resolve().parent
+    candidates = (
+        Path(root) / "apps/tavern-ops/updater/service_manager.py",
+        here.parent / "updater/service_manager.py",
+        here.parent / "shared/service_manager.py",
+    )
+    for script in candidates:
+        if script.is_file():
+            spec = importlib.util.spec_from_file_location("nora_vanilla_service_manager", script)
+            if spec and spec.loader:
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                return module
+    raise RuntimeError("未找到 service_manager.py，无法控制原版 SillyTavern 托管进程。")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("operation", choices=("check", "status", "start", "stop", "recover-existing", "initialize", "startup", "app-link"))
@@ -238,6 +256,46 @@ def main():
             return 0
         except Exception as error:
             print(json.dumps({"ok": False, "mode": "vanilla-st", "port": port, "error": integration.safe_error(error)}, ensure_ascii=False))
+            return 1
+    elif runtime_mode == "vanilla-st" and args.operation in ("start", "stop"):
+        try:
+            sm = _load_service_manager(root)
+            service = sm.ManagedService.discover(root, Path(config["appRoot"]))
+            if service is None:
+                print(json.dumps({
+                    "ok": False,
+                    "mode": "vanilla-st",
+                    "operation": args.operation,
+                    "port": port,
+                    "error": "未找到托管原版 SillyTavern 的 supervisord 服务，未执行操作。",
+                }, ensure_ascii=False))
+                return 1
+            if args.operation == "start":
+                pid = service.start()
+                print(json.dumps({
+                    "ok": True,
+                    "mode": "vanilla-st",
+                    "operation": "start",
+                    "port": port,
+                    "pid": pid,
+                }, ensure_ascii=False))
+            else:
+                service.stop()
+                print(json.dumps({
+                    "ok": True,
+                    "mode": "vanilla-st",
+                    "operation": "stop",
+                    "port": port,
+                }, ensure_ascii=False))
+            return 0
+        except Exception as error:
+            print(json.dumps({
+                "ok": False,
+                "mode": "vanilla-st",
+                "operation": args.operation,
+                "port": port,
+                "error": str(error),
+            }, ensure_ascii=False))
             return 1
     else:
         command = [str(Path(config['appRoot']) / 'native_lifecycle.py'), args.operation]
