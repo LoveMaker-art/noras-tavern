@@ -41,8 +41,10 @@ jobs:
       - run: npm --prefix nora-mcp ci --ignore-scripts --no-audit --no-fund
       - name: Qualify fixed core source and consumers
         run: node tooling/checks/core-source-gate.mjs
+      - name: Fetch and verify official SillyTavern 1.19.0 input
+        run: node tooling/vanilla-st-input.mjs fetch
       - name: Build and accept Linux core components
-        run: node tooling/release/build-core-components.mjs --output "$RUNNER_TEMP/core-batch"
+        run: node tooling/release/build-core-components.mjs --output "$RUNNER_TEMP/core-batch" --require-vanilla-st
       - uses: actions/upload-artifact@v4
         with:
           name: core-accepted-batch
