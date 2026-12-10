@@ -285,6 +285,7 @@ class VanillaStMigrationTests(unittest.TestCase):
             self.assertEqual(hermes_cfg["model"], {"provider": "custom:nora-launcher", "default": "hermes-main-model"})
             self.assertEqual(hermes_cfg["mcp_servers"]["nora"]["env"]["NORA_MCP_BASE_URL"], "http://127.0.0.1:8000")
             self.assertEqual(hermes_cfg["mcp_servers"]["nora"]["env"]["NORA_MCP_RUNTIME_MODE"], "vanilla-st")
+            self.assertEqual(hermes_cfg["mcp_servers"]["nora"]["env"]["NORA_MCP_HERMES_HOME"], str(fx["hermes_home"].resolve()))
 
             # 6. Instance record & supervisor switched to 8000 vanilla-st
             inst = json.loads((fx["hermes_home"] / "nora-instance.json").read_text(encoding="utf-8"))

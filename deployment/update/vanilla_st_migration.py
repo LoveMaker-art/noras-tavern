@@ -625,6 +625,7 @@ def verify_vanilla_st_health(port: int, *, timeout_seconds: float = 60.0, poll_i
 def _update_hermes_config_for_vanilla(
     hermes_config_path: Path,
     *,
+    hermes_home: Path,
     target_port: int,
     vanilla_st_root: Path,
     vanilla_data_root: Path,
@@ -653,6 +654,7 @@ def _update_hermes_config_for_vanilla(
             env["NORA_MCP_CONFIG_PATH"] = str(vanilla_config_path)
             env["NORA_MCP_NATIVE_DATA_ROOT"] = str(vanilla_data_root)
             env["NORA_MCP_USER_DATA_ROOT"] = str(vanilla_data_root / "default-user")
+            env["NORA_MCP_HERMES_HOME"] = str(hermes_home)
     _atomic_write_bytes(
         hermes_config_path,
         yaml.safe_dump(updated, sort_keys=False, allow_unicode=True).encode("utf-8"),
@@ -958,6 +960,7 @@ def migrate_to_vanilla_st(
             )
             _update_hermes_config_for_vanilla(
                 hermes_cfg_path,
+                hermes_home=hermes_home,
                 target_port=target_port,
                 vanilla_st_root=vanilla_st_root,
                 vanilla_data_root=vanilla_data,
