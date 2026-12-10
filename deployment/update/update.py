@@ -1215,14 +1215,24 @@ def prepare_vanilla_st_candidate(release_dir, work, install_root, manifest):
     candidate = Path(work) / "vanilla-st-candidate"
     extract_vanilla_st(release_dir, candidate, manifest)
     required = package_dependency_manifests(candidate)
-    current = Path(install_root) / "apps/sillytavern-vanilla"
+    reuse_sources = (
+        Path(install_root) / "apps/sillytavern-vanilla",
+        Path(install_root) / "apps/sillytavern-standalone",
+    )
     modules_dir = candidate / "node_modules"
+    reuse_match = next(
+        (
+            src for src in reuse_sources
+            if same_file(candidate / "package-lock.json", src / "package-lock.json")
+            and (src / "node_modules").is_dir()
+            and all((src / "node_modules" / rel).is_file() for rel in required)
+        ),
+        None,
+    )
     if not required or (modules_dir.is_dir() and all((modules_dir / rel).is_file() for rel in required)):
         dep_mode = "bundled"
-    elif (same_file(candidate / "package-lock.json", current / "package-lock.json")
-          and (current / "node_modules").is_dir()
-          and all((current / "node_modules" / rel).is_file() for rel in required)):
-        shutil.copytree(current / "node_modules", modules_dir, symlinks=True, copy_function=link_or_copy)
+    elif reuse_match is not None:
+        shutil.copytree(reuse_match / "node_modules", modules_dir, symlinks=True, copy_function=link_or_copy)
         dep_mode = "reused"
     else:
         before = {}
@@ -2240,6 +2250,25 @@ def _install_vanilla_st(
                 install_agents(hermes_home, desired_agents)
             if config_changed:
                 atomic(config_path, mcp_config, before_replace=lambda: require_config_input(config_path, config_source))
+
+            # Normalize nora-instance.json so pilot installs (e.g. apps/sillytavern-standalone) align with apps/sillytavern-vanilla
+            instance_marker = hermes_home / "nora-instance.json"
+            if instance_marker.is_file():
+                try:
+                    marker_data = json.loads(instance_marker.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    marker_data = None
+                if isinstance(marker_data, dict):
+                    canonical_vanilla_root = str(install_root / "apps/sillytavern-vanilla")
+                    marker_updated = dict(marker_data)
+                    marker_updated["runtimeMode"] = "vanilla-st"
+                    marker_updated["port"] = int(target_port)
+                    marker_updated["appRoot"] = canonical_vanilla_root
+                    marker_updated["vanillaStRoot"] = canonical_vanilla_root
+                    marker_updated["vanillaDataRoot"] = str(active_state / "vanilla-st")
+                    marker_updated["vanillaConfigPath"] = str(active_state / "vanilla-st-runtime/config.yaml")
+                    if marker_updated != marker_data:
+                        json_write(instance_marker, marker_updated)
 
             # Idempotent soft-furnishing supplement (never overwrites user themes/presets/cards/chats/SOUL/USER/greeting)
             live_tpl = install_root / "apps/tavern-ops/installer/vanilla_st_template.py"

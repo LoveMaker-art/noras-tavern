@@ -427,9 +427,17 @@ def resolve_update_target(hermes_home=None, install_root=None, *, managed_home=N
     """
     home = Path(hermes_home).expanduser().resolve() if hermes_home else default_hermes_home()
     binding = instance_paths(home)
-    expected_app_rel = 'apps/sillytavern-vanilla' if binding and binding.get('runtimeMode') == 'vanilla-st' else 'apps/tavern-runtime'
-    if binding and Path(binding['appRoot']) != Path(binding['installRoot'])/expected_app_rel:
-        raise RuntimeError('当前程序入口与发布包目录不一致；installRoot 应指向包含 apps 的程序根目录。未移动数据或开始更新。')
+    if binding:
+        install_root_path = Path(binding['installRoot'])
+        if binding.get('runtimeMode') == 'vanilla-st':
+            allowed_app_roots = {
+                install_root_path / 'apps/sillytavern-vanilla',
+                install_root_path / 'apps/sillytavern-standalone',
+            }
+        else:
+            allowed_app_roots = {install_root_path / 'apps/tavern-runtime'}
+        if Path(binding['appRoot']) not in allowed_app_roots:
+            raise RuntimeError('当前程序入口与发布包目录不一致；installRoot 应指向包含 apps 的程序根目录。未移动数据或开始更新。')
     managed_error = "此实例由诺拉启动器管理，禁止用 Tavern 单体更新器覆盖完整 Nora 系统。请在启动器中检查版本。"
     core_binding = binding is not None and not binding['desktopManaged']
     instance = managed_instance(home, managed_home) if managed_home and not core_binding else None
@@ -523,7 +531,9 @@ def resolve_update_target(hermes_home=None, install_root=None, *, managed_home=N
         known.append(Path(os.environ["NORA_TAVERN_HOME"]).expanduser() / "tavern")
     for root in known:
         if (root / "tavern-updates/installed.json").is_file() or (
-                ((root / "apps/tavern-runtime").is_dir() or (root / "apps/sillytavern-vanilla").is_dir())
+                ((root / "apps/tavern-runtime").is_dir()
+                 or (root / "apps/sillytavern-vanilla").is_dir()
+                 or (root / "apps/sillytavern-standalone").is_dir())
                 and (root / "tavern-state").is_dir()):
             add("现有安装 " + str(root), root)
     if len(set(candidates.values())) > 1:
@@ -540,8 +550,8 @@ def resolve_update_target(hermes_home=None, install_root=None, *, managed_home=N
     if (root / "tavern-updates/nora-system.json").exists() and not instance and not core_binding:
         raise RuntimeError(managed_error)
     app = root / "apps/tavern-runtime"
-    vanilla_app = root / "apps/sillytavern-vanilla"
-    vanilla_ready = (vanilla_app / "server.js").is_file() and (vanilla_app / "package.json").is_file()
+    vanilla_candidates = (root / "apps/sillytavern-vanilla", root / "apps/sillytavern-standalone")
+    vanilla_ready = any((cand / "server.js").is_file() and (cand / "package.json").is_file() for cand in vanilla_candidates)
     partial = validate_partial_repair(home, root, instance) if instance and validate_partial else None
     pending = not instance and pending_standalone_recovery(home, root)
     state = Path(binding['stateRoot']) if binding else root / 'tavern-state'

@@ -97,16 +97,16 @@ Use the verified interpreter to run this skill's `scripts/update.py`:
 After a 1.x → 2.0 upgrade, legacy user data (`tavern-state/native`) remains
 read-only in place and is never deleted automatically; the retired legacy
 program (`apps/tavern-runtime`) is kept temporarily so 60s rollback remains
-safe. Use the verified Hermes Python to run `scripts/nora-instance.py` when the
-owner explicitly requests either follow-up action:
+safe. Use the verified Hermes Python to run `$HERMES_HOME/scripts/nora-instance.py`
+when the owner explicitly requests either follow-up action:
 
 - **Read-only cold archive export**:
-  `scripts/nora-instance.py archive-legacy-state --output <path.tar.gz>`
+  `"$NORA_PYTHON" "$HERMES_HOME/scripts/nora-instance.py" archive-legacy-state --output <path.tar.gz>`
   Packages `tavern-state/native` into a verified `.tar.gz` archive (rejecting
   symlinks or path escapes), prints file size, entry count and SHA-256, and
   never modifies or deletes the original directory.
 - **Explicit disk cleanup of retired legacy runtime**:
-  `scripts/nora-instance.py cleanup-legacy-runtime --confirm`
+  `"$NORA_PYTHON" "$HERMES_HOME/scripts/nora-instance.py" cleanup-legacy-runtime --confirm`
   Run only after 2.0 has been verified stable and the owner explicitly confirms
   freeing disk space. It enforces four hard gates (`--confirm`,
   `nora-instance.json` `runtimeMode == "vanilla-st"`, port `8000` health check

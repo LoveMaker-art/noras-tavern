@@ -1051,6 +1051,68 @@ class UpdateVanillaStLifecycleTests(unittest.TestCase):
             cfg = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))
             self.assertEqual(cfg["mcp_servers"]["nora"]["env"]["NORA_MCP_BASE_URL"], "http://127.0.0.1:8799")
 
+    def test_pilot_20_sillytavern_standalone_upgrades_cleanly_to_sillytavern_vanilla(self):
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            base = Path(tmp).resolve()
+            release = base / "release-v2"
+            manifest, manifest_sha = build_release_bundle(
+                release,
+                version="2.7.3",
+                commit="3" * 40,
+                include_vanilla_st=True,
+                vanilla_st_kwargs={"server_js_body": b"// official 1.19.0\n"},
+            )
+            fx = self._seed_vanilla_20_instance(base, release, manifest)
+            home = fx["home"]
+            # Simulate early 2.0 pilot migrated with apps/sillytavern-standalone
+            standalone_dir = home / "apps/sillytavern-standalone"
+            shutil.move(str(home / "apps/sillytavern-vanilla"), str(standalone_dir))
+            (standalone_dir / ".nora-vanilla-st.json").unlink(missing_ok=True)
+            inst_path = home / "nora-instance.json"
+            inst = json.loads(inst_path.read_text(encoding="utf-8"))
+            inst["appRoot"] = str(standalone_dir)
+            inst["vanillaStRoot"] = str(standalone_dir)
+            inst_path.write_text(json.dumps(inst, indent=2), encoding="utf-8")
+            cfg_path = home / "config.yaml"
+            cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+            if isinstance(cfg.get("nora_tavern"), dict):
+                cfg["nora_tavern"]["appRoot"] = str(standalone_dir)
+            cfg["mcp_servers"]["nora"]["env"]["NORA_MCP_PROJECT_ROOT"] = str(standalone_dir)
+            cfg["mcp_servers"]["nora"]["env"]["NORA_MCP_ST_ROOT"] = str(standalone_dir)
+            cfg_path.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+
+            fake_service = FakeService()
+            stdout = io.StringIO()
+            stack.enter_context(mock.patch.dict(os.environ, {}, clear=False))
+            stack.enter_context(mock.patch.object(UPDATER, "discover_vanilla_st_service", return_value=fake_service))
+            stack.enter_context(mock.patch.object(UPDATER, "verify_vanilla_st_health", return_value={"ok": True, "version": "1.19.0", "csrf": True}))
+            stack.enter_context(mock.patch.object(UPDATER, "refresh_liveware", return_value={"status": "updated"}))
+            stack.enter_context(mock.patch.object(UPDATER, "install_update_check", return_value={"status": "installed"}))
+            stack.enter_context(mock.patch.object(UPDATER, "_run_vanilla_npm_ci", side_effect=AssertionError("should reuse node_modules from sillytavern-standalone")))
+            stack.enter_context(mock.patch.object(UPDATER, "log"))
+            stack.enter_context(mock.patch("sys.stdout", stdout))
+
+            UPDATER.install(SimpleNamespace(
+                home=home,
+                install_root=home,
+                managed_home=None,
+                release_dir=release,
+                manifest_sha256=manifest_sha,
+                allow_candidate=True,
+            ))
+
+            out = json.loads(stdout.getvalue())
+            self.assertEqual(out["status"], "installed")
+            self.assertEqual(out["dependencies"]["vanillaSt"], "reused")
+            self.assertTrue((home / "apps/sillytavern-vanilla/server.js").is_file())
+            updated_inst = json.loads(inst_path.read_text(encoding="utf-8"))
+            self.assertEqual(updated_inst["appRoot"], str(home / "apps/sillytavern-vanilla"))
+            self.assertEqual(updated_inst["vanillaStRoot"], str(home / "apps/sillytavern-vanilla"))
+            updated_cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+            self.assertEqual(updated_cfg["mcp_servers"]["nora"]["env"]["NORA_MCP_PROJECT_ROOT"], str(home / "apps/sillytavern-vanilla"))
+            self.assertEqual(updated_cfg["mcp_servers"]["nora"]["env"]["NORA_MCP_BASE_URL"], "http://127.0.0.1:8000")
+            self.assertEqual(updated_cfg["mcp_servers"]["nora"]["env"]["NORA_MCP_HERMES_HOME"], str(home))
+
 
 if __name__ == "__main__":
     unittest.main()
