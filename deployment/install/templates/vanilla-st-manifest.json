@@ -15,14 +15,23 @@
   ],
   "configDefaults": {
     "listen": false,
+    "listenAddress": {
+      "ipv4": "127.0.0.1",
+      "ipv6": "[::]"
+    },
     "port": 8000,
-    "whitelistMode": true,
+    "whitelistMode": false,
     "whitelist": [
       "::1",
       "127.0.0.1"
     ],
-    "enableForwardedWhitelist": true,
+    "enableForwardedWhitelist": false,
     "whitelistDockerHosts": true,
+    "hostWhitelist": {
+      "enabled": false,
+      "scan": false,
+      "hosts": []
+    },
     "basicAuthMode": false,
     "enableUserAccounts": false,
     "disableCsrfProtection": false,

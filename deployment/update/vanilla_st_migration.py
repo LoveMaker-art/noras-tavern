@@ -22,7 +22,9 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -146,6 +148,170 @@ def _load_template_module():
 
 class ServiceManagerUnavailableError(RuntimeError):
     code = "SERVICE_MANAGER_UNAVAILABLE"
+
+
+class _DropinVanillaService:
+    """Manage a drop-in supervisord unit (sillytavern-vanilla.conf) on ClawNest 1.x pods.
+
+    Used when legacy 8799 is owned by native_lifecycle.py rather than an existing supervisord
+    program, while supervisord watches ``<install_root>/.clawling/supervisord/*.conf``.
+    """
+
+    def __init__(self, conf_path: Path, socket_path: str, *, name: str = "sillytavern-vanilla", log_path: Path | None = None, sm_mod=None):
+        import xmlrpc.client
+        self.file = Path(conf_path)
+        self.name = name
+        self.socket_path = socket_path
+        self.log_path = Path(log_path) if log_path else None
+        transport = sm_mod.UnixTransport(socket_path)
+        self.rpc = xmlrpc.client.ServerProxy("http://localhost/RPC2", transport=transport).supervisor
+
+    def snapshot(self) -> dict:
+        if self.file.is_file():
+            return {
+                "existed": True,
+                "text": self.file.read_text(encoding="utf-8"),
+                "mode": self.file.stat().st_mode & 0o777,
+            }
+        return {"existed": False, "text": None, "mode": 0o644}
+
+    def node_text(self, command: list[str], directory: str) -> str:
+        lines = [
+            f"[program:{self.name}]",
+            f"command={shlex.join(command)}",
+            f"directory={directory}",
+            "autostart=true",
+            "autorestart=true",
+            "startsecs=5",
+            "stopasgroup=true",
+            "killasgroup=true",
+            "stopwaitsecs=20",
+            'environment=NODE_ENV="production"',
+        ]
+        if self.log_path is not None:
+            self.log_path.parent.mkdir(parents=True, exist_ok=True)
+            lines.extend([
+                f"stdout_logfile={self.log_path}",
+                "stdout_logfile_maxbytes=5MB",
+                "stdout_logfile_backups=2",
+                "redirect_stderr=true",
+            ])
+        return "\n".join(lines) + "\n"
+
+    def install_text(self, text: str, *, mode: int = 0o644, **_kw) -> None:
+        _atomic_write_bytes(self.file, text.encode("utf-8"), mode=mode)
+        self.rpc.reloadConfig()
+
+    def stop(self) -> None:
+        try:
+            info = self.rpc.getProcessInfo(self.name)
+            state = str(info.get("statename", "")).lower()
+            if state in ("running", "starting"):
+                self.rpc.stopProcess(self.name, True)
+        except Exception:
+            pass
+
+    def start(self) -> int:
+        try:
+            state = str(self.rpc.getProcessInfo(self.name).get("statename", "")).lower()
+        except Exception:
+            self.rpc.reloadConfig()
+            state = str(self.rpc.getProcessInfo(self.name).get("statename", "")).lower()
+        if state not in ("running", "starting"):
+            self.rpc.startProcess(self.name, True)
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            info = self.rpc.getProcessInfo(self.name)
+            if str(info.get("statename", "")).lower() == "running" and info.get("pid"):
+                return int(info["pid"])
+            time.sleep(0.2)
+        raise RuntimeError("原版 SillyTavern 托管进程未能在 30 秒内进入运行态")
+
+    def restore(self, snap: dict) -> None:
+        if isinstance(snap, dict) and snap.get("existed") and snap.get("text") is not None:
+            _atomic_write_bytes(self.file, snap["text"].encode("utf-8"), mode=snap.get("mode", 0o644))
+        else:
+            self.file.unlink(missing_ok=True)
+        self.rpc.reloadConfig()
+
+
+def _discover_clawnest_dropin_service(
+    install_root: Path,
+    *,
+    vanilla_data: Path,
+    sm_mod,
+    manager_config: str | Path | None = None,
+) -> _DropinVanillaService | None:
+    """Detect ClawNest 1.x container layout: supervisord watches <install_root>/.clawling/supervisord/*.conf
+    while legacy 8799 is controlled by apps/tavern-runtime/native_lifecycle.py.
+    """
+    native_lifecycle = install_root / "apps/tavern-runtime/native_lifecycle.py"
+    if not native_lifecycle.is_file():
+        return None
+    if manager_config is None:
+        try:
+            argv = Path("/proc/1/cmdline").read_bytes().split(b"\0")
+        except OSError:
+            return None
+        if not argv or Path(os.fsdecode(argv[0])).name != "supervisord":
+            return None
+        values = [os.fsdecode(value) for value in argv if value]
+        manager_config = next(
+            (values[index + 1] for index, value in enumerate(values[:-1]) if value in ("-c", "--configuration")),
+            None,
+        )
+        if not manager_config:
+            return None
+    main_cfg = Path(manager_config)
+    if not main_cfg.is_file():
+        return None
+    document = sm_mod.parse(main_cfg.read_text(encoding="utf-8"))
+    socket_path = document.get("unix_http_server", "file", fallback="").strip()
+    if not socket_path:
+        return None
+    include_patterns = shlex.split(document.get("include", "files", fallback=""))
+    target_dir = (install_root / ".clawling/supervisord").resolve()
+    matched = False
+    for pattern in include_patterns:
+        pat_path = Path(pattern)
+        if not pat_path.is_absolute():
+            pat_path = (main_cfg.parent / pat_path).resolve()
+        if pat_path.parent.resolve() == target_dir:
+            matched = True
+            break
+    if not matched:
+        return None
+    target_dir.mkdir(parents=True, exist_ok=True)
+    return _DropinVanillaService(
+        target_dir / "sillytavern-vanilla.conf",
+        socket_path,
+        name="sillytavern-vanilla",
+        log_path=vanilla_data / "server.log",
+        sm_mod=sm_mod,
+    )
+
+
+def _run_legacy_native_lifecycle(
+    install_root: Path,
+    hermes_home: Path,
+    operation: str,
+    *,
+    port: int | None = None,
+) -> None:
+    script = install_root / "apps/tavern-runtime/native_lifecycle.py"
+    cmd = [sys.executable, "-B", str(script), operation]
+    if operation != "stop" and port is not None:
+        cmd.extend(["--port", str(int(port))])
+    env = {
+        **os.environ,
+        "HERMES_HOME": str(hermes_home),
+        "TAVERN_DATA_ROOT": str(install_root),
+        "TAVERN_STATE_DIR": str(install_root / "tavern-state"),
+        "TAVERN_APP_DIR": str(install_root / "apps/tavern-runtime"),
+    }
+    res = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=60, check=False)
+    if res.returncode != 0:
+        raise RuntimeError(redact_error(res.stderr or res.stdout or f"native_lifecycle {operation} exit {res.returncode}"))
 
 
 def _load_service_manager_module():
@@ -663,12 +829,26 @@ def migrate_to_vanilla_st(
         try:
             # Preflight checks before mutating anything or stopping legacy 8799
             _check_no_inflight_update(install_root)
+            dropin_mode = False
             if service_manager is None and not (stop_legacy_fn is not None and start_vanilla_fn is not None):
                 sm_mod = _load_service_manager_module()
                 service_manager = sm_mod.ManagedService.discover(
                     install_root,
                     install_root / "apps/tavern-runtime",
                 )
+                if service_manager is None:
+                    dropin = _discover_clawnest_dropin_service(
+                        install_root,
+                        vanilla_data=vanilla_data,
+                        sm_mod=sm_mod,
+                    )
+                    if dropin is not None:
+                        service_manager = dropin
+                        dropin_mode = True
+                        if stop_legacy_fn is None:
+                            stop_legacy_fn = lambda: _run_legacy_native_lifecycle(install_root, hermes_home, "stop")
+                        if start_legacy_fn is None:
+                            start_legacy_fn = lambda: _run_legacy_native_lifecycle(install_root, hermes_home, "start", port=legacy_port)
                 if service_manager is None:
                     raise ServiceManagerUnavailableError(
                         "未发现受管 supervisord 服务且未提供显式生命周期回调，无法执行单进程替换（已中止，原实例零改动）。"
@@ -689,10 +869,10 @@ def migrate_to_vanilla_st(
             # 1. Stop legacy 8799 so single container avoids dual-process OOM
             failure_stage = "stop-legacy"
             record_stage(failure_stage)
-            if service_manager is not None:
-                service_manager.stop()
-            elif stop_legacy_fn is not None:
+            if stop_legacy_fn is not None:
                 stop_legacy_fn()
+            elif service_manager is not None:
+                service_manager.stop()
             legacy_stopped = True
 
             # 2. Unregister legacy Tavern & Story Profile Liveware entries
@@ -743,7 +923,7 @@ def migrate_to_vanilla_st(
                 vanilla_cmd = [
                     node_bin,
                     str(vanilla_st_root / "server.js"),
-                    "--config", str(vanilla_cfg),
+                    "--configPath", str(vanilla_cfg),
                     "--dataRoot", str(vanilla_data),
                     "--port", str(int(target_port)),
                 ]
@@ -847,10 +1027,10 @@ def migrate_to_vanilla_st(
                     _restore_file_snapshot(hermes_cfg_path, hermes_cfg_snapshot)
                     _restore_file_snapshot(mode_marker_path, mode_marker_snapshot)
 
-                    if service_manager is not None:
-                        service_manager.start()
-                    elif start_legacy_fn is not None:
+                    if start_legacy_fn is not None:
                         start_legacy_fn()
+                    elif service_manager is not None and not dropin_mode:
+                        service_manager.start()
 
                     legacy_health = health_fn(legacy_port, timeout_seconds=30)
                     legacy_healthy = bool(isinstance(legacy_health, dict) and legacy_health.get("ok") is True)

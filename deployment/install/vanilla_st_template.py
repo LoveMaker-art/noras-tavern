@@ -176,8 +176,14 @@ def render_config_dict(
     config["dataRoot"] = str(Path(data_root).expanduser().resolve())
     config["port"] = int(port)
     config["listen"] = False
-    config["whitelistMode"] = True
+    listen_addr = config.setdefault("listenAddress", {})
+    listen_addr["ipv4"] = "127.0.0.1"
+    listen_addr.setdefault("ipv6", "[::]")
+    # Loopback-only behind ClawNest Liveware private tunnel: do not 403 on forwarded mobile IPs or Liveware app Host.
+    config["whitelistMode"] = False
+    config["enableForwardedWhitelist"] = False
     config["whitelist"] = ["::1", "127.0.0.1"]
+    config["hostWhitelist"] = {"enabled": False, "scan": False, "hosts": []}
     # Mandatory resource guards (US-001): never auto-update or auto-download background models/plugins.
     extensions = config.setdefault("extensions", {})
     extensions["enabled"] = True

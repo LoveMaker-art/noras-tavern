@@ -1142,6 +1142,90 @@ class VanillaStMigrationTests(unittest.TestCase):
             self.assertFalse(out["ok"])
             self.assertEqual(out["mode"], "vanilla-st")
 
+    def test_clawnest_dropin_layout_uses_configPath_native_lifecycle_and_rolls_back(self):
+        mod = load_module("nora_vanilla_migration_dropin", UPDATER / "vanilla_st_migration.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = self._build_fixture(Path(tmp))
+            # Simulate real ClawNest 1.x layout: native_lifecycle.py owns legacy 8799,
+            # while supervisord watches <install_root>/.clawling/supervisord/*.conf
+            native_lc = fx["install_root"] / "apps/tavern-runtime/native_lifecycle.py"
+            native_lc.parent.mkdir(parents=True, exist_ok=True)
+            native_lc.write_text("# stub\n", encoding="utf-8")
+
+            dropin_dir = fx["install_root"] / ".clawling/supervisord"
+            dropin_dir.mkdir(parents=True, exist_ok=True)
+            conf_file = dropin_dir / "sillytavern-vanilla.conf"
+
+            events = []
+            installed_cmds = []
+
+            class StubDropinService:
+                def __init__(self):
+                    self.file = conf_file
+
+                def snapshot(self):
+                    return {"existed": self.file.is_file(), "text": None, "mode": 0o644}
+
+                def node_text(self, command, directory):
+                    installed_cmds.append(list(command))
+                    return f"[program:sillytavern-vanilla]\ncommand={' '.join(command)}\ndirectory={directory}\n"
+
+                def install_text(self, text, *, mode=0o644, **_kw):
+                    events.append("dropin:install")
+                    self.file.write_text(text, encoding="utf-8")
+
+                def start(self):
+                    events.append("dropin:start")
+                    return 6001
+
+                def stop(self):
+                    events.append("dropin:stop")
+
+                def restore(self, snap):
+                    events.append("dropin:restore")
+                    if not snap.get("existed"):
+                        self.file.unlink(missing_ok=True)
+
+            class EmptyDiscovery:
+                @classmethod
+                def discover(cls, home, app):
+                    return None
+
+            fake_sm_mod = SimpleNamespace(ManagedService=EmptyDiscovery)
+            with patch.object(mod, "_load_service_manager_module", return_value=fake_sm_mod), \
+                 patch.object(mod, "_discover_clawnest_dropin_service", return_value=StubDropinService()), \
+                 patch.object(mod, "_run_legacy_native_lifecycle", side_effect=lambda _r, _h, op, **kw: events.append((f"legacy:{op}", kw.get("port")))):
+                res = mod.migrate_to_vanilla_st(
+                    install_root=fx["install_root"],
+                    hermes_home=fx["hermes_home"],
+                    source_root=fx["source_root"],
+                    vanilla_st_root=fx["vanilla_st_root"],
+                    authorized=True,
+                    target_port=8000,
+                    legacy_port=8799,
+                    health_timeout_seconds=0.5,
+                    port_check_fn=lambda _p: True,
+                    health_check_fn=lambda port, **_kw: {"ok": False, "error": "boom"} if port == 8000 else {"ok": True},
+                    liveware_fn=lambda *, action, **_kw: {"ok": True, "status": "updated", "snapshot": []},
+                )
+            self.assertFalse(res["ok"])
+            self.assertEqual(res["status"], "rolled_back")
+            self.assertTrue(installed_cmds)
+            self.assertIn("--configPath", installed_cmds[0])
+            self.assertNotIn("--config", installed_cmds[0])
+            self.assertEqual(
+                events,
+                [
+                    ("legacy:stop", None),
+                    "dropin:install",
+                    "dropin:start",
+                    "dropin:stop",
+                    "dropin:restore",
+                    ("legacy:start", 8799),
+                ],
+            )
+            self.assertFalse(conf_file.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
