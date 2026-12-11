@@ -117,6 +117,7 @@ This workflow covers `US-001` ~ `US-004` for configuring Chat Completion APIs sa
 ### Scope & Hard No-Gos
 - **Supported on Tavern side**: Chat Completion official providers (`openai`, `claude`, `makersuite`, `deepseek`, `openrouter`, `xai`, `moonshot`, `siliconflow`, `minimax`, `groq`, `mistralai`, etc.) and OpenAI-compatible custom relays (`source: "custom"` + `customUrl`).
 - **Explicitly unsupported (state boundary honestly)**: Do NOT configure local Text Completion backends (such as Kobold / Oobabooga), image generation (生图), TTS, or other non-text-chat keys through this workflow; do not pre-bind a default platform model; never edit SillyTavern frontend UI.
+- **Zero `terminal`/`curl` key probing (严禁终端预探测)**: Never pass a user's API Key to `terminal`, `curl`, Python/Node one-liners, or temp files even for "read-only pre-probing" before user confirmation—doing so leaks plaintext keys into shell history/process args and bypasses SSRF protection and redacted audit logging. All Tavern connectivity probes MUST happen exclusively via `st.connection.configure` 内置探测 after explicit user confirmation (and Nora main-model verification exclusively via `model-provider-config`).
 - **Refuse plaintext key reads (索要明文直接拒答)**: If the user asks to view, export, or recite any saved API Key, **refuse directly** in plain language (“出于安全我只能帮你新增、切换或删掉旧配置，读取不了已保存密钥的明文；如果需要核对，你可以去对应服务商后台重新查看或生成新 Key 发我替换”).
 
 ### Step A: Target Disambiguation & Missing-Field Clarification (Zero Writes)

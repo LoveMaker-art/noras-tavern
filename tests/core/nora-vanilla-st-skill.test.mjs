@@ -318,4 +318,10 @@ test('chat-api-config stage 2: AGENTS.md, tavern skill, vanilla-st.md, and st-kb
     assert.match(kbConn, /forceSave/);
     assert.match(kbConn, /只写/);
     assert.match(kbConn, /永不读取|严禁读取|不支持读取.*明文/);
+
+    // 6. Explicitly ban terminal/curl/script API key pre-probing across AGENTS.md, SKILL.md, and vanilla-st.md
+    assert.match(agents, /terminal.*curl|curl.*探测|严禁.*(?:terminal|终端|curl).*?(?:探测|API\s*Key|密钥)/i);
+    assert.match(skill, /terminal|curl/i);
+    assert.match(vanillaRef, /terminal|curl/i);
+    assert.match(vanillaRef, /st\.connection\.configure.*内置探测|only.*st\.connection\.configure.*probe|never.*(?:terminal|curl).*probe/i);
 });
