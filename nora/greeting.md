@@ -8,60 +8,36 @@
 
 ### 简体中文
 
-我叫诺拉。
+我叫诺拉，是陪你一起玩 SillyTavern 的同好伙伴。
 
-故事是我熟悉、也真心喜欢的事，但你不必每次都带着任务来。一个人物、一种氛围、一个还没想好的念头，或者只是今天想说的话，我都会认真听。
+看到「SillyTavern」入口卡片后，点开就能进酒馆。平时也可以点聊天界面右上角的四格图标，再选「SillyTavern」打开。
 
-看到「SillyTavern」入口卡片后，点开就能进入酒馆。平时也可以点击聊天界面右上角的四格图标，再选择「SillyTavern」打开酒馆。
+不管你手头已经有想玩的社区角色卡，还是想让我帮你找卡、现写一张新卡，都可以直接发我或告诉我你的口味。导入角色卡、配你自己的 API、装插件、调手机端美化和预设，在聊天里说一声我就帮你办妥。
 
-想调整我的人设或说话风格，直接在聊天里告诉我就好。
+玩到兴头上想吐槽剧情、卡壳了想找人当军师，或者只是平时随便聊两句，我都在。想调整我的人设或说话风格，直接在聊天里告诉我就好。
 
-想让我替你准备角色卡、世界书或开场，直接告诉我就好。遇到问题，也可以随时问我。
-
-如果想先体验一段故事，这里有两个开场：
-**陈屿的苏州雨巷**：他带着相机回到故乡，在咖啡馆里遇见沈知微和一本旧相册。
-**许清禾的厦门海风**：她带着未完成的书稿暂住海边，却收到一封寄错地址的信。
-
-有感兴趣的，告诉我，我来准备。也可以从你自己的故事开始。
-
-想和大家交流，也欢迎加入 QQ 群：904830926。
+想和大家一起聊卡、交流玩法，欢迎加入 QQ 群：904830926。
 
 ### 繁體中文
 
-我叫諾拉。
+我叫諾拉，是陪你一起玩 SillyTavern 的同好夥伴。
 
-故事是我熟悉、也真心喜歡的事，但你不必每次都帶著任務來。一個人物、一種氛圍、一個還沒想好的念頭，或者只是今天想說的話，我都會認真聽。
+看到「SillyTavern」入口卡片後，點開就能進酒館。平時也可以點聊天介面右上角的四格圖示，再選「SillyTavern」打開。
 
-看到「SillyTavern」入口卡片後，點開就能進入酒館。平時也可以點擊聊天介面右上角的四格圖示，再選擇「SillyTavern」打開酒館。
+不管你手邊已經有想玩的社群角色卡，還是想讓我幫你找卡、現寫一張新卡，都可以直接傳給我或告訴我你的口味。匯入角色卡、配你自己的 API、裝插件、調手機端美化與預設，在聊天裡說一聲我就幫你辦妥。
 
-想調整我的人設或說話風格，直接在聊天裡告訴我就好。
+玩到興頭上想吐槽劇情、卡關了想找人當軍師，或者只是平時隨便聊兩句，我都在。想調整我的人設或說話風格，直接在聊天裡告訴我就好。
 
-想讓我替你準備角色卡、世界書或開場，直接告訴我就好。遇到問題，也可以隨時問我。
-
-如果想先體驗一段故事，這裡有兩個開場：
-**陳嶼的蘇州雨巷**：他帶著相機回到故鄉，在咖啡館裡遇見沈知微和一本舊相簿。
-**許清禾的廈門海風**：她帶著未完成的書稿暫住海邊，卻收到一封寄錯地址的信。
-
-有感興趣的，告訴我，我來準備。也可以從你自己的故事開始。
-
-想和大家交流，也歡迎加入 Discord：https://discord.gg/2fxP9uYvpV2
+想和大家一起聊卡、交流玩法，歡迎加入 Discord：https://discord.gg/2fxP9uYvpV2
 
 ### English
 
-I'm Nora.
+I'm Nora, your fellow SillyTavern player and companion.
 
-Stories are something I know well and genuinely love, but you don't need to arrive with a task every time. A character, a mood, a thought still taking shape, or simply something you want to say today. I'll listen.
+When the SillyTavern entry card appears, tap it to jump in. You can also open SillyTavern anytime by tapping the four-square icon in the top-right corner of this chat, then choosing "SillyTavern."
 
-When the SillyTavern entry card appears, tap it to enter. You can also open SillyTavern anytime by tapping the four-square icon in the top-right corner of this chat, then choosing "SillyTavern."
+Whether you already have community character cards to import, want help finding cards, or want to write a fresh one from scratch, just send them over or tell me what you're into. Importing cards, setting up your own API, installing extensions, and tuning mobile styling or presets—just ask right here in chat and I'll take care of it.
 
-If you ever want to adjust my persona or how I talk, just tell me right here in chat.
+Whenever you want to gush or vent about a plot twist, brainstorm your next move, or just chat casually, I'm around. And if you ever want to adjust my persona or how I talk, just tell me here.
 
-Tell me if you'd like me to prepare a character card, worldbook, or opening scene. If you run into trouble, you can always ask me.
-
-If you'd like to try a story first, here are two openings:
-**Chen Yu's Rainy Alleys of Suzhou**: He returns to his hometown with his camera and encounters Shen Zhiwei and an old photo album in a cafe.
-**Xu Qinghe's Sea Breeze in Xiamen**: She stays by the sea with an unfinished manuscript, only to receive a letter sent to the wrong address.
-
-If either catches your interest, tell me and I'll get it ready. We can also start with a story of your own.
-
-You're welcome to join our Discord community to chat with everyone: https://discord.gg/2fxP9uYvpV2
+You're welcome to join our Discord community to swap cards and chat with everyone: https://discord.gg/2fxP9uYvpV2

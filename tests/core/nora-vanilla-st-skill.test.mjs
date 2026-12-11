@@ -325,3 +325,127 @@ test('chat-api-config stage 2: AGENTS.md, tavern skill, vanilla-st.md, and st-kb
     assert.match(vanillaRef, /terminal|curl/i);
     assert.match(vanillaRef, /st\.connection\.configure.*内置探测|only.*st\.connection\.configure.*probe|never.*(?:terminal|curl).*probe/i);
 });
+
+function walkFiles(dir) {
+    const out = [];
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) out.push(...walkFiles(full));
+        else out.push(full);
+    }
+    return out;
+}
+
+test('nora-greeting-taste-v2: trilingual greeting, starter-story removal, zero "大白话" trigger, and USER.md taste memory contract', () => {
+    const greeting = read('nora/greeting.md');
+    const agents = read('nora/AGENTS.md');
+    const cardforgeSkill = read('nora/skills/creative/nora-cardforge/SKILL.md');
+    const vanillaRef = read('nora/skills/creative/tavern/references/vanilla-st.md');
+
+    // US-001: Greeting routing contract preserved
+    const [routing] = greeting.split('## 完整正文');
+    assert.ok(routing.includes('agent_owner_locale'));
+    assert.ok(routing.includes('其他值或缺失时用英文'));
+    assert.ok(routing.includes('本轮不调用工具、不输出酒馆链接或卡片'));
+    assert.ok(routing.includes('保留正文中的社群链接'));
+    assert.ok(greeting.includes('卡片由后台单独发送'));
+    const routingLines = routing.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n');
+    assert.ok(routingLines.length <= 9, `routing has ${routingLines.length} lines (>9)`);
+    assert.ok(routing.length < 330, `routing length is ${routing.length} (>=330)`);
+    for (const locale of ['zh-Hant', 'zh-TW', 'zh-HK', 'zh-MO']) {
+        assert.ok(routing.includes(locale), `routing missing locale ${locale}`);
+    }
+
+    // US-001: Trilingual 2.0 positioning, entry tips, and community links
+    for (const language of ['简体中文', '繁體中文', 'English']) {
+        const heading = `### ${language}`;
+        assert.equal(greeting.split(heading).length - 1, 1, `expected single heading ${heading}`);
+        const body = greeting.split(heading)[1].split('### ')[0];
+        assert.ok(body.includes('SillyTavern'), `${language} missing SillyTavern`);
+        assert.ok(!body.includes('Story Profile'), `${language} must not mention Story Profile`);
+        if (language === '简体中文') {
+            assert.ok(body.includes('四格图标'));
+            assert.ok(body.includes('调整我的人设'));
+            assert.ok(body.includes('904830926'));
+            assert.ok(!body.includes('discord.gg'));
+            assert.match(body, /导卡|导入/);
+            assert.match(body, /找卡/);
+            assert.match(body, /写卡|写新卡|现写/);
+            assert.match(body, /API/);
+            assert.match(body, /插件|美化|预设/);
+            assert.match(body, /剧情|聊/);
+        } else if (language === '繁體中文') {
+            assert.ok(body.includes('https://discord.gg/2fxP9uYvpV2'));
+            assert.ok(!body.includes('904830926'));
+            assert.match(body, /匯入|導入|導卡/);
+            assert.match(body, /找卡/);
+            assert.match(body, /寫卡|現寫|寫新卡/);
+            assert.match(body, /API/);
+            assert.match(body, /插件|擴展|美化|預設/);
+            assert.match(body, /劇情|聊/);
+        } else {
+            assert.ok(body.includes('https://discord.gg/2fxP9uYvpV2'));
+            assert.ok(!body.includes('904830926'));
+            assert.match(body, /import/i);
+            assert.match(body, /find/i);
+            assert.match(body, /write|create/i);
+            assert.match(body, /API/);
+            assert.match(body, /extension|plugin/i);
+            assert.match(body, /preset|appearance|theme|styling/i);
+            assert.match(body, /plot|story|stories/i);
+        }
+    }
+
+    // US-001: Thorough removal of the 2 built-in starter stories from greeting, AGENTS.md, and cardforge SKILL.md
+    const retiredStoryTokens = [
+        '陈屿的苏州雨巷',
+        '许清禾的厦门海风',
+        '陳嶼的蘇州雨巷',
+        '許清禾的廈門海風',
+        "Chen Yu's Rainy Alleys of Suzhou",
+        "Xu Qinghe's Sea Breeze in Xiamen",
+        '陈屿',
+        '许清禾',
+        '陳嶼',
+        '許清禾',
+        'Chen Yu',
+        'Xu Qinghe',
+    ];
+    for (const [label, text] of [
+        ['nora/greeting.md', greeting],
+        ['nora/AGENTS.md', agents],
+        ['nora/skills/creative/nora-cardforge/SKILL.md', cardforgeSkill],
+    ]) {
+        for (const token of retiredStoryTokens) {
+            assert.ok(!text.includes(token), `${label} must not recommend retired starter story token: ${token}`);
+        }
+        assert.ok(!text.includes('references/starter-stories.md'), `${label} must not route to starter-stories.md`);
+    }
+
+    // US-002: Zero literal "大白话" trigger across nora/AGENTS.md and all files under nora/skills/creative/tavern/
+    assert.ok(!agents.includes('大白话'), 'nora/AGENTS.md must not contain literal "大白话"');
+    const tavernFiles = walkFiles(path.join(root, 'nora/skills/creative/tavern'));
+    for (const fullPath of tavernFiles) {
+        const rel = path.relative(root, fullPath);
+        const content = fs.readFileSync(fullPath, 'utf8');
+        assert.ok(!content.includes('大白话'), `${rel} must not contain literal "大白话"`);
+    }
+    assert.match(agents, /自然日常|玩家听得懂/);
+    assert.match(agents, /挂在嘴边|不要在回复中.*风格|不.*复读.*风格/);
+
+    // US-003: Lightweight play-card taste memory rules (Hermes USER.md 2000-char dedicated section)
+    for (const [label, text] of [
+        ['nora/AGENTS.md', agents],
+        ['nora/skills/creative/tavern/references/vanilla-st.md', vanillaRef],
+    ]) {
+        assert.match(text, /玩卡口味/, `${label} must define the dedicated "玩卡口味" section`);
+        assert.match(text, /2,?000/, `${label} must enforce the 2,000-char USER.md quota`);
+        assert.match(text, /USER\.md/, `${label} must target USER.md`);
+        assert.match(text, /零后台|不.*后台.*摘要|仅在当轮|不额外触发后台/, `${label} must enforce zero silent background calls`);
+        assert.match(text, /轻带一句|顺手.*带一句|自然.*带一句/, `${label} must instruct a brief natural mention in reply`);
+        assert.match(text, /查.*改.*删|随时.*查|修改.*删除|清空/, `${label} must allow inspect/edit/delete anytime`);
+        assert.match(text, /露骨|成人原文/, `${label} must ban explicit/adult verbatim details from memory`);
+        assert.match(text, /单局虚构|虚构剧情/, `${label} must ban single-session fictional plot facts from memory`);
+        assert.match(text, /API.*(?:密钥|Key)|凭据/, `${label} must ban credentials/API keys from memory`);
+    }
+});
