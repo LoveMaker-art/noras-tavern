@@ -1309,6 +1309,29 @@ class UpdateVanillaStLifecycleTests(unittest.TestCase):
                 UPDATER.verify_vanilla_st_health = orig_health
                 UPDATER.standalone_port = orig_port
 
+    def test_task_backend_release_bootstrap_prefers_verified_bundled_bootstrap(self):
+        tb = load_module("nora_vst_tb_bootstrap_sel", "ops/updater/task_backend.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            release = Path(tmp).resolve()
+            bundled = release / "tavern-updater-bootstrap.py"
+            body = b"# verified release bootstrap\n"
+            bundled.write_bytes(body)
+            digest = hashlib.sha256(body).hexdigest()
+            (release / "release-manifest.json").write_text(
+                json.dumps({"bootstrap": {"sha256": digest}}), encoding="utf-8"
+            )
+            args = SimpleNamespace(release_dir=release)
+            self.assertEqual(tb.release_bootstrap(args, UPDATER), bundled)
+
+            # Tampered bundled bootstrap must be rejected strictly
+            bundled.write_bytes(b"# tampered\n")
+            with self.assertRaisesRegex(RuntimeError, "更新器校验失败"):
+                tb.release_bootstrap(args, UPDATER)
+
+            # Without bundled bootstrap in release_dir, fall back to installed HERE/bootstrap.py
+            bundled.unlink()
+            self.assertEqual(tb.release_bootstrap(args, UPDATER), tb.HERE / "bootstrap.py")
+
 
 if __name__ == "__main__":
     unittest.main()

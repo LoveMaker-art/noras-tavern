@@ -653,7 +653,9 @@ async function prepareUpdate({ cacheRoot, launcherVersion, fetcher = fetch, sign
   for (const item of result.archives) {
     fileName(item.name);
     if (!/^[a-f0-9]{64}$/.test(item.sha256 || '') || sums.get(item.name) !== item.sha256) throw new Error('更新模块与发布校验清单不一致。');
-    const descriptor=[...Object.values(manifest.archives || {}),...Object.values(manifest.modules || {})].find(value=>value.name===item.name);
+    const vanillaDescriptors=manifest.vanillaSt?.archive
+      ? [{name:manifest.vanillaSt.archive,sha256:manifest.vanillaSt.sha256,size:manifest.vanillaSt.size}] : [];
+    const descriptor=[...Object.values(manifest.archives || {}),...Object.values(manifest.modules || {}),...vanillaDescriptors].find(value=>value.name===item.name);
     if(release.assets.find(value=>value.name===item.name)?.asset_release_tag) {
       if(!descriptor || descriptor.sha256!==item.sha256) throw new Error('共享下载不属于原固定发布清单。');
       validateAssetIntegrity(release,item.name,descriptor);
