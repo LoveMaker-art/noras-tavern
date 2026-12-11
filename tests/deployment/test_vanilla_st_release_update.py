@@ -1332,6 +1332,38 @@ class UpdateVanillaStLifecycleTests(unittest.TestCase):
             bundled.unlink()
             self.assertEqual(tb.release_bootstrap(args, UPDATER), tb.HERE / "bootstrap.py")
 
+    def test_legacy_1x_updater_without_vanilla_archive_fails_fast_with_bootstrap_hint(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            fx = self._seed_legacy_1x_instance(base)
+            home = fx["home"]
+            installer_sh = home / "apps/tavern-ops/updater/install.sh"
+            installer_sh.parent.mkdir(parents=True, exist_ok=True)
+            installer_sh.write_text("#!/bin/sh\n", encoding="utf-8")
+            orig_config = (home / "config.yaml").read_text(encoding="utf-8")
+            release = base / "release"
+            manifest, manifest_sha = build_release_bundle(
+                release,
+                include_vanilla_st=True,
+                vanilla_st_kwargs={"bundle_node_modules": True},
+            )
+            # Simulate 1.x task_backend plan-update omitting the vanillaSt archive
+            (release / manifest["vanillaSt"]["archive"]).unlink()
+            with mock.patch.dict(os.environ, {}, clear=False), mock.patch.object(UPDATER, "log"):
+                with self.assertRaises(RuntimeError) as ctx:
+                    UPDATER.install(SimpleNamespace(
+                        home=home,
+                        install_root=home,
+                        managed_home=None,
+                        release_dir=release,
+                        manifest_sha256=manifest_sha,
+                        allow_candidate=True,
+                    ))
+            self.assertEqual(getattr(ctx.exception, "code", None), "LEGACY_UPDATER_BOOTSTRAP_REQUIRED")
+            self.assertIn(f'sh "{installer_sh}" --apply --confirm', str(ctx.exception))
+            self.assertFalse((home / "apps/sillytavern-vanilla").exists())
+            self.assertEqual((home / "config.yaml").read_text(encoding="utf-8"), orig_config)
+
 
 if __name__ == "__main__":
     unittest.main()

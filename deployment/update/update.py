@@ -2110,6 +2110,22 @@ def _install_vanilla_st(
     from bundle import extract_bundle, installed_roots, vanilla_st_matches
     current_runtime_mode = detect_runtime_mode(hermes_home, install_root, binding=binding)
     is_sunset_migration = current_runtime_mode != "vanilla-st"
+    vanilla_st_changed = not vanilla_st_matches(install_root, manifest)
+    vanilla_archive_name = (manifest.get("vanillaSt") or {}).get("archive")
+    if (is_sunset_migration and vanilla_st_changed and isinstance(vanilla_archive_name, str)
+            and vanilla_archive_name and not (Path(args.release_dir) / vanilla_archive_name).is_file()):
+        installer_sh = install_root / "apps/tavern-ops/updater/install.sh"
+        hint = (
+            f'sh "{installer_sh}" --apply --confirm'
+            if installer_sh.is_file()
+            else "curl -fsSL https://github.com/LoveMaker-art/noras-tavern/releases/latest/download/install-tavern-updater.sh | sh -s -- --apply --confirm"
+        )
+        err = RuntimeError(
+            "当前实例仍使用 1.x 旧版更新器，无法在对话内直接跨代升级到 2.0（原程序、服务与用户数据均未修改）。"
+            f"请改用官方引导脚本一步升级到 2.0：{hint}"
+        )
+        err.code = "LEGACY_UPDATER_BOOTSTRAP_REQUIRED"
+        raise err
     legacy_port = port
     target_port = 8000 if is_sunset_migration else (port or 8000)
     roots = installed_roots(install_root)
@@ -2122,7 +2138,6 @@ def _install_vanilla_st(
     root_changes = changed_roots(manifest, changed) | roots_with_unmanaged_files(install_root, manifest, include_app=False)
     ops_changed = "ops" in root_changes or is_sunset_migration
     mcp_changed = "nora-mcp" in root_changes or is_sunset_migration
-    vanilla_st_changed = not vanilla_st_matches(install_root, manifest)
 
     dependencies = prepare_dependencies(
         source,
