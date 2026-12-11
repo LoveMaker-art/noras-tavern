@@ -322,3 +322,51 @@ test("buildEdgeBundle skips symlinked CSS files safely", () => {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("buildEdgeBundle bundles classic lib/*.js into one immutable script, preserves module scripts, and paints a visible preloader spinner", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "st-edge-libs-"));
+  let edgeServer;
+  try {
+    const { stRoot, publicRoot } = createFakeStTree(tmp);
+    fs.writeFileSync(path.join(publicRoot, "lib", "a.js"), "window.__A = 1;\n//# sourceMappingURL=a.js.map\n");
+    fs.writeFileSync(path.join(publicRoot, "lib", "b.js"), `window.__B = 2;\n${"// pad\n".repeat(120)}`);
+    fs.writeFileSync(path.join(publicRoot, "lib", "mod.js"), "export const m = 3;\n");
+    fs.writeFileSync(
+      path.join(publicRoot, "index.html"),
+      `<!DOCTYPE html><html><head><link rel="stylesheet" href="style.css"></head><body>
+      <div id="preloader"></div>
+      <script src="lib/a.js"></script>
+      <script src="lib/b.js"></script>
+      <script type="module" src="lib/mod.js"></script>
+      <script type="module" src="script.js"></script>
+      </body></html>`,
+    );
+
+    const { server, bundle } = createEdgeProxyServer({ stRoot, upstreamPort: 1 });
+    edgeServer = server;
+    await new Promise((r) => edgeServer.listen(0, "127.0.0.1", r));
+    const port = edgeServer.address().port;
+
+    assert.equal(bundle.bundledLibsCount, 2);
+    assert.match(bundle.bootLibsPath, /^\/__nora_edge\/libs\.1\.19\.1\.[a-f0-9]{12}\.js$/);
+    const html = bundle.htmlVariants.raw.toString("utf8");
+    assert.ok(html.includes(`<script src="${bundle.bootLibsPath}"></script>`));
+    assert.ok(!html.includes(`<script src="lib/a.js"></script>`));
+    assert.ok(!html.includes(`<script src="lib/b.js"></script>`));
+    assert.ok(html.includes(`<script type="module" src="lib/mod.js"></script>`));
+    assert.ok(html.includes("Loading SillyTavern..."));
+    assert.ok(html.includes("@keyframes noraEdgeSpin"));
+
+    const res = await httpRequest({ port, reqPath: bundle.bootLibsPath, headers: { "Accept-Encoding": "gzip" } });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers["x-nora-edge"], "boot-libs");
+    assert.equal(res.headers["content-encoding"], "gzip");
+    const js = zlib.gunzipSync(res.body).toString("utf8");
+    assert.ok(js.includes("window.__A = 1;"));
+    assert.ok(js.includes("window.__B = 2;"));
+    assert.ok(!js.includes("sourceMappingURL"));
+  } finally {
+    if (edgeServer) await new Promise((r) => edgeServer.close(r));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
