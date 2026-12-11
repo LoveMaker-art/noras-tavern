@@ -1,14 +1,17 @@
 """Automated tests for US-002: single-process vanilla ST replacement, migration, rollback & hook."""
 from __future__ import annotations
 
+import base64
 import datetime as dt
 import hashlib
 import importlib.util
 import json
 import os
 import stat
+import struct
 import sys
 import tempfile
+import zlib
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -37,6 +40,57 @@ def tree_hashes(root: Path) -> dict[str, str]:
         if item.is_file():
             result[item.relative_to(root).as_posix()] = hashlib.sha256(item.read_bytes()).hexdigest()
     return result
+
+
+def _png_chunk(chunk_type: bytes, data: bytes) -> bytes:
+    crc = zlib.crc32(chunk_type + data) & 0xFFFFFFFF
+    return struct.pack(">I", len(data)) + chunk_type + data + struct.pack(">I", crc)
+
+
+def make_card_png(chara_payload: dict | None = None, *, ccv3_payload: dict | None = None) -> bytes:
+    """Build a valid minimal 1x1 RGBA PNG with optional chara/ccv3 tEXt chunks."""
+    ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0)
+    idat = zlib.compress(b"\x00\x00\x00\x00\xff")
+    parts = [b"\x89PNG\r\n\x1a\n", _png_chunk(b"IHDR", ihdr), _png_chunk(b"IDAT", idat)]
+    if chara_payload is not None:
+        encoded = base64.b64encode(json.dumps(chara_payload, ensure_ascii=False).encode("utf-8"))
+        parts.append(_png_chunk(b"tEXt", b"chara\x00" + encoded))
+    if ccv3_payload is not None:
+        encoded = base64.b64encode(json.dumps(ccv3_payload, ensure_ascii=False).encode("utf-8"))
+        parts.append(_png_chunk(b"tEXt", b"ccv3\x00" + encoded))
+    parts.append(_png_chunk(b"IEND", b""))
+    return b"".join(parts)
+
+
+def verify_and_extract_card_png(raw: bytes) -> dict[str, dict]:
+    """Validate PNG signature and every chunk CRC-32 checksum, returning decoded chara/ccv3 dicts."""
+    assert raw.startswith(b"\x89PNG\r\n\x1a\n"), "invalid PNG signature"
+    offset = 8
+    chunks = {}
+    saw_iend = False
+    while offset < len(raw):
+        assert offset + 12 <= len(raw), "truncated PNG chunk"
+        length = struct.unpack(">I", raw[offset:offset + 4])[0]
+        chunk_type = raw[offset + 4:offset + 8]
+        chunk_end = offset + 8 + length
+        assert chunk_end + 4 <= len(raw), "truncated PNG chunk payload"
+        chunk_data = raw[offset + 8:chunk_end]
+        stored_crc = struct.unpack(">I", raw[chunk_end:chunk_end + 4])[0]
+        calc_crc = zlib.crc32(chunk_type + chunk_data) & 0xFFFFFFFF
+        assert stored_crc == calc_crc, f"CRC mismatch on chunk {chunk_type!r}"
+        if chunk_type == b"tEXt":
+            sep = chunk_data.index(b"\x00")
+            keyword = chunk_data[:sep].decode("latin-1").lower()
+            if keyword in ("chara", "ccv3"):
+                decoded = base64.b64decode(chunk_data[sep + 1:]).decode("utf-8")
+                chunks[keyword] = json.loads(decoded)
+        if chunk_type == b"IEND":
+            saw_iend = True
+            offset = chunk_end + 4
+            break
+        offset = chunk_end + 4
+    assert saw_iend and offset == len(raw), "PNG did not terminate cleanly at IEND"
+    return chunks
 
 
 class VanillaStMigrationTests(unittest.TestCase):
@@ -1368,6 +1422,321 @@ class VanillaStMigrationTests(unittest.TestCase):
                  patch.object(lw, "active_apps", side_effect=RuntimeError("401 unauthorized")):
                 with self.assertRaisesRegex(RuntimeError, "AGENT_MANAGER_TOKEN"):
                     lw.authenticate(root, hermes_home=root)
+
+    def test_migration_restores_suppressed_mvu_scripts_and_whitelists_character_regex_idempotently(self):
+        mod = load_module("nora_vanilla_migration_mvu_restore", UPDATER / "vanilla_st_migration.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = self._build_fixture(Path(tmp))
+            legacy_chars = fx["legacy_native"] / "default-user/characters"
+
+            mvu_runtime_content = (
+                "import 'https://testingcf.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate@beta/artifact/bundle.js';\n"
+            )
+            mvu_v2 = {
+                "spec": "chara_card_v2",
+                "spec_version": "2.0",
+                "data": {
+                    "name": "MvuHero",
+                    "description": "Complex MVU card",
+                    "extensions": {
+                        "nora_mvu_compatibility": {
+                            "schema": 1,
+                            "managed_runtime": True,
+                            "embedded_runtime_suppressed": True,
+                        },
+                        "tavern_helper": {
+                            "variables": {"hp": 100},
+                            "scripts": [
+                                {
+                                    "type": "script",
+                                    "id": "mvu-runtime-1",
+                                    "name": "MVU 变量系统",
+                                    "enabled": False,
+                                    "content": mvu_runtime_content,
+                                },
+                                {
+                                    "type": "script",
+                                    "id": "author-disabled-1",
+                                    "name": "Author Debug Off",
+                                    "enabled": False,
+                                    "content": "console.log('debug');",
+                                },
+                                {
+                                    "type": "script",
+                                    "id": "schema-1",
+                                    "name": "Zod Schema",
+                                    "enabled": True,
+                                    "content": "export const schema = {};",
+                                },
+                            ],
+                        },
+                        "regex_scripts": [
+                            {
+                                "id": "rx-status",
+                                "scriptName": "StatusBar",
+                                "findRegex": "/<status>([\\s\\S]*?)<\\/status>/g",
+                                "replaceString": "<div class='status'>$1</div>",
+                                "disabled": False,
+                            }
+                        ],
+                    },
+                },
+            }
+            mvu_v3 = json.loads(json.dumps(mvu_v2))
+            mvu_v3["spec"] = "chara_card_v3"
+            mvu_v3["spec_version"] = "3.0"
+            mvu_png_bytes = make_card_png(mvu_v2, ccv3_payload=mvu_v3)
+            (legacy_chars / "MvuHero.png").write_bytes(mvu_png_bytes)
+
+            mvu_json_card = {
+                "spec": "chara_card_v2",
+                "data": {
+                    "name": "MvuJsonCard",
+                    "extensions": {
+                        "nora_mvu_compatibility": {
+                            "schema": 1,
+                            "managed_runtime": True,
+                            "embedded_runtime_suppressed": True,
+                        },
+                        "tavern_helper": {
+                            "scripts": [
+                                {
+                                    "type": "folder",
+                                    "name": "MVU Folder",
+                                    "scripts": [
+                                        {
+                                            "type": "script",
+                                            "id": "nested-mvu",
+                                            "name": "MVU Loader",
+                                            "enabled": False,
+                                            "content": mvu_runtime_content,
+                                        }
+                                    ],
+                                }
+                            ]
+                        },
+                        "regex_scripts": [{"id": "rx-json", "scriptName": "JsonUI", "findRegex": "/a/g", "replaceString": "b"}],
+                    },
+                },
+            }
+            (legacy_chars / "MvuJsonCard.json").write_text(json.dumps(mvu_json_card, ensure_ascii=False), encoding="utf-8")
+
+            plain_v2 = {
+                "spec": "chara_card_v2",
+                "data": {
+                    "name": "PlainCard",
+                    "extensions": {
+                        "tavern_helper": {
+                            "scripts": [{"type": "script", "id": "off", "name": "DisabledByAuthor", "enabled": False, "content": "x"}]
+                        },
+                        "regex_scripts": [],
+                    },
+                },
+            }
+            plain_png_bytes = make_card_png(plain_v2)
+            (legacy_chars / "PlainCard.png").write_bytes(plain_png_bytes)
+
+            regex_only_v2 = {
+                "spec": "chara_card_v2",
+                "data": {
+                    "name": "RegexOnly",
+                    "extensions": {
+                        "regex_scripts": [{"id": "rx-only", "scriptName": "HUD", "findRegex": "/x/g", "replaceString": "y"}],
+                    },
+                },
+            }
+            regex_only_png_bytes = make_card_png(regex_only_v2)
+            (legacy_chars / "RegexOnly.png").write_bytes(regex_only_png_bytes)
+
+            legacy_before = tree_hashes(fx["legacy_native"])
+            mvu_legacy_sha = hashlib.sha256((legacy_chars / "MvuHero.png").read_bytes()).hexdigest()
+
+            class StubSupervisor:
+                def snapshot(self):
+                    return {"text": fx["sup_file"].read_text(encoding="utf-8"), "mode": 0o600}
+
+                def stop(self):
+                    pass
+
+                def start(self):
+                    return 4242
+
+                def node_text(self, command, directory):
+                    return f"[program:tavern]\ncommand={' '.join(command)}\ndirectory={directory}\n"
+
+                def install_text(self, text, **_kw):
+                    fx["sup_file"].write_text(text, encoding="utf-8")
+
+                def restore(self, snap):
+                    fx["sup_file"].write_text(snap["text"], encoding="utf-8")
+
+            def run_once():
+                return mod.migrate_to_vanilla_st(
+                    install_root=fx["install_root"],
+                    hermes_home=fx["hermes_home"],
+                    source_root=fx["source_root"],
+                    vanilla_st_root=fx["vanilla_st_root"],
+                    authorized=True,
+                    target_port=8000,
+                    legacy_port=8799,
+                    service_manager=StubSupervisor(),
+                    port_check_fn=lambda _p: True,
+                    health_check_fn=lambda port, **_kw: {"ok": True, "version": "1.19.1", "csrf": True},
+                    liveware_fn=lambda *, action, **_kw: {"ok": True, "status": "updated", "snapshot": []},
+                )
+
+            res1 = run_once()
+            self.assertTrue(res1["ok"], res1)
+
+            target_user = fx["vanilla_data"] / "default-user"
+            target_chars = target_user / "characters"
+
+            # 1. Legacy source directory and PNG SHA-256 must have zero mutations
+            self.assertEqual(hashlib.sha256((legacy_chars / "MvuHero.png").read_bytes()).hexdigest(), mvu_legacy_sha)
+            self.assertEqual(tree_hashes(fx["legacy_native"]), legacy_before)
+
+            # 2. Target MvuHero.png has valid PNG checksums and restored chara + ccv3 metadata
+            restored_chunks = verify_and_extract_card_png((target_chars / "MvuHero.png").read_bytes())
+            self.assertEqual(set(restored_chunks.keys()), {"chara", "ccv3"})
+            for key in ("chara", "ccv3"):
+                ext = restored_chunks[key]["data"]["extensions"]
+                scripts = ext["tavern_helper"]["scripts"]
+                self.assertIs(scripts[0]["enabled"], True, f"{key} MVU runtime script must be restored")
+                self.assertIs(scripts[1]["enabled"], False, f"{key} author-disabled non-MVU script must stay disabled")
+                self.assertIs(scripts[2]["enabled"], True)
+                self.assertNotIn("embedded_runtime_suppressed", ext.get("nora_mvu_compatibility", {}))
+                self.assertNotIn("nora_mvu_compatibility", ext)
+
+            # 3. Target JSON card restored its nested folder script and removed suppression marker
+            restored_json = json.loads((target_chars / "MvuJsonCard.json").read_text(encoding="utf-8"))
+            json_ext = restored_json["data"]["extensions"]
+            self.assertIs(json_ext["tavern_helper"]["scripts"][0]["scripts"][0]["enabled"], True)
+            self.assertNotIn("nora_mvu_compatibility", json_ext)
+
+            # 4. Normal cards without suppression marker remain byte-for-byte identical
+            self.assertEqual((target_chars / "PlainCard.png").read_bytes(), plain_png_bytes)
+            self.assertEqual((target_chars / "RegexOnly.png").read_bytes(), regex_only_png_bytes)
+
+            # 5. Target settings.json character_allowed_regex includes all non-empty regex cards
+            settings1 = json.loads((target_user / "settings.json").read_text(encoding="utf-8"))
+            allowed1 = settings1["extension_settings"]["character_allowed_regex"]
+            self.assertIn("MvuHero.png", allowed1)
+            self.assertIn("MvuJsonCard.json", allowed1)
+            self.assertIn("RegexOnly.png", allowed1)
+            self.assertNotIn("PlainCard.png", allowed1)
+            self.assertEqual(len(allowed1), len(set(allowed1)))
+
+            # 6. Repeat migration is idempotent: no conflict copy for restored MVU card and no duplicate whitelist entries
+            res2 = run_once()
+            self.assertTrue(res2["ok"], res2)
+            self.assertEqual(tree_hashes(fx["legacy_native"]), legacy_before)
+            mvu_copies = sorted(p.name for p in target_chars.glob("MvuHero*.png"))
+            self.assertEqual(mvu_copies, ["MvuHero.png"])
+            settings2 = json.loads((target_user / "settings.json").read_text(encoding="utf-8"))
+            allowed2 = settings2["extension_settings"]["character_allowed_regex"]
+            self.assertEqual(allowed2, allowed1)
+            self.assertEqual(len(allowed2), len(set(allowed2)))
+
+    def test_mvu_restore_handles_serialized_helper_array_conflict_rename_and_preexisting_whitelist(self):
+        mod = load_module("nora_vanilla_migration_mvu_edge", UPDATER / "vanilla_st_migration.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            legacy_user = base / "legacy/default-user"
+            target_user = base / "target/default-user"
+            (legacy_user / "characters").mkdir(parents=True)
+            (target_user / "characters").mkdir(parents=True)
+
+            # Target already has a DIFFERENT card with the same name ConflictHero.png
+            existing_target_png = make_card_png({"spec": "chara_card_v2", "data": {"name": "ExistingTarget", "extensions": {}}})
+            (target_user / "characters/ConflictHero.png").write_bytes(existing_target_png)
+
+            # Legacy card uses serialized tavern_helper array format + custom suppressed script (no URL match) + regex_scripts
+            legacy_card = {
+                "spec": "chara_card_v2",
+                "data": {
+                    "name": "ConflictHero",
+                    "extensions": {
+                        "nora_mvu_compatibility": {"schema": 1, "embedded_runtime_suppressed": True},
+                        "tavern_helper": [
+                            ["variables", {}],
+                            ["scripts", [{"type": "script", "id": "s1", "name": "EmbeddedScript", "enabled": False, "content": "/* custom mvu */"}]],
+                        ],
+                        "regex_scripts": [{"id": "rx1", "scriptName": "HUD", "findRegex": "/a/g", "replaceString": "b"}],
+                    },
+                },
+            }
+            (legacy_user / "characters/ConflictHero.png").write_bytes(make_card_png(legacy_card))
+            legacy_before = tree_hashes(legacy_user)
+
+            migrated_chars = []
+            counts = mod.migrate_standard_assets(
+                legacy_user,
+                target_user,
+                date_tag="20261212",
+                migrated_character_files=migrated_chars,
+            )
+            self.assertEqual(counts["conflictsRenamed"], 1)
+            self.assertEqual(counts["mvuCardsRestored"], 1)
+            self.assertEqual(tree_hashes(legacy_user), legacy_before)
+
+            renamed_path = target_user / "characters/ConflictHero-legacy-20261212.png"
+            self.assertTrue(renamed_path.is_file())
+            chunks = verify_and_extract_card_png(renamed_path.read_bytes())
+            ext = chunks["chara"]["data"]["extensions"]
+            helper_scripts = dict(ext["tavern_helper"])["scripts"]
+            self.assertIs(helper_scripts[0]["enabled"], True)
+            self.assertNotIn("nora_mvu_compatibility", ext)
+
+            avatars = mod.collect_character_regex_avatars(migrated_chars)
+            self.assertEqual(avatars, ["ConflictHero-legacy-20261212.png"])
+            merged, added = mod.merge_character_allowed_regex(
+                {"extension_settings": {"character_allowed_regex": ["AlreadyAllowed.png", "AlreadyAllowed.png"]}},
+                avatars,
+            )
+            self.assertEqual(added, ["ConflictHero-legacy-20261212.png"])
+            self.assertEqual(
+                merged["extension_settings"]["character_allowed_regex"],
+                ["AlreadyAllowed.png", "ConflictHero-legacy-20261212.png"],
+            )
+
+            # Repeat migration with same date_tag is idempotent (no -2 copy)
+            migrated_chars_2 = []
+            counts2 = mod.migrate_standard_assets(
+                legacy_user,
+                target_user,
+                date_tag="20261212",
+                migrated_character_files=migrated_chars_2,
+            )
+            self.assertEqual(counts2["duplicatesSkipped"], 1)
+            self.assertEqual(counts2["conflictsRenamed"], 0)
+            self.assertEqual(sorted(p.name for p in (target_user / "characters").glob("ConflictHero*.png")), [
+                "ConflictHero-legacy-20261212.png",
+                "ConflictHero.png",
+            ])
+
+            # Pre-existing un-restored target copy (from an earlier pre-fix migration) is repaired in-place without conflict copy
+            pre_bytes = make_card_png(legacy_card)
+            (legacy_user / "characters/PreMigrated.png").write_bytes(pre_bytes)
+            (target_user / "characters/PreMigrated.png").write_bytes(pre_bytes)
+            legacy_before_pre = tree_hashes(legacy_user)
+            migrated_chars_3 = []
+            counts3 = mod.migrate_standard_assets(
+                legacy_user,
+                target_user,
+                date_tag="20261212",
+                migrated_character_files=migrated_chars_3,
+            )
+            self.assertEqual(counts3["mvuCardsRestored"], 1)
+            self.assertEqual(counts3["conflictsRenamed"], 0)
+            self.assertEqual(tree_hashes(legacy_user), legacy_before_pre)
+            self.assertEqual(
+                sorted(p.name for p in (target_user / "characters").glob("PreMigrated*.png")),
+                ["PreMigrated.png"],
+            )
+            healed = verify_and_extract_card_png((target_user / "characters/PreMigrated.png").read_bytes())
+            self.assertIs(dict(healed["chara"]["data"]["extensions"]["tavern_helper"])["scripts"][0]["enabled"], True)
+            self.assertNotIn("nora_mvu_compatibility", healed["chara"]["data"]["extensions"])
+            self.assertIn("PreMigrated.png", mod.collect_character_regex_avatars(migrated_chars_3))
 
 
 if __name__ == "__main__":

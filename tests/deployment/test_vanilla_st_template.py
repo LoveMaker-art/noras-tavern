@@ -349,6 +349,32 @@ class VanillaStTemplateTests(unittest.TestCase):
             self.assertNotIn("nora-module/", (broken_ext / "dist/index.js").read_text(encoding="utf-8"))
             self.assertEqual((custom_ext / "dist/index.js").read_text(encoding="utf-8"), "// user-custom-vanilla\n")
 
+    def test_js_slash_runner_defaults_enable_frontend_render_so_settings_template_stays_lean(self):
+        """Evidence check: JS-Slash-Runner-vanilla enables render/script defaults natively."""
+        mod = load_template_module()
+        manifest = mod.load_manifest()
+        entries = {item["id"]: item for item in manifest["extensions"]}
+        ext_dir = ROOT / entries["JS-Slash-Runner"]["sourceRelPath"]
+        ext_mf = json.loads((ext_dir / "manifest.json").read_text(encoding="utf-8"))
+        bundle_text = (ext_dir / ext_mf["js"]).read_text(encoding="utf-8")
+
+        # Upstream JS-Slash-Runner 4.11.2 schema defaults tavern_helper.render.enabled = true (!0),
+        # collapse_code_block = 'frontend_only', and script.enabled.global = true (!0) when absent.
+        self.assertIn("`tavern_helper`", bundle_text)
+        self.assertRegex(
+            bundle_text,
+            r"render:[A-Za-z0-9_$]+\(\{enabled:[A-Za-z0-9_$]+\(\)\.default\(!0\),collapse_code_block:[A-Za-z0-9_$]+\.default\(`frontend_only`\)",
+        )
+        self.assertRegex(
+            bundle_text,
+            r"script:[A-Za-z0-9_$]+\(\{enabled:[A-Za-z0-9_$]+\(\{global:[A-Za-z0-9_$]+\(\)\.default\(!0\)",
+        )
+
+        # Because JS-Slash-Runner defaults already enable frontend rendering, the first-install template stays lean.
+        template_path = mod._template_path(manifest["settingsTemplateFile"])
+        template_settings = json.loads(template_path.read_text(encoding="utf-8"))
+        self.assertNotIn("tavern_helper", template_settings.get("extension_settings", {}))
+
 
 if __name__ == "__main__":
     unittest.main()
