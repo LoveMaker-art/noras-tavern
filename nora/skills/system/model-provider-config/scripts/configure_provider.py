@@ -7,6 +7,10 @@ from pathlib import Path
 import runpy
 import sys
 
+# Importing shared helpers from apps/tavern-ops/installer must never write
+# undeclared __pycache__/*.pyc files into the sealed updater program tree.
+sys.dont_write_bytecode = True
+
 native_config = None
 
 
