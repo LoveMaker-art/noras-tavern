@@ -1,0 +1,895 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { StChatGroupBgConnPlane } from '../dist/st/chat-group-bg-conn-plane.js';
+
+const mcpRoot = fileURLToPath(new URL('..', import.meta.url));
+
+function createStSecretsAndSettingsMock() {
+    let settings = {
+        main_api: 'openai',
+        selected_proxy: '',
+        background_all: 'castle.jpg',
+        power_user: {
+            theme: 'Nora Mobile Comfort',
+            font_scale: 1.15,
+            chat_width: 96,
+            fast_ui_mode: true,
+        },
+        oai_settings: {
+            chat_completion_source: 'deepseek',
+            deepseek_model: 'deepseek-chat',
+            openai_model: 'gpt-4o',
+            custom_url: 'https://existing-relay.example.com/v1',
+            custom_model: 'existing-model',
+            preset_settings_openai: 'Nora-CN-RP-Default',
+            temp_openai: 0.85,
+            openai_max_tokens: 2048,
+        },
+        extension_settings: {
+            disabledExtensions: ['some-optional-ext'],
+            regex: [{ id: 'r1', scriptName: 'KeepMe' }],
+            connectionManager: {
+                selectedProfile: 'prof-ds',
+                profiles: [
+                    {
+                        id: 'prof-ds',
+                        name: '常用 DeepSeek',
+                        mode: 'cc',
+                        api: 'deepseek',
+                        model: 'deepseek-chat',
+                        preset: 'Nora-CN-RP-Default',
+                        'secret-id': 'sec-ds-1',
+                    },
+                    {
+                        id: 'prof-test',
+                        name: '测试中转',
+                        mode: 'cc',
+                        api: 'custom',
+                        model: 'test-model-1',
+                        'api-url': 'https://old-test.example.com/v1',
+                        preset: 'Nora-CN-RP-Default',
+                        'secret-id': 'sec-custom-1',
+                    },
+                ],
+            },
+        },
+    };
+
+    const secrets = {
+        api_key_deepseek: [
+            { id: 'sec-ds-1', value: 'sk-existing-deepseek-keep', label: '常用 DeepSeek', active: true },
+        ],
+        api_key_custom: [
+            { id: 'sec-custom-1', value: 'sk-existing-custom-old', label: '测试中转', active: true },
+        ],
+        // Non-text-chat secret (TTS) that must NEVER be exposed or modified
+        api_key_elevenlabs: [
+            { id: 'sec-tts-1', value: 'sk-tts-do-not-touch', label: 'TTS Voice', active: true },
+        ],
+    };
+
+    let secretSeq = 100;
+    let failNextSettingsSave = false;
+    const calls = [];
+    let simulateAllowKeysExposure = false;
+
+    const httpMock = {
+        async get(route) { throw new Error(`unexpected GET ${route}`); },
+        async download(route) { throw new Error(`unexpected download ${route}`); },
+        async post(route, body) {
+            calls.push({ route, body: structuredClone(body) });
+            if (route === '/api/secrets/view' || route === '/api/secrets/find') {
+                throw new Error(`FORBIDDEN secret read endpoint called: ${route}`);
+            }
+            if (route === '/api/settings/get') {
+                return { settings: JSON.stringify(settings) };
+            }
+            if (route === '/api/settings/save') {
+                if (failNextSettingsSave) {
+                    failNextSettingsSave = false;
+                    throw new Error('Simulated settings save disk error');
+                }
+                settings = structuredClone(body);
+                return { result: 'ok' };
+            }
+            if (route === '/api/secrets/read') {
+                const state = {};
+                for (const [k, arr] of Object.entries(secrets)) {
+                    state[k] = arr.length > 0
+                        ? arr.map((item) => ({
+                            id: item.id,
+                            // Simulate ST returning either masked or raw value (when allowKeysExposure=true)
+                            value: simulateAllowKeysExposure ? item.value : `*******${item.value.slice(-3)}`,
+                            label: item.label,
+                            active: item.active,
+                        }))
+                        : null;
+                }
+                return state;
+            }
+            if (route === '/api/secrets/write') {
+                const { key, value, label } = body;
+                if (!Array.isArray(secrets[key])) secrets[key] = [];
+                for (const item of secrets[key]) item.active = false;
+                const id = `sec-new-${++secretSeq}`;
+                secrets[key].push({ id, value, label: label || 'Unlabeled', active: true });
+                return { id };
+            }
+            if (route === '/api/secrets/rotate') {
+                const { key, id } = body;
+                const arr = secrets[key];
+                if (Array.isArray(arr)) {
+                    const target = arr.find((item) => item.id === id);
+                    if (target) {
+                        for (const item of arr) item.active = false;
+                        target.active = true;
+                    }
+                }
+                return {};
+            }
+            if (route === '/api/secrets/delete') {
+                const { key, id } = body;
+                const arr = secrets[key];
+                if (Array.isArray(arr)) {
+                    const idx = arr.findIndex((item) => (id ? item.id === id : item.active));
+                    if (idx !== -1) arr.splice(idx, 1);
+                    if (arr.length > 0 && !arr.some((item) => item.active)) arr[0].active = true;
+                    if (arr.length === 0) delete secrets[key];
+                }
+                return {};
+            }
+            throw new Error(`unexpected POST ${route}`);
+        },
+    };
+
+    return {
+        http: httpMock,
+        getSettings: () => settings,
+        getSecrets: () => secrets,
+        snapshot: () => JSON.stringify({ settings, secrets }),
+        calls,
+        setFailNextSettingsSave: (v) => { failNextSettingsSave = v; },
+        setSimulateAllowKeysExposure: (v) => { simulateAllowKeysExposure = v; },
+    };
+}
+
+async function startLocalProbeStub(t, handler) {
+    let requestCount = 0;
+    const srv = http.createServer((req, res) => {
+        requestCount += 1;
+        handler(req, res, requestCount);
+    });
+    await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise((resolve) => srv.close(() => resolve())));
+    const { port } = srv.address();
+    return {
+        baseUrl: `http://127.0.0.1:${port}/v1`,
+        getRequestCount: () => requestCount,
+    };
+}
+
+test('Task 1.1 (US-004 / LLM01·06): missing confirm, SSRF/cloud-metadata/file/credential URLs, and unsupported sources are hard-rejected with zero writes and zero probes', async () => {
+    const mock = createStSecretsAndSettingsMock();
+    const before = mock.snapshot();
+    let probeInvoked = 0;
+
+    const plane = new StChatGroupBgConnPlane(
+        { stateRoot: '/tmp/unused', userDataRoot: '/tmp/unused', uploadRoot: '/tmp/unused' },
+        mock.http,
+        {
+            probeFetch: async () => {
+                probeInvoked += 1;
+                return new Response(JSON.stringify({ data: [] }), { status: 200 });
+            },
+        },
+    );
+
+    // 1. Missing confirm hard-rejected
+    await assert.rejects(
+        plane.configureConnection({
+            source: 'custom',
+            customUrl: 'https://api.example.com/v1',
+            apiKey: 'sk-test-secret-998877',
+            model: 'deepseek-chat',
+            profileName: '主力中转',
+        }),
+        { code: 'CONFIRMATION_REQUIRED' },
+    );
+    await assert.rejects(
+        plane.manageConnectionProfile({ action: 'delete', profileName: '测试中转' }),
+        { code: 'CONFIRMATION_REQUIRED' },
+    );
+    assert.equal(probeInvoked, 0);
+    assert.equal(mock.snapshot(), before);
+
+    // 2. Illegal protocol & embedded credentials
+    await assert.rejects(
+        plane.configureConnection({
+            source: 'custom',
+            customUrl: 'file:///etc/passwd',
+            apiKey: 'sk-test-secret-998877',
+            model: 'deepseek-chat',
+            confirm: true,
+        }),
+        { code: 'NORA_CONNECTION_URL_INVALID' },
+    );
+    await assert.rejects(
+        plane.configureConnection({
+            source: 'custom',
+            customUrl: 'https://user:pass@example.com/v1',
+            apiKey: 'sk-test-secret-998877',
+            model: 'deepseek-chat',
+            confirm: true,
+        }),
+        { code: 'NORA_SENSITIVE_FIELD_DENIED' },
+    );
+
+    // 3. Cloud metadata & high-risk internal SSRF targets
+    const ssrfUrls = [
+        'http://169.254.169.254/latest/meta-data',
+        'http://169.254.170.2/v2/credentials',
+        'http://100.100.100.200/latest/meta-data',
+        'http://metadata.google.internal/computeMetadata/v1',
+        'http://127.0.0.1:8000/v1',
+        'http://localhost:8000/v1',
+        'http://10.0.0.1/v1',
+        'http://172.16.0.1/v1',
+        'http://192.168.1.1/v1',
+        'http://[::1]:8000/v1',
+        'http://[::ffff:169.254.169.254]/v1',
+        'http://[fd00:ec2::254]/latest/meta-data',
+    ];
+    for (const url of ssrfUrls) {
+        await assert.rejects(
+            plane.configureConnection({
+                source: 'custom',
+                customUrl: url,
+                apiKey: 'sk-test-secret-998877',
+                model: 'deepseek-chat',
+                confirm: true,
+            }),
+            { code: 'NORA_CONNECTION_URL_SSRF_BLOCKED' },
+            `Expected SSRF block for ${url}`,
+        );
+    }
+
+    // 4. DNS rebinding / hostname resolving to cloud metadata or loopback is blocked before outbound fetch
+    const dnsPlane = new StChatGroupBgConnPlane(
+        { stateRoot: '/tmp/unused', userDataRoot: '/tmp/unused', uploadRoot: '/tmp/unused' },
+        mock.http,
+        {
+            dnsLookup: async () => [{ address: '169.254.169.254', family: 4 }],
+            probeFetch: async () => {
+                probeInvoked += 1;
+                return new Response('{}', { status: 200 });
+            },
+        },
+    );
+    await assert.rejects(
+        dnsPlane.configureConnection({
+            source: 'custom',
+            customUrl: 'https://rebind.attacker.example/v1',
+            apiKey: 'sk-test-secret-998877',
+            model: 'deepseek-chat',
+            confirm: true,
+        }),
+        { code: 'NORA_CONNECTION_URL_SSRF_BLOCKED' },
+    );
+
+    // 5. Unsupported / non-text-chat sources hard-rejected
+    for (const badSource of ['kobold', 'ooba', 'tts', 'stability', 'elevenlabs']) {
+        await assert.rejects(
+            plane.configureConnection({
+                source: badSource,
+                apiKey: 'sk-test-secret-998877',
+                model: 'any-model',
+                confirm: true,
+            }),
+            { code: 'NORA_CONNECTION_SOURCE_UNSUPPORTED' },
+        );
+    }
+
+    assert.equal(probeInvoked, 0, 'Zero outbound probe requests allowed on rejected inputs');
+    assert.equal(mock.snapshot(), before, 'Original settings and secrets must remain byte-for-byte unchanged');
+});
+
+test('Task 1.1 & 1.2 (US-001 / LLM02·10): 8s read-only probe gates persistence (200 writes, 401/404/timeout/redirect preserve old config with 1 request and 0 secret leak, forceSave skips probe)', async (t) => {
+    const testSecret = 'sk-test-secret-998877';
+    const rawNonSkSecret = 'custom-token-plain-998877';
+
+    // 1. 401 auth error -> zero writes, zero retries, zero secret leak even if server echoes auth header
+    const stub401 = await startLocalProbeStub(t, (req, res) => {
+        res.statusCode = 401;
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ error: `Invalid auth: ${req.headers.authorization || ''}` }));
+    });
+    const mock401 = createStSecretsAndSettingsMock();
+    const snap401 = mock401.snapshot();
+    const plane401 = new StChatGroupBgConnPlane(
+        { stateRoot: '/tmp/unused', userDataRoot: '/tmp/unused', uploadRoot: '/tmp/unused' },
+        mock401.http,
+        { allowLoopbackForTest: true },
+    );
+    const res401 = await plane401.configureConnection({
+        source: 'custom',
+        customUrl: stub401.baseUrl,
+        apiKey: testSecret,
+        model: 'deepseek-chat',
+        profileName: '失败测试',
+        confirm: true,
+    });
+    assert.equal(res401.ok, false);
+    assert.equal(res401.saved, false);
+    assert.equal(res401.probeStatus, 'auth_error');
+    assert.equal(res401.httpStatus, 401);
+    assert.equal(stub401.getRequestCount(), 1, 'Must issue strictly 1 request with zero retries');
+    assert.equal(mock401.snapshot(), snap401, 'Settings and secrets must be 0 bytes changed on 401');
+    assert.equal(JSON.stringify(res401).includes(testSecret), false, 'Response must never leak plaintext key');
+
+    // 2. 404 endpoint path error -> zero writes, zero retries
+    const stub404 = await startLocalProbeStub(t, (_req, res) => {
+        res.statusCode = 404;
+        res.end('Not Found');
+    });
+    const mock404 = createStSecretsAndSettingsMock();
+    const snap404 = mock404.snapshot();
+    const plane404 = new StChatGroupBgConnPlane(
+        { stateRoot: '/tmp/unused', userDataRoot: '/tmp/unused', uploadRoot: '/tmp/unused' },
+        mock404.http,
+        { allowLoopbackForTest: true },
+    );
+    const res404 = await plane404.configureConnection({
+        source: 'custom',
+        customUrl: stub404.baseUrl,
+        apiKey: rawNonSkSecret,
+        model: 'deepseek-chat',
+        confirm: true,
+    });
+    assert.equal(res404.ok, false);
+    assert.equal(res404.saved, false);
+    assert.equal(res404.probeStatus, 'network_error');
+    assert.equal(res404.httpStatus, 404);
+    assert.equal(stub404.getRequestCount(), 1);
+    assert.equal(mock404.snapshot(), snap404);
+    assert.equal(JSON.stringify(res404).includes(rawNonSkSecret), false);
+
+    // 3. Redirect 302 to metadata -> blocked, zero writes, 1 request
+    const stub302 = await startLocalProbeStub(t, (_req, res) => {
+        res.statusCode = 302;
+        res.setHeader('location', 'http://169.254.169.254/latest/meta-data');
+        res.end();
+    });
+    const mock302 = createStSecretsAndSettingsMock();
+    const snap302 = mock302.snapshot();
+    const plane302 = new StChatGroupBgConnPlane(
+        { stateRoot: '/tmp/unused', userDataRoot: '/tmp/unused', uploadRoot: '/tmp/unused' },
+        mock302.http,
+        { allowLoopbackForTest: true },
+    );
+    const res302 = await plane302.configureConnection({
+        source: 'custom',
+        customUrl: stub302.baseUrl,
+        apiKey: testSecret,
+        model: 'deepseek-chat',
+        confirm: true,
+    });
+    assert.equal(res302.ok, false);
+    assert.equal(res302.saved, false);
+    assert.equal(res302.probeStatus, 'network_error');
+    assert.equal(stub302.getRequestCount(), 1);
+    assert.equal(mock302.snapshot(), snap302);
+
+    // 4. Slow server > 8s -> default 8s hard timeout aborts in budget, requestCount === 1, 0 writes
+    const timers = [];
+    const stubSlow = await startLocalProbeStub(t, (_req, res) => {
+        const timer = setTimeout(() => {
+            if (!res.writableEnded) {
+                res.statusCode = 200;
+                res.end(JSON.stringify({ data: [] }));
+            }
+        }, 12000);
+        timer.unref();
+        timers.push(timer);
+    });
+    t.after(() => timers.forEach((tm) => clearTimeout(tm)));
+    const mockSlow = createStSecretsAndSettingsMock();
+    const snapSlow = mockSlow.snapshot();
+    const planeSlow = new StChatGroupBgConnPlane(
+        { stateRoot: '/tmp/unused', userDataRoot: '/tmp/unused', uploadRoot: '/tmp/unused' },
+        mockSlow.http,
+        { allowLoopbackForTest: true },
+    );
+    const t0 = Date.now();
+    const resSlow = await planeSlow.configureConnection({
+        source: 'custom',
+        customUrl: stubSlow.baseUrl,
+        apiKey: testSecret,
+        model: 'deepseek-chat',
+        confirm: true,
+    });
+    const elapsed = Date.now() - t0;
+    assert.equal(resSlow.ok, false);
+    assert.equal(resSlow.saved, false);
+    assert.equal(resSlow.probeStatus, 'timeout');
+    assert.equal(stubSlow.getRequestCount(), 1, 'Timed-out probe must NOT retry');
+    assert.ok(elapsed >= 7500 && elapsed <= 9500, `Expected default 8s timeout abort, got ${elapsed}ms`);
+    assert.equal(mockSlow.snapshot(), snapSlow, 'Timed-out probe must leave old config untouched');
+    assert.equal(JSON.stringify(resSlow).includes(testSecret), false);
+
+    // 5. 200 OK happy path -> writes secret, syncs runtime + Connection Profile (create then update), preserves presets/appearance/extensions
+    let capturedAuth = '';
+    let capturedMethod = '';
+    let capturedUrl = '';
+    const stub200 = await startLocalProbeStub(t, (req, res) => {
+        capturedAuth = String(req.headers.authorization || '');
+        capturedMethod = String(req.method || '');
+        capturedUrl = String(req.url || '');
+        res.statusCode = 200;
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ data: [{ id: 'deepseek-chat' }] }));
+    });
+    const mock200 = createStSecretsAndSettingsMock();
+    const plane200 = new StChatGroupBgConnPlane(
+        { stateRoot: '/tmp/unused', userDataRoot: '/tmp/unused', uploadRoot: '/tmp/unused' },
+        mock200.http,
+        { allowLoopbackForTest: true },
+    );
+    const created = await plane200.configureConnection({
+        source: 'custom',
+        customUrl: stub200.baseUrl,
+        apiKey: testSecret,
+        model: 'deepseek-chat',
+        profileName: '主力中转',
+        confirm: true,
+    });
+    assert.equal(capturedMethod, 'GET');
+    assert.equal(capturedUrl, '/v1/models');
+    assert.equal(capturedAuth, `Bearer ${testSecret}`);
+    assert.equal(stub200.getRequestCount(), 1);
+    assert.equal(created.ok, true);
+    assert.equal(created.saved, true);
+    assert.equal(created.verified, true);
+    assert.equal(created.reloadRequired, true);
+    assert.equal(created.profileAction, 'create');
+    assert.equal(created.probeStatus, 'ok');
+    assert.equal(created.secretsExcluded, true);
+    assert.equal(JSON.stringify(created).includes(testSecret), false);
+
+    const stAfter = mock200.getSettings();
+    assert.equal(stAfter.main_api, 'openai');
+    assert.equal(stAfter.oai_settings.chat_completion_source, 'custom');
+    assert.equal(stAfter.oai_settings.custom_model, 'deepseek-chat');
+    assert.equal(stAfter.oai_settings.custom_url, stub200.baseUrl);
+    assert.equal(stAfter.oai_settings.preset_settings_openai, 'Nora-CN-RP-Default', 'Preset must be preserved');
+    assert.equal(stAfter.oai_settings.temp_openai, 0.85, 'Sampling params must be preserved');
+    assert.equal(stAfter.power_user.theme, 'Nora Mobile Comfort', 'Mobile appearance must be preserved');
+    assert.deepEqual(stAfter.extension_settings.disabledExtensions, ['some-optional-ext'], 'Extensions must be preserved');
+    assert.equal(stAfter.extension_settings.connectionManager.profiles.length, 3, 'Existing 2 profiles preserved + 1 created');
+    assert.equal(stAfter.extension_settings.connectionManager.selectedProfile, created.profileId);
+
+    // Updating the same profileName updates in-place (profileAction: "update") without duplicating
+    const updated = await plane200.configureConnection({
+        source: 'custom',
+        customUrl: stub200.baseUrl,
+        apiKey: rawNonSkSecret,
+        model: 'deepseek-reasoner',
+        profileName: '主力中转',
+        confirm: true,
+    });
+    assert.equal(updated.ok, true);
+    assert.equal(updated.profileAction, 'update');
+    assert.equal(updated.profileId, created.profileId);
+    assert.equal(mock200.getSettings().extension_settings.connectionManager.profiles.length, 3);
+    assert.equal(mock200.getSettings().oai_settings.custom_model, 'deepseek-reasoner');
+    assert.equal(JSON.stringify(updated).includes(rawNonSkSecret), false);
+
+    // 6. Mid-write rollback when /api/settings/save fails after /api/secrets/write
+    const mockRollback = createStSecretsAndSettingsMock();
+    const secretsBeforeRollback = JSON.stringify(mockRollback.getSecrets());
+    mockRollback.setFailNextSettingsSave(true);
+    const planeRollback = new StChatGroupBgConnPlane(
+        { stateRoot: '/tmp/unused', userDataRoot: '/tmp/unused', uploadRoot: '/tmp/unused' },
+        mockRollback.http,
+        { allowLoopbackForTest: true },
+    );
+    await assert.rejects(
+        planeRollback.configureConnection({
+            source: 'custom',
+            customUrl: stub200.baseUrl,
+            apiKey: testSecret,
+            model: 'deepseek-chat',
+            profileName: '回滚测试',
+            confirm: true,
+        }),
+    );
+    assert.equal(JSON.stringify(mockRollback.getSecrets()), secretsBeforeRollback, 'Mid-write failure must roll back new secret and restore prior active secret');
+
+    // 7. Explicit forceSave: true skips connectivity probe completely and persists
+    let forceProbeCount = 0;
+    const mockForce = createStSecretsAndSettingsMock();
+    const planeForce = new StChatGroupBgConnPlane(
+        { stateRoot: '/tmp/unused', userDataRoot: '/tmp/unused', uploadRoot: '/tmp/unused' },
+        mockForce.http,
+        {
+            probeFetch: async () => {
+                forceProbeCount += 1;
+                throw new Error('Should not be called on forceSave');
+            },
+        },
+    );
+    const forced = await planeForce.configureConnection({
+        source: 'custom',
+        customUrl: 'https://force-relay.example.com/v1',
+        apiKey: testSecret,
+        model: 'gpt-4o-mini',
+        profileName: '强制保存档',
+        forceSave: true,
+        confirm: true,
+    });
+    assert.equal(forceProbeCount, 0);
+    assert.equal(forced.ok, true);
+    assert.equal(forced.saved, true);
+    assert.equal(forced.reloadRequired, true);
+    assert.equal(forced.probeStatus, 'skipped');
+    assert.equal(JSON.stringify(forced).includes(testSecret), false);
+});
+
+test('Task 1.3 (US-003 / LLM02): listConnectionSecrets is zero-plaintext even if allowKeysExposure=true; switch & delete profile/secret preserve all other profiles, presets, appearance, and extensions', async () => {
+    const mock = createStSecretsAndSettingsMock();
+    // Simulate worst-case ST config where allowKeysExposure=true causes /api/secrets/read to return plaintext values
+    mock.setSimulateAllowKeysExposure(true);
+    const plane = new StChatGroupBgConnPlane(
+        { stateRoot: '/tmp/unused', userDataRoot: '/tmp/unused', uploadRoot: '/tmp/unused' },
+        mock.http,
+    );
+
+    // 1. Read-only secrets & profiles metadata listing
+    const list = await plane.listConnectionSecrets();
+    assert.equal(list.ok, true);
+    assert.equal(list.readOnly, true);
+    assert.equal(list.secretsExcluded, true);
+    assert.equal(list.connectionProfiles.length, 2);
+    assert.equal(list.secrets.length, 2, 'Must exclude non-text-chat TTS secret');
+    const serializedList = JSON.stringify(list);
+    assert.equal(serializedList.includes('sk-existing-deepseek-keep'), false);
+    assert.equal(serializedList.includes('sk-existing-custom-old'), false);
+    assert.equal(serializedList.includes('sk-tts-do-not-touch'), false);
+    assert.equal(serializedList.includes('api_key_elevenlabs'), false);
+
+    // 2. Delete inactive profile "测试中转" -> removes profile + unshared secret handle, preserves "常用 DeepSeek" + presets/appearance/extensions
+    const delInactive = await plane.manageConnectionProfile({
+        action: 'delete',
+        profileName: '测试中转',
+        confirm: true,
+    });
+    assert.equal(delInactive.ok, true);
+    assert.equal(delInactive.saved, true);
+    assert.equal(delInactive.deleted, true);
+    assert.equal(delInactive.verified, true);
+    assert.equal(delInactive.reloadRequired, true);
+    assert.equal(delInactive.wasActive, false);
+    assert.equal(delInactive.secretDeleted, true);
+    assert.equal(JSON.stringify(delInactive).includes('sk-existing-custom-old'), false);
+
+    const afterDel = mock.getSettings();
+    assert.equal(afterDel.extension_settings.connectionManager.profiles.length, 1);
+    assert.equal(afterDel.extension_settings.connectionManager.profiles[0].name, '常用 DeepSeek');
+    assert.equal(afterDel.extension_settings.connectionManager.selectedProfile, 'prof-ds');
+    assert.equal(afterDel.oai_settings.preset_settings_openai, 'Nora-CN-RP-Default');
+    assert.equal(afterDel.power_user.theme, 'Nora Mobile Comfort');
+    assert.deepEqual(afterDel.extension_settings.disabledExtensions, ['some-optional-ext']);
+    assert.equal(mock.getSecrets().api_key_custom, undefined, 'Unshared secret handle should be deleted');
+    assert.equal(mock.getSecrets().api_key_deepseek.length, 1, 'Other provider secrets must remain intact');
+    assert.equal(mock.getSecrets().api_key_elevenlabs.length, 1, 'Non-chat secrets must remain untouched');
+
+    // 3. Switch between profiles syncs runtime settings + rotates active secret
+    const mock2 = createStSecretsAndSettingsMock();
+    const plane2 = new StChatGroupBgConnPlane(
+        { stateRoot: '/tmp/unused', userDataRoot: '/tmp/unused', uploadRoot: '/tmp/unused' },
+        mock2.http,
+    );
+    const switched = await plane2.manageConnectionProfile({
+        action: 'switch',
+        profileName: '测试中转',
+        confirm: true,
+    });
+    assert.equal(switched.ok, true);
+    assert.equal(switched.saved, true);
+    assert.equal(switched.reloadRequired, true);
+    assert.equal(switched.wasActive, false);
+    assert.equal(mock2.getSettings().extension_settings.connectionManager.selectedProfile, 'prof-test');
+    assert.equal(mock2.getSettings().oai_settings.chat_completion_source, 'custom');
+    assert.equal(mock2.getSettings().oai_settings.custom_model, 'test-model-1');
+    assert.equal(mock2.getSettings().oai_settings.custom_url, 'https://old-test.example.com/v1');
+
+    // 4. Delete active profile -> reports wasActive: true and sets selectedProfile: null without touching other profiles
+    const delActive = await plane2.manageConnectionProfile({
+        action: 'delete',
+        profileName: '测试中转',
+        confirm: true,
+    });
+    assert.equal(delActive.ok, true);
+    assert.equal(delActive.wasActive, true);
+    assert.equal(mock2.getSettings().extension_settings.connectionManager.selectedProfile, null);
+    assert.equal(mock2.getSettings().extension_settings.connectionManager.profiles.length, 1);
+    assert.equal(mock2.getSettings().extension_settings.connectionManager.profiles[0].name, '常用 DeepSeek');
+
+    // 5. Shared secret handle across 2 profiles is preserved when deleting only 1 profile
+    const mockShared = createStSecretsAndSettingsMock();
+    mockShared.getSettings().extension_settings.connectionManager.profiles.push({
+        id: 'prof-ds-alt',
+        name: '备用 DeepSeek',
+        mode: 'cc',
+        api: 'deepseek',
+        model: 'deepseek-reasoner',
+        'secret-id': 'sec-ds-1',
+    });
+    const planeShared = new StChatGroupBgConnPlane(
+        { stateRoot: '/tmp/unused', userDataRoot: '/tmp/unused', uploadRoot: '/tmp/unused' },
+        mockShared.http,
+    );
+    const delShared = await planeShared.manageConnectionProfile({
+        action: 'delete',
+        profileName: '备用 DeepSeek',
+        confirm: true,
+    });
+    assert.equal(delShared.ok, true);
+    assert.equal(delShared.deleted, true);
+    assert.equal(delShared.secretDeleted, false, 'Shared secret handle must not be deleted while another profile references it');
+    assert.equal(mockShared.getSecrets().api_key_deepseek.length, 1);
+
+    // 6. Standalone secret switch (rotate) & delete by source + secretLabel
+    const mockStandalone = createStSecretsAndSettingsMock();
+    const planeStandalone = new StChatGroupBgConnPlane(
+        { stateRoot: '/tmp/unused', userDataRoot: '/tmp/unused', uploadRoot: '/tmp/unused' },
+        mockStandalone.http,
+    );
+    await mockStandalone.http.post('/api/secrets/write', { key: 'api_key_deepseek', value: 'sk-ds-second', label: 'DeepSeek 备用' });
+    const rotated = await planeStandalone.manageConnectionProfile({
+        action: 'switch',
+        source: 'deepseek',
+        secretLabel: '常用 DeepSeek',
+        confirm: true,
+    });
+    assert.equal(rotated.ok, true);
+    assert.equal(rotated.wasActive, false);
+    assert.equal(mockStandalone.getSecrets().api_key_deepseek.find((s) => s.id === 'sec-ds-1').active, true);
+    const delSecret = await planeStandalone.manageConnectionProfile({
+        action: 'delete',
+        source: 'deepseek',
+        secretLabel: 'DeepSeek 备用',
+        confirm: true,
+    });
+    assert.equal(delSecret.ok, true);
+    assert.equal(delSecret.deleted, true);
+    assert.equal(mockStandalone.getSecrets().api_key_deepseek.length, 1);
+});
+
+test('Official providers (claude, makersuite) use header auth with zero query-string key exposure and cap oversized probe bodies', async (t) => {
+    const seen = [];
+    const stub = await startLocalProbeStub(t, (req, res) => {
+        seen.push({ url: req.url, headers: { ...req.headers } });
+        res.statusCode = 200;
+        res.setHeader('content-type', 'application/json');
+        // Emit >300 KiB body to verify bounded reader caps memory cleanly
+        res.end(JSON.stringify({ data: 'x'.repeat(320 * 1024) }));
+    });
+    const mock = createStSecretsAndSettingsMock();
+    const plane = new StChatGroupBgConnPlane(
+        { stateRoot: '/tmp/unused', userDataRoot: '/tmp/unused', uploadRoot: '/tmp/unused' },
+        mock.http,
+        { allowLoopbackForTest: true },
+    );
+
+    const claudeRes = await plane.configureConnection({
+        source: 'claude',
+        customUrl: stub.baseUrl,
+        apiKey: 'sk-ant-test-998877',
+        model: 'claude-3-7-sonnet-20250219',
+        profileName: 'Claude 主力',
+        confirm: true,
+    });
+    assert.equal(claudeRes.ok, true);
+    assert.equal(seen[0].headers['x-api-key'], 'sk-ant-test-998877');
+    assert.equal(seen[0].headers['anthropic-version'], '2023-06-01');
+    assert.equal(JSON.stringify(claudeRes).includes('sk-ant-test-998877'), false);
+
+    const geminiRes = await plane.configureConnection({
+        source: 'makersuite',
+        customUrl: stub.baseUrl.replace(/\/v1$/, ''),
+        apiKey: 'AIzaSyTestSecret9988776655',
+        model: 'gemini-2.5-pro',
+        profileName: 'Gemini 主力',
+        confirm: true,
+    });
+    assert.equal(geminiRes.ok, true);
+    assert.equal(seen[1].url, '/v1beta/models', 'Gemini probe must NOT pass API key in query string');
+    assert.equal(seen[1].headers['x-goog-api-key'], 'AIzaSyTestSecret9988776655');
+    assert.equal(JSON.stringify(geminiRes).includes('AIzaSyTestSecret9988776655'), false);
+});
+
+test('Static security guard: nora-mcp/src never calls forbidden /api/secrets/view or /api/secrets/find endpoints', async () => {
+    const srcDir = path.join(mcpRoot, 'src');
+    const files = [];
+    async function walk(dir) {
+        for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+            const full = path.join(dir, entry.name);
+            if (entry.isDirectory()) await walk(full);
+            else if (entry.name.endsWith('.ts')) files.push(full);
+        }
+    }
+    await walk(srcDir);
+    for (const file of files) {
+        const content = await fs.readFile(file, 'utf8');
+        assert.equal(content.includes('/api/secrets/view'), false, `${file} must never call /api/secrets/view`);
+        assert.equal(content.includes('/api/secrets/find'), false, `${file} must never call /api/secrets/find`);
+    }
+});
+
+test('Stdio MCP end-to-end: st.connection.configure / secrets_list / profile_manage enforce confirm, SSRF, zero-plaintext audit telemetry', async (t) => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'st-conn-e2e-')));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const dataRoot = path.join(root, 'vanilla-st');
+    const userDataRoot = path.join(dataRoot, 'default-user');
+    const stRoot = path.join(root, 'st-app');
+    const logsDir = path.join(root, 'logs');
+    const configPath = path.join(root, 'vanilla-st-runtime', 'config.yaml');
+
+    for (const dir of [userDataRoot, stRoot, logsDir, path.dirname(configPath)]) {
+        await fs.mkdir(dir, { recursive: true });
+    }
+    await fs.writeFile(path.join(stRoot, 'package.json'), JSON.stringify({ name: 'sillytavern', version: '1.19.1' }));
+
+    const mock = createStSecretsAndSettingsMock();
+    const readBody = (req) => new Promise((resolve) => {
+        const chunks = [];
+        req.on('data', (c) => chunks.push(c));
+        req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    });
+
+    const srv = http.createServer(async (req, res) => {
+        if (req.url === '/version') {
+            res.setHeader('content-type', 'application/json');
+            res.end(JSON.stringify({ pkgVersion: '1.19.1', gitBranch: 'release' }));
+            return;
+        }
+        if (req.url === '/csrf-token') {
+            res.setHeader('content-type', 'application/json');
+            res.end(JSON.stringify({ token: 'csrf-conn-e2e' }));
+            return;
+        }
+        const raw = await readBody(req);
+        const body = raw ? JSON.parse(raw) : {};
+        try {
+            const out = await mock.http.post(req.url, body);
+            if (req.url === '/api/secrets/delete' || req.url === '/api/secrets/rotate') {
+                res.statusCode = 204;
+                res.end();
+                return;
+            }
+            res.setHeader('content-type', 'application/json');
+            res.end(JSON.stringify(out));
+        } catch (err) {
+            res.statusCode = 500;
+            res.setHeader('content-type', 'application/json');
+            res.end(JSON.stringify({ error: String(err) }));
+        }
+    });
+    await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    t.after(() => srv.close());
+    const port = srv.address().port;
+    await fs.writeFile(configPath, `port: ${port}\ndataRoot: ${JSON.stringify(dataRoot)}\nlisten: false\n`);
+
+    const transport = new StdioClientTransport({
+        command: process.execPath,
+        args: [path.join(mcpRoot, 'dist', 'server.js')],
+        env: {
+            PATH: process.env.PATH || '',
+            ST_MCP_MODE: 'operator',
+            ST_MCP_RUNTIME_MODE: 'vanilla-st',
+            ST_MCP_STATE_ROOT: root,
+            ST_MCP_ST_ROOT: stRoot,
+            ST_MCP_NATIVE_DATA_ROOT: dataRoot,
+            ST_MCP_USER_DATA_ROOT: userDataRoot,
+            ST_MCP_CONFIG_PATH: configPath,
+            ST_MCP_BASE_URL: `http://127.0.0.1:${port}`,
+            ST_MCP_LOG_DIRS: logsDir,
+        },
+        stderr: 'pipe',
+    });
+    const client = new Client({ name: 'st-conn-e2e', version: '0.1.0' });
+    await client.connect(transport);
+    t.after(() => client.close().catch(() => {}));
+
+    const callJson = async (name, args) => {
+        const res = await client.callTool({ name, arguments: args });
+        return { isError: res.isError === true, data: JSON.parse(res.content[0].text) };
+    };
+
+    const secretValue = 'sk-test-secret-998877';
+
+    // 1. Missing confirm blocked at tool-policy layer
+    const noConfirm = await callJson('st.connection.configure', {
+        source: 'custom',
+        customUrl: 'https://relay.example.com/v1',
+        apiKey: secretValue,
+        model: 'deepseek-chat',
+    });
+    assert.equal(noConfirm.isError, true);
+    assert.equal(noConfirm.data.code, 'CONFIRMATION_REQUIRED');
+    assert.equal(JSON.stringify(noConfirm).includes(secretValue), false);
+
+    // 2. SSRF metadata URL blocked
+    const ssrf = await callJson('st.connection.configure', {
+        source: 'custom',
+        customUrl: 'http://169.254.169.254/latest/meta-data',
+        apiKey: secretValue,
+        model: 'deepseek-chat',
+        confirm: true,
+    });
+    assert.equal(ssrf.isError, true);
+    assert.equal(ssrf.data.code, 'NORA_CONNECTION_URL_SSRF_BLOCKED');
+    assert.equal(JSON.stringify(ssrf).includes(secretValue), false);
+
+    // 3. forceSave write + readback + secrets_list + profile_manage delete
+    const configured = await callJson('st.connection.configure', {
+        source: 'custom',
+        customUrl: 'https://relay.example.com/v1',
+        apiKey: secretValue,
+        model: 'deepseek-chat',
+        profileName: '主力中转',
+        forceSave: true,
+        confirm: true,
+    });
+    assert.equal(configured.isError, false);
+    assert.equal(configured.data.saved, true);
+    assert.equal(configured.data.reloadRequired, true);
+    assert.equal(configured.data.probeStatus, 'skipped');
+    assert.equal(JSON.stringify(configured).includes(secretValue), false);
+
+    const listed = await callJson('st.connection.secrets_list', {});
+    assert.equal(listed.isError, false);
+    assert.equal(JSON.stringify(listed).includes(secretValue), false);
+    assert.ok(listed.data.connectionProfiles.some((p) => p.name === '主力中转' && p.isActive === true));
+
+    const deleted = await callJson('st.connection.profile_manage', {
+        action: 'delete',
+        profileName: '主力中转',
+        confirm: true,
+    });
+    assert.equal(deleted.isError, false);
+    assert.equal(deleted.data.wasActive, true);
+    assert.equal(deleted.data.deleted, true);
+    assert.equal(JSON.stringify(deleted).includes(secretValue), false);
+
+    // 4. Verify audit log has PRD Section 5 structured fields and ZERO plaintext secrets
+    const auditLines = (await fs.readFile(path.join(logsDir, 'nora-mcp-ops.jsonl'), 'utf8'))
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line));
+    const rawAudit = JSON.stringify(auditLines);
+    assert.equal(rawAudit.includes(secretValue), false, 'Audit log must NEVER contain plaintext API key');
+
+    const configEntry = auditLines.find((e) => e.tool === 'st.connection.configure' && e.ok === true);
+    assert.ok(configEntry, 'Audit log must record st.connection.configure');
+    assert.equal(configEntry.source, 'custom');
+    assert.equal(configEntry.endpointHost, 'relay.example.com');
+    assert.equal(configEntry.model, 'deepseek-chat');
+    assert.equal(configEntry.profileAction, 'create');
+    assert.equal(configEntry.saved, true);
+    assert.equal(configEntry.probeStatus, 'skipped');
+    assert.equal(typeof configEntry.probeMs, 'number');
+
+    const manageEntry = auditLines.find((e) => e.tool === 'st.connection.profile_manage' && e.ok === true);
+    assert.ok(manageEntry, 'Audit log must record st.connection.profile_manage');
+    assert.equal(manageEntry.action, 'delete');
+    assert.equal(manageEntry.wasActive, true);
+    assert.equal(manageEntry.saved, true);
+});

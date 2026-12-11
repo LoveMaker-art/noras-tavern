@@ -1,0 +1,1245 @@
+import crypto from "node:crypto";
+import dns from "node:dns/promises";
+import net from "node:net";
+import { NoraRequestError } from "../errors.js";
+import { deepRedact, redactSecrets } from "./redact.js";
+import {
+  assertConfirmed,
+  type HttpSubset,
+  isRecord,
+  readStSettings,
+  saveStSettings,
+} from "./st-helpers.js";
+
+export const DEFAULT_PROBE_TIMEOUT_MS = 8000;
+export const MAX_PROBE_RESPONSE_BYTES = 256 * 1024;
+
+export type ProbeStyle = "bearer_models" | "anthropic_models" | "google_models";
+export type ProbeStatus = "ok" | "auth_error" | "network_error" | "timeout" | "skipped";
+
+export interface ChatCompletionSourceConfig {
+  source: string;
+  secretKey: string;
+  modelKey: string;
+  defaultBaseUrl: string | null;
+  probeStyle: ProbeStyle;
+  supportsReverseProxy: boolean;
+}
+
+export const CHAT_COMPLETION_SOURCE_CONFIG: Readonly<Record<string, ChatCompletionSourceConfig>> = Object.freeze({
+  openai: {
+    source: "openai",
+    secretKey: "api_key_openai",
+    modelKey: "openai_model",
+    defaultBaseUrl: "https://api.openai.com/v1",
+    probeStyle: "bearer_models",
+    supportsReverseProxy: true,
+  },
+  claude: {
+    source: "claude",
+    secretKey: "api_key_claude",
+    modelKey: "claude_model",
+    defaultBaseUrl: "https://api.anthropic.com/v1",
+    probeStyle: "anthropic_models",
+    supportsReverseProxy: true,
+  },
+  makersuite: {
+    source: "makersuite",
+    secretKey: "api_key_makersuite",
+    modelKey: "google_model",
+    defaultBaseUrl: "https://generativelanguage.googleapis.com",
+    probeStyle: "google_models",
+    supportsReverseProxy: true,
+  },
+  openrouter: {
+    source: "openrouter",
+    secretKey: "api_key_openrouter",
+    modelKey: "openrouter_model",
+    defaultBaseUrl: "https://openrouter.ai/api/v1",
+    probeStyle: "bearer_models",
+    supportsReverseProxy: false,
+  },
+  ai21: {
+    source: "ai21",
+    secretKey: "api_key_ai21",
+    modelKey: "ai21_model",
+    defaultBaseUrl: "https://api.ai21.com/studio/v1",
+    probeStyle: "bearer_models",
+    supportsReverseProxy: false,
+  },
+  mistralai: {
+    source: "mistralai",
+    secretKey: "api_key_mistralai",
+    modelKey: "mistralai_model",
+    defaultBaseUrl: "https://api.mistral.ai/v1",
+    probeStyle: "bearer_models",
+    supportsReverseProxy: true,
+  },
+  cohere: {
+    source: "cohere",
+    secretKey: "api_key_cohere",
+    modelKey: "cohere_model",
+    defaultBaseUrl: "https://api.cohere.ai/v1",
+    probeStyle: "bearer_models",
+    supportsReverseProxy: false,
+  },
+  perplexity: {
+    source: "perplexity",
+    secretKey: "api_key_perplexity",
+    modelKey: "perplexity_model",
+    defaultBaseUrl: "https://api.perplexity.ai",
+    probeStyle: "bearer_models",
+    supportsReverseProxy: false,
+  },
+  groq: {
+    source: "groq",
+    secretKey: "api_key_groq",
+    modelKey: "groq_model",
+    defaultBaseUrl: "https://api.groq.com/openai/v1",
+    probeStyle: "bearer_models",
+    supportsReverseProxy: false,
+  },
+  deepseek: {
+    source: "deepseek",
+    secretKey: "api_key_deepseek",
+    modelKey: "deepseek_model",
+    defaultBaseUrl: "https://api.deepseek.com",
+    probeStyle: "bearer_models",
+    supportsReverseProxy: true,
+  },
+  xai: {
+    source: "xai",
+    secretKey: "api_key_xai",
+    modelKey: "xai_model",
+    defaultBaseUrl: "https://api.x.ai/v1",
+    probeStyle: "bearer_models",
+    supportsReverseProxy: true,
+  },
+  moonshot: {
+    source: "moonshot",
+    secretKey: "api_key_moonshot",
+    modelKey: "moonshot_model",
+    defaultBaseUrl: "https://api.moonshot.ai/v1",
+    probeStyle: "bearer_models",
+    supportsReverseProxy: true,
+  },
+  siliconflow: {
+    source: "siliconflow",
+    secretKey: "api_key_siliconflow",
+    modelKey: "siliconflow_model",
+    defaultBaseUrl: "https://api.siliconflow.com/v1",
+    probeStyle: "bearer_models",
+    supportsReverseProxy: false,
+  },
+  minimax: {
+    source: "minimax",
+    secretKey: "api_key_minimax",
+    modelKey: "minimax_model",
+    defaultBaseUrl: "https://api.minimax.io/v1",
+    probeStyle: "bearer_models",
+    supportsReverseProxy: false,
+  },
+  chutes: {
+    source: "chutes",
+    secretKey: "api_key_chutes",
+    modelKey: "chutes_model",
+    defaultBaseUrl: "https://llm.chutes.ai/v1",
+    probeStyle: "bearer_models",
+    supportsReverseProxy: false,
+  },
+  electronhub: {
+    source: "electronhub",
+    secretKey: "api_key_electronhub",
+    modelKey: "electronhub_model",
+    defaultBaseUrl: "https://api.electronhub.ai/v1",
+    probeStyle: "bearer_models",
+    supportsReverseProxy: false,
+  },
+  nanogpt: {
+    source: "nanogpt",
+    secretKey: "api_key_nanogpt",
+    modelKey: "nanogpt_model",
+    defaultBaseUrl: "https://nano-gpt.com/api/v1",
+    probeStyle: "bearer_models",
+    supportsReverseProxy: false,
+  },
+  aimlapi: {
+    source: "aimlapi",
+    secretKey: "api_key_aimlapi",
+    modelKey: "aimlapi_model",
+    defaultBaseUrl: "https://api.aimlapi.com/v1",
+    probeStyle: "bearer_models",
+    supportsReverseProxy: false,
+  },
+  pollinations: {
+    source: "pollinations",
+    secretKey: "api_key_pollinations",
+    modelKey: "pollinations_model",
+    defaultBaseUrl: "https://gen.pollinations.ai/v1",
+    probeStyle: "bearer_models",
+    supportsReverseProxy: false,
+  },
+  fireworks: {
+    source: "fireworks",
+    secretKey: "api_key_fireworks",
+    modelKey: "fireworks_model",
+    defaultBaseUrl: "https://api.fireworks.ai/inference/v1",
+    probeStyle: "bearer_models",
+    supportsReverseProxy: false,
+  },
+  zai: {
+    source: "zai",
+    secretKey: "api_key_zai",
+    modelKey: "zai_model",
+    defaultBaseUrl: "https://api.z.ai/api/paas/v4",
+    probeStyle: "bearer_models",
+    supportsReverseProxy: false,
+  },
+  cometapi: {
+    source: "cometapi",
+    secretKey: "api_key_cometapi",
+    modelKey: "cometapi_model",
+    defaultBaseUrl: "https://api.cometapi.com/v1",
+    probeStyle: "bearer_models",
+    supportsReverseProxy: false,
+  },
+  custom: {
+    source: "custom",
+    secretKey: "api_key_custom",
+    modelKey: "custom_model",
+    defaultBaseUrl: null,
+    probeStyle: "bearer_models",
+    supportsReverseProxy: false,
+  },
+});
+
+const SECRET_KEY_TO_SOURCE = new Map<string, string>(
+  Object.values(CHAT_COMPLETION_SOURCE_CONFIG).map((cfg) => [cfg.secretKey, cfg.source]),
+);
+
+const BLOCKED_HOSTNAMES = new Set([
+  "localhost",
+  "localhost.localdomain",
+  "ip6-localhost",
+  "ip6-loopback",
+  "metadata",
+  "metadata.google.internal",
+  "metadata.goog",
+  "metadata.azure.internal",
+  "instance-data",
+  "instance-data.ec2.internal",
+]);
+
+const BLOCKED_HOSTNAME_SUFFIXES = [
+  ".localhost",
+  ".local",
+  ".internal",
+  ".localdomain",
+];
+
+export interface ConnectionProbeOptions {
+  /** Test-only injection for custom fetch implementation (never exposed via MCP tool schema). */
+  probeFetch?: typeof fetch;
+  /** Test-only injection for DNS resolution (never exposed via MCP tool schema). */
+  dnsLookup?: (hostname: string) => Promise<Array<{ address: string; family: number }>>;
+  /** Test-only override for loopback stub servers (never exposed via MCP tool schema). */
+  allowLoopbackForTest?: boolean;
+  /** Probe hard timeout in milliseconds (clamped to <= DEFAULT_PROBE_TIMEOUT_MS). */
+  probeTimeoutMs?: number;
+}
+
+function normalizeHost(rawHostname: string): string {
+  let host = rawHostname.trim().toLowerCase();
+  if (host.startsWith("[") && host.endsWith("]")) {
+    host = host.slice(1, -1);
+  }
+  while (host.endsWith(".")) {
+    host = host.slice(0, -1);
+  }
+  return host;
+}
+
+function isBlockedIpv4(ip: string): boolean {
+  const parts = ip.split(".");
+  if (parts.length !== 4) return true;
+  const octets = parts.map((p) => Number(p));
+  if (octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+  const [a, b, c] = octets;
+  if (a === 0) return true; // 0.0.0.0/8
+  if (a === 10) return true; // 10.0.0.0/8 (RFC1918)
+  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 (CGNAT & Alibaba metadata 100.100.100.200)
+  if (a === 127) return true; // 127.0.0.0/8 (loopback)
+  if (a === 169 && b === 254) return true; // 169.254.0.0/16 (link-local & AWS/GCP/Azure metadata)
+  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12 (RFC1918)
+  if (a === 192 && b === 0 && c === 0) return true; // 192.0.0.0/24
+  if (a === 192 && b === 0 && c === 2) return true; // 192.0.2.0/24 TEST-NET-1
+  if (a === 192 && b === 168) return true; // 192.168.0.0/16 (RFC1918)
+  if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15
+  if (a === 198 && b === 51 && c === 100) return true; // 198.51.100.0/24 TEST-NET-2
+  if (a === 203 && b === 0 && c === 113) return true; // 203.0.113.0/24 TEST-NET-3
+  if (a >= 224) return true; // multicast & reserved (224.0.0.0/4, 240.0.0.0/4)
+  return false;
+}
+
+function expandIpv6Groups(ip: string): number[] | null {
+  const withoutZone = ip.split("%")[0].toLowerCase();
+  // Handle IPv4-embedded suffix (e.g. ::ffff:169.254.169.254)
+  let normalized = withoutZone;
+  const lastColon = normalized.lastIndexOf(":");
+  if (lastColon !== -1 && normalized.slice(lastColon + 1).includes(".")) {
+    const v4 = normalized.slice(lastColon + 1);
+    const octets = v4.split(".").map((p) => Number(p));
+    if (octets.length !== 4 || octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+    const hi = ((octets[0] << 8) | octets[1]).toString(16);
+    const lo = ((octets[2] << 8) | octets[3]).toString(16);
+    normalized = `${normalized.slice(0, lastColon)}:${hi}:${lo}`;
+  }
+
+  const halves = normalized.split("::");
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(":").filter(Boolean) : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(":").filter(Boolean) : [];
+  const missing = 8 - (left.length + right.length);
+  if (halves.length === 1 && left.length !== 8) return null;
+  if (halves.length === 2 && missing < 1) return null;
+
+  const fullStrings = halves.length === 2
+    ? [...left, ...Array<string>(missing).fill("0"), ...right]
+    : left;
+  if (fullStrings.length !== 8) return null;
+
+  const groups: number[] = [];
+  for (const part of fullStrings) {
+    if (!/^[0-9a-f]{1,4}$/i.test(part)) return null;
+    groups.push(Number.parseInt(part, 16));
+  }
+  return groups;
+}
+
+export function isBlockedIp(rawIp: string, allowLoopbackForTest = false): boolean {
+  const ip = normalizeHost(rawIp);
+  const family = net.isIP(ip);
+  if (family === 4) {
+    if (allowLoopbackForTest && ip === "127.0.0.1") return false;
+    return isBlockedIpv4(ip);
+  }
+  if (family === 6) {
+    const groups = expandIpv6Groups(ip);
+    if (!groups) return true;
+    const isLoopback = groups.slice(0, 7).every((g) => g === 0) && groups[7] === 1;
+    if (allowLoopbackForTest && isLoopback) return false;
+    // :: (unspecified) and ::1 (loopback)
+    if (groups.every((g) => g === 0) || isLoopback) return true;
+    // ::ffff:0:0/96 (IPv4-mapped IPv6)
+    const isV4Mapped = groups[0] === 0 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0 && groups[4] === 0 && groups[5] === 0xffff;
+    // 64:ff9b::/96 (NAT64)
+    const isNat64 = groups[0] === 0x0064 && groups[1] === 0xff9b && groups[2] === 0 && groups[3] === 0 && groups[4] === 0 && groups[5] === 0;
+    if (isV4Mapped || isNat64) {
+      const embeddedV4 = `${(groups[6] >> 8) & 0xff}.${groups[6] & 0xff}.${(groups[7] >> 8) & 0xff}.${groups[7] & 0xff}`;
+      if (allowLoopbackForTest && embeddedV4 === "127.0.0.1") return false;
+      return isBlockedIpv4(embeddedV4);
+    }
+    // fc00::/7 (Unique Local Address, including AWS IPv6 metadata fd00:ec2::254)
+    if ((groups[0] & 0xfe00) === 0xfc00) return true;
+    // fe80::/10 (Link-local)
+    if ((groups[0] & 0xffc0) === 0xfe80) return true;
+    // ff00::/8 (Multicast)
+    if ((groups[0] & 0xff00) === 0xff00) return true;
+    // fec0::/10 (Deprecated site-local)
+    if ((groups[0] & 0xffc0) === 0xfec0) return true;
+    return false;
+  }
+  return false;
+}
+
+export function validateSafeEndpointUrl(
+  rawUrl: string,
+  options?: Pick<ConnectionProbeOptions, "allowLoopbackForTest">,
+): string {
+  const trimmed = String(rawUrl || "").trim();
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new NoraRequestError("Invalid endpoint URL.", "NORA_CONNECTION_URL_INVALID");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new NoraRequestError("Endpoint URL must use http or https.", "NORA_CONNECTION_URL_INVALID");
+  }
+  if (parsed.username || parsed.password) {
+    throw new NoraRequestError("Endpoint URL must not contain embedded credentials.", "NORA_SENSITIVE_FIELD_DENIED");
+  }
+
+  const host = normalizeHost(parsed.hostname);
+  if (!host) {
+    throw new NoraRequestError("Endpoint URL is missing a valid hostname.", "NORA_CONNECTION_URL_INVALID");
+  }
+
+  const allowLoopback = options?.allowLoopbackForTest === true;
+  if (!allowLoopback || (host !== "127.0.0.1" && host !== "::1")) {
+    if (BLOCKED_HOSTNAMES.has(host) || BLOCKED_HOSTNAME_SUFFIXES.some((suffix) => host.endsWith(suffix))) {
+      throw new NoraRequestError(
+        "Endpoint URL points to a blocked local or internal metadata hostname.",
+        "NORA_CONNECTION_URL_SSRF_BLOCKED",
+      );
+    }
+    if (net.isIP(host) !== 0 && isBlockedIp(host, allowLoopback)) {
+      throw new NoraRequestError(
+        "Endpoint URL points to a blocked private, loopback, link-local, or cloud metadata IP address.",
+        "NORA_CONNECTION_URL_SSRF_BLOCKED",
+      );
+    }
+  }
+
+  return trimmed;
+}
+
+async function assertSafeProbeTarget(
+  rawUrl: string,
+  options?: ConnectionProbeOptions,
+): Promise<{ parsed: URL; endpointHost: string }> {
+  const safe = validateSafeEndpointUrl(rawUrl, options);
+  const parsed = new URL(safe);
+  const host = normalizeHost(parsed.hostname);
+  const allowLoopback = options?.allowLoopbackForTest === true;
+
+  if (net.isIP(host) === 0) {
+    const lookup = options?.dnsLookup
+      ? options.dnsLookup
+      : (hostname: string) => dns.lookup(hostname, { all: true, verbatim: true });
+    let records: Array<{ address: string; family: number }>;
+    try {
+      records = await lookup(host);
+    } catch {
+      // Let probe surface DNS resolution failure cleanly as network_error without leaking secrets
+      return { parsed, endpointHost: host };
+    }
+    for (const rec of records) {
+      if (isBlockedIp(rec.address, allowLoopback)) {
+        throw new NoraRequestError(
+          "Endpoint hostname resolved to a blocked private, loopback, link-local, or cloud metadata IP address.",
+          "NORA_CONNECTION_URL_SSRF_BLOCKED",
+        );
+      }
+    }
+  }
+  return { parsed, endpointHost: host };
+}
+
+function buildProbeRequest(
+  sourceCfg: ChatCompletionSourceConfig,
+  baseUrl: string,
+  apiKey: string,
+): { url: string; headers: Record<string, string> } {
+  const trimmed = baseUrl.replace(/\/+$/, "");
+  if (sourceCfg.probeStyle === "anthropic_models") {
+    const url = trimmed.endsWith("/models") ? trimmed : `${trimmed}/models`;
+    return {
+      url,
+      headers: {
+        Accept: "application/json",
+        "x-api-key": apiKey,
+        "anthropic-version": "2023-06-01",
+      },
+    };
+  }
+  if (sourceCfg.probeStyle === "google_models") {
+    const url = /\/v1(?:beta)?\/models$/i.test(trimmed)
+      ? trimmed
+      : (/\/v1(?:beta)?$/i.test(trimmed) ? `${trimmed}/models` : `${trimmed}/v1beta/models`);
+    return {
+      url,
+      headers: {
+        Accept: "application/json",
+        "x-goog-api-key": apiKey,
+      },
+    };
+  }
+  let url: string;
+  if (trimmed.endsWith("/models")) {
+    url = trimmed;
+  } else if (trimmed.endsWith("/chat/completions")) {
+    url = `${trimmed.slice(0, -"/chat/completions".length)}/models`;
+  } else {
+    url = `${trimmed}/models`;
+  }
+  return {
+    url,
+    headers: {
+      Accept: "application/json",
+      Authorization: `Bearer ${apiKey}`,
+    },
+  };
+}
+
+async function readBoundedResponseText(response: Response, maxBytes: number): Promise<string> {
+  if (!response.body) return "";
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (total < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.length === 0) continue;
+      const remaining = maxBytes - total;
+      const slice = value.length > remaining ? value.subarray(0, remaining) : value;
+      chunks.push(slice);
+      total += slice.length;
+      if (total >= maxBytes) break;
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+  return Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength))).toString("utf8");
+}
+
+export interface ProbeOutcome {
+  ok: boolean;
+  probeStatus: ProbeStatus;
+  httpStatus: number | null;
+  probeMs: number;
+  errorCode: string | null;
+  message: string;
+}
+
+export async function probeChatCompletionEndpoint(
+  sourceCfg: ChatCompletionSourceConfig,
+  baseUrl: string,
+  apiKey: string,
+  options?: ConnectionProbeOptions,
+): Promise<ProbeOutcome> {
+  await assertSafeProbeTarget(baseUrl, options);
+
+  const timeoutMs = Math.min(
+    DEFAULT_PROBE_TIMEOUT_MS,
+    Math.max(100, options?.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS),
+  );
+  const probeFetch = options?.probeFetch ?? fetch;
+  const { url, headers } = buildProbeRequest(sourceCfg, baseUrl, apiKey);
+
+  const started = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const response = await probeFetch(url, {
+      method: "GET",
+      headers,
+      redirect: "manual",
+      signal: controller.signal,
+    });
+    const probeMs = Math.max(0, Date.now() - started);
+
+    // Always drain bounded body so sockets close cleanly and memory stays capped
+    await readBoundedResponseText(response, MAX_PROBE_RESPONSE_BYTES).catch(() => "");
+
+    if (response.status >= 200 && response.status < 300) {
+      return {
+        ok: true,
+        probeStatus: "ok",
+        httpStatus: response.status,
+        probeMs,
+        errorCode: null,
+        message: "Connectivity probe succeeded.",
+      };
+    }
+
+    if (response.status === 401 || response.status === 403) {
+      return {
+        ok: false,
+        probeStatus: "auth_error",
+        httpStatus: response.status,
+        probeMs,
+        errorCode: "NORA_CONNECTION_PROBE_AUTH_FAILED",
+        message: redactSecrets(
+          `Connectivity probe rejected by upstream (HTTP ${response.status}): API key is invalid or lacks permission.`,
+          [apiKey],
+        ),
+      };
+    }
+
+    if (response.status >= 300 && response.status < 400) {
+      return {
+        ok: false,
+        probeStatus: "network_error",
+        httpStatus: response.status,
+        probeMs,
+        errorCode: "NORA_CONNECTION_PROBE_FAILED",
+        message: `Connectivity probe blocked an upstream HTTP redirect (HTTP ${response.status}). Check the endpoint URL.`,
+      };
+    }
+
+    return {
+      ok: false,
+      probeStatus: "network_error",
+      httpStatus: response.status,
+      probeMs,
+      errorCode: "NORA_CONNECTION_PROBE_FAILED",
+      message: redactSecrets(
+        `Connectivity probe failed with HTTP ${response.status}. Check the endpoint URL (for example, whether /v1 is required) or provider status.`,
+        [apiKey],
+      ),
+    };
+  } catch (error) {
+    const probeMs = Math.max(0, Date.now() - started);
+    if (controller.signal.aborted) {
+      return {
+        ok: false,
+        probeStatus: "timeout",
+        httpStatus: null,
+        probeMs,
+        errorCode: "NORA_CONNECTION_PROBE_TIMEOUT",
+        message: `Connectivity probe timed out after ${timeoutMs}ms without a response.`,
+      };
+    }
+    const rawMsg = error instanceof Error ? error.message : String(error);
+    return {
+      ok: false,
+      probeStatus: "network_error",
+      httpStatus: null,
+      probeMs,
+      errorCode: "NORA_CONNECTION_PROBE_FAILED",
+      message: redactSecrets(`Connectivity probe failed to reach endpoint: ${rawMsg}`, [apiKey]),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function getSourceConfig(rawSource: string): ChatCompletionSourceConfig {
+  const normalized = String(rawSource || "").trim().toLowerCase();
+  const cfg = CHAT_COMPLETION_SOURCE_CONFIG[normalized];
+  if (!cfg) {
+    throw new NoraRequestError(
+      `Unsupported Chat Completion source '${redactSecrets(normalized)}'. Only Chat Completion APIs and OpenAI-compatible custom relays are supported.`,
+      "NORA_CONNECTION_SOURCE_UNSUPPORTED",
+    );
+  }
+  return cfg;
+}
+
+interface SanitizedSecretMetadata {
+  source: string;
+  secretKey: string;
+  id: string;
+  label: string;
+  active: boolean;
+}
+
+function parseSanitizedSecretState(rawState: unknown, sourceFilter?: string): SanitizedSecretMetadata[] {
+  if (!isRecord(rawState)) return [];
+  const filterNorm = sourceFilter ? sourceFilter.trim().toLowerCase() : null;
+  const items: SanitizedSecretMetadata[] = [];
+
+  for (const [secretKey, entries] of Object.entries(rawState)) {
+    const source = SECRET_KEY_TO_SOURCE.get(secretKey);
+    if (!source) continue; // Strictly ignore non-text-chat secrets (TTS, image, translation, etc.)
+    if (filterNorm && source !== filterNorm) continue;
+    if (!Array.isArray(entries)) continue;
+
+    for (const entry of entries) {
+      if (!isRecord(entry) || typeof entry.id !== "string" || !entry.id) continue;
+      // CRITICAL (OWASP LLM02): NEVER read or emit entry.value even if ST allowKeysExposure is true.
+      items.push({
+        source,
+        secretKey,
+        id: entry.id,
+        label: typeof entry.label === "string" ? redactSecrets(entry.label) : "",
+        active: Boolean(entry.active),
+      });
+    }
+  }
+  return items;
+}
+
+export async function listConnectionSecrets(
+  http: HttpSubset,
+  request?: { source?: string },
+): Promise<Record<string, unknown>> {
+  if (request?.source !== undefined) {
+    getSourceConfig(request.source);
+  }
+  const [rawSecretState, { settings }] = await Promise.all([
+    http.post("/api/secrets/read", {}),
+    readStSettings(http),
+  ]);
+
+  const secrets = parseSanitizedSecretState(rawSecretState, request?.source);
+  const secretLabelById = new Map<string, string>(secrets.map((s) => [s.id, s.label]));
+
+  const extSettings = isRecord(settings.extension_settings) ? settings.extension_settings : {};
+  const connMgr = isRecord(extSettings.connectionManager) ? extSettings.connectionManager : {};
+  const activeConnectionProfile = typeof connMgr.selectedProfile === "string" && connMgr.selectedProfile
+    ? connMgr.selectedProfile
+    : null;
+  const rawProfiles = Array.isArray(connMgr.profiles) ? connMgr.profiles.filter(isRecord) : [];
+  const filterNorm = request?.source ? request.source.trim().toLowerCase() : null;
+
+  const connectionProfiles = rawProfiles
+    .filter((p) => !filterNorm || String(p.api || "").trim().toLowerCase() === filterNorm)
+    .map((p) => {
+      const id = typeof p.id === "string" ? p.id : "";
+      const secretId = typeof p["secret-id"] === "string" && p["secret-id"] ? p["secret-id"] : null;
+      return {
+        id,
+        name: typeof p.name === "string" ? redactSecrets(p.name) : "",
+        mode: typeof p.mode === "string" ? p.mode : "",
+        api: typeof p.api === "string" ? p.api : "",
+        model: typeof p.model === "string" ? p.model : "",
+        preset: typeof p.preset === "string" ? p.preset : "",
+        apiUrl: typeof p["api-url"] === "string" ? redactSecrets(p["api-url"]) : null,
+        isActive: Boolean(id && activeConnectionProfile === id),
+        hasSecretHandle: Boolean(secretId),
+        secretLabel: secretId ? (secretLabelById.get(secretId) ?? null) : null,
+      };
+    });
+
+  return {
+    ok: true,
+    readOnly: true,
+    secretsExcluded: true,
+    count: secrets.length,
+    secrets,
+    activeConnectionProfile,
+    connectionProfiles,
+  };
+}
+
+export async function configureConnection(
+  http: HttpSubset,
+  request: {
+    source: string;
+    apiKey: string;
+    model: string;
+    customUrl?: string;
+    profileName?: string;
+    secretLabel?: string;
+    preset?: string;
+    forceSave?: boolean;
+    confirm?: boolean;
+  },
+  options?: ConnectionProbeOptions,
+): Promise<Record<string, unknown>> {
+  assertConfirmed(request.confirm);
+
+  const sourceCfg = getSourceConfig(request.source);
+  const model = String(request.model || "").trim();
+  if (!model) {
+    throw new NoraRequestError("A non-empty model name is required.", "NORA_CONNECTION_MODEL_REQUIRED");
+  }
+  const apiKey = String(request.apiKey || "").trim();
+  if (!apiKey) {
+    throw new NoraRequestError("A non-empty API key is required.", "NORA_CONNECTION_KEY_REQUIRED");
+  }
+
+  const rawCustomUrl = request.customUrl !== undefined ? String(request.customUrl).trim() : "";
+  if (sourceCfg.source === "custom" && !rawCustomUrl) {
+    throw new NoraRequestError("customUrl is required when source is 'custom'.", "NORA_CONNECTION_URL_REQUIRED");
+  }
+
+  let normalizedCustomUrl: string | null = null;
+  if (rawCustomUrl) {
+    normalizedCustomUrl = validateSafeEndpointUrl(rawCustomUrl, options);
+  }
+
+  const probeBaseUrl = normalizedCustomUrl || sourceCfg.defaultBaseUrl;
+  if (!probeBaseUrl) {
+    throw new NoraRequestError("Unable to resolve endpoint URL for connectivity probe.", "NORA_CONNECTION_URL_REQUIRED");
+  }
+  const endpointHost = normalizeHost(new URL(probeBaseUrl).hostname);
+
+  const profileName = (request.profileName !== undefined ? String(request.profileName).trim() : "")
+    || `${sourceCfg.source} - ${model}`;
+  if (!profileName || profileName === "<None>") {
+    throw new NoraRequestError("Invalid Connection Profile name.", "NORA_CONNECTION_PROFILE_INVALID");
+  }
+  const secretLabel = (request.secretLabel !== undefined ? String(request.secretLabel).trim() : "") || profileName;
+
+  // Step 1: 8-second read-only connectivity probe BEFORE any write (unless forceSave: true)
+  let probeStatus: ProbeStatus = "skipped";
+  let probeMs = 0;
+  let httpStatus: number | null = null;
+
+  if (request.forceSave !== true) {
+    const probe = await probeChatCompletionEndpoint(sourceCfg, probeBaseUrl, apiKey, options);
+    probeStatus = probe.probeStatus;
+    probeMs = probe.probeMs;
+    httpStatus = probe.httpStatus;
+    if (!probe.ok) {
+      return deepRedact(
+        {
+          ok: false,
+          code: probe.errorCode || "NORA_CONNECTION_PROBE_FAILED",
+          saved: false,
+          verified: false,
+          reloadRequired: false,
+          secretsExcluded: true,
+          source: sourceCfg.source,
+          endpointHost,
+          model,
+          profileName,
+          profileAction: null,
+          probeStatus,
+          httpStatus,
+          probeMs,
+          message: probe.message,
+        },
+        [apiKey],
+      );
+    }
+  }
+
+  // Step 2: Snapshot prior active secret ID so mid-write settings failure can roll back cleanly
+  let priorActiveSecretId: string | null = null;
+  try {
+    const preSecrets = parseSanitizedSecretState(await http.post("/api/secrets/read", {}), sourceCfg.source);
+    const activePrior = preSecrets.find((s) => s.active);
+    priorActiveSecretId = activePrior ? activePrior.id : null;
+  } catch {
+    priorActiveSecretId = null;
+  }
+
+  // Step 3: Write-only secret storage via official ST /api/secrets/write
+  let newSecretId = "";
+  try {
+    const writeResp = await http.post("/api/secrets/write", {
+      key: sourceCfg.secretKey,
+      value: apiKey,
+      label: secretLabel,
+    });
+    if (!isRecord(writeResp) || typeof writeResp.id !== "string" || !writeResp.id.trim()) {
+      throw new NoraRequestError("SillyTavern did not return a secret handle ID.", "NORA_SECRET_WRITE_FAILED");
+    }
+    newSecretId = writeResp.id.trim();
+  } catch (error) {
+    if (error instanceof NoraRequestError) {
+      throw new NoraRequestError(redactSecrets(error.message, [apiKey]), error.code, error.status, error.outcome);
+    }
+    const msg = error instanceof Error ? error.message : String(error);
+    throw new NoraRequestError(redactSecrets(`Failed to write API key secret: ${msg}`, [apiKey]), "NORA_SECRET_WRITE_FAILED");
+  }
+
+  // Step 4: Sync runtime connection settings + Connection Profile (create or update) via /api/settings/save
+  let profileAction: "create" | "update" = "create";
+  let profileId = "";
+  try {
+    const { settings } = await readStSettings(http);
+    const nextSettings: Record<string, unknown> = { ...settings };
+    const nextOai: Record<string, unknown> = isRecord(settings.oai_settings) ? { ...settings.oai_settings } : {};
+
+    nextSettings.main_api = "openai";
+    nextOai.chat_completion_source = sourceCfg.source;
+    nextOai[sourceCfg.modelKey] = model;
+    if (sourceCfg.source === "custom" && normalizedCustomUrl) {
+      nextOai.custom_url = normalizedCustomUrl;
+    } else if (sourceCfg.supportsReverseProxy && normalizedCustomUrl) {
+      nextOai.reverse_proxy = normalizedCustomUrl;
+    }
+    nextSettings.oai_settings = nextOai;
+
+    const extSettings: Record<string, unknown> = isRecord(settings.extension_settings)
+      ? { ...settings.extension_settings }
+      : {};
+    const connMgr: Record<string, unknown> = isRecord(extSettings.connectionManager)
+      ? { ...extSettings.connectionManager }
+      : {};
+    const existingProfiles = Array.isArray(connMgr.profiles)
+      ? connMgr.profiles.filter(isRecord).map((p) => ({ ...p }))
+      : [];
+
+    const existingIdx = existingProfiles.findIndex((p) => String(p.name || "") === profileName);
+    const activePreset = typeof request.preset === "string" && request.preset.trim()
+      ? request.preset.trim()
+      : (typeof nextOai.preset_settings_openai === "string" && nextOai.preset_settings_openai
+        ? nextOai.preset_settings_openai
+        : undefined);
+
+    if (existingIdx !== -1) {
+      profileAction = "update";
+      const prev = existingProfiles[existingIdx];
+      profileId = typeof prev.id === "string" && prev.id ? prev.id : crypto.randomUUID();
+      const updatedProfile: Record<string, unknown> = {
+        ...prev,
+        id: profileId,
+        name: profileName,
+        mode: "cc",
+        api: sourceCfg.source,
+        model,
+        "secret-id": newSecretId,
+      };
+      if (normalizedCustomUrl) {
+        updatedProfile["api-url"] = normalizedCustomUrl;
+      } else {
+        delete updatedProfile["api-url"];
+      }
+      if (request.preset !== undefined && request.preset.trim()) {
+        updatedProfile.preset = request.preset.trim();
+      }
+      existingProfiles[existingIdx] = updatedProfile;
+    } else {
+      profileAction = "create";
+      profileId = crypto.randomUUID();
+      const newProfile: Record<string, unknown> = {
+        id: profileId,
+        name: profileName,
+        mode: "cc",
+        api: sourceCfg.source,
+        model,
+        "secret-id": newSecretId,
+        exclude: [],
+      };
+      if (normalizedCustomUrl) {
+        newProfile["api-url"] = normalizedCustomUrl;
+      }
+      if (activePreset) {
+        newProfile.preset = activePreset;
+      }
+      existingProfiles.push(newProfile);
+    }
+
+    connMgr.profiles = existingProfiles;
+    connMgr.selectedProfile = profileId;
+    extSettings.connectionManager = connMgr;
+    nextSettings.extension_settings = extSettings;
+
+    await saveStSettings(http, nextSettings);
+  } catch (error) {
+    // Mid-write rollback: remove newly written secret and restore prior active secret
+    await http.post("/api/secrets/delete", { key: sourceCfg.secretKey, id: newSecretId }, { acceptTextOk: true }).catch(() => {});
+    if (priorActiveSecretId) {
+      await http.post("/api/secrets/rotate", { key: sourceCfg.secretKey, id: priorActiveSecretId }, { acceptTextOk: true }).catch(() => {});
+    }
+    if (error instanceof NoraRequestError) {
+      throw new NoraRequestError(redactSecrets(error.message, [apiKey]), error.code, error.status, error.outcome);
+    }
+    const msg = error instanceof Error ? error.message : String(error);
+    throw new NoraRequestError(
+      redactSecrets(`Failed to save SillyTavern connection settings (secret write rolled back): ${msg}`, [apiKey]),
+      "NORA_SETTINGS_SAVE_FAILED",
+    );
+  }
+
+  // Step 5: Readback verification of both settings and secret metadata
+  const [{ settings: afterSettings }, afterSecretRaw] = await Promise.all([
+    readStSettings(http),
+    http.post("/api/secrets/read", {}),
+  ]);
+  const afterOai = isRecord(afterSettings.oai_settings) ? afterSettings.oai_settings : {};
+  const afterExt = isRecord(afterSettings.extension_settings) ? afterSettings.extension_settings : {};
+  const afterConnMgr = isRecord(afterExt.connectionManager) ? afterExt.connectionManager : {};
+  const afterProfiles = Array.isArray(afterConnMgr.profiles) ? afterConnMgr.profiles.filter(isRecord) : [];
+  const verifiedProfile = afterProfiles.find((p) => String(p.id || "") === profileId);
+
+  if (
+    afterSettings.main_api !== "openai"
+    || afterOai.chat_completion_source !== sourceCfg.source
+    || afterOai[sourceCfg.modelKey] !== model
+    || afterConnMgr.selectedProfile !== profileId
+    || !verifiedProfile
+  ) {
+    throw new NoraRequestError(
+      "Connection configuration failed readback verification.",
+      "NORA_SETTINGS_VERIFY_FAILED",
+    );
+  }
+
+  const afterSecrets = parseSanitizedSecretState(afterSecretRaw, sourceCfg.source);
+  const verifiedSecret = afterSecrets.find((s) => s.id === newSecretId && s.active);
+  if (!verifiedSecret) {
+    throw new NoraRequestError(
+      "Written API key handle could not be verified as active on readback.",
+      "NORA_SECRET_VERIFY_FAILED",
+    );
+  }
+
+  return deepRedact(
+    {
+      ok: true,
+      saved: true,
+      verified: true,
+      reloadRequired: true,
+      secretsExcluded: true,
+      source: sourceCfg.source,
+      endpointHost,
+      model,
+      profileId,
+      profileName,
+      profileAction,
+      secretId: newSecretId,
+      secretLabel,
+      probeStatus,
+      httpStatus,
+      probeMs,
+    },
+    [apiKey],
+  );
+}
+
+export async function manageConnectionProfile(
+  http: HttpSubset,
+  request: {
+    action: "switch" | "delete";
+    profileName?: string;
+    profileId?: string;
+    source?: string;
+    secretId?: string;
+    secretLabel?: string;
+    deleteSecret?: boolean;
+    confirm?: boolean;
+  },
+  options?: ConnectionProbeOptions,
+): Promise<Record<string, unknown>> {
+  assertConfirmed(request.confirm);
+
+  const hasProfileTarget = Boolean((request.profileId && request.profileId.trim()) || (request.profileName && request.profileName.trim()));
+  const hasSecretTarget = Boolean(request.source && ((request.secretId && request.secretId.trim()) || (request.secretLabel && request.secretLabel.trim())));
+
+  if (!hasProfileTarget && !hasSecretTarget) {
+    throw new NoraRequestError(
+      "Provide profileName/profileId or source + secretId/secretLabel to manage.",
+      "NORA_CONNECTION_TARGET_REQUIRED",
+    );
+  }
+
+  // Case A: Manage a Connection Profile (and synchronize its runtime settings + secret handle)
+  if (hasProfileTarget) {
+    const { settings } = await readStSettings(http);
+    const extSettings: Record<string, unknown> = isRecord(settings.extension_settings)
+      ? { ...settings.extension_settings }
+      : {};
+    const connMgr: Record<string, unknown> = isRecord(extSettings.connectionManager)
+      ? { ...extSettings.connectionManager }
+      : {};
+    const profiles = Array.isArray(connMgr.profiles)
+      ? connMgr.profiles.filter(isRecord).map((p) => ({ ...p }))
+      : [];
+
+    const wantId = request.profileId?.trim() || "";
+    const wantName = request.profileName?.trim() || "";
+    const matches = profiles.filter((p) =>
+      (wantId && String(p.id || "") === wantId)
+      || (!wantId && wantName && String(p.name || "") === wantName),
+    );
+
+    if (matches.length === 0) {
+      throw new NoraRequestError("Requested Connection Profile was not found.", "NORA_CONNECTION_PROFILE_NOT_FOUND");
+    }
+    if (matches.length > 1) {
+      throw new NoraRequestError(
+        "Multiple Connection Profiles match that name; specify profileId instead.",
+        "NORA_CONNECTION_PROFILE_AMBIGUOUS",
+        null,
+        "rejected",
+        {
+          candidates: matches.map((p) => ({
+            id: typeof p.id === "string" ? p.id : "",
+            name: typeof p.name === "string" ? redactSecrets(p.name) : "",
+            api: typeof p.api === "string" ? p.api : "",
+            model: typeof p.model === "string" ? p.model : "",
+          })),
+        },
+      );
+    }
+
+    const target = matches[0];
+    const targetId = String(target.id || "");
+    const targetName = typeof target.name === "string" ? redactSecrets(target.name) : "";
+    const targetApi = typeof target.api === "string" ? target.api.trim().toLowerCase() : "";
+    const targetModel = typeof target.model === "string" ? target.model.trim() : "";
+    const targetApiUrl = typeof target["api-url"] === "string" ? target["api-url"].trim() : "";
+    const targetSecretId = typeof target["secret-id"] === "string" ? target["secret-id"].trim() : "";
+    const wasActive = String(connMgr.selectedProfile || "") === targetId;
+
+    if (request.action === "switch") {
+      const nextSettings: Record<string, unknown> = { ...settings };
+      const nextOai: Record<string, unknown> = isRecord(settings.oai_settings) ? { ...settings.oai_settings } : {};
+
+      if (target.mode === "cc" || !target.mode) {
+        nextSettings.main_api = "openai";
+      }
+      const sourceCfg = CHAT_COMPLETION_SOURCE_CONFIG[targetApi];
+      if (targetApi) {
+        nextOai.chat_completion_source = targetApi;
+        if (targetModel && sourceCfg) {
+          nextOai[sourceCfg.modelKey] = targetModel;
+        }
+        if (targetApiUrl) {
+          const safeUrl = validateSafeEndpointUrl(targetApiUrl, options);
+          if (targetApi === "custom") {
+            nextOai.custom_url = safeUrl;
+          } else if (sourceCfg?.supportsReverseProxy) {
+            nextOai.reverse_proxy = safeUrl;
+          }
+        }
+      }
+      nextSettings.oai_settings = nextOai;
+
+      connMgr.selectedProfile = targetId;
+      connMgr.profiles = profiles;
+      extSettings.connectionManager = connMgr;
+      nextSettings.extension_settings = extSettings;
+
+      let secretRotated = false;
+      if (targetSecretId && sourceCfg) {
+        const currentSecrets = parseSanitizedSecretState(await http.post("/api/secrets/read", {}), sourceCfg.source);
+        if (currentSecrets.some((s) => s.id === targetSecretId)) {
+          await http.post("/api/secrets/rotate", { key: sourceCfg.secretKey, id: targetSecretId }, { acceptTextOk: true });
+          secretRotated = true;
+        }
+      }
+
+      await saveStSettings(http, nextSettings);
+
+      const { settings: afterSettings } = await readStSettings(http);
+      const afterExt = isRecord(afterSettings.extension_settings) ? afterSettings.extension_settings : {};
+      const afterConnMgr = isRecord(afterExt.connectionManager) ? afterExt.connectionManager : {};
+      if (afterConnMgr.selectedProfile !== targetId) {
+        throw new NoraRequestError("Connection Profile switch failed readback verification.", "NORA_SETTINGS_VERIFY_FAILED");
+      }
+
+      return {
+        ok: true,
+        saved: true,
+        verified: true,
+        reloadRequired: true,
+        secretsExcluded: true,
+        action: "switch",
+        wasActive,
+        secretRotated,
+        profile: {
+          id: targetId,
+          name: targetName,
+          api: targetApi,
+          model: targetModel,
+          apiUrl: targetApiUrl ? redactSecrets(targetApiUrl) : null,
+        },
+      };
+    }
+
+    // action === "delete" for profile
+    const remainingProfiles = profiles.filter((p) => String(p.id || "") !== targetId);
+    connMgr.profiles = remainingProfiles;
+    if (wasActive) {
+      connMgr.selectedProfile = null;
+    }
+    extSettings.connectionManager = connMgr;
+    const nextSettings: Record<string, unknown> = {
+      ...settings,
+      extension_settings: extSettings,
+    };
+
+    await saveStSettings(http, nextSettings);
+
+    let secretDeleted = false;
+    const sourceCfg = CHAT_COMPLETION_SOURCE_CONFIG[targetApi];
+    const shouldDeleteSecret = request.deleteSecret !== false;
+    if (shouldDeleteSecret && targetSecretId && sourceCfg) {
+      const stillReferenced = remainingProfiles.some((p) => String(p["secret-id"] || "") === targetSecretId);
+      if (!stillReferenced) {
+        await http.post("/api/secrets/delete", { key: sourceCfg.secretKey, id: targetSecretId }, { acceptTextOk: true });
+        const afterSecrets = parseSanitizedSecretState(await http.post("/api/secrets/read", {}), sourceCfg.source);
+        if (afterSecrets.some((s) => s.id === targetSecretId)) {
+          throw new NoraRequestError("Deleted secret handle still exists on readback.", "NORA_SECRET_VERIFY_FAILED");
+        }
+        secretDeleted = true;
+      }
+    }
+
+    const { settings: afterSettings } = await readStSettings(http);
+    const afterExt = isRecord(afterSettings.extension_settings) ? afterSettings.extension_settings : {};
+    const afterConnMgr = isRecord(afterExt.connectionManager) ? afterExt.connectionManager : {};
+    const afterProfiles = Array.isArray(afterConnMgr.profiles) ? afterConnMgr.profiles.filter(isRecord) : [];
+    if (afterProfiles.some((p) => String(p.id || "") === targetId)) {
+      throw new NoraRequestError("Deleted Connection Profile still exists on readback.", "NORA_SETTINGS_VERIFY_FAILED");
+    }
+    if (wasActive && afterConnMgr.selectedProfile !== null && afterConnMgr.selectedProfile !== undefined) {
+      throw new NoraRequestError("Active Connection Profile pointer was not cleared after deletion.", "NORA_SETTINGS_VERIFY_FAILED");
+    }
+
+    return {
+      ok: true,
+      saved: true,
+      deleted: true,
+      verified: true,
+      reloadRequired: true,
+      secretsExcluded: true,
+      action: "delete",
+      wasActive,
+      secretDeleted,
+      deletedProfile: {
+        id: targetId,
+        name: targetName,
+        api: targetApi,
+        model: targetModel,
+      },
+    };
+  }
+
+  // Case B: Standalone secret rotate / delete by source + (secretId | secretLabel)
+  const sourceCfg = getSourceConfig(String(request.source || ""));
+  const secrets = parseSanitizedSecretState(await http.post("/api/secrets/read", {}), sourceCfg.source);
+  const wantSecretId = request.secretId?.trim() || "";
+  const wantLabel = request.secretLabel?.trim() || "";
+  const matchedSecrets = secrets.filter((s) =>
+    (wantSecretId && s.id === wantSecretId)
+    || (!wantSecretId && wantLabel && s.label === wantLabel),
+  );
+
+  if (matchedSecrets.length === 0) {
+    throw new NoraRequestError("Requested API key secret handle was not found.", "NORA_SECRET_NOT_FOUND");
+  }
+  if (matchedSecrets.length > 1) {
+    throw new NoraRequestError(
+      "Multiple API key secret handles share that label; specify secretId instead.",
+      "NORA_SECRET_AMBIGUOUS",
+      null,
+      "rejected",
+      { candidates: matchedSecrets.map((s) => ({ id: s.id, label: s.label, active: s.active })) },
+    );
+  }
+
+  const targetSecret = matchedSecrets[0];
+  const wasActive = targetSecret.active;
+
+  if (request.action === "switch") {
+    await http.post("/api/secrets/rotate", { key: sourceCfg.secretKey, id: targetSecret.id }, { acceptTextOk: true });
+    const afterSecrets = parseSanitizedSecretState(await http.post("/api/secrets/read", {}), sourceCfg.source);
+    const verified = afterSecrets.find((s) => s.id === targetSecret.id && s.active);
+    if (!verified) {
+      throw new NoraRequestError("Secret rotation failed readback verification.", "NORA_SECRET_VERIFY_FAILED");
+    }
+    return {
+      ok: true,
+      saved: true,
+      verified: true,
+      reloadRequired: true,
+      secretsExcluded: true,
+      action: "switch",
+      wasActive,
+      source: sourceCfg.source,
+      secretId: targetSecret.id,
+      secretLabel: targetSecret.label,
+    };
+  }
+
+  await http.post("/api/secrets/delete", { key: sourceCfg.secretKey, id: targetSecret.id }, { acceptTextOk: true });
+  const afterSecrets = parseSanitizedSecretState(await http.post("/api/secrets/read", {}), sourceCfg.source);
+  if (afterSecrets.some((s) => s.id === targetSecret.id)) {
+    throw new NoraRequestError("Deleted secret handle still exists on readback.", "NORA_SECRET_VERIFY_FAILED");
+  }
+  return {
+    ok: true,
+    saved: true,
+    deleted: true,
+    verified: true,
+    reloadRequired: true,
+    secretsExcluded: true,
+    action: "delete",
+    wasActive,
+    secretDeleted: true,
+    source: sourceCfg.source,
+    secretId: targetSecret.id,
+    secretLabel: targetSecret.label,
+  };
+}
