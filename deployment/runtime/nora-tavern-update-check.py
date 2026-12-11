@@ -11,6 +11,8 @@ import re
 import subprocess
 import sys
 import tempfile
+
+sys.dont_write_bytecode = True
 import time
 import ssl
 import urllib.error

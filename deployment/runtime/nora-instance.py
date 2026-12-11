@@ -15,6 +15,10 @@ import tempfile
 from urllib.parse import urlparse
 import urllib.request
 
+# Dynamically loading helpers from the sealed apps/tavern-ops tree must never
+# write undeclared __pycache__/*.pyc files that break updater inventory checks.
+sys.dont_write_bytecode = True
+
 
 def query_configuration(home):
     """Find only the operation reader, even when Hermes dependencies are broken."""

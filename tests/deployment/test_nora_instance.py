@@ -569,6 +569,33 @@ class InstanceTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_status_without_dash_b_writes_no_pyc_into_sealed_tavern_ops(self):
+        import shutil
+        server, port = _start_stub_vanilla_server()
+        try:
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary).resolve()
+                fx = _setup_vanilla_instance(root, port=port, runtime_mode="vanilla-st")
+                ops_updater = fx["install_root"] / "apps/tavern-ops/updater"
+                ops_updater.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(ROOT / "ops/updater/liveware_integration.py", ops_updater / "liveware_integration.py")
+                env = {k: v for k, v in os.environ.items() if k != "PYTHONDONTWRITEBYTECODE"}
+                env["HERMES_HOME"] = str(fx["hermes"])
+                # Deliberately omit -B so only nora-instance.py's own sys.dont_write_bytecode protects apps/tavern-ops
+                res = subprocess.run(
+                    [sys.executable, str(ROOT / "ops/scripts/nora-instance.py"), "status"],
+                    env=env, capture_output=True, text=True, timeout=30,
+                )
+                self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+                self.assertTrue(json.loads(res.stdout)["ok"])
+                leaked = list((fx["install_root"] / "apps/tavern-ops").rglob("*.pyc")) + list(
+                    (fx["install_root"] / "apps/tavern-ops").rglob("__pycache__")
+                )
+                self.assertEqual(leaked, [], f"Unexpected bytecode written inside sealed apps/tavern-ops: {leaked}")
+        finally:
+            server.shutdown()
+            server.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()
