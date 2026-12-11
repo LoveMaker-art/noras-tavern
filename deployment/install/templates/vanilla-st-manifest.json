@@ -61,7 +61,7 @@
     {
       "id": "JS-Slash-Runner",
       "displayName": "酒馆助手 (JS-Slash-Runner)",
-      "sourceRelPath": "app/native-extensions/JS-Slash-Runner",
+      "sourceRelPath": "app/native-extensions/JS-Slash-Runner-vanilla",
       "targetDirName": "JS-Slash-Runner",
       "enabledByDefault": true,
       "bundled": true

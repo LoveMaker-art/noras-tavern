@@ -28,10 +28,15 @@ import zlib from "node:zlib";
 
 const MAX_RAM_CACHE_BYTES = 32 * 1024 * 1024;
 const MAX_SINGLE_CACHE_FILE_BYTES = 4 * 1024 * 1024;
-const MAX_MODULE_PRELOADS = 24;
+const MAX_BOOT_PACK_FILE_BYTES = 256 * 1024;
+const MAX_EXT_PRELOAD_FILE_BYTES = 250 * 1024;
+const MAX_EXT_MODULE_PRELOADS = 40;
+const MAX_CORE_PRELOAD_FILE_BYTES = 120 * 1024;
+const MAX_MODULE_PRELOADS = 16;
 const MAX_IMPORT_DEPTH = 2;
 const MAX_TELEMETRY_BODY_BYTES = 64 * 1024;
 const MAX_TELEMETRY_LOG_BYTES = 2 * 1024 * 1024;
+const SW_PATH = "/nora-edge-sw.js";
 
 const MIME_TYPES = {
   ".js": "application/javascript; charset=utf-8",
@@ -54,36 +59,55 @@ const MIME_TYPES = {
 
 const COMPRESSIBLE_EXTS = new Set([".js", ".mjs", ".css", ".html", ".json", ".svg"]);
 
-// Paint an immediate dark splash + CSS spinner on #preloader from 0ms so slow tunnels / WebKit cold boots never look like a dead black screen.
-// SillyTavern's action-loader.js removes #preloader completely once boot finishes.
+// Paint an understated dark splash + minimal CSS spinner on #preloader from 0ms so slow tunnels / WebKit cold boots
+// never look like a dead black screen, and hide our pseudo-element immediately once SillyTavern mounts its own #loader
+// so users never see two overlapping loading animations.
 const INSTANT_PRELOADER_STYLE = `<style id="nora-edge-preloader">
 @keyframes noraEdgeSpin{to{transform:rotate(360deg)}}
-#preloader{position:fixed;inset:0;z-index:999999;background-color:#242425;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px}
-#preloader::before{content:"";width:32px;height:32px;border-radius:50%;border:3px solid rgba(255,255,255,0.16);border-top-color:rgba(255,255,255,0.82);animation:noraEdgeSpin .85s linear infinite}
-#preloader::after{content:"Loading SillyTavern...";color:rgba(255,255,255,0.68);font:500 13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;letter-spacing:.02em}
+body>#preloader{position:fixed;inset:0;z-index:999999;background-color:#242425;display:flex;align-items:center;justify-content:center}
+body>#preloader::before{content:"";width:28px;height:28px;border-radius:50%;border:2.5px solid rgba(255,255,255,0.14);border-top-color:rgba(255,255,255,0.72);animation:noraEdgeSpin .85s linear infinite}
+body:has(#loader)>#preloader::before,body>#preloader.nora-st-loader-active::before{display:none!important;animation:none!important}
 </style>`;
 
-const BOOT_TELEMETRY_SCRIPT = `<script id="nora-edge-telemetry">(function(){try{
+// Fix jQuery UI Tabs _isLocal() under <base href="/"> when the page URL has query parameters
+// (e.g. ClawChat/Liveware ?lang=zh&theme=light). Without this, jQuery UI treats local <a href="#bg_global_tab">
+// links as remote AJAX tabs, fetches GET /, and injects a duplicate index.html (#preloader + scripts) into #bg_tabs.
+const JQUERY_UI_TABS_LOCAL_ANCHOR_FIX = `;(function(){try{if(window.jQuery&&jQuery.ui&&jQuery.ui.tabs&&jQuery.ui.tabs.prototype&&!jQuery.ui.tabs.prototype.__noraLocalFix){var orig=jQuery.ui.tabs.prototype._isLocal;if(typeof orig==="function"){jQuery.ui.tabs.prototype._isLocal=function(anchor){try{var raw=anchor&&anchor.getAttribute&&anchor.getAttribute("href");if(raw&&raw.charAt(0)==="#")return true;}catch(e){}return orig.apply(this,arguments);};jQuery.ui.tabs.prototype.__noraLocalFix=true;}}}catch(e){}})();`;
+
+function buildBootTelemetryScript(bootPackPath, cacheTag) {
+  const packLiteral = JSON.stringify(bootPackPath || "");
+  const tagLiteral = JSON.stringify(cacheTag || "");
+  return `<script id="nora-edge-telemetry">(function(){try{
+if(window.__noraEdgeTelemetryLoaded)return;window.__noraEdgeTelemetryLoaded=1;
+try{if(performance&&typeof performance.setResourceTimingBufferSize==="function")performance.setResourceTimingBufferSize(1000);}catch(e){}
 var sid=Math.random().toString(36).slice(2,10),t0=Date.now(),sent={},done=false,longTasks=[],apis=[],inflight={},errs=[];
-var bootCache={},bootExp=Date.now()+20000,bootActive=true;
-var READ_ONLY_POSTS={"/api/settings/get":1,"/api/secrets/read":1,"/api/characters/all":1,"/api/groups/all":1,"/api/backgrounds/all":1,"/api/backgrounds/folders":1,"/api/image-metadata/all":1,"/api/avatars/get":1,"/api/sd/comfy/workflows":1,"/api/speech/elevenlabs/voices":1,"/api/characters/get":1,"/api/chats/get":1,"/api/worldinfo/get":1,"/_liveware/usage":1,"/cdn-cgi/rum":1};
+var bootCache={},bootExp=Date.now()+120000,bootActive=true;
+var packPath=${packLiteral},cacheTag=${tagLiteral},packFiles=null,packMeta=null,packP=null,packHits=0,extPreloadsAdded=false,preloadedSet={};
+var swInfo={supported:Boolean(navigator&&navigator.serviceWorker),controlled:Boolean(navigator&&navigator.serviceWorker&&navigator.serviceWorker.controller),registered:false,err:null};
+var READ_ONLY_POSTS={"/api/settings/get":1,"/api/secrets/read":1,"/api/characters/all":1,"/api/groups/all":1,"/api/backgrounds/all":1,"/api/backgrounds/folders":1,"/api/image-metadata/all":1,"/api/avatars/get":1,"/api/sd/comfy/workflows":1,"/api/speech/elevenlabs/voices":1,"/api/characters/get":1,"/api/chats/get":1,"/api/worldinfo/get":1,"/api/quick-replies/save":1,"/_liveware/usage":1,"/cdn-cgi/rum":1};
 function r(n){return typeof n==="number"&&isFinite(n)?Math.round(n):null;}
 function recErr(kind,msg,src){if(errs.length>=10)return;errs.push({k:kind,m:String(msg||"").slice(0,220),s:String(src||"").slice(0,120),t:r(performance.now())});}
 try{window.addEventListener("error",function(ev){recErr("err",ev&&(ev.message||(ev.error&&ev.error.message)),ev&&ev.filename);});window.addEventListener("unhandledrejection",function(ev){var reason=ev&&ev.reason;recErr("rej",(reason&&reason.message)||String(reason||""),"");});}catch(e){}
 function cleanPath(u){try{var p=new URL(u,location.href);if(p.pathname==="/thumbnail"){var ty=p.searchParams.get("type")||"";return ty?"/thumbnail?type="+ty:"/thumbnail";}return p.pathname;}catch(e){return String(u||"").split("?")[0].slice(0,120);}}
+function hasQueryStr(u){try{return Boolean(new URL(u,location.href).search);}catch(e){return String(u||"").indexOf("?")>=0;}}
 function normBody(b){if(b===undefined||b===null||b==="")return "";if(typeof b!=="string")return null;var t=b.trim();if(!t||t==="{}"||t==="null")return "";return t;}
 function cacheKey(m,cp,b){return m+" "+cp+"|"+b;}
 function clearBootCache(){bootActive=false;bootCache={};}
-function bucket(p,it){if(p.indexOf("/__nora_edge/")===0)return"bootCss";if(p.indexOf("/scripts/extensions/third-party/")===0)return"extensions";if(p==="/script.js"||p.indexOf("/scripts/")===0)return"jsModules";if(p.indexOf("/lib/")===0)return"libs";if(p.indexOf("/locales/")===0)return"locales";if(p.indexOf("/webfonts/")===0)return"fonts";if(p.indexOf("/api/")===0||p==="/csrf-token"||p==="/version"||it==="fetch"||it==="xmlhttprequest")return"api";if(p.indexOf("/img/")===0||p.indexOf("/backgrounds/")===0||p.indexOf("/User")===0||p.indexOf("/thumbnail")===0)return"images";if(p.indexOf("/css/")===0||p==="/style.css")return"css";return"other";}
+function isPackEligible(cp){if(!packPath)return false;if(cp==="/locales/lang.json")return true;if(cp.indexOf("/scripts/templates/")===0&&cp.slice(-5)===".html")return true;if(cp.indexOf("/scripts/extensions/")===0&&cp.indexOf("/scripts/extensions/third-party/")!==0){return cp.slice(-14)==="/manifest.json"||cp.slice(-5)===".html"||(cp.indexOf("/locales/")>=0&&cp.slice(-5)===".json");}return false;}
+function contentTypeFor(cp){if(cp.slice(-5)===".json")return "application/json; charset=utf-8";if(cp.slice(-5)===".html")return "text/html; charset=utf-8";return "text/plain; charset=utf-8";}
+function bucket(p,it){if(p.indexOf("/__nora_edge/boot-pack.")===0)return"bootPack";if(p.indexOf("/__nora_edge/libs.")===0)return"bootLibs";if(p.indexOf("/__nora_edge/")===0)return"bootCss";if(p.indexOf("/scripts/extensions/third-party/")===0)return"extensions";if(p==="/script.js"||p.indexOf("/scripts/")===0)return"jsModules";if(p.indexOf("/lib/")===0)return"libs";if(p.indexOf("/locales/")===0)return"locales";if(p.indexOf("/webfonts/")===0)return"fonts";if(p.indexOf("/api/")===0||p==="/csrf-token"||p==="/version"||it==="fetch"||it==="xmlhttprequest")return"api";if(p.indexOf("/img/")===0||p.indexOf("/backgrounds/")===0||p.indexOf("/User")===0||p.indexOf("/thumbnail")===0)return"images";if(p.indexOf("/css/")===0||p==="/style.css")return"css";return"other";}
 function isApiTrackable(cp,m){return cp.indexOf("/api/")===0||cp==="/csrf-token"||cp==="/version"||cp.indexOf("/locales/")===0||m!=="GET";}
+function addHeadLink(rel,href,asAttr){if(!href||preloadedSet[rel+":"+href])return;preloadedSet[rel+":"+href]=1;try{var head=document.head||document.documentElement;if(!head)return;var l=document.createElement("link");l.rel=rel;l.href=href;if(asAttr)l.as=asAttr;head.appendChild(l);}catch(e){}}
+function injectExtPreloads(){if(extPreloadsAdded||!packMeta)return;extPreloadsAdded=true;var mods=packMeta.extModules||[],styles=packMeta.extStyles||[];for(var i=0;i<mods.length;i++)addHeadLink("modulepreload",mods[i],null);for(var j=0;j<styles.length;j++)addHeadLink("preload",styles[j],"style");}
 try{if(typeof PerformanceObserver==="function"){var po=new PerformanceObserver(function(l){var es=l.getEntries();for(var i=0;i<es.length&&longTasks.length<40;i++){longTasks.push({s:r(es[i].startTime),d:r(es[i].duration)});}});po.observe({type:"longtask",buffered:true});}}catch(e){}
 var ofetch=window.fetch;
-function prefetchEntry(m,cp,bodyStr,hdrs,reusable){
+function prefetchEntry(m,cp,bodyStr,hdrs,reusable,fetchUrl){
   var nb=normBody(bodyStr||"");if(nb===null)return null;
   var key=cacheKey(m,cp,nb);if(bootCache[key])return bootCache[key].p;
   var opts={method:m,credentials:"same-origin",headers:hdrs||{}};
   if(m==="POST"&&bodyStr!==null)opts.body=bodyStr;
-  var p=ofetch.call(window,cp,opts).then(function(res){
+  var target=fetchUrl||cp;
+  var p=ofetch.call(window,target,opts).then(function(res){
     if(!res||!res.ok)return null;
     var ct=res.headers.get("content-type")||"application/json; charset=utf-8";
     return res.text().then(function(txt){return {txt:txt,ct:ct,status:res.status};},function(){return null;});
@@ -91,11 +115,51 @@ function prefetchEntry(m,cp,bodyStr,hdrs,reusable){
   bootCache[key]={p:p,reusable:!!reusable};
   return p;
 }
+function prewarmThirdPartyExtensions(discoverInfo){
+  if(!discoverInfo||!discoverInfo.txt)return;
+  var list=null;try{list=JSON.parse(discoverInfo.txt);}catch(e){return;}
+  if(!Array.isArray(list))return;
+  for(var i=0;i<list.length;i++){
+    var item=list[i];
+    if(!item||typeof item.name!=="string"||item.name.indexOf("third-party/")!==0)continue;
+    (function(extName){
+      var mp="/scripts/extensions/"+extName+"/manifest.json";
+      var busted=cacheTag?(mp+"?_ne="+encodeURIComponent(cacheTag)):mp;
+      var p=prefetchEntry("GET",mp,null,{},true,busted);
+      if(!p)return;
+      p.then(function(mfInfo){
+        if(!mfInfo||!mfInfo.txt)return;
+        var mf=null;try{mf=JSON.parse(mfInfo.txt);}catch(e){return;}
+        if(!mf||typeof mf!=="object")return;
+        var base="/scripts/extensions/"+extName+"/";
+        if(typeof mf.js==="string"&&mf.js)addHeadLink("modulepreload",base+mf.js.replace(/^\\/+/,""),null);
+        if(typeof mf.css==="string"&&mf.css)addHeadLink("preload",base+mf.css.replace(/^\\/+/,""),"style");
+      });
+    })(item.name);
+  }
+}
 try{
   if(typeof ofetch==="function"&&(location.pathname==="/"||location.pathname==="/index.html")){
-    // Kick off independent read-only boot APIs in parallel over HTTP/2 while JS parses
+    if(packPath){
+      packP=ofetch.call(window,packPath,{credentials:"same-origin"}).then(function(res){
+        if(!res||!res.ok)return null;
+        return res.json().then(function(data){
+          if(data&&typeof data==="object"){
+            packFiles=(data.files&&typeof data.files==="object")?data.files:{};
+            packMeta={extModules:Array.isArray(data.extModules)?data.extModules:[],extStyles:Array.isArray(data.extStyles)?data.extStyles:[]};
+            if(document.readyState==="complete")injectExtPreloads();
+          }
+          return packFiles;
+        },function(){packFiles={};return null;});
+      },function(){packFiles={};return null;});
+    }
     prefetchEntry("GET","/version",null,{},false);
-    prefetchEntry("GET","/api/extensions/discover",null,{},false);
+    var discP=prefetchEntry("GET","/api/extensions/discover",null,{},false);
+    if(discP){discP.then(function(info){if(document.readyState==="complete")prewarmThirdPartyExtensions(info);else document.addEventListener("DOMContentLoaded",function(){prewarmThirdPartyExtensions(info);},{once:true});});}
+    try{
+      var rawLang=(localStorage.getItem("language")||navigator.language||"").toLowerCase().replace("_","-");
+      if(rawLang&&rawLang!=="en"&&/^[a-z]{2}(?:-[a-z]{2,4})?$/.test(rawLang)){prefetchEntry("GET","/locales/"+rawLang+".json",null,{},true);}
+    }catch(e){}
     var csrfP=prefetchEntry("GET","/csrf-token",null,{},false);
     if(csrfP){
       csrfP.then(function(info){
@@ -103,9 +167,18 @@ try{
         var tok="";try{tok=(JSON.parse(info.txt)||{}).token||"";}catch(e){}
         if(!tok)return;
         var jh={"Content-Type":"application/json","X-CSRF-Token":tok};
-        // Only prefetch critical boot APIs so slow 4-stream tunnels aren't starved by secondary background scans
-        prefetchEntry("POST","/api/settings/get","{}",jh,true);
+        prefetchEntry("POST","/api/secrets/read","{}",jh,false);
+        var setP=prefetchEntry("POST","/api/settings/get","{}",jh,true);
         prefetchEntry("POST","/api/characters/all","{}",jh,false);
+        if(setP){
+          setP.then(function(){
+            if(!bootActive||done)return;
+            prefetchEntry("POST","/api/avatars/get","{}",jh,false);
+            prefetchEntry("POST","/api/groups/all","{}",jh,false);
+            prefetchEntry("POST","/api/backgrounds/all","{}",jh,false);
+            prefetchEntry("POST","/api/backgrounds/folders","{}",jh,false);
+          });
+        }
       });
     }
   }
@@ -115,6 +188,23 @@ try{if(typeof ofetch==="function"){window.fetch=function(inp,init){
   if(cp==="/__nora_edge/telemetry")return ofetch.apply(this,arguments);
   var m=String((init&&init.method)||(inp&&inp.method)||"GET").toUpperCase();
   if(bootActive&&m!=="GET"&&cp.indexOf("/api/")===0&&!READ_ONLY_POSTS[cp]){if(cp==="/api/settings/save"){delete bootCache[cacheKey("POST","/api/settings/get","")];}else{clearBootCache();}}
+  if(m==="GET"&&!hasQueryStr(u)&&isPackEligible(cp)){
+    if(packFiles!==null){
+      if(Object.prototype.hasOwnProperty.call(packFiles,cp)){
+        packHits++;
+        return Promise.resolve(new Response(packFiles[cp],{status:200,headers:{"Content-Type":contentTypeFor(cp),"X-Nora-Edge-Pack":"1"}}));
+      }
+    }else if(packP){
+      var origArgs=arguments;
+      return packP.then(function(){
+        if(packFiles&&Object.prototype.hasOwnProperty.call(packFiles,cp)){
+          packHits++;
+          return new Response(packFiles[cp],{status:200,headers:{"Content-Type":contentTypeFor(cp),"X-Nora-Edge-Pack":"1"}});
+        }
+        return ofetch.apply(window,origArgs);
+      });
+    }
+  }
   if(bootActive&&!done&&Date.now()<bootExp){
     var nb=normBody(init&&init.body);
     if(nb!==null){
@@ -138,7 +228,47 @@ try{if(typeof ofetch==="function"){window.fetch=function(inp,init){
   var st=performance.now(),id=cp+"#"+apis.length;inflight[id]={p:cp,m:m,s:r(st)};
   return ofetch.apply(this,arguments).then(function(res){delete inflight[id];if(apis.length<120)apis.push({p:cp,m:m,st:res.status,s:r(st),d:r(performance.now()-st),sz:Number(res.headers&&res.headers.get("content-length"))||null});return res;},function(err){delete inflight[id];if(apis.length<120)apis.push({p:cp,m:m,st:0,s:r(st),d:r(performance.now()-st),err:1});throw err;});
 };}}catch(e){}
-try{var xo=XMLHttpRequest.prototype.open,xs=XMLHttpRequest.prototype.send;XMLHttpRequest.prototype.open=function(m,u){this.__ne={m:String(m||"GET").toUpperCase(),p:cleanPath(u)};return xo.apply(this,arguments);};XMLHttpRequest.prototype.send=function(){if(!done&&this.__ne&&this.__ne.p!=="/__nora_edge/telemetry"&&isApiTrackable(this.__ne.p,this.__ne.m)){var meta=this.__ne,st=performance.now(),id=meta.p+"#x"+apis.length;inflight[id]={p:meta.p,m:meta.m,s:r(st)};this.addEventListener("loadend",function(){delete inflight[id];if(apis.length<120)apis.push({p:meta.p,m:meta.m,st:this.status,s:r(st),d:r(performance.now()-st),sz:Number(this.getResponseHeader&&this.getResponseHeader("content-length"))||null});});}return xs.apply(this,arguments);};}catch(e){}
+function applyXhrProps(xhr,text,ct,urlPath){
+  var respVal=text;if(xhr.responseType==="json"){try{respVal=JSON.parse(text);}catch(e){}}
+  var props={readyState:4,status:200,statusText:"OK",responseText:text,response:respVal,responseURL:location.origin+urlPath};
+  for(var k in props){try{Object.defineProperty(xhr,k,{configurable:true,value:props[k]});}catch(e){}}
+  xhr.getResponseHeader=function(name){var n=String(name||"").toLowerCase();if(n==="content-type")return ct;if(n==="x-nora-edge-pack")return "1";return null;};
+  xhr.getAllResponseHeaders=function(){return "content-type: "+ct+"\\r\\nx-nora-edge-pack: 1\\r\\n";};
+}
+function fireXhrEvents(xhr){
+  try{xhr.dispatchEvent(new Event("readystatechange"));}catch(e){try{if(typeof xhr.onreadystatechange==="function")xhr.onreadystatechange();}catch(e2){}}
+  try{xhr.dispatchEvent(new Event("load"));}catch(e){try{if(typeof xhr.onload==="function")xhr.onload();}catch(e2){}}
+  try{xhr.dispatchEvent(new Event("loadend"));}catch(e){try{if(typeof xhr.onloadend==="function")xhr.onloadend();}catch(e2){}}
+}
+try{var xo=XMLHttpRequest.prototype.open,xs=XMLHttpRequest.prototype.send;XMLHttpRequest.prototype.open=function(m,u,asyncFlag){this.__ne={m:String(m||"GET").toUpperCase(),p:cleanPath(u),async:asyncFlag!==false,hasQ:hasQueryStr(u)};return xo.apply(this,arguments);};XMLHttpRequest.prototype.send=function(){
+  var meta=this.__ne;
+  if(meta&&meta.m==="GET"&&!meta.hasQ&&isPackEligible(meta.p)){
+    var xhr=this;
+    if(packFiles!==null){
+      if(Object.prototype.hasOwnProperty.call(packFiles,meta.p)){
+        packHits++;
+        var text=packFiles[meta.p],ct=contentTypeFor(meta.p);
+        if(!meta.async){applyXhrProps(xhr,text,ct,meta.p);fireXhrEvents(xhr);return;}
+        Promise.resolve().then(function(){applyXhrProps(xhr,text,ct,meta.p);fireXhrEvents(xhr);});
+        return;
+      }
+    }else if(packP&&meta.async){
+      var sendArgs=arguments;
+      packP.then(function(){
+        if(packFiles&&Object.prototype.hasOwnProperty.call(packFiles,meta.p)){
+          packHits++;
+          applyXhrProps(xhr,packFiles[meta.p],contentTypeFor(meta.p),meta.p);
+          fireXhrEvents(xhr);
+        }else{
+          xs.apply(xhr,sendArgs);
+        }
+      });
+      return;
+    }
+  }
+  if(!done&&meta&&meta.p!=="/__nora_edge/telemetry"&&isApiTrackable(meta.p,meta.m)){var st=performance.now(),id=meta.p+"#x"+apis.length;inflight[id]={p:meta.p,m:meta.m,s:r(st)};this.addEventListener("loadend",function(){delete inflight[id];if(apis.length<120)apis.push({p:meta.p,m:meta.m,st:this.status,s:r(st),d:r(performance.now()-st),sz:Number(this.getResponseHeader&&this.getResponseHeader("content-length"))||null});});}
+  return xs.apply(this,arguments);
+};}catch(e){}
 function collect(stage,readyMs){
   var nav=(performance.getEntriesByType&&performance.getEntriesByType("navigation")||[])[0]||{};
   var paints={};try{var pe=performance.getEntriesByType("paint")||[];for(var i=0;i<pe.length;i++)paints[pe[i].name]=r(pe[i].startTime);}catch(e){}
@@ -159,7 +289,7 @@ function collect(stage,readyMs){
   var ltSum=0,ltMax=0;for(var j=0;j<longTasks.length;j++){ltSum+=longTasks[j].d||0;if((longTasks[j].d||0)>ltMax)ltMax=longTasks[j].d||0;}
   var conn=navigator.connection||{};
   return {
-    sid:sid,stage:stage,t0:t0,nowMs:r(performance.now()),readyMs:readyMs,
+    sid:sid,stage:stage,t0:t0,nowMs:r(performance.now()),readyMs:readyMs,packHits:packHits,sw:swInfo,
     vw:window.innerWidth,vh:window.innerHeight,dpr:window.devicePixelRatio||1,
     net:{type:conn.effectiveType||null,rtt:conn.rtt||null,dl:conn.downlink||null},
     nav:{proto:nav.nextHopProtocol||null,dns:r(nav.domainLookupEnd-nav.domainLookupStart),tcp:r(nav.connectEnd-nav.connectStart),tls:nav.secureConnectionStart>0?r(nav.connectEnd-nav.secureConnectionStart):0,ttfb:r(nav.responseStart-nav.requestStart),htmlDl:r(nav.responseEnd-nav.responseStart),domInteractive:r(nav.domInteractive),dcl:r(nav.domContentLoadedEventEnd),load:r(nav.loadEventEnd),xfer:nav.transferSize||0},
@@ -180,14 +310,27 @@ function send(stage,readyMs){
 }
 function isHidden(){var el=document.getElementById("preloader");if(!el)return true;if(el.style.display==="none"||el.hidden)return true;try{var cs=getComputedStyle(el);return cs.display==="none"||cs.visibility==="hidden"||parseFloat(cs.opacity)===0;}catch(e){return false;}}
 var seenPre=false,timer=null,obs=null;
-function check(){if(done)return;var el=document.getElementById("preloader");if(el)seenPre=true;if(seenPre&&isHidden()){done=true;clearBootCache();var ms=r(performance.now());if(timer)clearInterval(timer);if(obs)try{obs.disconnect();}catch(e){}setTimeout(function(){send("ready",ms);},200);}}
-document.addEventListener("DOMContentLoaded",function(){check();try{var el=document.getElementById("preloader");if(el&&typeof MutationObserver==="function"){obs=new MutationObserver(check);obs.observe(el,{attributes:true,attributeFilter:["style","class","hidden"]});if(el.parentNode)obs.observe(el.parentNode,{childList:true});}}catch(e){}});
+function registerStaticSw(){
+  try{
+    if(!navigator||!navigator.serviceWorker||typeof navigator.serviceWorker.register!=="function")return;
+    navigator.serviceWorker.register("${SW_PATH}",{scope:"/"}).then(function(reg){
+      swInfo.registered=true;
+      navigator.serviceWorker.ready.then(function(readyReg){
+        try{if(readyReg&&readyReg.active)readyReg.active.postMessage({type:"SEED_STATIC"});}catch(e){}
+      }).catch(function(){});
+    },function(err){swInfo.err=String((err&&err.message)||err||"").slice(0,120);});
+  }catch(e){swInfo.err=String((e&&e.message)||e||"").slice(0,120);}
+}
+function syncLoaderClass(){var pre=document.getElementById("preloader");if(pre&&document.getElementById("loader")&&!pre.classList.contains("nora-st-loader-active"))pre.classList.add("nora-st-loader-active");}
+function check(){if(done)return;syncLoaderClass();var el=document.getElementById("preloader");if(el)seenPre=true;if(seenPre&&isHidden()){done=true;clearBootCache();var ms=r(performance.now());if(timer)clearInterval(timer);if(obs)try{obs.disconnect();}catch(e){}setTimeout(function(){send("ready",ms);},200);setTimeout(registerStaticSw,1200);}}
+document.addEventListener("DOMContentLoaded",function(){injectExtPreloads();check();try{var el=document.getElementById("preloader");if(el&&typeof MutationObserver==="function"){obs=new MutationObserver(check);obs.observe(el,{attributes:true,attributeFilter:["style","hidden"]});if(el.parentNode)obs.observe(el.parentNode,{childList:true});}}catch(e){}});
 timer=setInterval(check,150);
 setTimeout(function(){if(!done)send("checkpoint_10s",null);},10000);
 setTimeout(function(){if(!done)send("checkpoint_25s",null);},25000);
-setTimeout(function(){if(timer)clearInterval(timer);clearBootCache();},120000);
+setTimeout(function(){if(timer)clearInterval(timer);clearBootCache();},180000);
 window.addEventListener("pagehide",function(){if(!done)send("pagehide",null);});
 }catch(e){}})();</script>`;
+}
 
 export function rewriteCssUrls(cssText, cssRelUrlPath) {
   const baseDir = path.posix.dirname(cssRelUrlPath.startsWith("/") ? cssRelUrlPath : `/${cssRelUrlPath}`);
@@ -298,7 +441,7 @@ export function scanModulePreloads(publicRoot, entryRelPath = "script.js") {
       continue;
     }
 
-    if (depth > 0 && !rel.startsWith("scripts/extensions/third-party/")) {
+    if (depth > 0 && !rel.startsWith("scripts/extensions/third-party/") && stat.size <= MAX_CORE_PRELOAD_FILE_BYTES) {
       preloads.push(`/${rel}`);
     }
     if (depth >= MAX_IMPORT_DEPTH) continue;
@@ -333,6 +476,177 @@ export function scanModulePreloads(publicRoot, entryRelPath = "script.js") {
     }
   }
   return preloads;
+}
+
+export function buildBootPack(publicRoot, corePreloads = []) {
+  const realPublic = fs.realpathSync(publicRoot);
+  const coreSet = new Set(["/script.js", ...corePreloads]);
+  const files = {};
+  const extStyles = [];
+  const extStyleSet = new Set();
+  const extEntryRels = [];
+
+  function readSmallPublicFile(absPath) {
+    if (!absPath.startsWith(realPublic + path.sep)) return null;
+    try {
+      const stat = fs.lstatSync(absPath);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_BOOT_PACK_FILE_BYTES) return null;
+      return fs.readFileSync(absPath, "utf8");
+    } catch {
+      return null;
+    }
+  }
+
+  // 1. /locales/lang.json
+  const langTxt = readSmallPublicFile(path.join(realPublic, "locales", "lang.json"));
+  if (langTxt !== null) {
+    files["/locales/lang.json"] = langTxt;
+  }
+
+  // 2. /scripts/templates/*.html
+  const templatesDir = path.join(realPublic, "scripts", "templates");
+  try {
+    if (fs.lstatSync(templatesDir).isDirectory()) {
+      for (const name of fs.readdirSync(templatesDir).sort()) {
+        if (!name.endsWith(".html")) continue;
+        const txt = readSmallPublicFile(path.join(templatesDir, name));
+        if (txt !== null) files[`/scripts/templates/${name}`] = txt;
+      }
+    }
+  } catch {
+    // optional directory
+  }
+
+  // 3. Built-in system extensions under public/scripts/extensions/* (excluding third-party)
+  const extRoot = path.join(realPublic, "scripts", "extensions");
+  function walkSystemExt(dirAbs, relPrefix) {
+    let entries;
+    try {
+      entries = fs.readdirSync(dirAbs, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      if (ent.isSymbolicLink()) continue;
+      const childAbs = path.join(dirAbs, ent.name);
+      const childRel = `${relPrefix}/${ent.name}`;
+      if (ent.isDirectory()) {
+        walkSystemExt(childAbs, childRel);
+        continue;
+      }
+      if (!ent.isFile()) continue;
+      const urlPath = `/${childRel}`;
+      const isManifest = ent.name === "manifest.json";
+      const isHtml = ent.name.endsWith(".html");
+      const isLocaleJson = ent.name.endsWith(".json") && childRel.includes("/locales/");
+      if (isManifest || isHtml || isLocaleJson) {
+        const txt = readSmallPublicFile(childAbs);
+        if (txt !== null) {
+          files[urlPath] = txt;
+          if (isManifest) {
+            try {
+              const mf = JSON.parse(txt);
+              const extDirRel = path.posix.dirname(childRel);
+              if (mf && typeof mf.js === "string" && mf.js.trim()) {
+                const jsRel = path.posix.normalize(path.posix.join(extDirRel, mf.js.trim())).replace(/^\/+/, "");
+                if (!jsRel.startsWith("..") && !jsRel.startsWith("scripts/extensions/third-party/")) {
+                  extEntryRels.push(jsRel);
+                }
+              }
+              if (mf && typeof mf.css === "string" && mf.css.trim()) {
+                const cssRel = path.posix.normalize(path.posix.join(extDirRel, mf.css.trim())).replace(/^\/+/, "");
+                const cssAbs = path.resolve(realPublic, cssRel);
+                if (
+                  !cssRel.startsWith("..")
+                  && !cssRel.startsWith("scripts/extensions/third-party/")
+                  && cssAbs.startsWith(realPublic + path.sep)
+                  && fs.existsSync(cssAbs)
+                ) {
+                  const cssUrl = `/${cssRel}`;
+                  if (!extStyleSet.has(cssUrl)) {
+                    extStyleSet.add(cssUrl);
+                    extStyles.push(cssUrl);
+                  }
+                }
+              }
+            } catch {
+              // ignore malformed manifest
+            }
+          }
+        }
+      }
+    }
+  }
+
+  try {
+    if (fs.lstatSync(extRoot).isDirectory()) {
+      for (const ent of fs.readdirSync(extRoot, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+        if (!ent.isDirectory() || ent.isSymbolicLink() || ent.name === "third-party") continue;
+        walkSystemExt(path.join(extRoot, ent.name), `scripts/extensions/${ent.name}`);
+      }
+    }
+  } catch {
+    // optional directory
+  }
+
+  // 4. Static ES module graph for built-in system extensions (excluding huge lazy libs > 300 KB)
+  const extModules = [];
+  const visitedMods = new Set();
+  const queue = extEntryRels.map((rel) => ({ rel, depth: 0 }));
+  const importRegex = /(?:^|[\n;])\s*(?:import|export)\s+(?:[^'"]+?\s+from\s+)?['"](\.[^'"]+)['"]/g;
+
+  while (queue.length > 0 && extModules.length < MAX_EXT_MODULE_PRELOADS) {
+    const { rel, depth } = queue.shift();
+    if (visitedMods.has(rel) || depth > 1) continue;
+    visitedMods.add(rel);
+    if (rel.startsWith("..") || rel.startsWith("scripts/extensions/third-party/")) continue;
+
+    const abs = path.resolve(realPublic, rel);
+    if (!abs.startsWith(realPublic + path.sep) || !fs.existsSync(abs)) continue;
+    let stat;
+    try {
+      stat = fs.lstatSync(abs);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_EXT_PRELOAD_FILE_BYTES) continue;
+    } catch {
+      continue;
+    }
+
+    const url = `/${rel}`;
+    if (!coreSet.has(url)) {
+      extModules.push(url);
+    }
+    if (depth >= 1) continue;
+
+    let code;
+    try {
+      code = fs.readFileSync(abs, "utf8");
+    } catch {
+      continue;
+    }
+    const dirPosix = path.posix.dirname(url);
+    let match;
+    importRegex.lastIndex = 0;
+    while ((match = importRegex.exec(code)) !== null) {
+      const spec = match[1];
+      if (!spec || spec.includes("?") || spec.includes("#")) continue;
+      let target = path.posix.normalize(path.posix.join(dirPosix, spec)).replace(/^\/+/, "");
+      if (!target.endsWith(".js") && !target.endsWith(".mjs")) {
+        if (fs.existsSync(path.join(realPublic, `${target}.js`))) {
+          target = `${target}.js`;
+        }
+      }
+      if (
+        (target.endsWith(".js") || target.endsWith(".mjs"))
+        && !target.startsWith("..")
+        && !target.startsWith("scripts/extensions/third-party/")
+        && !visitedMods.has(target)
+      ) {
+        queue.push({ rel: target, depth: depth + 1 });
+      }
+    }
+  }
+
+  return { files, extModules, extStyles };
 }
 
 function precompress(buffer, compressible = true) {
@@ -382,6 +696,160 @@ function detectAuthEnabled(configPath) {
   } catch {
     return false;
   }
+}
+
+function buildServiceWorkerScript(cacheTag, swSeedPath) {
+  const cacheNameLiteral = JSON.stringify(`nora-st-static-${cacheTag}`);
+  const seedUrlLiteral = JSON.stringify(swSeedPath || "");
+  return `const CACHE_NAME=${cacheNameLiteral};
+const SEED_URL=${seedUrlLiteral};
+const SEED_MARKER="/__nora_edge/sw-seeded";
+function isCacheable(p){
+  if(p==="/css/user.css")return false;
+  if(p.startsWith("/scripts/extensions/third-party/"))return false;
+  if(p.startsWith("/__nora_edge/boot.")||p.startsWith("/__nora_edge/libs.")||p.startsWith("/__nora_edge/boot-pack."))return true;
+  if(p==="/script.js"||p==="/lib.js"||p==="/style.css")return true;
+  if(p.startsWith("/scripts/")||p.startsWith("/lib/")||p.startsWith("/webfonts/")||p.startsWith("/locales/")||p.startsWith("/img/")||p.startsWith("/css/"))return true;
+  return false;
+}
+self.addEventListener("install",function(){self.skipWaiting();});
+self.addEventListener("activate",function(ev){
+  ev.waitUntil(
+    caches.keys().then(function(keys){
+      return Promise.all(keys.filter(function(k){return k.startsWith("nora-st-static-")&&k!==CACHE_NAME;}).map(function(k){return caches.delete(k);}));
+    }).then(function(){return self.clients.claim();})
+  );
+});
+async function seedStaticCache(){
+  if(!SEED_URL)return;
+  const cache=await caches.open(CACHE_NAME);
+  if(await cache.match(SEED_MARKER))return;
+  const res=await fetch(SEED_URL,{credentials:"same-origin"});
+  if(!res||!res.ok)return;
+  const data=await res.json();
+  const entries=(data&&data.entries&&typeof data.entries==="object")?data.entries:{};
+  const keys=Object.keys(entries);
+  for(let i=0;i<keys.length;i+=25){
+    await Promise.all(keys.slice(i,i+25).map(function(urlPath){
+      const item=entries[urlPath];
+      if(!item||typeof item.body!=="string")return Promise.resolve();
+      return cache.put(urlPath,new Response(item.body,{
+        status:200,
+        headers:{"Content-Type":item.ct||"application/javascript; charset=utf-8","X-Nora-Edge-SW":"seed"}
+      })).catch(function(){});
+    }));
+  }
+  // Cache webpack-compiled /lib.js from upstream HTTP (never read raw source from disk)
+  try{
+    const libRes=await fetch("/lib.js",{credentials:"same-origin"});
+    if(libRes&&libRes.ok&&libRes.status===200)await cache.put("/lib.js",libRes);
+  }catch(e){}
+  await cache.put(SEED_MARKER,new Response("1",{status:200}));
+}
+self.addEventListener("message",function(ev){
+  if(ev&&ev.data&&ev.data.type==="SEED_STATIC"){
+    ev.waitUntil(seedStaticCache().catch(function(){}));
+  }
+});
+self.addEventListener("fetch",function(ev){
+  const req=ev.request;
+  if(!req||req.method!=="GET")return;
+  let url;
+  try{url=new URL(req.url);}catch(e){return;}
+  if(url.origin!==self.location.origin||url.search)return;
+  if(!isCacheable(url.pathname))return;
+  ev.respondWith(
+    caches.open(CACHE_NAME).then(function(cache){
+      return cache.match(url.pathname).then(function(hit){
+        if(hit)return hit;
+        return fetch(req).then(function(netRes){
+          if(netRes&&netRes.ok&&netRes.status===200){
+            cache.put(url.pathname,netRes.clone()).catch(function(){});
+          }
+          return netRes;
+        });
+      });
+    }).catch(function(){return fetch(req);})
+  );
+});
+`;
+}
+
+export function buildSwSeedPayload(bundle) {
+  const realPublic = bundle.publicRoot;
+  const entries = {};
+
+  if (bundle.bootCssPath && bundle.bootCssVariants) {
+    entries[bundle.bootCssPath] = { ct: "text/css; charset=utf-8", body: bundle.bootCssVariants.raw.toString("utf8") };
+  }
+  if (bundle.bootLibsPath && bundle.bootLibsVariants) {
+    entries[bundle.bootLibsPath] = { ct: "application/javascript; charset=utf-8", body: bundle.bootLibsVariants.raw.toString("utf8") };
+  }
+  if (bundle.bootPackPath && bundle.bootPackVariants) {
+    entries[bundle.bootPackPath] = { ct: "application/json; charset=utf-8", body: bundle.bootPackVariants.raw.toString("utf8") };
+  }
+
+  function addTextFile(relPath, maxBytes = MAX_EXT_PRELOAD_FILE_BYTES) {
+    const cleanRel = String(relPath || "").replace(/^\/+/, "");
+    if (!cleanRel || cleanRel.includes("..") || cleanRel.includes("\\")) return;
+    const abs = path.resolve(realPublic, cleanRel);
+    if (!abs.startsWith(realPublic + path.sep)) return;
+    let stat;
+    try {
+      stat = fs.lstatSync(abs);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > maxBytes) return;
+    } catch {
+      return;
+    }
+    const ext = path.extname(abs).toLowerCase();
+    const ct = MIME_TYPES[ext];
+    if (!ct || !COMPRESSIBLE_EXTS.has(ext)) return;
+    entries[`/${cleanRel}`] = { ct, body: fs.readFileSync(abs, "utf8") };
+  }
+
+  // Core entrypoints (never seed public/lib.js from disk because ST compiles /lib.js via webpack middleware!)
+  addTextFile("script.js", MAX_SINGLE_CACHE_FILE_BYTES);
+  addTextFile("locales/zh-cn.json", 512 * 1024);
+
+  // Small ES-module libs referenced directly in index.html
+  for (const rel of ["lib/swiped-events.js", "lib/eventemitter.js"]) {
+    addTextFile(rel, MAX_EXT_PRELOAD_FILE_BYTES);
+  }
+  const scDir = path.join(realPublic, "lib", "structured-clone");
+  try {
+    if (fs.lstatSync(scDir).isDirectory()) {
+      for (const f of fs.readdirSync(scDir).sort()) {
+        if (f.endsWith(".js") || f.endsWith(".mjs")) addTextFile(`lib/structured-clone/${f}`, MAX_EXT_PRELOAD_FILE_BYTES);
+      }
+    }
+  } catch {
+    // optional
+  }
+
+  // Walk all core public/scripts/* JS/CSS (skipping third-party and huge lazy libs > 250KB)
+  const scriptsRoot = path.join(realPublic, "scripts");
+  function walkScripts(dirAbs, relPrefix) {
+    let items;
+    try {
+      items = fs.readdirSync(dirAbs, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    } catch {
+      return;
+    }
+    for (const ent of items) {
+      if (ent.isSymbolicLink()) continue;
+      const childRel = `${relPrefix}/${ent.name}`;
+      if (childRel === "scripts/extensions/third-party") continue;
+      const childAbs = path.join(dirAbs, ent.name);
+      if (ent.isDirectory()) {
+        walkScripts(childAbs, childRel);
+      } else if (ent.isFile() && (ent.name.endsWith(".js") || ent.name.endsWith(".mjs") || ent.name.endsWith(".css"))) {
+        addTextFile(childRel, MAX_EXT_PRELOAD_FILE_BYTES);
+      }
+    }
+  }
+  walkScripts(scriptsRoot, "scripts");
+
+  return { cacheTag: bundle.cacheTag, count: Object.keys(entries).length, entries };
 }
 
 export function buildEdgeBundle(stRoot, { configPath = null } = {}) {
@@ -513,7 +981,7 @@ export function buildEdgeBundle(stRoot, { configPath = null } = {}) {
   }
 
   if (libChunks.length > 0) {
-    const combinedLibs = Buffer.from(`${libChunks.join("\n;\n")}\n`, "utf8");
+    const combinedLibs = Buffer.from(`${libChunks.join("\n;\n")}\n${JQUERY_UI_TABS_LOCAL_ANCHOR_FIX}\n`, "utf8");
     const libsHash = crypto.createHash("sha256").update(combinedLibs).digest("hex").slice(0, 12);
     bootLibsPath = `/__nora_edge/libs.${stVersion}.${libsHash}.js`;
     bootLibsVariants = precompress(combinedLibs, true);
@@ -531,18 +999,45 @@ export function buildEdgeBundle(stRoot, { configPath = null } = {}) {
     });
   }
 
-  transformedHead = `${transformedHead}\n    ${INSTANT_PRELOADER_STYLE}\n    ${BOOT_TELEMETRY_SCRIPT}\n    ${preloadTags}\n`;
+  const bootPack = buildBootPack(publicRoot, preloads);
+  let bootPackPath = null;
+  let bootPackVariants = null;
+  let cacheTag = stVersion;
+  const bootPackFileCount = Object.keys(bootPack.files).length;
+  if (bootPackFileCount > 0 || bootPack.extModules.length > 0 || bootPack.extStyles.length > 0) {
+    const packBuf = Buffer.from(JSON.stringify(bootPack), "utf8");
+    const packHash = crypto.createHash("sha256").update(packBuf).digest("hex").slice(0, 12);
+    bootPackPath = `/__nora_edge/boot-pack.${stVersion}.${packHash}.json`;
+    bootPackVariants = precompress(packBuf, true);
+    cacheTag = `${stVersion}-${packHash.slice(0, 6)}`;
+  }
+
+  const swSeedPath = `/__nora_edge/sw-seed.${cacheTag}-v2.json`;
+  const swScript = buildServiceWorkerScript(`${cacheTag}-v2`, swSeedPath);
+  const swVariants = precompress(swScript, true);
+
+  const telemetryScript = buildBootTelemetryScript(bootPackPath, cacheTag);
+  transformedHead = `${transformedHead}\n    ${INSTANT_PRELOADER_STYLE}\n    ${telemetryScript}\n    ${preloadTags}\n`;
   const finalHtml = `${transformedHead}${transformedBody}`;
   const htmlVariants = precompress(finalHtml, true);
 
   return {
     stVersion,
+    cacheTag,
     publicRoot,
     authEnabled: detectAuthEnabled(configPath),
     bootCssPath,
     bootCssVariants,
     bootLibsPath,
     bootLibsVariants,
+    bootPackPath,
+    bootPackVariants,
+    swPath: SW_PATH,
+    swSeedPath,
+    swVariants,
+    bootPackFileCount,
+    bootPackExtModuleCount: bootPack.extModules.length,
+    bootPackExtStyleCount: bootPack.extStyles.length,
     bundledCssCount: bundledHrefs.size,
     bundledLibsCount,
     inlinedCssFiles,
@@ -608,6 +1103,23 @@ export function createEdgeProxyServer({
     || (configPath ? path.join(path.dirname(path.resolve(configPath)), "logs", "edge-telemetry.jsonl") : null);
   const staticCache = new Map();
   let staticCacheBytes = 0;
+  let swSeedCompressed = null;
+
+  function getSwSeedVariants() {
+    if (!swSeedCompressed) {
+      const payloadBuf = Buffer.from(JSON.stringify(buildSwSeedPayload(bundle)), "utf8");
+      const br = zlib.brotliCompressSync(payloadBuf, {
+        params: {
+          [zlib.constants.BROTLI_PARAM_QUALITY]: 5,
+          [zlib.constants.BROTLI_PARAM_SIZE_HINT]: payloadBuf.length,
+        },
+      });
+      const gzip = zlib.gzipSync(payloadBuf, { level: 6 });
+      // Drop uncompressed payload buffer so RAM stays ~1.5-2MB; reconstruct on-the-fly only if a client sends no Accept-Encoding
+      swSeedCompressed = { br, gzip };
+    }
+    return swSeedCompressed;
+  }
 
   async function tryServeCoreStatic(req, res, urlPath) {
     const cacheControl = isImmutableCoreStaticPath(urlPath);
@@ -700,7 +1212,11 @@ export function createEdgeProxyServer({
       },
       (upstreamRes) => {
         ttfbMs = Math.round(performance.now() - started);
-        res.writeHead(upstreamRes.statusCode || 502, upstreamRes.headers);
+        const outHeaders = { ...upstreamRes.headers };
+        if (urlPath.startsWith("/scripts/extensions/third-party/")) {
+          outHeaders["cache-control"] = "private, no-cache, must-revalidate";
+        }
+        res.writeHead(upstreamRes.statusCode || 502, outHeaders);
         upstreamRes.on("data", (chunk) => { resBytes += chunk.length; });
         upstreamRes.on("end", () => {
           const totalMs = Math.round(performance.now() - started);
@@ -825,6 +1341,73 @@ export function createEdgeProxyServer({
           return;
         }
 
+        // 1c. Serve pre-warmed static template/manifest/extension-graph pack from memory
+        if (bundle.bootPackPath && urlPath === bundle.bootPackPath && bundle.bootPackVariants) {
+          const chosen = selectEncoding(req.headers["accept-encoding"], bundle.bootPackVariants);
+          const headers = {
+            "Content-Type": "application/json; charset=utf-8",
+            "Content-Length": String(chosen.body.length),
+            "Cache-Control": "public, max-age=31536000, immutable",
+            Vary: "Accept-Encoding",
+            "X-Content-Type-Options": "nosniff",
+            "X-Nora-Edge": "boot-pack",
+          };
+          if (chosen.encoding) headers["Content-Encoding"] = chosen.encoding;
+          res.writeHead(200, headers);
+          if (method === "HEAD") res.end();
+          else res.end(chosen.body);
+          return;
+        }
+
+        // 1d. Serve versioned static-asset Service Worker at root scope (only when auth is disabled)
+        if (!bundle.authEnabled && urlPath === bundle.swPath && bundle.swVariants) {
+          const chosen = selectEncoding(req.headers["accept-encoding"], bundle.swVariants);
+          const headers = {
+            "Content-Type": "application/javascript; charset=utf-8",
+            "Content-Length": String(chosen.body.length),
+            "Cache-Control": "no-cache",
+            "Service-Worker-Allowed": "/",
+            Vary: "Accept-Encoding",
+            "X-Content-Type-Options": "nosniff",
+            "X-Nora-Edge": "sw",
+          };
+          if (chosen.encoding) headers["Content-Encoding"] = chosen.encoding;
+          res.writeHead(200, headers);
+          if (method === "HEAD") res.end();
+          else res.end(chosen.body);
+          return;
+        }
+
+        // 1e. Serve lazily-built static-asset seed bundle for one-shot Service Worker CacheStorage population
+        if (!bundle.authEnabled && bundle.swSeedPath && urlPath === bundle.swSeedPath) {
+          const variants = getSwSeedVariants();
+          const ae = String(req.headers["accept-encoding"] || "").toLowerCase();
+          let encoding = null;
+          let body;
+          if (/\bbr\b/.test(ae)) {
+            encoding = "br";
+            body = variants.br;
+          } else if (/\bgzip\b/.test(ae)) {
+            encoding = "gzip";
+            body = variants.gzip;
+          } else {
+            body = zlib.gunzipSync(variants.gzip);
+          }
+          const headers = {
+            "Content-Type": "application/json; charset=utf-8",
+            "Content-Length": String(body.length),
+            "Cache-Control": "public, max-age=31536000, immutable",
+            Vary: "Accept-Encoding",
+            "X-Content-Type-Options": "nosniff",
+            "X-Nora-Edge": "sw-seed",
+          };
+          if (encoding) headers["Content-Encoding"] = encoding;
+          res.writeHead(200, headers);
+          if (method === "HEAD") res.end();
+          else res.end(body);
+          return;
+        }
+
         // 2. Serve accelerated root HTML (only when auth/login gate is disabled).
         // Ignore query strings on `/` because ST always sends public/index.html
         // while mobile / Liveware wrappers often append query params.
@@ -857,6 +1440,7 @@ export function createEdgeProxyServer({
             method,
             path: urlPath,
             hasQuery: Boolean(parsed.search),
+            ua: String(req.headers["user-agent"] || "").slice(0, 120),
             status: 200,
             ttfbMs: 0,
             totalMs: 0,
@@ -1026,7 +1610,8 @@ async function main() {
   server.listen(port, "127.0.0.1", () => {
     console.log(
       `[st-edge-proxy] listening on http://127.0.0.1:${port} -> upstream 127.0.0.1:${upstreamPort} `
-      + `(st=${bundle.stVersion}, bundledCss=${bundle.bundledCssCount}, bundledLibs=${bundle.bundledLibsCount}, preloads=${bundle.modulePreloadCount})`,
+      + `(st=${bundle.stVersion}, bundledCss=${bundle.bundledCssCount}, bundledLibs=${bundle.bundledLibsCount}, `
+      + `bootPackFiles=${bundle.bootPackFileCount}, extMods=${bundle.bootPackExtModuleCount}, preloads=${bundle.modulePreloadCount})`,
     );
   });
 }

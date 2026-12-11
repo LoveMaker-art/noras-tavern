@@ -50,7 +50,7 @@ class VanillaStMigrationTests(unittest.TestCase):
         vanilla_data = install_root / "tavern-state/vanilla-st"
 
         # Seed source extensions & offline vanilla ST bundle
-        for rel in ("app/native-extensions/JS-Slash-Runner", "app/native-extensions/ST-Prompt-Template"):
+        for rel in ("app/native-extensions/JS-Slash-Runner-vanilla", "app/native-extensions/ST-Prompt-Template"):
             (source_root / rel).mkdir(parents=True, exist_ok=True)
             (source_root / rel / "manifest.json").write_text(
                 json.dumps({"display_name": Path(rel).name, "js": "index.js"}), encoding="utf-8"

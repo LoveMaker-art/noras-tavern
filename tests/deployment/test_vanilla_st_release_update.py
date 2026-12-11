@@ -146,7 +146,7 @@ def build_release_bundle(
     app_files = {
         "app/native-runtime.json": b'{"schema":1,"nodeMajor":22}\n',
         "app/story_profile_runtime/manifest.json": b'{"schema":1}\n',
-        "app/native-extensions/JS-Slash-Runner/manifest.json": json.dumps({"display_name": "JS-Slash-Runner", "js": "index.js"}).encode("utf-8"),
+        "app/native-extensions/JS-Slash-Runner-vanilla/manifest.json": json.dumps({"display_name": "JS-Slash-Runner", "js": "index.js"}).encode("utf-8"),
         "app/native-extensions/ST-Prompt-Template/manifest.json": json.dumps({"display_name": "ST-Prompt-Template", "js": "index.js"}).encode("utf-8"),
     }
     ops_files = {

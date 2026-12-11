@@ -7,7 +7,9 @@ import test from "node:test";
 import zlib from "node:zlib";
 
 import {
+  buildBootPack,
   buildEdgeBundle,
+  buildSwSeedPayload,
   createEdgeProxyServer,
   inlineCssFile,
   rewriteCssUrls,
@@ -354,8 +356,19 @@ test("buildEdgeBundle bundles classic lib/*.js into one immutable script, preser
     assert.ok(!html.includes(`<script src="lib/a.js"></script>`));
     assert.ok(!html.includes(`<script src="lib/b.js"></script>`));
     assert.ok(html.includes(`<script type="module" src="lib/mod.js"></script>`));
-    assert.ok(html.includes("Loading SillyTavern..."));
+    assert.ok(html.includes("body:has(#loader)>#preloader::before"));
+    assert.ok(html.includes("body>#preloader"));
+    assert.ok(html.includes("nora-st-loader-active"));
+    assert.ok(html.includes("__noraEdgeTelemetryLoaded"));
+    assert.ok(html.includes('!pre.classList.contains("nora-st-loader-active")'));
+    assert.ok(!html.includes('attributeFilter:["style","class","hidden"]'));
     assert.ok(html.includes("@keyframes noraEdgeSpin"));
+    assert.ok(!html.includes("Loading SillyTavern..."));
+
+    // Verify inline telemetry/prewarm script has valid JS syntax
+    const scriptMatch = html.match(/<script id="nora-edge-telemetry">([\s\S]*?)<\/script>/);
+    assert.ok(scriptMatch && scriptMatch[1]);
+    new Function(scriptMatch[1]);
 
     const res = await httpRequest({ port, reqPath: bundle.bootLibsPath, headers: { "Accept-Encoding": "gzip" } });
     assert.equal(res.status, 200);
@@ -364,7 +377,110 @@ test("buildEdgeBundle bundles classic lib/*.js into one immutable script, preser
     const js = zlib.gunzipSync(res.body).toString("utf8");
     assert.ok(js.includes("window.__A = 1;"));
     assert.ok(js.includes("window.__B = 2;"));
+    assert.ok(js.includes("__noraLocalFix"));
+    new Function(js);
     assert.ok(!js.includes("sourceMappingURL"));
+  } finally {
+    if (edgeServer) await new Promise((r) => edgeServer.close(r));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("buildBootPack bundles templates, system extension manifests/html, and static extension module graphs while skipping third-party and huge lazy libs", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "st-edge-pack-"));
+  let edgeServer;
+  try {
+    const { stRoot, publicRoot } = createFakeStTree(tmp);
+    fs.mkdirSync(path.join(publicRoot, "scripts", "templates"), { recursive: true });
+    fs.mkdirSync(path.join(publicRoot, "scripts", "extensions", "memory", "sub"), { recursive: true });
+    fs.mkdirSync(path.join(publicRoot, "scripts", "extensions", "tts", "lib"), { recursive: true });
+    fs.writeFileSync(path.join(publicRoot, "locales", "lang.json"), JSON.stringify({ "zh-cn": "简体中文" }));
+    fs.writeFileSync(path.join(publicRoot, "scripts", "templates", "wandButton.html"), `<div id="wand"></div>${"<!-- pad -->".repeat(60)}`);
+    fs.writeFileSync(
+      path.join(publicRoot, "scripts", "extensions", "memory", "manifest.json"),
+      JSON.stringify({ display_name: "Memory", js: "index.js", css: "style.css" }),
+    );
+    fs.writeFileSync(path.join(publicRoot, "scripts", "extensions", "memory", "settings.html"), `<div class="mem-settings"></div>`);
+    fs.writeFileSync(path.join(publicRoot, "scripts", "extensions", "memory", "style.css"), `.mem{color:red;}`);
+    fs.writeFileSync(path.join(publicRoot, "scripts", "extensions", "memory", "index.js"), `import './sub/helper.js';\nexport function init(){}\n`);
+    fs.writeFileSync(path.join(publicRoot, "scripts", "extensions", "memory", "sub", "helper.js"), `export const h = 1;\n`);
+    fs.writeFileSync(path.join(publicRoot, "scripts", "extensions", "tts", "manifest.json"), JSON.stringify({ display_name: "TTS", js: "index.js" }));
+    fs.writeFileSync(path.join(publicRoot, "scripts", "extensions", "tts", "index.js"), `import './lib/huge.js';\n`);
+    fs.writeFileSync(path.join(publicRoot, "scripts", "extensions", "tts", "lib", "huge.js"), "a".repeat(350 * 1024));
+    fs.writeFileSync(path.join(publicRoot, "scripts", "extensions", "third-party", "demo-ext", "manifest.json"), JSON.stringify({ display_name: "Demo", js: "index.js" }));
+
+    const pack = buildBootPack(publicRoot, ["/scripts/utils.js"]);
+    assert.ok(pack.files["/locales/lang.json"]);
+    assert.ok(pack.files["/scripts/templates/wandButton.html"]);
+    assert.ok(pack.files["/scripts/extensions/memory/manifest.json"]);
+    assert.ok(pack.files["/scripts/extensions/memory/settings.html"]);
+    assert.equal(pack.files["/scripts/extensions/third-party/demo-ext/manifest.json"], undefined);
+    assert.ok(pack.extModules.includes("/scripts/extensions/memory/index.js"));
+    assert.ok(pack.extModules.includes("/scripts/extensions/memory/sub/helper.js"));
+    assert.ok(!pack.extModules.includes("/scripts/extensions/tts/lib/huge.js"));
+    assert.ok(pack.extStyles.includes("/scripts/extensions/memory/style.css"));
+
+    const { server, bundle } = createEdgeProxyServer({ stRoot, upstreamPort: 1 });
+    edgeServer = server;
+    await new Promise((r) => edgeServer.listen(0, "127.0.0.1", r));
+    const port = edgeServer.address().port;
+
+    assert.match(bundle.bootPackPath, /^\/__nora_edge\/boot-pack\.1\.19\.1\.[a-f0-9]{12}\.json$/);
+    const res = await httpRequest({ port, reqPath: bundle.bootPackPath, headers: { "Accept-Encoding": "gzip" } });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers["x-nora-edge"], "boot-pack");
+    assert.equal(res.headers["content-encoding"], "gzip");
+    assert.match(res.headers["cache-control"], /immutable/);
+    const decoded = JSON.parse(zlib.gunzipSync(res.body).toString("utf8"));
+    assert.ok(decoded.files["/scripts/templates/wandButton.html"]);
+    assert.ok(decoded.extModules.includes("/scripts/extensions/memory/index.js"));
+  } finally {
+    if (edgeServer) await new Promise((r) => edgeServer.close(r));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("scanModulePreloads skips oversized files (>120KB) to avoid WebKit duplicate downloads, and SW + sw-seed serve valid cacheable static packs", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "st-edge-sw-"));
+  let edgeServer;
+  try {
+    const { stRoot, publicRoot } = createFakeStTree(tmp);
+    fs.writeFileSync(path.join(publicRoot, "lib.js"), `export const big = 1;\n${"// pad\n".repeat(30000)}`);
+    fs.writeFileSync(
+      path.join(publicRoot, "script.js"),
+      `import { big } from './lib.js';\nimport { ok } from './scripts/utils.js';\nconsole.log(big, ok);\n`,
+    );
+
+    const preloads = scanModulePreloads(publicRoot, "script.js");
+    assert.ok(preloads.includes("/scripts/utils.js"));
+    assert.ok(!preloads.includes("/lib.js"), "oversized /lib.js should not be modulepreloaded");
+
+    const { server, bundle } = createEdgeProxyServer({ stRoot, upstreamPort: 1 });
+    edgeServer = server;
+    await new Promise((r) => edgeServer.listen(0, "127.0.0.1", r));
+    const port = edgeServer.address().port;
+
+    const swRes = await httpRequest({ port, reqPath: "/nora-edge-sw.js", headers: { "Accept-Encoding": "gzip" } });
+    assert.equal(swRes.status, 200);
+    assert.equal(swRes.headers["x-nora-edge"], "sw");
+    assert.equal(swRes.headers["cache-control"], "no-cache");
+    assert.equal(swRes.headers["service-worker-allowed"], "/");
+    const swCode = zlib.gunzipSync(swRes.body).toString("utf8");
+    new Function(swCode);
+    assert.ok(swCode.includes('"/scripts/extensions/third-party/"'));
+    assert.ok(swCode.includes('"/css/user.css"'));
+
+    const seedRes = await httpRequest({ port, reqPath: bundle.swSeedPath, headers: { "Accept-Encoding": "br" } });
+    assert.equal(seedRes.status, 200);
+    assert.equal(seedRes.headers["x-nora-edge"], "sw-seed");
+    assert.equal(seedRes.headers["content-encoding"], "br");
+    assert.match(seedRes.headers["cache-control"], /immutable/);
+    const seed = JSON.parse(zlib.brotliDecompressSync(seedRes.body).toString("utf8"));
+    assert.ok(seed.entries["/script.js"]);
+    assert.equal(seed.entries["/lib.js"], undefined, "webpack-compiled /lib.js must never be seeded from disk");
+    assert.ok(seed.entries["/scripts/utils.js"]);
+    assert.ok(seed.entries[bundle.bootCssPath]);
+    assert.equal(seed.entries["/scripts/extensions/third-party/demo-ext/index.js"], undefined);
   } finally {
     if (edgeServer) await new Promise((r) => edgeServer.close(r));
     fs.rmSync(tmp, { recursive: true, force: true });

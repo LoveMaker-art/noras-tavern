@@ -63,7 +63,7 @@ class VanillaStTemplateTests(unittest.TestCase):
             manifest_file.write_text(json.dumps(custom_manifest), encoding="utf-8")
 
             # Seed baseline extension sources into fake source_root
-            for rel in ("app/native-extensions/JS-Slash-Runner", "app/native-extensions/ST-Prompt-Template"):
+            for rel in ("app/native-extensions/JS-Slash-Runner-vanilla", "app/native-extensions/ST-Prompt-Template"):
                 target = root / "src" / rel
                 target.mkdir(parents=True, exist_ok=True)
                 (target / "manifest.json").write_text(json.dumps({"display_name": target.name, "js": "index.js"}), encoding="utf-8")
@@ -101,7 +101,7 @@ class VanillaStTemplateTests(unittest.TestCase):
             data_root = root / "vanilla-data"
             config_path = root / "vanilla-runtime/config.yaml"
             src = root / "src"
-            for rel in ("app/native-extensions/JS-Slash-Runner", "app/native-extensions/ST-Prompt-Template"):
+            for rel in ("app/native-extensions/JS-Slash-Runner-vanilla", "app/native-extensions/ST-Prompt-Template"):
                 (src / rel).mkdir(parents=True, exist_ok=True)
                 (src / rel / "manifest.json").write_text('{"display_name":"ext","js":"index.js"}', encoding="utf-8")
 
@@ -152,7 +152,7 @@ class VanillaStTemplateTests(unittest.TestCase):
             (user_dir / "settings.json").write_text(json.dumps(custom_settings), encoding="utf-8")
 
             src = root / "src"
-            for rel in ("app/native-extensions/JS-Slash-Runner", "app/native-extensions/ST-Prompt-Template"):
+            for rel in ("app/native-extensions/JS-Slash-Runner-vanilla", "app/native-extensions/ST-Prompt-Template"):
                 (src / rel).mkdir(parents=True, exist_ok=True)
                 (src / rel / "manifest.json").write_text('{"display_name":"ext","js":"index.js"}', encoding="utf-8")
 
@@ -298,6 +298,56 @@ class VanillaStTemplateTests(unittest.TestCase):
             joined = " ".join(wrapped)
             self.assertIn("server.js", joined)
             self.assertIn("sillytavern-vanilla", joined)
+
+    def test_bundled_vanilla_js_slash_runner_has_no_legacy_nora_module_imports(self):
+        mod = load_template_module()
+        manifest = mod.load_manifest()
+        entries = {item["id"]: item for item in manifest["extensions"]}
+        self.assertIn("JS-Slash-Runner", entries)
+        src_rel = entries["JS-Slash-Runner"]["sourceRelPath"]
+        ext_dir = ROOT / src_rel
+        self.assertTrue((ext_dir / "manifest.json").is_file())
+        ext_mf = json.loads((ext_dir / "manifest.json").read_text(encoding="utf-8"))
+        self.assertTrue((ext_dir / ext_mf["js"]).is_file())
+        self.assertFalse(mod._has_legacy_nora_module_import(ext_dir))
+
+    def test_incremental_provision_repairs_legacy_nora_module_extension_only(self):
+        mod = load_template_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data_root = root / "vanilla-data"
+            user_dir = data_root / "default-user"
+            # Broken 1.x copy of JS-Slash-Runner containing nora-module import
+            broken_ext = user_dir / "extensions/JS-Slash-Runner"
+            (broken_ext / "dist").mkdir(parents=True)
+            (broken_ext / "manifest.json").write_text(json.dumps({"display_name": "酒馆助手", "js": "dist/index.js"}), encoding="utf-8")
+            (broken_ext / "dist/index.js").write_text("import { x } from 'nora-module/scripts/nora-worlds/world-preset-extensions.js';\n", encoding="utf-8")
+            # Healthy customized ST-Prompt-Template must NOT be overwritten
+            custom_ext = user_dir / "extensions/ST-Prompt-Template"
+            (custom_ext / "dist").mkdir(parents=True)
+            (custom_ext / "manifest.json").write_text(json.dumps({"display_name": "Custom", "js": "dist/index.js"}), encoding="utf-8")
+            (custom_ext / "dist/index.js").write_text("// user-custom-vanilla\n", encoding="utf-8")
+
+            src = root / "src"
+            for rel, body in (
+                ("app/native-extensions/JS-Slash-Runner-vanilla", "import { delay } from '../../../../../scripts/utils.js';\n"),
+                ("app/native-extensions/ST-Prompt-Template", "// shipped\n"),
+            ):
+                (src / rel / "dist").mkdir(parents=True, exist_ok=True)
+                (src / rel / "manifest.json").write_text(json.dumps({"display_name": Path(rel).name, "js": "dist/index.js"}), encoding="utf-8")
+                (src / rel / "dist/index.js").write_text(body, encoding="utf-8")
+
+            report = mod.provision_vanilla_st_data(
+                data_root,
+                source_root=src,
+                port=8000,
+                config_path=root / "config.yaml",
+                existing_mode="incremental",
+            )
+            self.assertIn("JS-Slash-Runner", report["repairedExtensions"])
+            self.assertIn("ST-Prompt-Template", report["skippedExtensions"])
+            self.assertNotIn("nora-module/", (broken_ext / "dist/index.js").read_text(encoding="utf-8"))
+            self.assertEqual((custom_ext / "dist/index.js").read_text(encoding="utf-8"), "// user-custom-vanilla\n")
 
 
 if __name__ == "__main__":

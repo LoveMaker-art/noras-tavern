@@ -80,7 +80,8 @@ function isGenerated(path) {
     return path.startsWith('app/story_profile_runtime/')
         || path.startsWith('app/engine/sillytavern/public/dist/nora/')
         || path === 'app/engine/sillytavern/public/lib-core.js'
-        || path === 'app/native-extensions/JS-Slash-Runner/dist/index.js';
+        || path === 'app/native-extensions/JS-Slash-Runner/dist/index.js'
+        || path === 'app/native-extensions/JS-Slash-Runner-vanilla/dist/index.vanilla.js';
 }
 
 function sha256(buffer) {

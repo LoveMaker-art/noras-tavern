@@ -207,6 +207,36 @@ def _fill_missing_defaults(existing: dict, defaults: dict) -> dict:
     return merged
 
 
+def _has_legacy_nora_module_import(ext_dir: Path) -> bool:
+    """Return True if an installed extension contains legacy 1.x `nora-module/` bare specifiers."""
+    candidates: list[Path] = []
+    manifest_file = ext_dir / "manifest.json"
+    if manifest_file.is_file():
+        try:
+            mf = json.loads(manifest_file.read_text(encoding="utf-8"))
+            js_rel = mf.get("js") if isinstance(mf, dict) else None
+            if isinstance(js_rel, str) and js_rel.strip():
+                js_clean = js_rel.strip().split("?", 1)[0].split("#", 1)[0]
+                if js_clean:
+                    candidates.append(ext_dir / js_clean)
+        except Exception:
+            pass
+    for fallback in ("dist/index.js", "index.js"):
+        p = ext_dir / fallback
+        if p not in candidates:
+            candidates.append(p)
+    for fp in candidates:
+        if not fp.is_file():
+            continue
+        try:
+            head = fp.read_text(encoding="utf-8", errors="ignore")[:16384]
+        except OSError:
+            continue
+        if "'nora-module/" in head or '"nora-module/' in head:
+            return True
+    return False
+
+
 def _copy_extension_tree(src: Path, dst: Path) -> None:
     if not src.is_dir():
         raise RuntimeError(f"Manifest extension source directory not found: {src}")
@@ -423,8 +453,9 @@ def provision_vanilla_st_data(
             mode=0o644,
         )
 
-    # 2. Install manifest-driven extensions incrementally
+    # 2. Install manifest-driven extensions incrementally (auto-repair legacy 1.x nora-module copies)
     installed_extensions: list[str] = []
+    repaired_extensions: list[str] = []
     skipped_extensions: list[str] = []
     disabled_by_manifest: list[str] = []
     ext_root = user_dir / "extensions"
@@ -434,7 +465,8 @@ def provision_vanilla_st_data(
         if "/" in target_name or "\\" in target_name or target_name in (".", ".."):
             raise RuntimeError(f"Unsafe manifest extension targetDirName: {target_name}")
         target_dir = ext_root / target_name
-        if target_dir.exists():
+        needs_repair = target_dir.exists() and _has_legacy_nora_module_import(target_dir)
+        if target_dir.exists() and not needs_repair:
             skipped_extensions.append(ext_id)
         else:
             src_rel = entry.get("sourceRelPath")
@@ -443,8 +475,12 @@ def provision_vanilla_st_data(
             src_dir = (source_root / src_rel).resolve()
             if not src_dir.is_relative_to(source_root):
                 raise RuntimeError(f"Manifest extension source escapes source_root: {src_rel}")
+            if needs_repair:
+                shutil.rmtree(target_dir)
             _copy_extension_tree(src_dir, target_dir)
             installed_extensions.append(ext_id)
+            if needs_repair:
+                repaired_extensions.append(ext_id)
         if entry.get("enabledByDefault") is False:
             disabled_by_manifest.append(f"third-party/{target_name}")
 
@@ -498,6 +534,7 @@ def provision_vanilla_st_data(
         "configPath": str(cfg_path),
         "port": int(port),
         "installedExtensions": installed_extensions,
+        "repairedExtensions": repaired_extensions,
         "skippedExtensions": skipped_extensions,
         "installedTheme": installed_theme,
         "installedPreset": installed_preset,
