@@ -56,8 +56,50 @@ def registration_lock(home, worker=False, *, hermes_home=None):
         yield acquired
 
 
+def _existing_liveware_identity(home, *, hermes_home=None):
+    resolved_hermes = hermes_home_for(home, hermes_home)
+    saved = resolved_hermes / ".clawling/liveware.json"
+    if not saved.is_file():
+        return None
+    data = json.loads(saved.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not data.get("token") or not data.get("instanceId"):
+        return None
+    # Verify saved Liveware token is live against the Liveware control plane
+    active_apps(home, hermes_home=resolved_hermes)
+    plugin = Path(os.environ.get("CLAWCHAT_PLUGIN_DIR") or resolved_hermes / "plugins/clawchat")
+    probe = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-c",
+            "import json,sys;sys.path.insert(0,sys.argv[1]);"
+            "from clawchat_gateway.profile import load_profile_config;"
+            "print(json.dumps({'user_id': load_profile_config().user_id}))",
+            str(plugin),
+        ],
+        text=True,
+        capture_output=True,
+        env=environment(home, hermes_home=resolved_hermes),
+        timeout=15,
+        check=True,
+    )
+    user_id = (json.loads(probe.stdout) or {}).get("user_id")
+    if not user_id:
+        return None
+    return {"user_id": user_id, "instance_id": data["instanceId"]}
+
+
 def authenticate(home, *, hermes_home=None):
-    identity = launcher(home, "liveware_login", hermes_home=hermes_home)
+    try:
+        identity = launcher(home, "liveware_login", hermes_home=hermes_home)
+    except Exception as login_error:
+        try:
+            existing = _existing_liveware_identity(home, hermes_home=hermes_home)
+        except Exception:
+            existing = None
+        if existing:
+            return existing
+        raise login_error
     if not identity.get("user_id") or not identity.get("instance_id"):
         raise RuntimeError("Current ClawChat/Liveware identity is not ready")
     return {key: identity[key] for key in ("user_id", "instance_id")}

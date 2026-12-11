@@ -1348,6 +1348,27 @@ class VanillaStMigrationTests(unittest.TestCase):
                 mod._run_legacy_native_lifecycle(root, root, "stop")
             self.assertFalse(any(k.startswith("NORA_OPERATION_") for k in seen_env))
 
+    def test_liveware_authenticate_falls_back_to_verified_existing_session_when_docker_login_fails(self):
+        lw = load_module("nora_liveware_auth_fallback", UPDATER / "liveware_integration.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lw_json = root / ".clawling/liveware.json"
+            lw_json.parent.mkdir(parents=True)
+            lw_json.write_text(json.dumps({"token": "tok_live", "instanceId": "agt_test123"}), encoding="utf-8")
+
+            # When liveware_login fails (e.g. missing AGENT_MANAGER_TOKEN), verified existing token + profile succeeds
+            with patch.object(lw, "launcher", side_effect=RuntimeError("liveware Docker service management requires AGENT_MANAGER_TOKEN")), \
+                 patch.object(lw, "active_apps", return_value=[]), \
+                 patch.object(lw.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout=json.dumps({"user_id": "usr_test999"}))):
+                identity = lw.authenticate(root, hermes_home=root)
+            self.assertEqual(identity, {"user_id": "usr_test999", "instance_id": "agt_test123"})
+
+            # When saved token is rejected by active_apps, fail closed with original login error
+            with patch.object(lw, "launcher", side_effect=RuntimeError("liveware Docker service management requires AGENT_MANAGER_TOKEN")), \
+                 patch.object(lw, "active_apps", side_effect=RuntimeError("401 unauthorized")):
+                with self.assertRaisesRegex(RuntimeError, "AGENT_MANAGER_TOKEN"):
+                    lw.authenticate(root, hermes_home=root)
+
 
 if __name__ == "__main__":
     unittest.main()
