@@ -356,6 +356,45 @@ class UpdateCheckScriptTests(unittest.TestCase):
         self.assertNotIn("用户数据尚未发生变化", text)
         self.assertNotIn("Your data has not changed", text)
 
+    def test_notice_cta_distinguishes_cloud_vanilla_st_from_desktop_launcher(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            # Cloud / vanilla-st 2.0 instance: in-chat upgrade CTA, no desktop launcher prompt
+            cloud_home = root / "cloud"
+            cloud_home.mkdir()
+            (cloud_home / "nora-instance.json").write_text(
+                json.dumps({"schema": 1, "deployment": "core", "runtimeMode": "vanilla-st", "port": 8000}),
+                encoding="utf-8",
+            )
+            for locale, expected_cta, forbidden in (
+                ("zh", "直接在这里告诉我即可", "诺拉启动器"),
+                ("en", "just tell me right here in chat", "Nora launcher"),
+            ):
+                res = subprocess.run(
+                    [sys.executable, SENDER, "--installed", "2.8.0", "--latest", "2.8.1", "--locale", locale, "--dry-run"],
+                    env={**os.environ, "HERMES_HOME": str(cloud_home)},
+                    text=True, capture_output=True, check=False, timeout=60,
+                )
+                self.assertEqual(res.returncode, 0, res.stderr)
+                text = json.loads(res.stdout)["text"]
+                self.assertIn(expected_cta, text)
+                self.assertNotIn(forbidden, text)
+
+            # Managed 1.x desktop instance: keeps desktop launcher CTA
+            desktop_home = root / "desktop"
+            desktop_home.mkdir()
+            (desktop_home / "nora-instance.json").write_text(
+                json.dumps({"schema": 1, "noraHome": str(root), "hermesHome": str(desktop_home), "port": 8799}),
+                encoding="utf-8",
+            )
+            res = subprocess.run(
+                [sys.executable, SENDER, "--installed", "2.7.3", "--latest", "2.7.4", "--locale", "zh", "--dry-run"],
+                env={**os.environ, "HERMES_HOME": str(desktop_home)},
+                text=True, capture_output=True, check=False, timeout=60,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertIn("诺拉启动器", json.loads(res.stdout)["text"])
+
 
 class UpdateCheckFixtureLifecycleTests(unittest.TestCase):
     def test_cron_fixture_preserves_an_absent_path(self):

@@ -235,3 +235,34 @@ test('ST 1.19.1 structured knowledge base (7 st-kb docs), st-mcp alignment, and 
     assert.match(releaseSource, /ops\/skills\/creative\/tavern\//);
     assert.match(releaseSource, /file\.startsWith\(`\$\{root\}references\/`\)/);
 });
+
+test('2.0 sunset surface cleanup: greeting, nora-cardforge, starter stories, tavern, and tavern-ops align with vanilla ST', () => {
+    const greeting = read('nora/greeting.md');
+    assert.match(greeting, /SillyTavern/);
+    assert.doesNotMatch(greeting, /Story Profile/);
+
+    const cardforgeSkill = read('nora/skills/creative/nora-cardforge/SKILL.md');
+    assert.match(cardforgeSkill, /st\.character\.import/);
+    assert.match(cardforgeSkill, /默认直接制作标准 ST/);
+
+    const starterStories = read('nora/skills/creative/nora-cardforge/references/starter-stories.md');
+    assert.match(starterStories, /st\.character\.import/);
+    assert.match(starterStories, /st\.character\.inspect/);
+    assert.match(starterStories, /\*\*请先刷新 SillyTavern 页面再继续操作\*\*/);
+
+    const stAuthoring = read('nora/skills/creative/nora-cardforge/references/sillytavern-authoring.md');
+    assert.match(stAuthoring, /st\.character\.import/);
+    assert.match(stAuthoring, /st\.character\.inspect/);
+
+    const importInstall = read('nora/skills/creative/nora-cardforge/references/import-install.md');
+    assert.match(importInstall, /sillytavern-authoring\.md/);
+    assert.match(importInstall, /st\.character\.import/);
+
+    const tavernSkill = read('nora/skills/creative/tavern/SKILL.md');
+    assert.match(tavernSkill, /2\.0 实例硬边界/);
+    assert.match(tavernSkill, /请勿在 2\.0 实例读取或执行下方 Legacy 1\.x 参考/);
+
+    const opsDiag = read('nora/skills/creative/tavern-ops/references/diagnostics.md');
+    assert.match(opsDiag, /nora-instance\.py status/);
+    assert.doesNotMatch(opsDiag, /skills\/creative\/tavern\/scripts\/runtime\.sh/);
+});

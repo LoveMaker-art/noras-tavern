@@ -51,6 +51,11 @@ Read the matching reference before executing its workflow via `skill_view(name="
 | **ST 1.19.1 KB**: global vs character regex, Placement, Markdown Only vs Prompt Only, depth filters & Quick Replies / slash commands | [st-kb regex & quick replies](references/st-kb/regex-and-quick-replies.md) |
 | **ST 1.19.1 KB**: extensions, JS-Slash-Runner / ST-Prompt-Template / MVU synergy, safe install & `1.19.1` `<style>` security rules | [st-kb extensions & cards](references/st-kb/extensions-and-community-cards.md) |
 | **ST 1.19.1 KB**: API sources & Connection Profiles, mobile layout & themes, Author's Note, chat management & plain-language error diagnosis | [st-kb connections & troubleshooting](references/st-kb/connections-mobile-and-troubleshooting.md) |
+
+> **2.0 实例硬边界**：当当前实例运行 **原版 SillyTavern 2.0**（`vanilla-st`）时，`st-mcp` 仅暴露 `st.*` 与 `nora.status` / `nora.persona.*` 等 2.0 工具，**不会暴露**旧版 `nora.world.*`、`nora.story.*`、`nora.ledger.*`、`nora.backup.*`、`nora.library.*`、`nora.control.*` 工具。请勿在 2.0 实例读取或执行下方 Legacy 1.x 参考（仅保留供未升级的存量 1.x 实例使用）。
+
+| Legacy 1.x only (do not use on 2.0 `vanilla-st`) | Reference |
+| --- | --- |
 | Legacy 1.x: author/import preset JSON, edit large fields, delete/save templates or apply to a World | [presets](references/presets.md) |
 | Legacy 1.x: find/save/apply/delete library material; export assets; clean duplicate cards | [worlds: library](references/worlds.md#reusable-library-material) |
 | Legacy 1.x: create/import/restart/repair/delete a World; edit World content; text models | [worlds](references/worlds.md) |

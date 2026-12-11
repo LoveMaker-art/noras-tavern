@@ -106,6 +106,31 @@ class ManagedContextTests(unittest.TestCase):
         self.assertEqual((self.home / "clawchat/greeting.nora-example.md").read_bytes(), expected)
         self.assertFalse((self.home / "tavern-state/imports").exists())
 
+    def test_unmodified_legacy_1x_greeting_refreshes_without_receipt(self):
+        greeting = self.home / "clawchat/greeting.md"
+        greeting.parent.mkdir(parents=True, exist_ok=True)
+        # Reconstruct the exact 1.x default greeting (with Story Profile) without nora-greeting.json
+        expected = (ROOT / "ops/installer/templates/greeting.md").read_text(encoding="utf-8")
+        legacy_1x = (
+            expected
+            .replace(
+                "看到「SillyTavern」入口卡片后，点开就能进入酒馆。平时也可以点击聊天界面右上角的四格图标，再选择「SillyTavern」打开酒馆。\n\n想调整我的人设或说话风格，直接在聊天里告诉我就好。\n\n想让我替你准备角色卡、世界书或开场，直接告诉我就好。遇到问题，也可以随时问我。",
+                "看到「Tavern」入口卡片后，点开就能进入酒馆。平时也可以点击聊天界面右上角的四格图标，再选择「Tavern」打开酒馆。\n\n同一菜单里的「Story Profile」记录着你的喜好，也能修改我的人设。\n\n想让我替你准备世界、角色或开场，直接告诉我就好。遇到问题，也可以随时问我。",
+            )
+            .replace(
+                "看到「SillyTavern」入口卡片後，點開就能進入酒館。平時也可以點擊聊天介面右上角的四格圖示，再選擇「SillyTavern」打開酒館。\n\n想調整我的人設或說話風格，直接在聊天裡告訴我就好。\n\n想讓我替你準備角色卡、世界書或開場，直接告訴我就好。遇到問題，也可以隨時問我。",
+                "看到「Tavern」入口卡片後，點開就能進入酒館。平時也可以點擊聊天介面右上角的四格圖示，再選擇「Tavern」打開酒館。\n\n同一選單裡的「Story Profile」記錄著你的喜好，也能修改我的人設。\n\n想讓我替你準備世界、角色或開場，直接告訴我就好。遇到問題，也可以隨時問我。",
+            )
+            .replace(
+                "When the SillyTavern entry card appears, tap it to enter. You can also open SillyTavern anytime by tapping the four-square icon in the top-right corner of this chat, then choosing \"SillyTavern.\"\n\nIf you ever want to adjust my persona or how I talk, just tell me right here in chat.\n\nTell me if you'd like me to prepare a character card, worldbook, or opening scene. If you run into trouble, you can always ask me.",
+                "When the Tavern entry card appears, tap it to enter. You can also open Tavern anytime by tapping the four-square icon in the top-right corner of this chat, then choosing \"Tavern.\"\n\n\"Story Profile\" in the same menu keeps track of your preferences and lets you change my persona.\n\nTell me if you'd like me to prepare a world, its characters, or an opening scene. If you run into trouble, you can always ask me.",
+            )
+        )
+        greeting.write_text(legacy_1x, encoding="utf-8")
+        report = self.apply_greeting()
+        self.assertEqual(report["status"], "managed")
+        self.assertEqual(greeting.read_text(encoding="utf-8"), expected)
+
     def test_greeting_rejects_directory_escape(self):
         outside = self.root / "outside"
         outside.mkdir()

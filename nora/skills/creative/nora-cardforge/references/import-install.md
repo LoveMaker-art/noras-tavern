@@ -1,6 +1,8 @@
-# Import a newly built card through Nora MCP
+# Import a newly built card through Legacy 1.x Nora MCP (NT World Core only)
 
-This reference is for CardForge's new-card build artifacts. For an existing card,
+> **2.0 Vanilla SillyTavern Notice**: On 2.0 `vanilla-st` instances, legacy Nora World Core (`nora.world.import` / `nora.operation.get`) is retired and not exposed by `st-mcp`. For 2.0 SillyTavern cards, follow [sillytavern-authoring.md](sillytavern-authoring.md) (`prepare-import` → `st.character.import` → `st.character.inspect`).
+
+This reference is for CardForge's legacy 1.x NT new-card build artifacts. For an existing card,
 follow the `tavern` skill's original-file import route. Authorized
 prose polishing uses its reviewed candidate through that same existing-file route;
 see [prose-polishing.md](prose-polishing.md).

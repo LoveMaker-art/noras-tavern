@@ -28,9 +28,29 @@ def _locale_code(value: str | None) -> str:
     return "en"
 
 
+def _read_json(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def _is_launcher_managed() -> bool:
+    """Return True only for legacy 1.x desktop launcher-managed instances."""
+    mode_marker = _read_json(HERMES_HOME / "tavern-state" / "vanilla-st-mode.json")
+    if mode_marker.get("mode") == "vanilla-st":
+        return False
+    instance_path = HERMES_HOME / "nora-instance.json"
+    if not instance_path.is_file():
+        return False
+    instance = _read_json(instance_path)
+    if instance.get("runtimeMode") == "vanilla-st" or instance.get("deployment") == "core":
+        return False
+    return True
+
+
 def _owner_locale() -> str:
-    if (HERMES_HOME / "nora-instance.json").is_file():
-        return "zh"
     path = HERMES_HOME / "memories" / "owner.md"
     try:
         in_metadata = False
@@ -45,6 +65,8 @@ def _owner_locale() -> str:
                 return _locale_code(stripped.split(":", 1)[1])
     except OSError:
         pass
+    if (HERMES_HOME / "nora-instance.json").is_file():
+        return "zh"
     return "en"
 
 
@@ -77,10 +99,22 @@ def _owner_conversation_id(account_id: str) -> str:
     return str(row[0])
 
 
-def _markdown(installed: str, latest: str, summary: str = "", locale: str | None = None) -> str:
+def _markdown(
+    installed: str,
+    latest: str,
+    summary: str = "",
+    locale: str | None = None,
+    launcher_managed: bool | None = None,
+) -> str:
     language = _locale_code(locale)
     summary = str(summary or "").strip()
+    use_launcher = _is_launcher_managed() if launcher_managed is None else launcher_managed
     if language == "en":
+        cta = (
+            "**Open the Nora launcher and check versions before updating.**"
+            if use_launcher
+            else "**To update, just tell me right here in chat and I'll run the upgrade after your confirmation.**"
+        )
         return "\n".join(
             (
                 "## Tavern update available",
@@ -92,9 +126,14 @@ def _markdown(installed: str, latest: str, summary: str = "", locale: str | None
                 "",
                 summary or "No update summary was provided.",
                 "",
-                "**Open the Nora launcher and check versions before updating.**",
+                cta,
             )
         )
+    cta = (
+        "**请打开诺拉启动器检查版本，再选择更新方式。**"
+        if use_launcher
+        else "**如需更新，直接在这里告诉我即可，我会在你确认后自动完成升级。**"
+    )
     return "\n".join(
         (
             "## 酒馆发现新版本",
@@ -106,7 +145,7 @@ def _markdown(installed: str, latest: str, summary: str = "", locale: str | None
             "",
             summary or "发布页暂未提供更新摘要。",
             "",
-            "**请打开诺拉启动器检查版本，再选择更新方式。**",
+            cta,
         )
     )
 
