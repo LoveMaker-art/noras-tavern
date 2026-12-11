@@ -211,6 +211,12 @@ def version_key(value: str):
 
 
 def installed_version() -> str:
+    if INSTALL_RECORD.is_file():
+        record = json.loads(INSTALL_RECORD.read_text(encoding="utf-8"))
+        if isinstance(record, dict) and record.get("runtimeMode") == "vanilla-st":
+            value = normalize_version(record.get("version"))
+            version_key(value)
+            return value
     if MARKER.is_file():
         value = normalize_version(MARKER.read_text(encoding="utf-8"))
         version_key(value)

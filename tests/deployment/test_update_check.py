@@ -274,6 +274,30 @@ class UpdateCheckScriptTests(unittest.TestCase):
                 {"installed": "2.0.9", "latest": "2.0.10", "updateAvailable": True},
             )
 
+    def test_vanilla_st_prefers_installed_json_over_stale_legacy_marker(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            home = root / "home"
+            marker = home / "apps/tavern-runtime/.tavern-release-version"
+            marker.parent.mkdir(parents=True)
+            marker.write_text("2.7.3\n", encoding="utf-8")
+            receipt = home / "tavern-updates/installed.json"
+            receipt.parent.mkdir(parents=True)
+            receipt.write_text(
+                json.dumps({"schema": 2, "version": "2.8.0", "runtimeMode": "vanilla-st"}),
+                encoding="utf-8",
+            )
+            release = root / "release.json"
+            release.write_text(json.dumps({"tag_name": "v2.8.0"}), encoding="utf-8")
+
+            result = self.run_checker(home, release, "--check-only")
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                json.loads(result.stdout),
+                {"installed": "2.8.0", "latest": "2.8.0", "updateAvailable": False},
+            )
+
     def test_available_release_is_notified_only_once(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
