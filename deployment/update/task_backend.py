@@ -50,7 +50,23 @@ def roots(args, update):
         raise failure('更新任务所属目录无法核验。')
     port = update.standalone_port(home, root)
     if port != args.port:
-        raise failure('任务端口与原酒馆配置不一致，未修改安装。', 'CONDITIONS_CHANGED')
+        tx_file = root / 'tavern-updates/transaction.json'
+        tx_ok = False
+        if tx_file.is_file():
+            try:
+                tx_record = read(tx_file)
+                active_op = args.operation_id or getattr(getattr(sys, '_nora_operation_delegate', None), 'operation_id', None)
+                if (tx_record.get('schema') == 1
+                        and tx_record.get('runtimeMode') == 'vanilla-st'
+                        and tx_record.get('status') == 'committed'
+                        and (active_op is None or tx_record.get('operationId') == active_op)
+                        and binding and binding.get('runtimeMode') == 'vanilla-st'
+                        and port == binding.get('port')):
+                    tx_ok = True
+            except Exception:
+                tx_ok = False
+        if not tx_ok:
+            raise failure('任务端口与原酒馆配置不一致，未修改安装。', 'CONDITIONS_CHANGED')
     return home, root, nora
 
 
@@ -100,11 +116,12 @@ def status(args, update, *, verify=True):
     # is about to repair. Final/current/recovery verification remains strict.
     receipt, manifest = installed_identity(update, root, verify_contents=verify)
     if receipt.get('runtimeMode') == 'vanilla-st' or update.detect_runtime_mode(home, root) == 'vanilla-st':
-        health = update.verify_vanilla_st_health(args.port, timeout_seconds=3.0)
+        active_port = update.standalone_port(home, root)
+        health = update.verify_vanilla_st_health(active_port, timeout_seconds=3.0)
         running = bool(isinstance(health, dict) and health.get('ok') is True)
         return {'standalone': True, 'installed': True, 'hermesInstalled': True, 'noraInstalled': True,
             'systemReady': True, 'setupCompleted': None, 'version': receipt['version'], 'commit': manifest['commit'],
-            'port': args.port, 'running': running, 'runtimeMode': 'vanilla-st',
+            'port': active_port, 'running': running, 'runtimeMode': 'vanilla-st',
             'gatewayRunning': None, 'clawchatConnected': None, 'gatewayManaged': False,
             'noraHome': str(nora), 'hermesHome': str(home), 'installRoot': str(root),
             'worldVerification': None}

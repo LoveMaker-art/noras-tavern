@@ -1289,6 +1289,86 @@ class VanillaStMigrationTests(unittest.TestCase):
             self.assertNotIn("actor", saved)
             self.assertEqual(saved["sillytavern"]["app_id"], "app-newst123")
 
+    def test_run_legacy_native_lifecycle_runs_in_process_and_strips_parent_operation_env(self):
+        mod = load_module("nora_vanilla_migration_stop_legacy", UPDATER / "vanilla_st_migration.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "inst"
+            app = root / "apps/tavern-runtime"
+            app.mkdir(parents=True)
+            (root / "tavern-state").mkdir(parents=True)
+            record = root / "calls.jsonl"
+
+            # 1. With native-runtime.json present, executes NativeRuntime in-process (never spawns CLI subprocess)
+            # Use @dataclass to match real native_lifecycle.py (requires sys.modules registration before exec_module)
+            (app / "native-runtime.json").write_text(json.dumps({"schema": 1}), encoding="utf-8")
+            (app / "native_lifecycle.py").write_text(
+                "from dataclasses import dataclass\n"
+                "import json\n"
+                "from pathlib import Path\n"
+                "@dataclass\n"
+                "class RuntimeContract:\n"
+                "    schema: int = 1\n"
+                "    @classmethod\n"
+                "    def from_dict(cls, value):\n"
+                "        return cls(schema=value.get('schema', 1))\n"
+                "class NativeRuntime:\n"
+                "    def __init__(self, root, app_dir, state_dir, contract):\n"
+                "        self.root = Path(root)\n"
+                "    def stop_run(self):\n"
+                "        with (self.root / 'calls.jsonl').open('a', encoding='utf-8') as f:\n"
+                "            f.write(json.dumps({'op': 'stop'}) + '\\n')\n"
+                "    def start(self, port=8799):\n"
+                "        with (self.root / 'calls.jsonl').open('a', encoding='utf-8') as f:\n"
+                "            f.write(json.dumps({'op': 'start', 'port': port}) + '\\n')\n",
+                encoding="utf-8",
+            )
+            parent_env = {
+                "NORA_OPERATION_ID": "op-update-123",
+                "NORA_OPERATION_CONTROL_SOCKET": "/tmp/fake-op.sock",
+            }
+            with patch.dict(os.environ, parent_env, clear=False), \
+                 patch.object(mod.subprocess, "run") as mock_sub:
+                mod._run_legacy_native_lifecycle(root, root, "stop")
+                mod._run_legacy_native_lifecycle(root, root, "start", port=8799)
+                mock_sub.assert_not_called()
+
+            lines = [json.loads(x) for x in record.read_text(encoding="utf-8").splitlines()]
+            self.assertEqual(lines, [{"op": "stop"}, {"op": "start", "port": 8799}])
+
+            # 2. Without native-runtime.json, subprocess fallback strips NORA_OPERATION_* env vars
+            (app / "native-runtime.json").unlink()
+            seen_env = {}
+
+            def fake_run(cmd, env=None, **_kw):
+                seen_env.update(env or {})
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            with patch.dict(os.environ, parent_env, clear=False), \
+                 patch.object(mod.subprocess, "run", side_effect=fake_run):
+                mod._run_legacy_native_lifecycle(root, root, "stop")
+            self.assertFalse(any(k.startswith("NORA_OPERATION_") for k in seen_env))
+
+    def test_liveware_authenticate_falls_back_to_verified_existing_session_when_docker_login_fails(self):
+        lw = load_module("nora_liveware_auth_fallback", UPDATER / "liveware_integration.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lw_json = root / ".clawling/liveware.json"
+            lw_json.parent.mkdir(parents=True)
+            lw_json.write_text(json.dumps({"token": "tok_live", "instanceId": "agt_test123"}), encoding="utf-8")
+
+            # When liveware_login fails (e.g. missing AGENT_MANAGER_TOKEN), verified existing token + profile succeeds
+            with patch.object(lw, "launcher", side_effect=RuntimeError("liveware Docker service management requires AGENT_MANAGER_TOKEN")), \
+                 patch.object(lw, "active_apps", return_value=[]), \
+                 patch.object(lw.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout=json.dumps({"user_id": "usr_test999"}))):
+                identity = lw.authenticate(root, hermes_home=root)
+            self.assertEqual(identity, {"user_id": "usr_test999", "instance_id": "agt_test123"})
+
+            # When saved token is rejected by active_apps, fail closed with original login error
+            with patch.object(lw, "launcher", side_effect=RuntimeError("liveware Docker service management requires AGENT_MANAGER_TOKEN")), \
+                 patch.object(lw, "active_apps", side_effect=RuntimeError("401 unauthorized")):
+                with self.assertRaisesRegex(RuntimeError, "AGENT_MANAGER_TOKEN"):
+                    lw.authenticate(root, hermes_home=root)
+
 
 if __name__ == "__main__":
     unittest.main()
