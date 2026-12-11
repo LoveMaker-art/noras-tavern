@@ -266,3 +266,56 @@ test('2.0 sunset surface cleanup: greeting, nora-cardforge, starter stories, tav
     assert.match(opsDiag, /nora-instance\.py status/);
     assert.doesNotMatch(opsDiag, /skills\/creative\/tavern\/scripts\/runtime\.sh/);
 });
+
+test('chat-api-config stage 2: AGENTS.md, tavern skill, vanilla-st.md, and st-kb align on safe ST API config and dual-target contract', () => {
+    const registeredTools = extractRegisteredMcpTools();
+    const agents = read('nora/AGENTS.md');
+    const skill = read('nora/skills/creative/tavern/SKILL.md');
+    const vanillaRef = read('nora/skills/creative/tavern/references/vanilla-st.md');
+    const kbReadme = read('nora/skills/creative/tavern/references/st-kb/README.md');
+    const kbConn = read('nora/skills/creative/tavern/references/st-kb/connections-mobile-and-troubleshooting.md');
+
+    // 1. All 3 new safe API config / profile management MCP tools are registered and documented
+    const apiConfigTools = [
+        'st.connection.secrets_list',
+        'st.connection.configure',
+        'st.connection.profile_manage',
+    ];
+    for (const toolName of apiConfigTools) {
+        assert.ok(registeredTools.has(toolName), `Missing tool in server.ts: ${toolName}`);
+        assert.ok(vanillaRef.includes(toolName), `vanilla-st.md must document ${toolName}`);
+        assert.ok(kbReadme.includes(toolName), `st-kb/README.md must reference ${toolName}`);
+        assert.ok(kbConn.includes(toolName), `st-kb/connections-mobile-and-troubleshooting.md must document ${toolName}`);
+    }
+
+    // 2. nora/AGENTS.md: target disambiguation, explicit dual-config exception with independent accounting, zero plaintext echo & zero credential memory
+    assert.match(agents, /仅配酒馆|只配进酒馆|仅酒馆/);
+    assert.match(agents, /两边同时/);
+    assert.match(agents, /独立算账|互不破坏|一边成功一边失败/);
+    assert.match(agents, /拒绝读取|拒答|不支持读取.*明文|只写/);
+    assert.match(agents, /严禁.*(?:密钥|凭据).*(?:USER\.md|MEMORY\.md|SOUL\.md|长期.*记忆)/);
+
+    // 3. tavern/SKILL.md: reflects safe write-only API config & profile management
+    assert.match(skill, /st\.connection\.configure|write-only|只写/);
+
+    // 4. references/vanilla-st.md: complete US-001 ~ US-004 & multi-turn dialogue contract
+    assert.match(vanillaRef, /8\s*秒|8s/);
+    assert.match(vanillaRef, /1\s*秒|1s/);
+    assert.match(vanillaRef, /forceSave/);
+    assert.match(vanillaRef, /model-provider-config/);
+    assert.match(vanillaRef, /两边同时|双配/);
+    assert.match(vanillaRef, /独立算账|部分失败|一边成功/);
+    assert.match(vanillaRef, /删除后酒馆将无可用密钥/);
+    assert.match(vanillaRef, /拒答|只支持新增.*切换.*删除|不支持读取.*明文/);
+    assert.match(vanillaRef, /Kobold|Oobabooga|Text Completion/);
+    assert.match(vanillaRef, /生图|TTS/);
+    assert.match(vanillaRef, /169\.254\.169\.254|SSRF|高危内网/);
+
+    // 5. st-kb must remove obsolete "never write API key" contradictions while keeping zero plaintext read/echo
+    assert.doesNotMatch(kbReadme, /密钥仅在酒馆网页中由玩家本人填写，Nora 永不触碰/);
+    assert.doesNotMatch(kbConn, /永不写入任何 API Key/);
+    assert.match(kbConn, /8\s*秒/);
+    assert.match(kbConn, /forceSave/);
+    assert.match(kbConn, /只写/);
+    assert.match(kbConn, /永不读取|严禁读取|不支持读取.*明文/);
+});
