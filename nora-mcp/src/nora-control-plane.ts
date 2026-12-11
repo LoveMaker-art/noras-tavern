@@ -124,9 +124,43 @@ export class NoraControlPlane {
   }
 
   async controlMap(): Promise<JsonRecord> {
+    const runtimeMode = this.config.runtimeMode || "auto";
+    if (runtimeMode === "vanilla-st") {
+      return {
+        schema: "nora-control-map/v2",
+        runtimeMode,
+        purpose: "One st-mcp interface for official unmodified SillyTavern 1.19.1 (full 12-domain control) and controlled Nora SOUL.md persona updates.",
+        retiredLegacyTools: "hidden-in-vanilla-st",
+        noraTools: {
+          prefix: "nora.*",
+          owns: [
+            "Instance status, control map, config locations, and local data counts (nora.status, nora.control_map, nora.config_locations, nora.local_index)",
+            "Nora controlled SOUL.md persona backup & atomic update (nora.persona.read_soul, nora.persona.update_soul)",
+          ],
+        },
+        stTools: {
+          prefix: "st.*",
+          owns: [
+            "Character cards: dependency preflight, official import, inspect, merge-update, export, delete",
+            "World Info (worldbooks): list, inspect, entries, create, upsert/delete entries, global active list",
+            "Presets & Prompt Manager: list, inspect, apply, save, delete",
+            "Regex scripts (global & character) and Quick Reply V2 sets",
+            "Frontend extensions & MVU: registry, safe isolated install/update/uninstall, enable/disable, non-secret settings",
+            "Player User Personas (isolated from Nora SOUL.md), groups, backgrounds, and mobile appearance",
+            "Chats & Author's Note: bounded read-only recent/search companionship, rename/export/delete, Author's Note get/update",
+            "Non-secret model connections and code-layer redacted log troubleshooting",
+          ],
+        },
+        excluded: [
+          "Legacy 1.x NoraTavern World Core, Story Profile, Story Ledger, and live-page bridge tools (retired in 2.0).",
+          "Role-card authoring; use the nora-cardforge skill then import via st.character.import.",
+          "Secrets/credentials (secrets.json, .env, API keys) and arbitrary SillyTavern core source modifications.",
+        ],
+      };
+    }
     return {
       schema: "nora-control-map/v2",
-      runtimeMode: this.config.runtimeMode || "auto",
+      runtimeMode,
       purpose: "One MCP interface for Nora Tavern product controls and SillyTavern (vanilla and embedded) core controls.",
       noraTools: {
         prefix: "nora.*",
@@ -162,6 +196,68 @@ export class NoraControlPlane {
   }
 
   async configLocations(): Promise<JsonRecord> {
+    if (this.config.runtimeMode === "vanilla-st") {
+      return {
+        schema: "nora-config-locations/v2",
+        runtimeMode: "vanilla-st",
+        roots: {
+          projectRoot: this.config.projectRoot,
+          stRoot: this.config.stRoot,
+          stateRoot: this.config.stateRoot,
+          nativeDataRoot: this.config.nativeDataRoot,
+          userDataRoot: this.config.userDataRoot,
+          configPath: this.config.configPath,
+          uploadRoot: this.config.uploadRoot,
+          exportRoot: path.join(this.config.stateRoot, "exports"),
+        },
+        noraDomains: [
+          {
+            domain: "persona_soul",
+            storage: "HERMES_HOME/SOUL.md (with automatic prior backup; AGENTS.md and USER.md hard-blocked)",
+            readTools: ["nora.persona.read_soul"],
+            writeTools: ["nora.persona.update_soul"],
+          },
+          {
+            domain: "instance_diagnostics",
+            storage: "Official vanilla SillyTavern loopback HTTP + configured dataRoot",
+            readTools: ["nora.status", "nora.control_map", "nora.config_locations", "nora.local_index"],
+            writeTools: [],
+          },
+        ],
+        stDomains: [
+          {
+            domain: "characters",
+            location: path.join(this.config.userDataRoot, "characters"),
+            readTools: ["st.card.preflight", "st.character.list", "st.character.inspect", "st.character.chats"],
+            writeTools: ["st.character.import", "st.character.update", "st.character.delete", "st.character.export"],
+          },
+          {
+            domain: "worldbooks",
+            location: path.join(this.config.userDataRoot, "worlds"),
+            readTools: ["st.worldbook.list", "st.worldbook.inspect", "st.worldbook.entries"],
+            writeTools: ["st.worldbook.create", "st.worldbook.upsert_entry", "st.worldbook.delete_entry", "st.worldbook.delete", "st.worldbook.set_global"],
+          },
+          {
+            domain: "presets_regex_qr",
+            location: path.join(this.config.userDataRoot, "settings.json"),
+            readTools: ["st.preset.list", "st.preset.inspect", "st.regex.registry", "st.quick_reply.registry"],
+            writeTools: ["st.preset.apply", "st.preset.save", "st.preset.delete", "st.regex.upsert", "st.regex.set_enabled", "st.regex.delete", "st.quick_reply.upsert_set", "st.quick_reply.delete_set"],
+          },
+          {
+            domain: "extensions_and_mvu",
+            location: path.join(this.config.userDataRoot, "extensions"),
+            readTools: ["st.extension.registry", "st.extension.settings_get", "st.plugin.registry", "st.mvu.settings.get", "st.mvu.entries"],
+            writeTools: ["st.extension.install", "st.extension.set_enabled", "st.extension.update", "st.extension.uninstall", "st.extension.settings_update"],
+          },
+          {
+            domain: "chats_groups_backgrounds_appearance_connections",
+            location: this.config.userDataRoot,
+            readTools: ["st.chat.read_recent", "st.chat.search", "st.chat.authors_note", "st.group.list", "st.background.list", "st.appearance.get", "st.user_persona.list", "st.connection.get", "st.logs.read"],
+            writeTools: ["st.chat.manage", "st.chat.authors_note", "st.group.upsert", "st.group.delete", "st.background.manage", "st.appearance.update", "st.user_persona.upsert", "st.user_persona.delete", "st.connection.update"],
+          },
+        ],
+      };
+    }
     return {
       schema: "nora-config-locations/v1",
       roots: {
@@ -261,6 +357,21 @@ export class NoraControlPlane {
   }
 
   async localIndex(): Promise<JsonRecord> {
+    if (this.config.runtimeMode === "vanilla-st") {
+      return {
+        schema: "nora-local-index/v2",
+        runtimeMode: "vanilla-st",
+        roots: { userDataRoot: this.config.userDataRoot },
+        counts: {
+          characters: await countFiles(path.join(this.config.userDataRoot, "characters"), [".png", ".webp", ".json"]),
+          chats: await countFiles(path.join(this.config.userDataRoot, "chats"), [".jsonl"]),
+          stWorldbooks: await countFiles(path.join(this.config.userDataRoot, "worlds"), [".json"]),
+          extensions: await countDirectories(path.join(this.config.userDataRoot, "extensions")),
+          thirdPartyExtensions: await countDirectories(path.join(this.config.userDataRoot, "extensions", "third-party")),
+          backgrounds: await countFiles(path.join(this.config.userDataRoot, "backgrounds"), [".png", ".jpg", ".jpeg", ".webp", ".gif"]),
+        },
+      };
+    }
     const worldCoreRoot = path.join(this.config.userDataRoot, "nora-world-core");
     return {
       schema: "nora-local-index/v1",

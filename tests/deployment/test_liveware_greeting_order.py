@@ -329,13 +329,13 @@ class GreetingTemplateTests(unittest.TestCase):
             heading = "### " + language
             self.assertEqual(prompt.count(heading), 1)
             body = prompt.split(heading, 1)[1].split("### ", 1)[0]
-            self.assertIn("Tavern", body)
-            self.assertIn("Story Profile", body)
+            self.assertIn("SillyTavern", body)
+            self.assertNotIn("Story Profile", body)
             if language == "简体中文":
                 self.assertIn("904830926", body)
                 self.assertNotIn("discord.gg", body)
                 self.assertIn("四格图标", body)
-                self.assertIn("修改我的人设", body)
+                self.assertIn("调整我的人设", body)
             else:
                 self.assertIn("https://discord.gg/2fxP9uYvpV2", body)
                 self.assertNotIn("904830926", body)

@@ -16,7 +16,7 @@ import { StChatGroupBgConnPlane } from "./st/chat-group-bg-conn-plane.js";
 import { readRecentVanillaChat, searchVanillaChat } from "./st/chat-reader.js";
 import { readVanillaStLogs } from "./st/logs-reader.js";
 import { readSoulFile, updateSoulFile } from "./st/persona-soul.js";
-import { createToolRegistrar, READ_TOOLS, WRITE_TOOLS } from "./tool-policy.js";
+import { createToolRegistrar, visibleTools } from "./tool-policy.js";
 
 const config = loadConfig();
 const http = new NoraHttpClient(config.baseUrl, config.timeoutMs);
@@ -786,10 +786,16 @@ server.tool("nora.status", "Check Nora Tavern product endpoints and embedded ST 
   return textResult(await nora.status(() => control.doctor(), () => verifyVanillaStInstance(config, http)));
 });
 
-server.tool("nora.control_map", "Explain the single Nora MCP control surface: nora.* for product logic, st.* for embedded ST core logic.", {}, async () => {
-  return textResult({ ...await nora.controlMap(), mode: config.mode,
-    availableTools: [...READ_TOOLS, ...(config.mode === "operator" ? WRITE_TOOLS : [])],
-    frontendExecution: "available-when-target-page-connected", maintenanceTools: "not-exposed" });
+server.tool("nora.control_map", "Explain the active MCP control surface for this instance (vanilla SillyTavern 2.0 st.* + nora.persona.*, or legacy 1.x nora.* + st.*).", {}, async () => {
+  return textResult({
+    ...await nora.controlMap(),
+    mode: config.mode,
+    availableTools: visibleTools(config.mode, config.runtimeMode),
+    frontendExecution: config.runtimeMode === "vanilla-st"
+      ? "not-used-in-vanilla-st"
+      : "available-when-target-page-connected",
+    maintenanceTools: "not-exposed",
+  });
 });
 
 server.tool("nora.config_locations", "Map Nora product domains to real storage locations, runtime routes, and semantic tools.", {}, async () => {

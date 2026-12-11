@@ -5,14 +5,16 @@ Use the existing lifecycle; keep the configured instance and production run ID.
 
 ## Start or restart
 
-The maintained `runtime.sh` supports status/start/stop/restart and separate
-install/prepare/sync operations. Restart stops and starts the selected run; it
-may also reconcile managed extension files/configuration during startup.
+Use the maintained Python lifecycle entrypoint `$HERMES_HOME/scripts/nora-instance.py` with the verified Hermes Python:
+
+- **Vanilla SillyTavern 2.0 instances (default, port `8000`, managed by `supervisord`)**: use `nora-instance.py status` (read-only) and, only when explicitly authorized, `nora-instance.py start` / `stop` / `startup` / `recover-existing`. Do **not** look for or run historical `skills/creative/tavern/scripts/runtime.sh` (removed in 2.0).
+- **Legacy 1.x instances (port `8799`)**: also prefer `nora-instance.py status` / `start` / `stop`; only use a legacy `runtime.sh` if it actually exists on an un-upgraded 1.x host.
+
 Inspect current activity and source/managed-file differences before restarting.
 A restart is not a read-only diagnostic and must not discard active generation.
 
 For an authorized restart, record current status, back up any affected managed
-files/configuration and run the maintained command for the selected run. Check
+files/configuration and run the maintained command for the selected instance. Check
 local HTTP health and instance identity afterward. If startup fails, inspect
 the actual error; do not loop restarts or run dependency installers blindly.
 
@@ -36,19 +38,11 @@ for platform operations it owns.
   task ID rather than starting a second run), keeps legacy data read-only, and
   automatically rolls back to `8799` if the 60s health check fails.
 
-Tavern's maintained legacy scripts remain under `$HERMES_HOME/skills/creative/tavern/scripts`:
+For **vanilla SillyTavern 2.0** (and managed 1.x instances), use `$HERMES_HOME/scripts/nora-instance.py`:
+- `startup` retains the startup hook's registration/retry policy (may initialize missing entries).
+- `recover-existing` restores saved bindings without creating new apps, synchronizing models, logging in, or restarting Hermes; it is not a read-only check.
 
-- `provision.sh` is explicit first initialization. It may create missing Apps,
-  records each confirmed identity, starts the runtime and aligns its two entries.
-  Authenticate with the platform first. A failed query is never an empty list;
-  an uncertain creation is recorded and cannot be blindly repeated.
-- `bringup-native.sh` starts the existing runtime and binds the two saved App IDs.
-  It does not create Apps, synchronize models, log in or restart Hermes.
-  It is not a read-only check. It resolves paths and port through
-  `scripts/nora-instance.py recover-existing` with the selected Hermes Python.
-- Startup hooks retain their existing registration/retry policy through
-  `scripts/nora-instance.py startup`; this may initialize missing entries. A
-  user request to restore saved bindings uses `recover-existing`, not `startup`.
+Only on un-upgraded legacy 1.x hosts where historical `provision.sh` / `bringup-native.sh` scripts still exist on disk should they ever be referenced (they are not shipped on 2.0 instances). Never recreate retired two-entry (`Tavern` + `Story Profile`) bindings on a 2.0 instance.
 
 Use those scripts only when all their effects are approved and dependencies
 are present. For a narrower binding repair prefer the platform's supported

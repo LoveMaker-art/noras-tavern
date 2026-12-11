@@ -10,7 +10,7 @@ them simply to make an identity check pass.
 
 - Product operation: use the relevant `tavern` reference and returned operation
   error. A connected page with a script failure is not a server outage.
-- Local process: check `nora-instance.py status` (and `vanilla-st-mode.json` when present) to identify whether the active instance runs **vanilla SillyTavern 2.0** (default port `8000`, managed by `supervisord`) or legacy 1.x (`$HERMES_HOME/skills/creative/tavern/scripts/runtime.sh status`, port `8799`). Locate the existing maintained script and run status; do not run prepare/install/sync as a health check.
+- Local process: run `$HERMES_HOME/scripts/nora-instance.py status` with the verified Hermes Python (and check `tavern-state/vanilla-st-mode.json` when present) to identify whether the active instance runs **vanilla SillyTavern 2.0** (default port `8000`, managed by `supervisord`) or legacy 1.x (port `8799`). Use `nora-instance.py status` as the unified read-only health check; do not run prepare/install/sync or non-existent legacy shell scripts as a health check.
 - HTTP:
   - **Vanilla SillyTavern 2.0**: test the configured loopback `/version` and `/csrf-token` (default `127.0.0.1:8000`) and verify the instance `config.yaml` points to the same `dataRoot` as MCP.
   - **Legacy 1.x**: test the configured localhost `/csrf-token` and `/api/nora-worlds-v2/status`, using the instance's normal authentication when required, and compare the reported `userDataRoot` with the MCP target.

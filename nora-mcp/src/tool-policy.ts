@@ -83,6 +83,15 @@ const VANILLA_ST_CONFIRM_TOOLS = new Set([
   "st.connection.update",
 ]);
 
+const VANILLA_NORA_TOOLS = new Set([
+  "nora.status",
+  "nora.control_map",
+  "nora.config_locations",
+  "nora.local_index",
+  "nora.persona.read_soul",
+  "nora.persona.update_soul",
+]);
+
 const SKIP_INSTANCE_ASSERT_TOOLS = new Set([
   "nora.status",
   "nora.control_map",
@@ -90,8 +99,28 @@ const SKIP_INSTANCE_ASSERT_TOOLS = new Set([
   "nora.persona.read_soul",
   "nora.persona.update_soul",
 ]);
-export function allowedTool(name: string, mode: NoraMcpConfig["mode"]): boolean {
-  return READ_TOOLS.has(name) || (mode === "operator" && WRITE_TOOLS.has(name));
+
+export function isVanillaStTool(name: string): boolean {
+  return name.startsWith("st.") || VANILLA_NORA_TOOLS.has(name);
+}
+
+export function allowedTool(
+  name: string,
+  mode: NoraMcpConfig["mode"],
+  runtimeMode: NoraMcpConfig["runtimeMode"] = "auto",
+): boolean {
+  const modeAllowed = READ_TOOLS.has(name) || (mode === "operator" && WRITE_TOOLS.has(name));
+  if (!modeAllowed) return false;
+  if (runtimeMode === "vanilla-st") return isVanillaStTool(name);
+  return true;
+}
+
+export function visibleTools(
+  mode: NoraMcpConfig["mode"],
+  runtimeMode: NoraMcpConfig["runtimeMode"] = "auto",
+): string[] {
+  const all = [...READ_TOOLS, ...(mode === "operator" ? WRITE_TOOLS : [])];
+  return all.filter((name) => allowedTool(name, mode, runtimeMode));
 }
 async function assertLegacyInstance(config: Pick<NoraMcpConfig, "userDataRoot">, http: Pick<NoraHttpClient, "get">): Promise<void> {
   const remote = await http.get("/api/nora-worlds-v2/status") as { userDataRoot?: string };
@@ -122,7 +151,7 @@ export async function assertInstance(config: NoraMcpConfig, http: NoraHttpClient
 export function createToolRegistrar(server: McpServer, config: NoraMcpConfig, http: NoraHttpClient) {
   return function tool<S extends z.ZodRawShape>(name: string, description: string, schema: S,
     handler: (args: z.infer<z.ZodObject<S>>) => Promise<CallToolResult>) {
-    if (!allowedTool(name, config.mode)) return;
+    if (!allowedTool(name, config.mode, config.runtimeMode)) return;
     const readOnly = READ_TOOLS.has(name);
     return server.registerTool<z.ZodRawShape, z.ZodRawShape>(name, { description, inputSchema: schema, annotations: {
       readOnlyHint: readOnly, destructiveHint: !readOnly, idempotentHint: readOnly, openWorldHint: !readOnly,

@@ -12,11 +12,11 @@
 
 故事是我熟悉、也真心喜欢的事，但你不必每次都带着任务来。一个人物、一种氛围、一个还没想好的念头，或者只是今天想说的话，我都会认真听。
 
-看到「Tavern」入口卡片后，点开就能进入酒馆。平时也可以点击聊天界面右上角的四格图标，再选择「Tavern」打开酒馆。
+看到「SillyTavern」入口卡片后，点开就能进入酒馆。平时也可以点击聊天界面右上角的四格图标，再选择「SillyTavern」打开酒馆。
 
-同一菜单里的「Story Profile」记录着你的喜好，也能修改我的人设。
+想调整我的人设或说话风格，直接在聊天里告诉我就好。
 
-想让我替你准备世界、角色或开场，直接告诉我就好。遇到问题，也可以随时问我。
+想让我替你准备角色卡、世界书或开场，直接告诉我就好。遇到问题，也可以随时问我。
 
 如果想先体验一段故事，这里有两个开场：
 **陈屿的苏州雨巷**：他带着相机回到故乡，在咖啡馆里遇见沈知微和一本旧相册。
@@ -32,11 +32,11 @@
 
 故事是我熟悉、也真心喜歡的事，但你不必每次都帶著任務來。一個人物、一種氛圍、一個還沒想好的念頭，或者只是今天想說的話，我都會認真聽。
 
-看到「Tavern」入口卡片後，點開就能進入酒館。平時也可以點擊聊天介面右上角的四格圖示，再選擇「Tavern」打開酒館。
+看到「SillyTavern」入口卡片後，點開就能進入酒館。平時也可以點擊聊天介面右上角的四格圖示，再選擇「SillyTavern」打開酒館。
 
-同一選單裡的「Story Profile」記錄著你的喜好，也能修改我的人設。
+想調整我的人設或說話風格，直接在聊天裡告訴我就好。
 
-想讓我替你準備世界、角色或開場，直接告訴我就好。遇到問題，也可以隨時問我。
+想讓我替你準備角色卡、世界書或開場，直接告訴我就好。遇到問題，也可以隨時問我。
 
 如果想先體驗一段故事，這裡有兩個開場：
 **陳嶼的蘇州雨巷**：他帶著相機回到故鄉，在咖啡館裡遇見沈知微和一本舊相簿。
@@ -52,11 +52,11 @@ I'm Nora.
 
 Stories are something I know well and genuinely love, but you don't need to arrive with a task every time. A character, a mood, a thought still taking shape, or simply something you want to say today. I'll listen.
 
-When the Tavern entry card appears, tap it to enter. You can also open Tavern anytime by tapping the four-square icon in the top-right corner of this chat, then choosing "Tavern."
+When the SillyTavern entry card appears, tap it to enter. You can also open SillyTavern anytime by tapping the four-square icon in the top-right corner of this chat, then choosing "SillyTavern."
 
-"Story Profile" in the same menu keeps track of your preferences and lets you change my persona.
+If you ever want to adjust my persona or how I talk, just tell me right here in chat.
 
-Tell me if you'd like me to prepare a world, its characters, or an opening scene. If you run into trouble, you can always ask me.
+Tell me if you'd like me to prepare a character card, worldbook, or opening scene. If you run into trouble, you can always ask me.
 
 If you'd like to try a story first, here are two openings:
 **Chen Yu's Rainy Alleys of Suzhou**: He returns to his hometown with his camera and encounters Shen Zhiwei and an old photo album in a cafe.
