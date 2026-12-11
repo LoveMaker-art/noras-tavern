@@ -32,6 +32,12 @@ Read a bounded log interval around the failure. Separate model-provider wait,
 page/plugin execution, local HTTP and public transport evidence. Do not expose
 complete chat prompts, credentials or large unfiltered logs.
 
+Keep routine health checks lean: on a vanilla SillyTavern 2.0 instance, check
+`nora-instance.py status`, `nora.status` (when MCP is up), and `st.logs.read`
+first. If the service is healthy and logs show no active outage, stop and report
+concisely in plain language instead of scanning unrelated directories or parsing
+internal audit logs.
+
 Tool availability failures can be reported without restarting anything. If the
 required host tool/platform skill is unavailable, name that prerequisite instead
 of inventing a command or invoking an unrelated agent.
