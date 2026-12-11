@@ -82,7 +82,7 @@ if(window.__noraEdgeTelemetryLoaded)return;window.__noraEdgeTelemetryLoaded=1;
 try{if(performance&&typeof performance.setResourceTimingBufferSize==="function")performance.setResourceTimingBufferSize(1000);}catch(e){}
 var sid=Math.random().toString(36).slice(2,10),t0=Date.now(),sent={},done=false,longTasks=[],apis=[],inflight={},errs=[];
 var bootCache={},bootExp=Date.now()+120000,bootActive=true;
-var packPath=${packLiteral},cacheTag=${tagLiteral},packFiles=null,packMeta=null,packP=null,packHits=0,extPreloadsAdded=false,preloadedSet={};
+var packPath=${packLiteral},cacheTag=${tagLiteral},packFiles=null,packMeta=null,packP=null,packHits=0,extPreloadsAdded=false,dclFired=false,preloadedSet={};
 var swInfo={supported:Boolean(navigator&&navigator.serviceWorker),controlled:Boolean(navigator&&navigator.serviceWorker&&navigator.serviceWorker.controller),registered:false,err:null};
 var READ_ONLY_POSTS={"/api/settings/get":1,"/api/secrets/read":1,"/api/characters/all":1,"/api/groups/all":1,"/api/backgrounds/all":1,"/api/backgrounds/folders":1,"/api/image-metadata/all":1,"/api/avatars/get":1,"/api/sd/comfy/workflows":1,"/api/speech/elevenlabs/voices":1,"/api/characters/get":1,"/api/chats/get":1,"/api/worldinfo/get":1,"/api/quick-replies/save":1,"/_liveware/usage":1,"/cdn-cgi/rum":1};
 function r(n){return typeof n==="number"&&isFinite(n)?Math.round(n):null;}
@@ -155,7 +155,7 @@ try{
     }
     prefetchEntry("GET","/version",null,{},false);
     var discP=prefetchEntry("GET","/api/extensions/discover",null,{},false);
-    if(discP){discP.then(function(info){if(document.readyState==="complete")prewarmThirdPartyExtensions(info);else document.addEventListener("DOMContentLoaded",function(){prewarmThirdPartyExtensions(info);},{once:true});});}
+    if(discP){discP.then(function(info){if(dclFired||document.readyState==="complete")prewarmThirdPartyExtensions(info);else document.addEventListener("DOMContentLoaded",function(){prewarmThirdPartyExtensions(info);},{once:true});});}
     try{
       var rawLang=(localStorage.getItem("language")||navigator.language||"").toLowerCase().replace("_","-");
       if(rawLang&&rawLang!=="en"&&/^[a-z]{2}(?:-[a-z]{2,4})?$/.test(rawLang)){prefetchEntry("GET","/locales/"+rawLang+".json",null,{},true);}
@@ -203,6 +203,13 @@ try{if(typeof ofetch==="function"){window.fetch=function(inp,init){
         }
         return ofetch.apply(window,origArgs);
       });
+    }
+  }
+  if(m==="GET"&&!hasQueryStr(u)&&cacheTag&&cp.indexOf("/scripts/extensions/third-party/")===0&&cp.slice(-14)==="/manifest.json"){
+    var hitMf=bootActive&&!done&&Date.now()<bootExp?bootCache[cacheKey(m,cp,"")]:null;
+    if(!hitMf){
+      var bustedUrl=cp+"?_ne="+encodeURIComponent(cacheTag);
+      return ofetch.call(window,bustedUrl,init);
     }
   }
   if(bootActive&&!done&&Date.now()<bootExp){
@@ -323,7 +330,7 @@ function registerStaticSw(){
 }
 function syncLoaderClass(){var pre=document.getElementById("preloader");if(pre&&document.getElementById("loader")&&!pre.classList.contains("nora-st-loader-active"))pre.classList.add("nora-st-loader-active");}
 function check(){if(done)return;syncLoaderClass();var el=document.getElementById("preloader");if(el)seenPre=true;if(seenPre&&isHidden()){done=true;clearBootCache();var ms=r(performance.now());if(timer)clearInterval(timer);if(obs)try{obs.disconnect();}catch(e){}setTimeout(function(){send("ready",ms);},200);setTimeout(registerStaticSw,1200);}}
-document.addEventListener("DOMContentLoaded",function(){injectExtPreloads();check();try{var el=document.getElementById("preloader");if(el&&typeof MutationObserver==="function"){obs=new MutationObserver(check);obs.observe(el,{attributes:true,attributeFilter:["style","hidden"]});if(el.parentNode)obs.observe(el.parentNode,{childList:true});}}catch(e){}});
+document.addEventListener("DOMContentLoaded",function(){dclFired=true;injectExtPreloads();check();try{var el=document.getElementById("preloader");if(el&&typeof MutationObserver==="function"){obs=new MutationObserver(check);obs.observe(el,{attributes:true,attributeFilter:["style","hidden"]});if(el.parentNode)obs.observe(el.parentNode,{childList:true});}}catch(e){}});
 timer=setInterval(check,150);
 setTimeout(function(){if(!done)send("checkpoint_10s",null);},10000);
 setTimeout(function(){if(!done)send("checkpoint_25s",null);},25000);

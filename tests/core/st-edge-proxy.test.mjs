@@ -360,6 +360,8 @@ test("buildEdgeBundle bundles classic lib/*.js into one immutable script, preser
     assert.ok(html.includes("body>#preloader"));
     assert.ok(html.includes("nora-st-loader-active"));
     assert.ok(html.includes("__noraEdgeTelemetryLoaded"));
+    assert.ok(html.includes("dclFired"));
+    assert.ok(html.includes('cp.slice(-14)==="/manifest.json"'));
     assert.ok(html.includes('!pre.classList.contains("nora-st-loader-active")'));
     assert.ok(!html.includes('attributeFilter:["style","class","hidden"]'));
     assert.ok(html.includes("@keyframes noraEdgeSpin"));
