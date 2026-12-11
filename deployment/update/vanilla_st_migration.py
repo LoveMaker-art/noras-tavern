@@ -13,6 +13,7 @@ Implements US-002 deterministic controls:
 """
 from __future__ import annotations
 
+import base64
 from contextlib import contextmanager
 import copy
 import datetime as dt
@@ -24,12 +25,14 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.request
 import uuid
+import zlib
 
 import yaml
 
@@ -125,6 +128,293 @@ OAI_MODEL_WHITELIST = (
 )
 
 NORA_ONLY_SECRET_KEYS = frozenset({"api_key_nora_mvu"})
+
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+_MVU_RUNTIME_SCRIPT_RE = re.compile(
+    r"MagicalAstrogy/MagVarUpdate(?:@[^/'\"\s]+)?/artifact/bundle\.js",
+    re.IGNORECASE,
+)
+
+
+def _parse_png_chunks(data: bytes) -> list[tuple[bytes, bytes]] | None:
+    if not data.startswith(_PNG_SIGNATURE):
+        return None
+    chunks: list[tuple[bytes, bytes]] = []
+    offset = len(_PNG_SIGNATURE)
+    saw_iend = False
+    while offset < len(data):
+        if offset + 12 > len(data):
+            return None
+        length = struct.unpack(">I", data[offset:offset + 4])[0]
+        chunk_type = data[offset + 4:offset + 8]
+        chunk_end = offset + 8 + length
+        if chunk_end + 4 > len(data):
+            return None
+        chunk_data = data[offset + 8:chunk_end]
+        stored_crc = struct.unpack(">I", data[chunk_end:chunk_end + 4])[0]
+        calc_crc = zlib.crc32(chunk_type + chunk_data) & 0xFFFFFFFF
+        if stored_crc != calc_crc:
+            return None
+        chunks.append((chunk_type, chunk_data))
+        offset = chunk_end + 4
+        if chunk_type == b"IEND":
+            saw_iend = True
+            break
+    return chunks if saw_iend else None
+
+
+def _encode_png_chunks(chunks: list[tuple[bytes, bytes]]) -> bytes:
+    out = bytearray(_PNG_SIGNATURE)
+    for chunk_type, chunk_data in chunks:
+        crc = zlib.crc32(chunk_type + chunk_data) & 0xFFFFFFFF
+        out.extend(struct.pack(">I", len(chunk_data)))
+        out.extend(chunk_type)
+        out.extend(chunk_data)
+        out.extend(struct.pack(">I", crc))
+    return bytes(out)
+
+
+def _decode_png_text_chunk(chunk_data: bytes) -> tuple[str, str] | None:
+    sep = chunk_data.find(b"\x00")
+    if sep <= 0:
+        return None
+    try:
+        keyword = chunk_data[:sep].decode("latin-1")
+        text = chunk_data[sep + 1:].decode("latin-1")
+    except UnicodeDecodeError:
+        return None
+    return keyword, text
+
+
+def _encode_png_text_chunk(keyword: str, text: str) -> bytes:
+    return keyword.encode("latin-1") + b"\x00" + text.encode("latin-1")
+
+
+def _decode_card_base64_json(text: str) -> dict | None:
+    cleaned = "".join(text.split())
+    if not cleaned:
+        return None
+    pad = (-len(cleaned)) % 4
+    if pad:
+        cleaned += "=" * pad
+    try:
+        raw = base64.b64decode(cleaned)
+        parsed = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _encode_card_base64_json(card: dict) -> str:
+    encoded = json.dumps(card, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return base64.b64encode(encoded).decode("ascii")
+
+
+def _card_data_section(card: dict) -> dict:
+    data = card.get("data")
+    return data if isinstance(data, dict) else card
+
+
+def _collect_script_nodes(items, out: list[dict]) -> None:
+    if not isinstance(items, list):
+        return
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        item_type = item.get("type")
+        if item_type == "folder":
+            _collect_script_nodes(item.get("scripts"), out)
+            _collect_script_nodes(item.get("value"), out)
+        elif item_type == "script" and isinstance(item.get("value"), dict):
+            out.append(item["value"])
+        elif item_type == "script" or "content" in item or "enabled" in item:
+            out.append(item)
+
+
+def _collect_tavern_helper_scripts(extensions: dict) -> list[dict]:
+    scripts_out: list[dict] = []
+    if "tavern_helper" in extensions:
+        helper = extensions.get("tavern_helper")
+        if isinstance(helper, dict):
+            _collect_script_nodes(helper.get("scripts"), scripts_out)
+        elif isinstance(helper, list):
+            for entry in helper:
+                if isinstance(entry, list) and len(entry) >= 2 and entry[0] == "scripts":
+                    _collect_script_nodes(entry[1], scripts_out)
+    elif isinstance(extensions.get("TavernHelper_scripts"), list):
+        _collect_script_nodes(extensions.get("TavernHelper_scripts"), scripts_out)
+    return scripts_out
+
+
+def restore_suppressed_mvu_card_dict(card: dict) -> tuple[dict, bool]:
+    """Restore 1.x-suppressed embedded tavern_helper scripts on a target card copy.
+
+    Only mutates cards carrying ``nora_mvu_compatibility.embedded_runtime_suppressed: true``.
+    Normal cards without this marker are returned untouched with ``changed=False``.
+    """
+    if not isinstance(card, dict):
+        return card, False
+    extensions = _card_data_section(card).get("extensions")
+    if not isinstance(extensions, dict):
+        return card, False
+    compat = extensions.get("nora_mvu_compatibility")
+    if not (isinstance(compat, dict) and compat.get("embedded_runtime_suppressed") is True):
+        return card, False
+
+    restored = copy.deepcopy(card)
+    restored_ext = _card_data_section(restored)["extensions"]
+    scripts = _collect_tavern_helper_scripts(restored_ext)
+    disabled = [script for script in scripts if script.get("enabled") is False]
+    mvu_disabled = [
+        script for script in disabled
+        if _MVU_RUNTIME_SCRIPT_RE.search(str(script.get("content") or ""))
+    ]
+    targets = mvu_disabled if mvu_disabled else disabled
+    for script in targets:
+        script["enabled"] = True
+
+    restored_compat = restored_ext.get("nora_mvu_compatibility")
+    if isinstance(restored_compat, dict):
+        restored_compat.pop("embedded_runtime_suppressed", None)
+        if restored_compat.get("managed_runtime") is True:
+            restored_compat.pop("managed_runtime", None)
+        if not (set(restored_compat.keys()) - {"schema"}):
+            restored_ext.pop("nora_mvu_compatibility", None)
+    return restored, True
+
+
+def restore_suppressed_mvu_card_bytes(raw_bytes: bytes, suffix: str) -> bytes | None:
+    """Return restored PNG/JSON bytes for a 1.x suppressed MVU card, or None if unchanged."""
+    ext = suffix.lower()
+    if ext == ".png":
+        chunks = _parse_png_chunks(raw_bytes)
+        if chunks is None:
+            return None
+        new_chunks: list[tuple[bytes, bytes]] = []
+        any_changed = False
+        for chunk_type, chunk_data in chunks:
+            if chunk_type == b"tEXt":
+                decoded_text = _decode_png_text_chunk(chunk_data)
+                if decoded_text is not None:
+                    keyword, text = decoded_text
+                    if keyword.lower() in ("chara", "ccv3"):
+                        card = _decode_card_base64_json(text)
+                        if card is not None:
+                            restored_card, changed = restore_suppressed_mvu_card_dict(card)
+                            if changed:
+                                new_b64 = _encode_card_base64_json(restored_card)
+                                chunk_data = _encode_png_text_chunk(keyword, new_b64)
+                                any_changed = True
+            new_chunks.append((chunk_type, chunk_data))
+        return _encode_png_chunks(new_chunks) if any_changed else None
+
+    if ext == ".json":
+        try:
+            card = json.loads(raw_bytes.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return None
+        if not isinstance(card, dict):
+            return None
+        restored_card, changed = restore_suppressed_mvu_card_dict(card)
+        if not changed:
+            return None
+        return (json.dumps(restored_card, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+
+    return None
+
+
+def _card_has_regex_scripts(card: dict) -> bool:
+    if not isinstance(card, dict):
+        return False
+    extensions = _card_data_section(card).get("extensions")
+    if not isinstance(extensions, dict):
+        return False
+    regex_scripts = extensions.get("regex_scripts")
+    return isinstance(regex_scripts, list) and len(regex_scripts) > 0
+
+
+def _card_file_has_regex_scripts(path: Path) -> bool:
+    ext = path.suffix.lower()
+    if ext not in (".png", ".json"):
+        return False
+    try:
+        raw_bytes = path.read_bytes()
+    except OSError:
+        return False
+    if ext == ".png":
+        chunks = _parse_png_chunks(raw_bytes)
+        if chunks is None:
+            return False
+        parsed_by_key: dict[str, dict] = {}
+        for chunk_type, chunk_data in chunks:
+            if chunk_type != b"tEXt":
+                continue
+            decoded_text = _decode_png_text_chunk(chunk_data)
+            if decoded_text is None:
+                continue
+            keyword, text = decoded_text
+            key_lower = keyword.lower()
+            if key_lower in ("chara", "ccv3") and key_lower not in parsed_by_key:
+                card = _decode_card_base64_json(text)
+                if card is not None:
+                    parsed_by_key[key_lower] = card
+        # Match SillyTavern character-card-parser.js precedence: ccv3 overrides chara.
+        primary = parsed_by_key.get("ccv3") or parsed_by_key.get("chara")
+        return _card_has_regex_scripts(primary) if primary is not None else False
+
+    try:
+        card = json.loads(raw_bytes.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return False
+    return _card_has_regex_scripts(card) if isinstance(card, dict) else False
+
+
+def collect_character_regex_avatars(character_files) -> list[str]:
+    """Return deduplicated avatar filenames for character cards carrying non-empty regex_scripts."""
+    avatars: list[str] = []
+    seen: set[str] = set()
+    for item in character_files or ():
+        path = Path(item)
+        if not path.is_file():
+            continue
+        if _card_file_has_regex_scripts(path):
+            avatar = path.name
+            if avatar and avatar not in seen:
+                seen.add(avatar)
+                avatars.append(avatar)
+    return avatars
+
+
+def merge_character_allowed_regex(settings: dict, avatars) -> tuple[dict, list[str]]:
+    """Merge character avatar filenames into extension_settings.character_allowed_regex (deduplicated)."""
+    merged = copy.deepcopy(settings) if isinstance(settings, dict) else {}
+    incoming = [str(a) for a in (avatars or ()) if isinstance(a, str) and a.strip()]
+    if not incoming:
+        return merged, []
+
+    ext_settings = merged.setdefault("extension_settings", {})
+    if not isinstance(ext_settings, dict):
+        ext_settings = {}
+        merged["extension_settings"] = ext_settings
+
+    raw_existing = ext_settings.get("character_allowed_regex")
+    existing_list = raw_existing if isinstance(raw_existing, list) else []
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for entry in existing_list:
+        if isinstance(entry, str) and entry.strip() and entry not in seen:
+            seen.add(entry)
+            deduped.append(entry)
+
+    added: list[str] = []
+    for avatar in incoming:
+        if avatar not in seen:
+            seen.add(avatar)
+            deduped.append(avatar)
+            added.append(avatar)
+
+    ext_settings["character_allowed_regex"] = deduped
+    return merged, added
 
 
 def redact_error(error: object) -> str:
@@ -484,6 +774,7 @@ def migrate_standard_assets(
     target_user_dir: Path,
     *,
     date_tag: str | None = None,
+    migrated_character_files: list[Path] | None = None,
 ) -> dict:
     """Copy standard ST assets read-only from legacy to target with SHA-256 dedupe & conflict preservation."""
     ymd = date_tag or dt.date.today().strftime("%Y%m%d")
@@ -497,6 +788,7 @@ def migrate_standard_assets(
         "other": 0,
         "duplicatesSkipped": 0,
         "conflictsRenamed": 0,
+        "mvuCardsRestored": 0,
     }
     category_map = {
         "characters": "characters",
@@ -529,29 +821,79 @@ def migrate_standard_assets(
             rel = item.relative_to(legacy_root)
             dst = target_root / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
-            src_hash = _sha256_file(item)
+
+            restored_bytes: bytes | None = None
+            if subdir == "characters" and item.suffix.lower() in (".png", ".json"):
+                raw_bytes = item.read_bytes()
+                src_hash = hashlib.sha256(raw_bytes).hexdigest()
+                restored_bytes = restore_suppressed_mvu_card_bytes(raw_bytes, item.suffix)
+                effective_hash = (
+                    hashlib.sha256(restored_bytes).hexdigest()
+                    if restored_bytes is not None
+                    else src_hash
+                )
+            else:
+                src_hash = _sha256_file(item)
+                effective_hash = src_hash
+
+            target_path: Path | None = None
             if not dst.exists():
-                shutil.copy2(item, dst)
+                if restored_bytes is not None:
+                    _atomic_write_bytes(dst, restored_bytes, mode=0o644)
+                    counts["mvuCardsRestored"] += 1
+                else:
+                    shutil.copy2(item, dst)
                 counts[bucket] += 1
-                continue
-            if dst.is_file() and _sha256_file(dst) == src_hash:
-                counts["duplicatesSkipped"] += 1
-                continue
-            # Conflict with different content: keep both by appending -legacy-<YYYYMMDD>
-            stem, suffix = dst.stem, dst.suffix
-            candidate = dst.with_name(f"{stem}-legacy-{ymd}{suffix}")
-            counter = 2
-            while candidate.exists():
-                if candidate.is_file() and _sha256_file(candidate) == src_hash:
+                target_path = dst
+            else:
+                dst_hash = _sha256_file(dst) if dst.is_file() else None
+                if dst_hash == effective_hash:
                     counts["duplicatesSkipped"] += 1
-                    candidate = None
-                    break
-                candidate = dst.with_name(f"{stem}-legacy-{ymd}-{counter}{suffix}")
-                counter += 1
-            if candidate is not None:
-                shutil.copy2(item, candidate)
-                counts[bucket] += 1
-                counts["conflictsRenamed"] += 1
+                    target_path = dst
+                elif restored_bytes is not None and dst_hash == src_hash:
+                    # Target already holds an un-restored legacy copy from an earlier migration: repair target copy in-place.
+                    _atomic_write_bytes(dst, restored_bytes, mode=0o644)
+                    counts["duplicatesSkipped"] += 1
+                    counts["mvuCardsRestored"] += 1
+                    target_path = dst
+                else:
+                    # Conflict with different content: keep both by appending -legacy-<YYYYMMDD>
+                    stem, suffix = dst.stem, dst.suffix
+                    candidate = dst.with_name(f"{stem}-legacy-{ymd}{suffix}")
+                    counter = 2
+                    while candidate.exists():
+                        cand_hash = _sha256_file(candidate) if candidate.is_file() else None
+                        if cand_hash == effective_hash:
+                            counts["duplicatesSkipped"] += 1
+                            target_path = candidate
+                            candidate = None
+                            break
+                        if restored_bytes is not None and cand_hash == src_hash:
+                            _atomic_write_bytes(candidate, restored_bytes, mode=0o644)
+                            counts["duplicatesSkipped"] += 1
+                            counts["mvuCardsRestored"] += 1
+                            target_path = candidate
+                            candidate = None
+                            break
+                        candidate = dst.with_name(f"{stem}-legacy-{ymd}-{counter}{suffix}")
+                        counter += 1
+                    if candidate is not None:
+                        if restored_bytes is not None:
+                            _atomic_write_bytes(candidate, restored_bytes, mode=0o644)
+                            counts["mvuCardsRestored"] += 1
+                        else:
+                            shutil.copy2(item, candidate)
+                        counts[bucket] += 1
+                        counts["conflictsRenamed"] += 1
+                        target_path = candidate
+
+            if (
+                subdir == "characters"
+                and migrated_character_files is not None
+                and target_path is not None
+                and target_path.parent == target_root / "characters"
+            ):
+                migrated_character_files.append(target_path)
     return counts
 
 
@@ -944,16 +1286,24 @@ def migrate_to_vanilla_st(
                 existing_mode="incremental",
             )
 
-            # 4. Read-only asset migration + model whitelist merge + secrets 0600 union merge
+            # 4. Read-only asset migration + model whitelist merge + character regex whitelist + secrets 0600 union merge
             failure_stage = "migrate-assets"
             record_stage(failure_stage)
             legacy_user_dir = legacy_native / "default-user"
             target_user_dir = vanilla_data / "default-user"
-            migrated_counts = migrate_standard_assets(legacy_user_dir, target_user_dir)
+            migrated_character_files: list[Path] = []
+            migrated_counts = migrate_standard_assets(
+                legacy_user_dir,
+                target_user_dir,
+                migrated_character_files=migrated_character_files,
+            )
 
             legacy_settings = _read_json_safe(legacy_user_dir / "settings.json")
             current_vanilla_settings = _read_json_safe(target_user_dir / "settings.json")
             merged_settings, model_status = merge_model_settings_whitelist(current_vanilla_settings, legacy_settings)
+            regex_avatars = collect_character_regex_avatars(migrated_character_files)
+            merged_settings, added_regex_avatars = merge_character_allowed_regex(merged_settings, regex_avatars)
+            migrated_counts["regexWhitelistedCharacters"] = len(added_regex_avatars)
             _atomic_write_json(target_user_dir / "settings.json", merged_settings, mode=0o644)
 
             secrets_result = merge_secrets_union(
