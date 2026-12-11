@@ -1281,6 +1281,23 @@ class UpdateVanillaStLifecycleTests(unittest.TestCase):
                     self.assertTrue(verified["updateVerified"])
                     self.assertTrue(verified["operationVerified"])
                     self.assertEqual(verified["runtimeMode"], "vanilla-st")
+
+                    # 1.x (port 8799) -> 2.0 (port 8000) sunset port transition must pass verify_committed and probe port 8000
+                    probed_ports = []
+                    UPDATER.verify_vanilla_st_health = lambda port, timeout_seconds=3.0: (probed_ports.append(port) or {"ok": True})
+                    fake_args_1x = SimpleNamespace(
+                        nora_home=home,
+                        hermes_home=home,
+                        install_root=home,
+                        port=8799,
+                        operation_id="new-op-id-2222",
+                    )
+                    verified_1x = tb.verify_committed(fake_args_1x, UPDATER)
+                    self.assertTrue(verified_1x["updateVerified"])
+                    self.assertEqual(verified_1x["port"], 8000)
+                    self.assertEqual(probed_ports, [8000])
+                    obs_1x = tb.effects(fake_args_1x, UPDATER)
+                    self.assertEqual(obs_1x["effectState"], "changed")
                 finally:
                     UPDATER._operation_control.require_operation = orig_require
                     if orig_delegate is None:
