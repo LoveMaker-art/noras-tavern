@@ -13,7 +13,7 @@
 | 破限/文风预设、Prompt Manager 顺序与开关、采样参数、宏（`{{char}}`/`{{user}}`/`{{getvar}}`）、Text vs Chat Completion | [presets-and-macros.md](presets-and-macros.md) | `st.preset.list` / `inspect` / `apply` / `save` / `delete` |
 | 状态栏/美化正则、全局 vs 角色局部正则、Markdown Only vs Prompt Only、深度过滤、快捷回复按钮与斜杠命令 | [regex-and-quick-replies.md](regex-and-quick-replies.md) | `st.regex.registry` / `upsert` / `set_enabled` / `delete`；`st.quick_reply.registry` / `upsert_set` / `delete_set` |
 | 第三方插件安装/更新/卸载/配置、酒馆助手 / 提示词模板 / MVU 协同、社区卡依赖、`1.19.1` `<style>` 安全限制 | [extensions-and-community-cards.md](extensions-and-community-cards.md) | `st.card.preflight`；`st.extension.registry` / `install` / `set_enabled` / `update` / `uninstall` / `settings_get` / `settings_update`；`st.mvu.settings.get` / `entries` |
-| API 源与 Connection Profiles、手机端美化与背景图、Author's Note、聊天管理、高频报错大白话诊断 | [connections-mobile-and-troubleshooting.md](connections-mobile-and-troubleshooting.md) | `st.connection.get` / `update`；`st.appearance.get` / `update`；`st.background.list` / `manage`；`st.chat.read_recent` / `search` / `manage` / `authors_note`；`st.logs.read` |
+| API 源与自选 API 安全配置、Connection Profiles、手机端美化与背景图、Author's Note、聊天管理、高频报错大白话诊断 | [connections-mobile-and-troubleshooting.md](connections-mobile-and-troubleshooting.md) | `st.connection.get` / `st.connection.secrets_list` / `st.connection.configure` / `st.connection.profile_manage` / `st.connection.update`；`st.appearance.get` / `st.appearance.update`；`st.background.list` / `st.background.manage`；`st.chat.read_recent` / `st.chat.search` / `st.chat.manage` / `st.chat.authors_note`；`st.logs.read` |
 
 ---
 
@@ -22,7 +22,7 @@
 从左到右，原版 SillyTavern 顶栏 9 个图标对应功能与玩家大白话指路方式：
 
 1. **顶部第 1 个（滑块图标 · AI 响应配置）**：Chat Completion / Text Completion 采样参数（温度、Top P、上下文长度、最大回复字数）与 **Prompt Manager（提示词管理器）**；切换/编辑文风与破限预设都在这里。
-2. **顶部第 2 个（插头图标 · API 连接）**：选择 API 类型（Chat Completion / Text Completion 等）、服务商源（OpenAI / Claude / Google / DeepSeek / OpenRouter / Custom 等）、模型名与 **Connection Profiles（连接方案）**。密钥仅在酒馆网页中由玩家本人填写，Nora 永不触碰。
+2. **顶部第 2 个（插头图标 · API 连接）**：选择 API 类型（Chat Completion / Text Completion 等）、服务商源（OpenAI / Claude / Google / DeepSeek / OpenRouter / Custom 等）、模型名与 **Connection Profiles（连接方案）**。玩家既可在酒馆网页填写，也可在对话中委托 Nora 通过只写安全通道配置 Chat Completion 自选 API（默认先做 8 秒只读连通探测再落盘，支持按名称切换或删除旧档；Nora 永不读取或回显已存明文密钥）。
 3. **顶部第 3 个（A 字母图标 · AI 响应格式化）**：主要服务 Text Completion（Context Template、Instruct Mode、System Prompt、Tokenizer 与 Reasoning 格式）；Chat Completion 玩家偶尔会在这里调回复格式或思考链显示。
 4. **顶部第 4 个（书本图标 · 世界书 World Info）**：管理全局世界书开关、新建/编辑世界书条目、设置蓝绿灯、触发深度与递归扫描参数。
 5. **顶部第 5 个（齿轮图标 · 用户设置）**：界面语言、UI 主题、字体缩放、聊天框宽度、快捷渲染（Fast UI）、背景/头像样式、自定义 CSS、自动滚动与手机端排版开关。

@@ -13,6 +13,13 @@ import {
   readStSettings,
   saveStSettings,
 } from "./st-helpers.js";
+import {
+  type ConnectionProbeOptions,
+  configureConnection as configureStConnection,
+  listConnectionSecrets as listStConnectionSecrets,
+  manageConnectionProfile as manageStConnectionProfile,
+  validateSafeEndpointUrl,
+} from "./connection-config.js";
 
 const ALLOWED_BG_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif"]);
 const MAX_BG_BYTES = 12 * 1024 * 1024;
@@ -49,27 +56,11 @@ function ensureJsonlName(raw: string, label: string): string {
   return safe.toLowerCase().endsWith(".jsonl") ? safe : `${safe}.jsonl`;
 }
 
-function validateSafeEndpointUrl(rawUrl: string): string {
-  const trimmed = rawUrl.trim();
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    throw new NoraRequestError("Invalid endpoint URL.", "NORA_CONNECTION_URL_INVALID");
-  }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new NoraRequestError("Endpoint URL must use http or https.", "NORA_CONNECTION_URL_INVALID");
-  }
-  if (parsed.username || parsed.password) {
-    throw new NoraRequestError("Endpoint URL must not contain embedded credentials.", "NORA_SENSITIVE_FIELD_DENIED");
-  }
-  return trimmed;
-}
-
 export class StChatGroupBgConnPlane {
   constructor(
     private readonly config: ConfigSubset,
     private readonly http: HttpSubset,
+    private readonly connectionOptions?: ConnectionProbeOptions,
   ) {}
 
   private async resolveChatLocation(options: {
@@ -609,7 +600,7 @@ export class StChatGroupBgConnPlane {
     }
 
     if (request.customUrl !== undefined) {
-      nextOai.custom_url = request.customUrl === "" ? "" : validateSafeEndpointUrl(request.customUrl);
+      nextOai.custom_url = request.customUrl === "" ? "" : validateSafeEndpointUrl(request.customUrl, this.connectionOptions);
       updatedFields.push("customUrl");
     }
 
@@ -656,5 +647,36 @@ export class StChatGroupBgConnPlane {
       updatedFields,
       connection: after,
     };
+  }
+
+  async listConnectionSecrets(request?: { source?: string }): Promise<Record<string, unknown>> {
+    return listStConnectionSecrets(this.http, request);
+  }
+
+  async configureConnection(request: {
+    source: string;
+    apiKey: string;
+    model: string;
+    customUrl?: string;
+    profileName?: string;
+    secretLabel?: string;
+    preset?: string;
+    forceSave?: boolean;
+    confirm?: boolean;
+  }): Promise<Record<string, unknown>> {
+    return configureStConnection(this.http, request, this.connectionOptions);
+  }
+
+  async manageConnectionProfile(request: {
+    action: "switch" | "delete";
+    profileName?: string;
+    profileId?: string;
+    source?: string;
+    secretId?: string;
+    secretLabel?: string;
+    deleteSecret?: boolean;
+    confirm?: boolean;
+  }): Promise<Record<string, unknown>> {
+    return manageStConnectionProfile(this.http, request, this.connectionOptions);
   }
 }

@@ -1,15 +1,18 @@
 # 模型连接、手机端美化、作者注释与高频报错诊断（ST 1.19.1）
 
-## 1. 模型连接（API 源）与 Connection Profiles（零密钥边界）
+## 1. 模型连接（API 源）、安全只写配 API 与 Connection Profiles
 
 SillyTavern 1.19.1 支持在顶栏第 2 个图标（插头）配置主 API：
 
 - **Chat Completion（`main_api: "openai"`）** 下可切换多种 `chat_completion_source`：
   - `openai`、`claude`、`makersuite`（Google AI Studio / Gemini）、`deepseek`、`openrouter`、`xai`、`moonshot`、`siliconflow`、`minimax`、`groq`、`mistralai`、`custom`（OpenAI 兼容中转站，配合 `custom_url` 与 `custom_model`）。
-- **Connection Profiles（连接方案）**：内置 `connection-manager` 扩展允许把“API 源 + 模型 + 预设 + 端点”存为命名方案，一键切换不同模型组合（例如“DeepSeek 日常”“Claude 精写”）。
-- **零凭据铁律**：
-  - 所有 API Key 存储在 ST 的 `secrets.json` 中，**Nora 与 `st-mcp` 永不读取、永不回显、永不索要、永不写入任何 API Key 或令牌**。
-  - 若玩家需要新填或更换 API Key，请直接引导玩家打开 SillyTavern 网页 → 顶栏第 2 个（插头图标）自行粘贴保存；Nora 仅可用 `st.connection.get` 查看当前非密钥连接状态，或经确认后用 `st.connection.update` 切换模型名、API 源、非敏感端点或已有连接方案。
+  - 本期对话配 API 聚焦上述 Chat Completion 主流官方与 OpenAI 兼容中转站；不支持冷门本地 Text Completion（如 Kobold / Oobabooga），也不支持配置生图或语音 TTS 密钥。
+- **Connection Profiles（连接方案）**：内置 `connection-manager` 扩展允许把“API 源 + 模型 + 预设 + 端点 + 密钥句柄”存为命名方案，一键切换不同模型组合（例如“DeepSeek 日常”“主力中转”）。
+- **零明文铁律与安全只写通道**：
+  - **永不读取/回显明文**：所有 API Key 存储在 ST 原生 `secrets.json` 中，**Nora 与 `st-mcp` 永不读取、严禁导出、永不回显任何已保存 API Key 明文**（用户索要旧 Key 明文时直接拒答），也严禁将密钥写入 `USER.md` / `MEMORY.md` / `SOUL.md`。
+  - **对话只写配 API（`st.connection.configure`）**：先明确作用范围（仅酒馆 / 仅诺拉 / 两边同时；双配时联动 `model-provider-config` 且各自独立算账）并展示不含明文 Key 的确认摘要；用户确认后默认先执行单次 **≤ 8 秒**只读连通性探测（零自动重试、代码层阻断非 `http/https`、内嵌账号密码与内网/云元数据地址），探测通过后再走原版 ST 只写接口存密钥并同步更新运行态与 Connection Profile，返回 `reloadRequired: true`（回复首行加粗提醒刷新 ST 页面）。若探测失败，原运行态与旧密钥 100% 保持不动（仅用户明确要求强制保存并确认时才传 `forceSave: true` 跳过探测）。
+  - **按名称切换与删除旧档/旧密钥（`st.connection.secrets_list` + `st.connection.profile_manage`）**：先用只读 `st.connection.secrets_list` 查看零明文密钥句柄与配置档列表确认唯一目标；若删除当前激活项，确认摘要明确提示“删除后酒馆将无可用密钥”；确认后仅变更指定单项，其他配置档、预设、扩展与美化 100% 不受影响。
+  - **只读查看与非敏感调整**：用 `st.connection.get` 查看当前非密钥连接状态，或用 `st.connection.update` 调整模型名、API 源、非敏感端点或已有连接方案；玩家也随时可在 SillyTavern 网页顶栏第 2 个（插头图标）手动维护。
 
 ---
 
@@ -48,7 +51,7 @@ SillyTavern 1.19.1 支持在顶栏第 2 个图标（插头）配置主 API：
 
 | 玩家现象 | 优先只读核查 | 常见原因与大白话建议 |
 | --- | --- | --- |
-| **发消息一直转圈 / 报 401 / 403 / 429 / 502** | `st.connection.get` + `st.logs.read` | 401/403 多为 API 密钥过期或额度不足（请玩家在酒馆网页连接页检查密钥）；429 为服务商限流/余额不足；502/超时为中转站或网络波动，稍等再试或换备用连接方案 |
+| **发消息一直转圈 / 报 401 / 403 / 429 / 502** | `st.connection.get` + `st.connection.secrets_list` + `st.logs.read` | 401/403 多为 API 密钥无效、过期或额度不足（玩家可在酒馆网页检查，或发新 Key 在对话中经 `st.connection.configure` 探测替换）；429 为服务商限流/余额不足；502/超时为中转站或网络波动，稍等再试或用 `st.connection.profile_manage` 切到备用连接方案 |
 | **回复写一半突然截断** | `st.preset.inspect` | 预设里的「最大回复长度（Max Tokens）」偏小，或流式连接被中转站中途掐断；可确认后调大 `maxTokens` |
 | **模型突然胡言乱语 / 疯狂复读** | `st.preset.inspect` + `st.chat.read_recent` | 温度过高（>1.3）或重复惩罚过高，或上下文塞满无用 HTML 历史；调回温和采样参数、开 `promptOnly` 清理旧状态栏 |
 | **角色突然失忆 / 设定没生效** | `st.worldbook.list` + `st.worldbook.entries` + `st.character.inspect` | 世界书未启用、关键词未命中、蓝灯/预算被挤掉，或刚改配置还没刷新网页（详见 [world-info.md](world-info.md)） |

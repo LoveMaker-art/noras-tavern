@@ -764,6 +764,48 @@ server.tool(
 );
 
 server.tool(
+  "st.connection.secrets_list",
+  "Read-only metadata listing of saved Chat Completion API key handles (id, label, active, source) and Connection Profiles via /api/secrets/read. Strictly drops all secret values (zero plaintext even if allowKeysExposure is enabled) and never invokes plaintext secret-read endpoints.",
+  {
+    source: z.string().min(1).max(80).optional(),
+  },
+  async (request) => textResult(await chatGroupBgConn.listConnectionSecrets(request)),
+);
+
+server.tool(
+  "st.connection.configure",
+  "Securely configure a Chat Completion API (official provider or OpenAI-compatible custom relay) for SillyTavern: enforces URL/SSRF guard, runs a single <=8s read-only connectivity probe before persisting (unless forceSave: true), writes the API key write-only via /api/secrets/write, syncs runtime oai_settings and Connection Profile with readback verification, and never echoes plaintext keys. Requires confirm: true.",
+  {
+    source: z.string().min(1).max(80),
+    apiKey: z.string().min(1).max(4096),
+    model: z.string().min(1).max(200),
+    customUrl: z.string().max(500).optional(),
+    profileName: z.string().min(1).max(200).optional(),
+    secretLabel: z.string().min(1).max(200).optional(),
+    preset: z.string().min(1).max(200).optional(),
+    forceSave: z.boolean().optional(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await chatGroupBgConn.configureConnection(request)),
+);
+
+server.tool(
+  "st.connection.profile_manage",
+  "Switch or delete a SillyTavern Connection Profile (and its unshared secret handle) or standalone Chat Completion secret handle by name/label/id with readback verification. Preserves all other profiles, presets, appearance, and extensions; zero plaintext keys. Requires confirm: true.",
+  {
+    action: z.enum(["switch", "delete"]),
+    profileName: z.string().min(1).max(200).optional(),
+    profileId: z.string().min(1).max(200).optional(),
+    source: z.string().min(1).max(80).optional(),
+    secretId: z.string().min(1).max(200).optional(),
+    secretLabel: z.string().min(1).max(200).optional(),
+    deleteSecret: z.boolean().optional(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await chatGroupBgConn.manageConnectionProfile(request)),
+);
+
+server.tool(
   "nora.persona.read_soul",
   "Read Nora's current HERMES_HOME/SOUL.md persona file (read-only).",
   {},

@@ -148,13 +148,13 @@ export class NoraControlPlane {
             "Frontend extensions & MVU: registry, safe isolated install/update/uninstall, enable/disable, non-secret settings",
             "Player User Personas (isolated from Nora SOUL.md), groups, backgrounds, and mobile appearance",
             "Chats & Author's Note: bounded read-only recent/search companionship, rename/export/delete, Author's Note get/update",
-            "Non-secret model connections and code-layer redacted log troubleshooting",
+            "Model connections (read-only metadata, write-only Chat Completion API key configuration with <=8s connectivity probe, Connection Profile switch/delete) and code-layer redacted log troubleshooting",
           ],
         },
         excluded: [
           "Legacy 1.x NoraTavern World Core, Story Profile, Story Ledger, and live-page bridge tools (retired in 2.0).",
           "Role-card authoring; use the nora-cardforge skill then import via st.character.import.",
-          "Secrets/credentials (secrets.json, .env, API keys) and arbitrary SillyTavern core source modifications.",
+          "Reading or exporting plaintext API keys/secrets (secrets.json, .env, or any plaintext secret-read endpoints) and arbitrary SillyTavern core source modifications.",
         ],
       };
     }
@@ -252,8 +252,8 @@ export class NoraControlPlane {
           {
             domain: "chats_groups_backgrounds_appearance_connections",
             location: this.config.userDataRoot,
-            readTools: ["st.chat.read_recent", "st.chat.search", "st.chat.authors_note", "st.group.list", "st.background.list", "st.appearance.get", "st.user_persona.list", "st.connection.get", "st.logs.read"],
-            writeTools: ["st.chat.manage", "st.chat.authors_note", "st.group.upsert", "st.group.delete", "st.background.manage", "st.appearance.update", "st.user_persona.upsert", "st.user_persona.delete", "st.connection.update"],
+            readTools: ["st.chat.read_recent", "st.chat.search", "st.chat.authors_note", "st.group.list", "st.background.list", "st.appearance.get", "st.user_persona.list", "st.connection.get", "st.connection.secrets_list", "st.logs.read"],
+            writeTools: ["st.chat.manage", "st.chat.authors_note", "st.group.upsert", "st.group.delete", "st.background.manage", "st.appearance.update", "st.user_persona.upsert", "st.user_persona.delete", "st.connection.update", "st.connection.configure", "st.connection.profile_manage"],
           },
         ],
       };

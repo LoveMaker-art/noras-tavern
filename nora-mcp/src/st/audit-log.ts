@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { NoraMcpConfig } from "../config.js";
+import { redactSecrets } from "./redact.js";
 
 export interface AuditEntry {
   ts: string;
@@ -9,6 +10,15 @@ export interface AuditEntry {
   durationMs: number;
   reloadRequired: boolean;
   errorCode: string | null;
+  source?: string;
+  endpointHost?: string;
+  model?: string;
+  profileAction?: string | null;
+  saved?: boolean;
+  probeStatus?: string;
+  probeMs?: number;
+  action?: string;
+  wasActive?: boolean;
 }
 
 interface AuditStats {
@@ -65,6 +75,9 @@ const AUDITED_TOOLS = new Set([
   "st.background.manage",
   "st.connection.get",
   "st.connection.update",
+  "st.connection.secrets_list",
+  "st.connection.configure",
+  "st.connection.profile_manage",
   "st.logs.read",
   "nora.persona.read_soul",
   "nora.persona.update_soul",
@@ -91,6 +104,7 @@ function defaultStats(): AuditStats {
 export async function recordToolAudit(
   config: Pick<NoraMcpConfig, "stateRoot" | "logDirs">,
   entry: AuditEntry,
+  extraSecrets?: readonly string[],
 ): Promise<void> {
   if (!AUDITED_TOOLS.has(entry.tool)) return;
   try {
@@ -104,13 +118,25 @@ export async function recordToolAudit(
 
     await fs.mkdir(targetLogDir, { recursive: true, mode: 0o700 });
     const logPath = path.join(targetLogDir, "nora-mcp-ops.jsonl");
+    const safeStr = (v: unknown, maxLen = 120): string | undefined => (
+      typeof v === "string" && v ? redactSecrets(v, extraSecrets).slice(0, maxLen) : undefined
+    );
     const safeRecord: AuditEntry = {
       ts: entry.ts,
       tool: entry.tool,
       ok: Boolean(entry.ok),
       durationMs: Math.max(0, Math.round(entry.durationMs)),
       reloadRequired: Boolean(entry.reloadRequired),
-      errorCode: entry.errorCode ? String(entry.errorCode).slice(0, 80) : null,
+      errorCode: entry.errorCode ? redactSecrets(String(entry.errorCode), extraSecrets).slice(0, 80) : null,
+      ...(safeStr(entry.source, 64) !== undefined ? { source: safeStr(entry.source, 64) } : {}),
+      ...(safeStr(entry.endpointHost, 160) !== undefined ? { endpointHost: safeStr(entry.endpointHost, 160) } : {}),
+      ...(safeStr(entry.model, 160) !== undefined ? { model: safeStr(entry.model, 160) } : {}),
+      ...(entry.profileAction !== undefined ? { profileAction: entry.profileAction === null ? null : (safeStr(entry.profileAction, 32) ?? null) } : {}),
+      ...(typeof entry.saved === "boolean" ? { saved: entry.saved } : {}),
+      ...(safeStr(entry.probeStatus, 32) !== undefined ? { probeStatus: safeStr(entry.probeStatus, 32) } : {}),
+      ...(typeof entry.probeMs === "number" && Number.isFinite(entry.probeMs) ? { probeMs: Math.max(0, Math.round(entry.probeMs)) } : {}),
+      ...(safeStr(entry.action, 32) !== undefined ? { action: safeStr(entry.action, 32) } : {}),
+      ...(typeof entry.wasActive === "boolean" ? { wasActive: entry.wasActive } : {}),
     };
     await fs.appendFile(logPath, `${JSON.stringify(safeRecord)}\n`, { mode: 0o600 });
 

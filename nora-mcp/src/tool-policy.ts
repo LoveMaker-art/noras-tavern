@@ -6,7 +6,8 @@ import type { NoraMcpConfig } from "./config.js";
 import { NoraRequestError } from "./errors.js";
 import type { NoraHttpClient } from "./http.js";
 import { verifyVanillaStInstance } from "./st/instance-verify.js";
-import { recordToolAudit } from "./st/audit-log.js";
+import { type AuditEntry, recordToolAudit } from "./st/audit-log.js";
+import { deepRedact, redactSecrets } from "./st/redact.js";
 
 export const READ_TOOLS = new Set([
   "nora.backup.list", "nora.backup.read", "nora.backup.restore_preview",
@@ -21,7 +22,7 @@ export const READ_TOOLS = new Set([
   "st.mvu.settings.get", "st.mvu.entries", "st.extension.registry", "st.plugin.registry", "st.regex.registry", "st.quick_reply.registry",
   "st.card.preflight", "st.appearance.get", "st.chat.read_recent", "st.chat.search", "st.logs.read",
   "st.preset.list", "st.preset.inspect", "st.extension.settings_get", "st.user_persona.list",
-  "st.group.list", "st.background.list", "st.connection.get",
+  "st.group.list", "st.background.list", "st.connection.get", "st.connection.secrets_list",
 ]);
 export const WRITE_TOOLS = new Set([
   "nora.backup.download", "nora.backup.protect", "nora.backup.delete", "nora.backup.restore",
@@ -46,6 +47,8 @@ export const WRITE_TOOLS = new Set([
   "st.group.upsert", "st.group.delete",
   "st.background.manage",
   "st.connection.update",
+  "st.connection.configure",
+  "st.connection.profile_manage",
 ]);
 
 const VANILLA_ST_CONFIRM_TOOLS = new Set([
@@ -81,6 +84,8 @@ const VANILLA_ST_CONFIRM_TOOLS = new Set([
   "st.group.delete",
   "st.background.manage",
   "st.connection.update",
+  "st.connection.configure",
+  "st.connection.profile_manage",
 ]);
 
 const VANILLA_NORA_TOOLS = new Set([
@@ -157,6 +162,33 @@ export function createToolRegistrar(server: McpServer, config: NoraMcpConfig, ht
       readOnlyHint: readOnly, destructiveHint: !readOnly, idempotentHint: readOnly, openWorldHint: !readOnly,
     } }, async (args): Promise<CallToolResult> => {
       const started = Date.now();
+      const knownSecrets: string[] = typeof args.apiKey === "string" && args.apiKey.trim() ? [args.apiKey.trim()] : [];
+      const extractConnectionAuditMeta = (parsed: Record<string, unknown> | null): Partial<AuditEntry> => {
+        if (name === "st.connection.configure") {
+          const out: Partial<AuditEntry> = {};
+          if (typeof parsed?.source === "string") out.source = parsed.source;
+          else if (typeof args.source === "string") out.source = args.source;
+          if (typeof parsed?.endpointHost === "string") out.endpointHost = parsed.endpointHost;
+          if (typeof parsed?.model === "string") out.model = parsed.model;
+          else if (typeof args.model === "string") out.model = args.model;
+          if (parsed && "profileAction" in parsed) {
+            out.profileAction = typeof parsed.profileAction === "string" ? parsed.profileAction : null;
+          }
+          out.saved = parsed?.saved === true;
+          if (typeof parsed?.probeStatus === "string") out.probeStatus = parsed.probeStatus;
+          if (typeof parsed?.probeMs === "number") out.probeMs = parsed.probeMs;
+          return out;
+        }
+        if (name === "st.connection.profile_manage") {
+          const out: Partial<AuditEntry> = {};
+          if (typeof parsed?.action === "string") out.action = parsed.action;
+          else if (typeof args.action === "string") out.action = args.action;
+          if (typeof parsed?.wasActive === "boolean") out.wasActive = parsed.wasActive;
+          out.saved = parsed?.saved === true;
+          return out;
+        }
+        return {};
+      };
       try {
         const isReadOnlySubAction = name === "st.chat.authors_note" && args.action === "get";
         if (!readOnly && !isReadOnlySubAction && args.confirm !== true) {
@@ -171,23 +203,40 @@ export function createToolRegistrar(server: McpServer, config: NoraMcpConfig, ht
         if (!SKIP_INSTANCE_ASSERT_TOOLS.has(name)) await assertInstance(config, http);
         const result = await handler(args as z.infer<z.ZodObject<S>>);
         let reloadRequired = false;
+        let parsedBody: Record<string, unknown> | null = null;
+        let resultErrorCode: string | null = null;
         const firstText = result.content?.[0]?.type === "text" ? result.content[0].text : "";
         if (firstText) {
           try {
-            const parsed = JSON.parse(firstText) as { reloadRequired?: boolean };
-            reloadRequired = parsed?.reloadRequired === true;
+            const parsed = JSON.parse(firstText) as Record<string, unknown>;
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+              parsedBody = parsed;
+              reloadRequired = parsed.reloadRequired === true;
+            }
           } catch {
             // ignore non-JSON
+          }
+        }
+        const resultOk = result.isError !== true && parsedBody?.ok !== false;
+        if (!resultOk && typeof parsedBody?.code === "string") {
+          resultErrorCode = parsedBody.code;
+        }
+        if (knownSecrets.length > 0 && result.content) {
+          for (const block of result.content) {
+            if (block.type === "text" && typeof block.text === "string") {
+              block.text = redactSecrets(block.text, knownSecrets);
+            }
           }
         }
         await recordToolAudit(config, {
           ts: new Date().toISOString(),
           tool: name,
-          ok: result.isError !== true,
+          ok: resultOk,
           durationMs: Date.now() - started,
           reloadRequired,
-          errorCode: null,
-        });
+          errorCode: resultErrorCode,
+          ...extractConnectionAuditMeta(parsedBody),
+        }, knownSecrets);
         return result;
       } catch (error) {
         const request = error instanceof NoraRequestError ? error : null;
@@ -199,11 +248,17 @@ export function createToolRegistrar(server: McpServer, config: NoraMcpConfig, ht
           durationMs: Date.now() - started,
           reloadRequired: false,
           errorCode,
-        });
+          ...extractConnectionAuditMeta(null),
+        }, knownSecrets);
+        const safeMessage = redactSecrets(
+          request?.message || "Operation failed. Check input and instance; do not blindly retry writes.",
+          knownSecrets,
+        );
+        const safeDetails = request?.details ? deepRedact(request.details, knownSecrets) : undefined;
         return { isError: true, content: [{ type: "text", text: JSON.stringify({
           ok: false, code: errorCode, outcome: request?.outcome || "rejected",
-          message: request?.message || "Operation failed. Check input and instance; do not blindly retry writes.",
-          ...request?.details,
+          message: safeMessage,
+          ...safeDetails,
         }) }] };
       }
     });
