@@ -28,8 +28,8 @@ import zlib from "node:zlib";
 
 const MAX_RAM_CACHE_BYTES = 32 * 1024 * 1024;
 const MAX_SINGLE_CACHE_FILE_BYTES = 4 * 1024 * 1024;
-const MAX_MODULE_PRELOADS = 64;
-const MAX_IMPORT_DEPTH = 4;
+const MAX_MODULE_PRELOADS = 24;
+const MAX_IMPORT_DEPTH = 2;
 const MAX_TELEMETRY_BODY_BYTES = 64 * 1024;
 const MAX_TELEMETRY_LOG_BYTES = 2 * 1024 * 1024;
 
@@ -54,16 +54,22 @@ const MIME_TYPES = {
 
 const COMPRESSIBLE_EXTS = new Set([".js", ".mjs", ".css", ".html", ".json", ".svg"]);
 
-// Keep dark background during HTML parse to avoid white flash without competing with ST's native spinner
+// Paint an immediate dark splash + CSS spinner on #preloader from 0ms so slow tunnels / WebKit cold boots never look like a dead black screen.
+// SillyTavern's action-loader.js removes #preloader completely once boot finishes.
 const INSTANT_PRELOADER_STYLE = `<style id="nora-edge-preloader">
-#preloader{background:#242425}
+@keyframes noraEdgeSpin{to{transform:rotate(360deg)}}
+#preloader{position:fixed;inset:0;z-index:999999;background-color:#242425;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px}
+#preloader::before{content:"";width:32px;height:32px;border-radius:50%;border:3px solid rgba(255,255,255,0.16);border-top-color:rgba(255,255,255,0.82);animation:noraEdgeSpin .85s linear infinite}
+#preloader::after{content:"Loading SillyTavern...";color:rgba(255,255,255,0.68);font:500 13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;letter-spacing:.02em}
 </style>`;
 
 const BOOT_TELEMETRY_SCRIPT = `<script id="nora-edge-telemetry">(function(){try{
-var sid=Math.random().toString(36).slice(2,10),t0=Date.now(),sent={},done=false,longTasks=[],apis=[],inflight={};
-var bootCache={},bootExp=Date.now()+15000,bootActive=true;
+var sid=Math.random().toString(36).slice(2,10),t0=Date.now(),sent={},done=false,longTasks=[],apis=[],inflight={},errs=[];
+var bootCache={},bootExp=Date.now()+20000,bootActive=true;
 var READ_ONLY_POSTS={"/api/settings/get":1,"/api/secrets/read":1,"/api/characters/all":1,"/api/groups/all":1,"/api/backgrounds/all":1,"/api/backgrounds/folders":1,"/api/image-metadata/all":1,"/api/avatars/get":1,"/api/sd/comfy/workflows":1,"/api/speech/elevenlabs/voices":1,"/api/characters/get":1,"/api/chats/get":1,"/api/worldinfo/get":1,"/_liveware/usage":1,"/cdn-cgi/rum":1};
 function r(n){return typeof n==="number"&&isFinite(n)?Math.round(n):null;}
+function recErr(kind,msg,src){if(errs.length>=10)return;errs.push({k:kind,m:String(msg||"").slice(0,220),s:String(src||"").slice(0,120),t:r(performance.now())});}
+try{window.addEventListener("error",function(ev){recErr("err",ev&&(ev.message||(ev.error&&ev.error.message)),ev&&ev.filename);});window.addEventListener("unhandledrejection",function(ev){var reason=ev&&ev.reason;recErr("rej",(reason&&reason.message)||String(reason||""),"");});}catch(e){}
 function cleanPath(u){try{var p=new URL(u,location.href);if(p.pathname==="/thumbnail"){var ty=p.searchParams.get("type")||"";return ty?"/thumbnail?type="+ty:"/thumbnail";}return p.pathname;}catch(e){return String(u||"").split("?")[0].slice(0,120);}}
 function normBody(b){if(b===undefined||b===null||b==="")return "";if(typeof b!=="string")return null;var t=b.trim();if(!t||t==="{}"||t==="null")return "";return t;}
 function cacheKey(m,cp,b){return m+" "+cp+"|"+b;}
@@ -97,15 +103,9 @@ try{
         var tok="";try{tok=(JSON.parse(info.txt)||{}).token||"";}catch(e){}
         if(!tok)return;
         var jh={"Content-Type":"application/json","X-CSRF-Token":tok};
-        var bh={"X-CSRF-Token":tok};
+        // Only prefetch critical boot APIs so slow 4-stream tunnels aren't starved by secondary background scans
         prefetchEntry("POST","/api/settings/get","{}",jh,true);
-        prefetchEntry("POST","/api/secrets/read",null,bh,false);
         prefetchEntry("POST","/api/characters/all","{}",jh,false);
-        prefetchEntry("POST","/api/groups/all",null,bh,false);
-        prefetchEntry("POST","/api/backgrounds/all","{}",jh,false);
-        prefetchEntry("POST","/api/backgrounds/folders","{}",jh,false);
-        prefetchEntry("POST","/api/image-metadata/all",JSON.stringify({prefix:"backgrounds/"}),jh,false);
-        prefetchEntry("POST","/api/avatars/get","{}",jh,false);
       });
     }
   }
@@ -168,6 +168,7 @@ function collect(stage,readyMs){
     slowTop25:slow.slice(0,25),
     apis:apis.slice(0,80),
     inflight:Object.keys(inflight).map(function(k){return inflight[k];}).slice(0,15),
+    errs:errs.slice(0,10),
     longTasks:{n:longTasks.length,sum:ltSum,max:ltMax,top:longTasks.slice().sort(function(a,b){return (b.d||0)-(a.d||0);}).slice(0,10)}
   };
 }
@@ -475,8 +476,63 @@ export function buildEdgeBundle(stRoot, { configPath = null } = {}) {
     ...preloads.map((href) => `<link rel="modulepreload" href="${href}">`),
   ].join("\n    ");
 
+  // Bundle classic synchronous <script src="lib/..."> tags in body into one immutable pre-compressed JS bundle
+  // so WKWebView / remote tunnels don't issue 14-26 serial/duplicate blocking requests before DOMContentLoaded.
+  let bootLibsPath = null;
+  let bootLibsVariants = null;
+  let bundledLibsCount = 0;
+  let transformedBody = bodyPart;
+  const classicLibScriptRegex = /<script\b([^>]*)>\s*<\/script>/gi;
+  const libChunks = [];
+  const bundledLibSrcs = new Set();
+  let sm;
+  while ((sm = classicLibScriptRegex.exec(bodyPart)) !== null) {
+    const attrs = sm[1] || "";
+    if (/\b(?:type|async|defer|nomodule)\s*(?:=|\b)/i.test(attrs)) continue;
+    const srcMatch = attrs.match(/\bsrc\s*=\s*["']([^"']+)["']/i);
+    if (!srcMatch) continue;
+    const src = srcMatch[1].trim();
+    if (!src || src.startsWith("http:") || src.startsWith("https:") || src.startsWith("//") || src.includes("?")) continue;
+    const cleanRel = src.replace(/^\/+/, "");
+    if (!cleanRel.startsWith("lib/") || !cleanRel.endsWith(".js") || cleanRel.includes("..") || cleanRel.includes("\\")) continue;
+    const absPath = path.resolve(publicRoot, cleanRel);
+    if (!absPath.startsWith(publicRoot + path.sep)) continue;
+    let stat;
+    try {
+      stat = fs.lstatSync(absPath);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_SINGLE_CACHE_FILE_BYTES) continue;
+    } catch {
+      continue;
+    }
+    const rawJs = fs.readFileSync(absPath, "utf8")
+      .replace(/^\uFEFF/, "")
+      .replace(/^\/\/[#@]\s*sourceMappingURL=.*$/gm, "");
+    libChunks.push(`/* ${cleanRel} */\n${rawJs}`);
+    bundledLibSrcs.add(src);
+    bundledLibsCount += 1;
+  }
+
+  if (libChunks.length > 0) {
+    const combinedLibs = Buffer.from(`${libChunks.join("\n;\n")}\n`, "utf8");
+    const libsHash = crypto.createHash("sha256").update(combinedLibs).digest("hex").slice(0, 12);
+    bootLibsPath = `/__nora_edge/libs.${stVersion}.${libsHash}.js`;
+    bootLibsVariants = precompress(combinedLibs, true);
+
+    let insertedLibsTag = false;
+    transformedBody = transformedBody.replace(classicLibScriptRegex, (tag, attrs) => {
+      if (/\b(?:type|async|defer|nomodule)\s*(?:=|\b)/i.test(attrs || "")) return tag;
+      const srcMatch = (attrs || "").match(/\bsrc\s*=\s*["']([^"']+)["']/i);
+      if (!srcMatch || !bundledLibSrcs.has(srcMatch[1].trim())) return tag;
+      if (!insertedLibsTag) {
+        insertedLibsTag = true;
+        return `<script src="${bootLibsPath}"></script>`;
+      }
+      return "";
+    });
+  }
+
   transformedHead = `${transformedHead}\n    ${INSTANT_PRELOADER_STYLE}\n    ${BOOT_TELEMETRY_SCRIPT}\n    ${preloadTags}\n`;
-  const finalHtml = `${transformedHead}${bodyPart}`;
+  const finalHtml = `${transformedHead}${transformedBody}`;
   const htmlVariants = precompress(finalHtml, true);
 
   return {
@@ -485,7 +541,10 @@ export function buildEdgeBundle(stRoot, { configPath = null } = {}) {
     authEnabled: detectAuthEnabled(configPath),
     bootCssPath,
     bootCssVariants,
+    bootLibsPath,
+    bootLibsVariants,
     bundledCssCount: bundledHrefs.size,
+    bundledLibsCount,
     inlinedCssFiles,
     modulePreloadCount: preloads.length + 1,
     htmlVariants,
@@ -748,6 +807,24 @@ export function createEdgeProxyServer({
           return;
         }
 
+        // 1b. Serve bundled classic lib JS from memory
+        if (bundle.bootLibsPath && urlPath === bundle.bootLibsPath && bundle.bootLibsVariants) {
+          const chosen = selectEncoding(req.headers["accept-encoding"], bundle.bootLibsVariants);
+          const headers = {
+            "Content-Type": "application/javascript; charset=utf-8",
+            "Content-Length": String(chosen.body.length),
+            "Cache-Control": "public, max-age=31536000, immutable",
+            Vary: "Accept-Encoding",
+            "X-Content-Type-Options": "nosniff",
+            "X-Nora-Edge": "boot-libs",
+          };
+          if (chosen.encoding) headers["Content-Encoding"] = chosen.encoding;
+          res.writeHead(200, headers);
+          if (method === "HEAD") res.end();
+          else res.end(chosen.body);
+          return;
+        }
+
         // 2. Serve accelerated root HTML (only when auth/login gate is disabled).
         // Ignore query strings on `/` because ST always sends public/index.html
         // while mobile / Liveware wrappers often append query params.
@@ -949,7 +1026,7 @@ async function main() {
   server.listen(port, "127.0.0.1", () => {
     console.log(
       `[st-edge-proxy] listening on http://127.0.0.1:${port} -> upstream 127.0.0.1:${upstreamPort} `
-      + `(st=${bundle.stVersion}, bundledCss=${bundle.bundledCssCount}, preloads=${bundle.modulePreloadCount})`,
+      + `(st=${bundle.stVersion}, bundledCss=${bundle.bundledCssCount}, bundledLibs=${bundle.bundledLibsCount}, preloads=${bundle.modulePreloadCount})`,
     );
   });
 }
