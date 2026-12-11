@@ -249,6 +249,21 @@ def verify_committed(args, update):
     return {**current, 'updateVerified': True, 'operationVerified': True}
 
 
+def release_bootstrap(args, update):
+    """Prefer the verified release-bundled bootstrap when present so newer releases govern planning/execution."""
+    candidate = args.release_dir / 'tavern-updater-bootstrap.py'
+    manifest_file = args.release_dir / 'release-manifest.json'
+    if candidate.is_file() and manifest_file.is_file():
+        manifest = read(manifest_file)
+        expected = (manifest.get('bootstrap') or {}).get('sha256')
+        if not isinstance(expected, str) or not re.fullmatch(r'[a-f0-9]{64}', expected):
+            raise failure('发布清单缺少有效的更新器校验值，当前安装未修改。')
+        if update.file_sha(candidate) != expected:
+            raise failure('更新器校验失败，当前安装未修改。')
+        return candidate
+    return HERE / 'bootstrap.py'
+
+
 def execute(args):
     update = updater()
     home, root, _ = roots(args, update)
@@ -257,7 +272,7 @@ def execute(args):
     if args.command == 'operation-effects':
         return {'effects': effects(args, update)}
     if args.command == 'plan-update':
-        bootstrap = module('nora_task_standalone_bootstrap', HERE / 'bootstrap.py')
+        bootstrap = module('nora_task_standalone_bootstrap', release_bootstrap(args, update))
         manifest, _, sums = bootstrap.verify_metadata(args.release_dir, args.manifest_sha256,
             allow_candidate=args.allow_candidate)
         archives, mode = bootstrap.required_archives(root, manifest)
@@ -271,7 +286,7 @@ def execute(args):
                 raise failure('当前安装与固定验收版本不一致，未创建更新事务。', 'CONDITIONS_CHANGED')
             return {**current, 'updateVerified': True, 'operationVerified': True, 'noUpdate': True}
         if args.command == 'update':
-            bootstrap = HERE / 'bootstrap.py'
+            bootstrap = release_bootstrap(args, update)
             manifest_sha = args.manifest_sha256 or update.file_sha(args.release_dir / 'release-manifest.json')
             selected = read(args.release_dir / 'release-manifest.json')
             if (args.tag and args.tag.removeprefix('v') != update.publication_tag(selected).removeprefix('v')

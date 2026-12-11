@@ -15,7 +15,14 @@ LEGACY_GREETING = """你是 Nora，诺拉·酒馆的管理者。用用户当前�
 # greetings (e.g. 1.x Tavern + Story Profile template) so unmodified 1.x defaults
 # refresh cleanly to the 2.0 template while any custom user greeting stays untouched.
 LEGACY_GREETING_SHA256S = frozenset({
+    # 2026-09-10 1.x default greeting (Tavern + Story Profile)
     "d58de3cf2e4e6773599f627b2892dacd6c96122a68c6af6d5b25405065213e57",
+    # 2026-09-09..10 earlier 1.x default greeting (pre-Story-Profile text)
+    "5f7432e99544d10216d386e840837e9ee9f338e1d9388f32114dbd85c14a8bdd",
+    # 2026-09-08 initial 1.x default greeting
+    "80cbab5aea97bd4508b2b75450e11e46b5537be19c7f4a921cfc5d6c57e47358",
+    # 2026-09-05 early cloud image 1.x default greeting (tavern_cli.py app-link)
+    "a495f320e162efd6a48bee5f7fdba24b7f19bb0771d7ea6a4a5ec526188eadb8",
 })
 
 

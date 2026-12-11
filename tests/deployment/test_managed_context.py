@@ -131,6 +131,16 @@ class ManagedContextTests(unittest.TestCase):
         self.assertEqual(report["status"], "managed")
         self.assertEqual(greeting.read_text(encoding="utf-8"), expected)
 
+    def test_early_1x_cloud_greeting_hashes_are_recognized(self):
+        # Historical shipped 1.x defaults (2026-09-05 cloud image, 2026-09-08, 2026-09-09..10, 2026-09-10)
+        for digest in (
+            "a495f320e162efd6a48bee5f7fdba24b7f19bb0771d7ea6a4a5ec526188eadb8",
+            "80cbab5aea97bd4508b2b75450e11e46b5537be19c7f4a921cfc5d6c57e47358",
+            "5f7432e99544d10216d386e840837e9ee9f338e1d9388f32114dbd85c14a8bdd",
+            "d58de3cf2e4e6773599f627b2892dacd6c96122a68c6af6d5b25405065213e57",
+        ):
+            self.assertIn(digest, context.LEGACY_GREETING_SHA256S)
+
     def test_greeting_rejects_directory_escape(self):
         outside = self.root / "outside"
         outside.mkdir()
