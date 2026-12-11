@@ -104,6 +104,7 @@ function defaultStats(): AuditStats {
 export async function recordToolAudit(
   config: Pick<NoraMcpConfig, "stateRoot" | "logDirs">,
   entry: AuditEntry,
+  extraSecrets?: readonly string[],
 ): Promise<void> {
   if (!AUDITED_TOOLS.has(entry.tool)) return;
   try {
@@ -118,7 +119,7 @@ export async function recordToolAudit(
     await fs.mkdir(targetLogDir, { recursive: true, mode: 0o700 });
     const logPath = path.join(targetLogDir, "nora-mcp-ops.jsonl");
     const safeStr = (v: unknown, maxLen = 120): string | undefined => (
-      typeof v === "string" && v ? redactSecrets(v).slice(0, maxLen) : undefined
+      typeof v === "string" && v ? redactSecrets(v, extraSecrets).slice(0, maxLen) : undefined
     );
     const safeRecord: AuditEntry = {
       ts: entry.ts,
@@ -126,7 +127,7 @@ export async function recordToolAudit(
       ok: Boolean(entry.ok),
       durationMs: Math.max(0, Math.round(entry.durationMs)),
       reloadRequired: Boolean(entry.reloadRequired),
-      errorCode: entry.errorCode ? redactSecrets(String(entry.errorCode)).slice(0, 80) : null,
+      errorCode: entry.errorCode ? redactSecrets(String(entry.errorCode), extraSecrets).slice(0, 80) : null,
       ...(safeStr(entry.source, 64) !== undefined ? { source: safeStr(entry.source, 64) } : {}),
       ...(safeStr(entry.endpointHost, 160) !== undefined ? { endpointHost: safeStr(entry.endpointHost, 160) } : {}),
       ...(safeStr(entry.model, 160) !== undefined ? { model: safeStr(entry.model, 160) } : {}),

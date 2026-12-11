@@ -893,3 +893,282 @@ test('Stdio MCP end-to-end: st.connection.configure / secrets_list / profile_man
     assert.equal(manageEntry.wasActive, true);
     assert.equal(manageEntry.saved, true);
 });
+
+test('Audit & LLM02 regression: probe failures record ok=false + errorCode and redact non-sk-* keys even if passed in model/source', async (t) => {
+    const { createToolRegistrar } = await import('../dist/tool-policy.js');
+    const { z } = await import('zod');
+
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'st-conn-audit-')));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const dataRoot = path.join(root, 'vanilla-st');
+    const userDataRoot = path.join(dataRoot, 'default-user');
+    const stRoot = path.join(root, 'st-app');
+    const logsDir = path.join(root, 'logs');
+    const configPath = path.join(root, 'vanilla-st-runtime', 'config.yaml');
+    for (const dir of [userDataRoot, stRoot, logsDir, path.dirname(configPath)]) {
+        await fs.mkdir(dir, { recursive: true });
+    }
+    await fs.writeFile(path.join(stRoot, 'package.json'), JSON.stringify({ name: 'sillytavern', version: '1.19.1' }));
+    await fs.writeFile(configPath, `port: 8000\ndataRoot: ${JSON.stringify(dataRoot)}\nlisten: false\n`);
+
+    let stubMode = '401';
+    const stub = await startLocalProbeStub(t, (_req, res) => {
+        if (stubMode === '401') {
+            res.statusCode = 401;
+            res.end(JSON.stringify({ error: 'unauthorized' }));
+            return;
+        }
+        // Hang beyond probeTimeoutMs for timeout test
+        const timer = setTimeout(() => {
+            if (!res.writableEnded) res.end('late');
+        }, 5000);
+        res.on('close', () => clearTimeout(timer));
+    });
+
+    const mock = createStSecretsAndSettingsMock();
+    const httpWithVerify = {
+        ...mock.http,
+        async get(route) {
+            if (route === '/version') return { pkgVersion: '1.19.1', gitBranch: 'release' };
+            return mock.http.get(route);
+        },
+        async csrf() {
+            return 'csrf-audit-test';
+        },
+    };
+    const plane = new StChatGroupBgConnPlane(
+        { stateRoot: root, userDataRoot, uploadRoot: root },
+        httpWithVerify,
+        { allowLoopbackForTest: true, probeTimeoutMs: 250 },
+    );
+
+    const handlers = new Map();
+    const fakeServer = {
+        registerTool(name, _meta, fn) {
+            handlers.set(name, fn);
+        },
+    };
+    const config = {
+        mode: 'operator',
+        runtimeMode: 'vanilla-st',
+        stateRoot: root,
+        stRoot,
+        nativeDataRoot: dataRoot,
+        userDataRoot,
+        uploadRoot: root,
+        configPath,
+        baseUrl: 'http://127.0.0.1:8000',
+        logDirs: [logsDir],
+    };
+    const register = createToolRegistrar(fakeServer, config, httpWithVerify);
+    register(
+        'st.connection.configure',
+        'test configure',
+        {
+            source: z.string(),
+            apiKey: z.string(),
+            model: z.string(),
+            customUrl: z.string().optional(),
+            profileName: z.string().optional(),
+            forceSave: z.boolean().optional(),
+            confirm: z.boolean().optional(),
+        },
+        async (args) => ({ content: [{ type: 'text', text: JSON.stringify(await plane.configureConnection(args)) }] }),
+    );
+
+    const invoke = handlers.get('st.connection.configure');
+    const customSecret = 'custom-relay-token-998877';
+
+    // 1. 401 probe failure with non-sk-* secret accidentally echoed in model
+    stubMode = '401';
+    const res401 = await invoke({
+        source: 'custom',
+        customUrl: stub.baseUrl,
+        apiKey: customSecret,
+        model: `bad-model-${customSecret}`,
+        confirm: true,
+    });
+    assert.equal(JSON.stringify(res401).includes(customSecret), false, '401 response must redact non-sk-* secret');
+
+    // 2. Timeout probe failure with non-sk-* secret
+    stubMode = 'timeout';
+    const resTimeout = await invoke({
+        source: 'custom',
+        customUrl: stub.baseUrl,
+        apiKey: customSecret,
+        model: 'deepseek-chat',
+        confirm: true,
+    });
+    assert.equal(JSON.stringify(resTimeout).includes(customSecret), false, 'timeout response must redact non-sk-* secret');
+
+    // 3. Unsupported source accidentally containing non-sk-* secret (throws -> catch path audit)
+    const resBadSource = await invoke({
+        source: `provider-${customSecret}`,
+        apiKey: customSecret,
+        model: `model-${customSecret}`,
+        confirm: true,
+    });
+    assert.equal(resBadSource.isError, true);
+    assert.equal(JSON.stringify(resBadSource).includes(customSecret), false, 'error response must redact non-sk-* secret');
+
+    // Inspect real nora-mcp-ops.jsonl audit log
+    const rawAuditText = await fs.readFile(path.join(logsDir, 'nora-mcp-ops.jsonl'), 'utf8');
+    assert.equal(rawAuditText.includes(customSecret), false, 'Audit log MUST NOT leak non-sk-* secret in any field');
+    const entries = rawAuditText.trim().split('\n').map((line) => JSON.parse(line));
+    assert.equal(entries.length, 3);
+
+    const e401 = entries[0];
+    assert.equal(e401.ok, false, 'Probe 401 must be audited as ok: false');
+    assert.equal(e401.errorCode, 'NORA_CONNECTION_PROBE_AUTH_FAILED');
+    assert.equal(e401.saved, false);
+    assert.equal(e401.probeStatus, 'auth_error');
+
+    const eTimeout = entries[1];
+    assert.equal(eTimeout.ok, false, 'Probe timeout must be audited as ok: false');
+    assert.equal(eTimeout.errorCode, 'NORA_CONNECTION_PROBE_TIMEOUT');
+    assert.equal(eTimeout.saved, false);
+    assert.equal(eTimeout.probeStatus, 'timeout');
+
+    const eBadSource = entries[2];
+    assert.equal(eBadSource.ok, false);
+    assert.equal(eBadSource.errorCode, 'NORA_CONNECTION_SOURCE_UNSUPPORTED');
+    assert.equal(eBadSource.source.includes(customSecret), false);
+    assert.equal(eBadSource.model.includes(customSecret), false);
+});
+
+test('Reverse proxy cleanup & readback: configureConnection and profile switch clear stale reverse_proxy when official source has no customUrl', async (t) => {
+    const stub = await startLocalProbeStub(t, (_req, res) => {
+        res.statusCode = 200;
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ data: [] }));
+    });
+    const mock = createStSecretsAndSettingsMock();
+    // Seed a stale reverse_proxy on existing settings
+    mock.getSettings().oai_settings.reverse_proxy = 'https://stale-proxy.example.com/v1';
+
+    const plane = new StChatGroupBgConnPlane(
+        { stateRoot: '/tmp/unused', userDataRoot: '/tmp/unused', uploadRoot: '/tmp/unused' },
+        mock.http,
+        {
+            allowLoopbackForTest: true,
+            dnsLookup: async () => [{ address: '93.184.216.34', family: 4 }],
+            probeFetch: async () => new Response(JSON.stringify({ data: [] }), { status: 200 }),
+        },
+    );
+
+    // 1. Configure official openai WITHOUT customUrl -> must clear stale reverse_proxy to ''
+    const cfgRes = await plane.configureConnection({
+        source: 'openai',
+        apiKey: 'sk-openai-official-clean',
+        model: 'gpt-4o-mini',
+        profileName: 'OpenAI 官方',
+        confirm: true,
+    });
+    assert.equal(cfgRes.ok, true);
+    assert.equal(cfgRes.saved, true);
+    assert.equal(mock.getSettings().oai_settings.chat_completion_source, 'openai');
+    assert.equal(mock.getSettings().oai_settings.openai_model, 'gpt-4o-mini');
+    assert.equal(mock.getSettings().oai_settings.reverse_proxy, '', 'Stale reverse_proxy must be cleared on official configure without customUrl');
+
+    // 2. Re-seed stale reverse_proxy, then switch to existing official DeepSeek profile (no api-url) -> must clear reverse_proxy to ''
+    mock.getSettings().oai_settings.reverse_proxy = 'https://stale-proxy.example.com/v1';
+    const swRes = await plane.manageConnectionProfile({
+        action: 'switch',
+        profileName: '常用 DeepSeek',
+        confirm: true,
+    });
+    assert.equal(swRes.ok, true);
+    assert.equal(mock.getSettings().oai_settings.chat_completion_source, 'deepseek');
+    assert.equal(mock.getSettings().oai_settings.reverse_proxy, '', 'Stale reverse_proxy must be cleared when switching to official profile without api-url');
+
+    // 3. Configure official openai WITH customUrl -> reverse_proxy is persisted and verified on readback
+    const proxyRes = await plane.configureConnection({
+        source: 'openai',
+        customUrl: stub.baseUrl,
+        apiKey: 'sk-openai-via-proxy',
+        model: 'gpt-4o',
+        profileName: 'OpenAI 反代',
+        confirm: true,
+    });
+    assert.equal(proxyRes.ok, true);
+    assert.equal(mock.getSettings().oai_settings.reverse_proxy, stub.baseUrl);
+});
+
+test('Unsupported customUrl on non-reverse-proxy official source (openrouter / groq) is rejected upfront with zero probes and zero writes', async () => {
+    const mock = createStSecretsAndSettingsMock();
+    const before = mock.snapshot();
+    let probeCount = 0;
+
+    const plane = new StChatGroupBgConnPlane(
+        { stateRoot: '/tmp/unused', userDataRoot: '/tmp/unused', uploadRoot: '/tmp/unused' },
+        mock.http,
+        {
+            probeFetch: async () => {
+                probeCount += 1;
+                return new Response(JSON.stringify({ data: [] }), { status: 200 });
+            },
+        },
+    );
+
+    for (const src of ['openrouter', 'groq']) {
+        await assert.rejects(
+            () => plane.configureConnection({
+                source: src,
+                customUrl: 'https://relay.example.com/v1',
+                apiKey: 'sk-test-no-proxy-9988',
+                model: 'some-model',
+                confirm: true,
+            }),
+            (err) => err?.code === 'NORA_CONNECTION_URL_UNSUPPORTED_FOR_SOURCE' && /custom/i.test(err.message),
+            `Expected NORA_CONNECTION_URL_UNSUPPORTED_FOR_SOURCE for ${src} with customUrl`,
+        );
+    }
+
+    assert.equal(probeCount, 0, 'Must perform zero probes when customUrl is unsupported for source');
+    assert.equal(mock.snapshot(), before, 'Settings and secrets must remain byte-for-byte unchanged');
+});
+
+test('Profile switch rolls back prior active secret handle when saveStSettings fails mid-switch', async () => {
+    const mock = createStSecretsAndSettingsMock();
+    // Add a second deepseek secret and a profile pointing to it
+    const writeRes = await mock.http.post('/api/secrets/write', {
+        key: 'api_key_deepseek',
+        value: 'sk-ds-alt-key',
+        label: 'DeepSeek 备用',
+    });
+    // Rotate back so sec-ds-1 is active initially
+    await mock.http.post('/api/secrets/rotate', { key: 'api_key_deepseek', id: 'sec-ds-1' });
+    mock.getSettings().extension_settings.connectionManager.profiles.push({
+        id: 'prof-ds-alt',
+        name: 'DeepSeek 备用档',
+        mode: 'cc',
+        api: 'deepseek',
+        model: 'deepseek-reasoner',
+        'secret-id': writeRes.id,
+    });
+    assert.equal(mock.getSecrets().api_key_deepseek.find((s) => s.id === 'sec-ds-1').active, true);
+
+    const plane = new StChatGroupBgConnPlane(
+        { stateRoot: '/tmp/unused', userDataRoot: '/tmp/unused', uploadRoot: '/tmp/unused' },
+        mock.http,
+    );
+
+    mock.setFailNextSettingsSave(true);
+    await assert.rejects(
+        () => plane.manageConnectionProfile({
+            action: 'switch',
+            profileName: 'DeepSeek 备用档',
+            confirm: true,
+        }),
+    );
+
+    assert.equal(
+        mock.getSecrets().api_key_deepseek.find((s) => s.id === 'sec-ds-1').active,
+        true,
+        'Prior active secret handle must be restored when saveStSettings fails during profile switch',
+    );
+    assert.equal(
+        mock.getSecrets().api_key_deepseek.find((s) => s.id === writeRes.id).active,
+        false,
+    );
+});

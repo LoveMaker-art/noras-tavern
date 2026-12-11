@@ -212,13 +212,14 @@ export function createToolRegistrar(server: McpServer, config: NoraMcpConfig, ht
             if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
               parsedBody = parsed;
               reloadRequired = parsed.reloadRequired === true;
-              if (result.isError === true && typeof parsed.code === "string") {
-                resultErrorCode = parsed.code;
-              }
             }
           } catch {
             // ignore non-JSON
           }
+        }
+        const resultOk = result.isError !== true && parsedBody?.ok !== false;
+        if (!resultOk && typeof parsedBody?.code === "string") {
+          resultErrorCode = parsedBody.code;
         }
         if (knownSecrets.length > 0 && result.content) {
           for (const block of result.content) {
@@ -230,12 +231,12 @@ export function createToolRegistrar(server: McpServer, config: NoraMcpConfig, ht
         await recordToolAudit(config, {
           ts: new Date().toISOString(),
           tool: name,
-          ok: result.isError !== true,
+          ok: resultOk,
           durationMs: Date.now() - started,
           reloadRequired,
           errorCode: resultErrorCode,
           ...extractConnectionAuditMeta(parsedBody),
-        });
+        }, knownSecrets);
         return result;
       } catch (error) {
         const request = error instanceof NoraRequestError ? error : null;
@@ -248,7 +249,7 @@ export function createToolRegistrar(server: McpServer, config: NoraMcpConfig, ht
           reloadRequired: false,
           errorCode,
           ...extractConnectionAuditMeta(null),
-        });
+        }, knownSecrets);
         const safeMessage = redactSecrets(
           request?.message || "Operation failed. Check input and instance; do not blindly retry writes.",
           knownSecrets,

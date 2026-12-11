@@ -737,6 +737,12 @@ export async function configureConnection(
   if (sourceCfg.source === "custom" && !rawCustomUrl) {
     throw new NoraRequestError("customUrl is required when source is 'custom'.", "NORA_CONNECTION_URL_REQUIRED");
   }
+  if (rawCustomUrl && sourceCfg.source !== "custom" && !sourceCfg.supportsReverseProxy) {
+    throw new NoraRequestError(
+      `Provider '${sourceCfg.source}' does not support a custom reverse proxy URL in SillyTavern. Omit customUrl to use the official endpoint, or use source='custom' for an OpenAI-compatible relay.`,
+      "NORA_CONNECTION_URL_UNSUPPORTED_FOR_SOURCE",
+    );
+  }
 
   let normalizedCustomUrl: string | null = null;
   if (rawCustomUrl) {
@@ -833,8 +839,8 @@ export async function configureConnection(
     nextOai[sourceCfg.modelKey] = model;
     if (sourceCfg.source === "custom" && normalizedCustomUrl) {
       nextOai.custom_url = normalizedCustomUrl;
-    } else if (sourceCfg.supportsReverseProxy && normalizedCustomUrl) {
-      nextOai.reverse_proxy = normalizedCustomUrl;
+    } else if (sourceCfg.supportsReverseProxy) {
+      nextOai.reverse_proxy = normalizedCustomUrl || "";
     }
     nextSettings.oai_settings = nextOai;
 
@@ -931,10 +937,17 @@ export async function configureConnection(
   const afterProfiles = Array.isArray(afterConnMgr.profiles) ? afterConnMgr.profiles.filter(isRecord) : [];
   const verifiedProfile = afterProfiles.find((p) => String(p.id || "") === profileId);
 
+  const urlReadbackOk = sourceCfg.source === "custom"
+    ? afterOai.custom_url === normalizedCustomUrl
+    : (sourceCfg.supportsReverseProxy
+      ? String(afterOai.reverse_proxy ?? "") === (normalizedCustomUrl || "")
+      : true);
+
   if (
     afterSettings.main_api !== "openai"
     || afterOai.chat_completion_source !== sourceCfg.source
     || afterOai[sourceCfg.modelKey] !== model
+    || !urlReadbackOk
     || afterConnMgr.selectedProfile !== profileId
     || !verifiedProfile
   ) {
@@ -1059,6 +1072,8 @@ export async function manageConnectionProfile(
         nextSettings.main_api = "openai";
       }
       const sourceCfg = CHAT_COMPLETION_SOURCE_CONFIG[targetApi];
+      let expectedCustomUrl: string | null = null;
+      let expectedReverseProxy: string | null = null;
       if (targetApi) {
         nextOai.chat_completion_source = targetApi;
         if (targetModel && sourceCfg) {
@@ -1068,9 +1083,14 @@ export async function manageConnectionProfile(
           const safeUrl = validateSafeEndpointUrl(targetApiUrl, options);
           if (targetApi === "custom") {
             nextOai.custom_url = safeUrl;
+            expectedCustomUrl = safeUrl;
           } else if (sourceCfg?.supportsReverseProxy) {
             nextOai.reverse_proxy = safeUrl;
+            expectedReverseProxy = safeUrl;
           }
+        } else if (sourceCfg?.supportsReverseProxy) {
+          nextOai.reverse_proxy = "";
+          expectedReverseProxy = "";
         }
       }
       nextSettings.oai_settings = nextOai;
@@ -1081,20 +1101,35 @@ export async function manageConnectionProfile(
       nextSettings.extension_settings = extSettings;
 
       let secretRotated = false;
+      let priorActiveSecretId: string | null = null;
       if (targetSecretId && sourceCfg) {
         const currentSecrets = parseSanitizedSecretState(await http.post("/api/secrets/read", {}), sourceCfg.source);
+        const activePrior = currentSecrets.find((s) => s.active);
+        priorActiveSecretId = activePrior ? activePrior.id : null;
         if (currentSecrets.some((s) => s.id === targetSecretId)) {
           await http.post("/api/secrets/rotate", { key: sourceCfg.secretKey, id: targetSecretId }, { acceptTextOk: true });
           secretRotated = true;
         }
       }
 
-      await saveStSettings(http, nextSettings);
+      try {
+        await saveStSettings(http, nextSettings);
+      } catch (error) {
+        if (secretRotated && sourceCfg && priorActiveSecretId && priorActiveSecretId !== targetSecretId) {
+          await http.post("/api/secrets/rotate", { key: sourceCfg.secretKey, id: priorActiveSecretId }, { acceptTextOk: true }).catch(() => {});
+        }
+        throw error;
+      }
 
       const { settings: afterSettings } = await readStSettings(http);
+      const afterOai = isRecord(afterSettings.oai_settings) ? afterSettings.oai_settings : {};
       const afterExt = isRecord(afterSettings.extension_settings) ? afterSettings.extension_settings : {};
       const afterConnMgr = isRecord(afterExt.connectionManager) ? afterExt.connectionManager : {};
-      if (afterConnMgr.selectedProfile !== targetId) {
+      if (
+        afterConnMgr.selectedProfile !== targetId
+        || (expectedCustomUrl !== null && afterOai.custom_url !== expectedCustomUrl)
+        || (expectedReverseProxy !== null && String(afterOai.reverse_proxy ?? "") !== expectedReverseProxy)
+      ) {
         throw new NoraRequestError("Connection Profile switch failed readback verification.", "NORA_SETTINGS_VERIFY_FAILED");
       }
 
