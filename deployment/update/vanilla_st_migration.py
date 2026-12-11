@@ -321,16 +321,36 @@ def _run_legacy_native_lifecycle(
     *,
     port: int | None = None,
 ) -> None:
-    script = install_root / "apps/tavern-runtime/native_lifecycle.py"
+    app_dir = install_root / "apps/tavern-runtime"
+    script = app_dir / "native_lifecycle.py"
+    contract_file = app_dir / "native-runtime.json"
+    # When running inside a delegated update operation (NORA_OPERATION_* active),
+    # spawning native_lifecycle.py as a CLI subprocess inherits the parent update's
+    # operation-control socket and gets rejected with OPERATION_CAPABILITY_REJECTED.
+    # Mirror update.py's standalone_runtime() pattern: invoke NativeRuntime in-process
+    # when the full contract is present, and strip NORA_OPERATION_* in the subprocess fallback.
+    if operation in ("stop", "start") and script.is_file() and contract_file.is_file():
+        spec = importlib.util.spec_from_file_location("nora_legacy_native_lifecycle_inproc", script)
+        if spec and spec.loader:
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            if hasattr(module, "RuntimeContract") and hasattr(module, "NativeRuntime"):
+                contract = module.RuntimeContract.from_dict(json.loads(contract_file.read_text(encoding="utf-8")))
+                runtime = module.NativeRuntime(install_root, app_dir, install_root / "tavern-state", contract)
+                if operation == "stop":
+                    runtime.stop_run()
+                else:
+                    runtime.start(port=int(port or 8799))
+                return
     cmd = [sys.executable, "-B", str(script), operation]
     if operation != "stop" and port is not None:
         cmd.extend(["--port", str(int(port))])
     env = {
-        **os.environ,
+        **{k: v for k, v in os.environ.items() if not k.startswith("NORA_OPERATION_")},
         "HERMES_HOME": str(hermes_home),
         "TAVERN_DATA_ROOT": str(install_root),
         "TAVERN_STATE_DIR": str(install_root / "tavern-state"),
-        "TAVERN_APP_DIR": str(install_root / "apps/tavern-runtime"),
+        "TAVERN_APP_DIR": str(app_dir),
     }
     res = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=60, check=False)
     if res.returncode != 0:

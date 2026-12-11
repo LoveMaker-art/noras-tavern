@@ -1203,10 +1203,21 @@ def _run_vanilla_npm_ci(candidate, work):
         str(Path(work) / "npm-cache"),
     ]
     log("在临时目录为原版 SillyTavern 准备锁定依赖，原服务继续运行")
-    if _standalone_execution is not None:
-        standalone_run(full_cmd, cwd=candidate, timeout=300, check=True, text=True)
-    else:
-        subprocess.run(full_cmd, cwd=candidate, timeout=300, check=True, text=True, capture_output=True)
+    last_error = None
+    for attempt in range(1, 3):
+        try:
+            if _standalone_execution is not None:
+                standalone_run(full_cmd, cwd=candidate, timeout=300, check=True, text=True)
+            else:
+                subprocess.run(full_cmd, cwd=candidate, timeout=300, check=True, text=True, capture_output=True)
+            return
+        except subprocess.CalledProcessError as err:
+            last_error = err
+            if attempt < 2:
+                log("原版 SillyTavern 依赖安装遇到网络波动，正在复用本地缓存重试一次")
+                time.sleep(3)
+    if last_error is not None:
+        raise last_error
 
 
 def prepare_vanilla_st_candidate(release_dir, work, install_root, manifest):
