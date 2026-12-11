@@ -333,6 +333,7 @@ def _run_legacy_native_lifecycle(
         spec = importlib.util.spec_from_file_location("nora_legacy_native_lifecycle_inproc", script)
         if spec and spec.loader:
             module = importlib.util.module_from_spec(spec)
+            sys.modules[spec.name] = module
             spec.loader.exec_module(module)
             if hasattr(module, "RuntimeContract") and hasattr(module, "NativeRuntime"):
                 contract = module.RuntimeContract.from_dict(json.loads(contract_file.read_text(encoding="utf-8")))

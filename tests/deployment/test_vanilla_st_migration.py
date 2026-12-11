@@ -1299,14 +1299,18 @@ class VanillaStMigrationTests(unittest.TestCase):
             record = root / "calls.jsonl"
 
             # 1. With native-runtime.json present, executes NativeRuntime in-process (never spawns CLI subprocess)
+            # Use @dataclass to match real native_lifecycle.py (requires sys.modules registration before exec_module)
             (app / "native-runtime.json").write_text(json.dumps({"schema": 1}), encoding="utf-8")
             (app / "native_lifecycle.py").write_text(
+                "from dataclasses import dataclass\n"
                 "import json\n"
                 "from pathlib import Path\n"
+                "@dataclass\n"
                 "class RuntimeContract:\n"
+                "    schema: int = 1\n"
                 "    @classmethod\n"
                 "    def from_dict(cls, value):\n"
-                "        return value\n"
+                "        return cls(schema=value.get('schema', 1))\n"
                 "class NativeRuntime:\n"
                 "    def __init__(self, root, app_dir, state_dir, contract):\n"
                 "        self.root = Path(root)\n"
