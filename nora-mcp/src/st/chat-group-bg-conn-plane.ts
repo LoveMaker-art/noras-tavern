@@ -14,6 +14,7 @@ import {
   saveStSettings,
 } from "./st-helpers.js";
 import {
+  CHAT_COMPLETION_SOURCE_CONFIG,
   type ConnectionProbeOptions,
   configureConnection as configureStConnection,
   listConnectionSecrets as listStConnectionSecrets,
@@ -24,30 +25,50 @@ import {
 const ALLOWED_BG_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif"]);
 const MAX_BG_BYTES = 12 * 1024 * 1024;
 
-const SOURCE_MODEL_KEY_MAP: Record<string, string> = {
-  openai: "openai_model",
-  claude: "claude_model",
-  makersuite: "google_model",
+const SOURCE_MODEL_KEY_MAP: Readonly<Record<string, string>> = Object.freeze({
+  ...Object.fromEntries(
+    Object.values(CHAT_COMPLETION_SOURCE_CONFIG).map((cfg) => [cfg.source, cfg.modelKey]),
+  ),
+  // Read-only compatibility for Vertex AI (not an API-key source in CHAT_COMPLETION_SOURCE_CONFIG)
   vertexai: "vertexai_model",
-  openrouter: "openrouter_model",
-  ai21: "ai21_model",
-  mistralai: "mistralai_model",
-  cohere: "cohere_model",
-  perplexity: "perplexity_model",
-  groq: "groq_model",
-  deepseek: "deepseek_model",
-  xai: "xai_model",
-  moonshot: "moonshot_model",
-  siliconflow: "siliconflow_model",
-  minimax: "minimax_model",
-  chutes: "chutes_model",
-  electronhub: "electronhub_model",
-  nanogpt: "nanogpt_model",
-  aimlapi: "aimlapi_model",
-  pollinations: "pollinations_model",
-  cometapi: "cometapi_model",
-  custom: "custom_model",
-};
+});
+
+function buildBackgroundUrl(fileName: string): string {
+  return `url("backgrounds/${encodeURIComponent(fileName)}")`;
+}
+
+function extractActiveBackgroundName(settings: Record<string, unknown>): string | null {
+  if (isRecord(settings.background) && typeof settings.background.name === "string" && settings.background.name.trim()) {
+    return settings.background.name.trim();
+  }
+  if (typeof settings.background_all === "string" && settings.background_all.trim()) {
+    return settings.background_all.trim();
+  }
+  return null;
+}
+
+function formatJsonlAsPlainText(raw: string): string {
+  const lines = raw.split(/\r?\n/);
+  let buffer = "";
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const data = JSON.parse(trimmed);
+      if (!isRecord(data) || data.is_system) continue;
+      if (typeof data.mes === "string" && data.mes) {
+        const name = typeof data.name === "string" ? data.name : "";
+        const extra = isRecord(data.extra) ? data.extra : null;
+        const displayText = extra && typeof extra.display_text === "string" ? extra.display_text : data.mes;
+        const message = displayText.replace(/\r?\n/g, "\n");
+        buffer += `${name}: ${message}\n\n`;
+      }
+    } catch {
+      // Ignore unparseable/partial line safely
+    }
+  }
+  return buffer;
+}
 
 type ConfigSubset = Pick<NoraMcpConfig, "stateRoot" | "userDataRoot" | "uploadRoot">;
 
@@ -117,12 +138,41 @@ export class StChatGroupBgConnPlane {
       }
       const nextFile = ensureJsonlName(request.newName, "newName");
       const targetPath = await resolveInsideRoot(loc.folder, nextFile, { mustExist: false, rejectSymlinkLeaf: true });
-      await this.http.post("/api/chats/rename", {
-        is_group: isGroup,
-        avatar_url: loc.avatarUrl,
-        original_file: loc.fileName,
-        renamed_file: nextFile,
-      });
+      if (isGroup) {
+        if (nextFile !== loc.fileName) {
+          const targetExists = await fs.access(targetPath).then(() => true, () => false);
+          if (targetExists) {
+            throw new NoraRequestError(`Group chat '${nextFile}' already exists.`, "NORA_CHAT_RENAME_CONFLICT");
+          }
+          await fs.rename(loc.fullPath, targetPath);
+          const oldChatId = path.parse(loc.fileName).name;
+          const newChatId = path.parse(nextFile).name;
+          const allGroups = await this.http.post("/api/groups/all", {}).catch(() => null);
+          if (Array.isArray(allGroups)) {
+            for (const item of allGroups) {
+              if (!isRecord(item) || !item.id) continue;
+              const matchesCurrent = item.chat_id === oldChatId;
+              const hasInChats = Array.isArray(item.chats) && item.chats.includes(oldChatId);
+              if (!matchesCurrent && !hasInChats) continue;
+              const updatedGroup: Record<string, unknown> = {
+                ...item,
+                ...(matchesCurrent ? { chat_id: newChatId } : {}),
+                ...(hasInChats
+                  ? { chats: (item.chats as unknown[]).map((entry) => (entry === oldChatId ? newChatId : entry)) }
+                  : {}),
+              };
+              await this.http.post("/api/groups/edit", updatedGroup);
+            }
+          }
+        }
+      } else {
+        await this.http.post("/api/chats/rename", {
+          is_group: false,
+          avatar_url: loc.avatarUrl,
+          original_file: loc.fileName,
+          renamed_file: nextFile,
+        });
+      }
       const exists = await fs.access(targetPath).then(() => true, () => false);
       if (!exists) {
         throw new NoraRequestError("Renamed chat file could not be verified on disk.", "NORA_CHAT_VERIFY_FAILED");
@@ -133,6 +183,7 @@ export class StChatGroupBgConnPlane {
         verified: true,
         reloadRequired: true,
         action: "rename",
+        ...(isGroup ? { isGroup: true } : {}),
         previousFile: loc.fileName,
         chatFile: nextFile,
       };
@@ -142,22 +193,29 @@ export class StChatGroupBgConnPlane {
       const format = request.format || "jsonl";
       const base = path.parse(loc.fileName).name;
       const exportFileName = `${base}-${Date.now()}.${format}`;
-      const resp = await this.http.post("/api/chats/export", {
-        is_group: isGroup,
-        avatar_url: loc.avatarUrl,
-        file: loc.fileName,
-        exportfilename: exportFileName,
-        format,
-      });
-      const content = isRecord(resp) && typeof resp.result === "string"
-        ? resp.result
-        : await fs.readFile(loc.fullPath, "utf8");
+      let content: string;
+      if (isGroup) {
+        const raw = await fs.readFile(loc.fullPath, "utf8");
+        content = format === "txt" ? formatJsonlAsPlainText(raw) : raw;
+      } else {
+        const resp = await this.http.post("/api/chats/export", {
+          is_group: false,
+          avatar_url: loc.avatarUrl,
+          file: loc.fileName,
+          exportfilename: exportFileName,
+          format,
+        });
+        content = isRecord(resp) && typeof resp.result === "string"
+          ? resp.result
+          : await fs.readFile(loc.fullPath, "utf8");
+      }
       const written = await atomicWriteExportFile(this.config.stateRoot, exportFileName, content);
       return {
         ok: true,
         saved: true,
         reloadRequired: false,
         action: "export",
+        ...(isGroup ? { isGroup: true } : {}),
         chatFile: loc.fileName,
         format,
         exportPath: written.exportPath,
@@ -415,9 +473,7 @@ export class StChatGroupBgConnPlane {
     backgrounds.sort();
 
     const { settings } = await readStSettings(this.http);
-    const activeBackground = typeof settings.background_all === "string" && settings.background_all
-      ? settings.background_all
-      : null;
+    const activeBackground = extractActiveBackgroundName(settings);
 
     return {
       ok: true,
@@ -485,12 +541,21 @@ export class StChatGroupBgConnPlane {
         throw new NoraRequestError(`Background '${safeName}' does not exist.`, "NORA_BACKGROUND_NOT_FOUND");
       }
       const { settings } = await readStSettings(this.http);
+      const currentBg = isRecord(settings.background) ? settings.background : {};
+      const expectedUrl = buildBackgroundUrl(safeName);
+      const nextBackground: Record<string, unknown> = {
+        fitting: "classic",
+        ...currentBg,
+        name: safeName,
+        url: expectedUrl,
+      };
       await saveStSettings(this.http, {
         ...settings,
-        background_all: safeName,
+        background: nextBackground,
       });
       const after = await readStSettings(this.http);
-      if (after.settings.background_all !== safeName) {
+      const afterBg = isRecord(after.settings.background) ? after.settings.background : {};
+      if (afterBg.name !== safeName || afterBg.url !== expectedUrl) {
         throw new NoraRequestError("Default background update failed readback verification.", "NORA_SETTINGS_VERIFY_FAILED");
       }
       return {
@@ -500,6 +565,8 @@ export class StChatGroupBgConnPlane {
         reloadRequired: true,
         action: "set_default",
         name: safeName,
+        url: expectedUrl,
+        background: afterBg,
       };
     }
 
@@ -532,7 +599,9 @@ export class StChatGroupBgConnPlane {
     const activeModel = typeof oai[modelField] === "string" ? oai[modelField] : null;
     const rawCustomUrl = typeof oai.custom_url === "string" ? oai.custom_url : "";
     const customUrl = rawCustomUrl ? redactSecrets(rawCustomUrl) : null;
-    const selectedProxy = typeof settings.selected_proxy === "string" ? settings.selected_proxy : "";
+    const selectedProxy = isRecord(settings.selected_proxy) && typeof settings.selected_proxy.name === "string"
+      ? settings.selected_proxy.name
+      : (typeof settings.selected_proxy === "string" ? settings.selected_proxy : "");
     const activeConnectionProfile = typeof connMgr.selectedProfile === "string" && connMgr.selectedProfile
       ? connMgr.selectedProfile
       : null;
@@ -578,10 +647,74 @@ export class StChatGroupBgConnPlane {
     const nextSettings: Record<string, unknown> = { ...settings };
     const nextOai: Record<string, unknown> = isRecord(settings.oai_settings) ? { ...settings.oai_settings } : {};
     const updatedFields: string[] = [];
+    const pushUpdated = (field: string) => {
+      if (!updatedFields.includes(field)) updatedFields.push(field);
+    };
+
+    let matchedProfile: Record<string, unknown> | null = null;
+    if (request.profileName !== undefined || request.profileId !== undefined) {
+      const extSettings = isRecord(settings.extension_settings) ? { ...settings.extension_settings } : {};
+      const connMgr = isRecord(extSettings.connectionManager) ? { ...extSettings.connectionManager } : {};
+      const profiles = Array.isArray(connMgr.profiles) ? connMgr.profiles.filter(isRecord) : [];
+      const wantId = request.profileId?.trim() || "";
+      const wantName = request.profileName?.trim() || "";
+      const matches = profiles.filter((p) =>
+        (wantId && String(p.id || "") === wantId)
+        || (!wantId && wantName && String(p.name || "") === wantName),
+      );
+      if (matches.length === 0 || typeof matches[0].id !== "string") {
+        throw new NoraRequestError("Requested Connection Profile was not found.", "NORA_CONNECTION_PROFILE_NOT_FOUND");
+      }
+      if (matches.length > 1) {
+        throw new NoraRequestError(
+          "Multiple Connection Profiles match that name; specify profileId instead.",
+          "NORA_CONNECTION_PROFILE_AMBIGUOUS",
+        );
+      }
+      matchedProfile = matches[0];
+      connMgr.selectedProfile = matchedProfile.id;
+      extSettings.connectionManager = connMgr;
+      nextSettings.extension_settings = extSettings;
+      pushUpdated("activeConnectionProfile");
+
+      // Sync non-secret runtime fields from the selected profile before applying explicit overrides
+      const profileMode = typeof matchedProfile.mode === "string" ? matchedProfile.mode.trim().toLowerCase() : "";
+      const profileApi = typeof matchedProfile.api === "string" ? matchedProfile.api.trim().toLowerCase() : "";
+      const profileModel = typeof matchedProfile.model === "string" ? matchedProfile.model.trim() : "";
+      const profileApiUrl = typeof matchedProfile["api-url"] === "string" ? matchedProfile["api-url"].trim() : "";
+
+      if (profileMode === "cc" || !profileMode) {
+        nextSettings.main_api = "openai";
+        pushUpdated("mainApi");
+      }
+      if (profileApi) {
+        nextOai.chat_completion_source = profileApi;
+        pushUpdated("chatCompletionSource");
+        const profileSourceCfg = CHAT_COMPLETION_SOURCE_CONFIG[profileApi];
+        if (profileModel) {
+          const modelKey = SOURCE_MODEL_KEY_MAP[profileApi] || "custom_model";
+          nextOai[modelKey] = profileModel;
+          pushUpdated(`model(${modelKey})`);
+        }
+        if (profileApiUrl) {
+          const safeUrl = validateSafeEndpointUrl(profileApiUrl, this.connectionOptions);
+          if (profileApi === "custom") {
+            nextOai.custom_url = safeUrl;
+            pushUpdated("customUrl");
+          } else if (profileSourceCfg?.supportsReverseProxy) {
+            nextOai.reverse_proxy = safeUrl;
+            pushUpdated("reverseProxy");
+          }
+        } else if (profileSourceCfg?.supportsReverseProxy) {
+          nextOai.reverse_proxy = "";
+          pushUpdated("reverseProxy");
+        }
+      }
+    }
 
     if (request.mainApi !== undefined) {
       nextSettings.main_api = request.mainApi.trim();
-      updatedFields.push("mainApi");
+      pushUpdated("mainApi");
     }
 
     const effectiveSource = request.chatCompletionSource !== undefined
@@ -590,40 +723,55 @@ export class StChatGroupBgConnPlane {
 
     if (request.chatCompletionSource !== undefined) {
       nextOai.chat_completion_source = effectiveSource;
-      updatedFields.push("chatCompletionSource");
+      pushUpdated("chatCompletionSource");
     }
 
     if (request.model !== undefined) {
       const modelKey = SOURCE_MODEL_KEY_MAP[effectiveSource] || "custom_model";
       nextOai[modelKey] = request.model.trim();
-      updatedFields.push(`model(${modelKey})`);
+      pushUpdated(`model(${modelKey})`);
     }
 
     if (request.customUrl !== undefined) {
       nextOai.custom_url = request.customUrl === "" ? "" : validateSafeEndpointUrl(request.customUrl, this.connectionOptions);
-      updatedFields.push("customUrl");
+      pushUpdated("customUrl");
     }
 
+    let expectedProxyName: string | null = null;
     if (request.selectedProxy !== undefined) {
-      nextSettings.selected_proxy = request.selectedProxy.trim();
-      updatedFields.push("selectedProxy");
-    }
-
-    if (request.profileName !== undefined || request.profileId !== undefined) {
-      const extSettings = isRecord(settings.extension_settings) ? { ...settings.extension_settings } : {};
-      const connMgr = isRecord(extSettings.connectionManager) ? { ...extSettings.connectionManager } : {};
-      const profiles = Array.isArray(connMgr.profiles) ? connMgr.profiles.filter(isRecord) : [];
-      const matched = profiles.find((p) =>
-        (request.profileId && String(p.id || "") === request.profileId)
-        || (request.profileName && String(p.name || "") === request.profileName),
-      );
-      if (!matched || typeof matched.id !== "string") {
-        throw new NoraRequestError("Requested Connection Profile was not found.", "NORA_CONNECTION_PROFILE_NOT_FOUND");
+      if (typeof request.selectedProxy !== "string") {
+        throw new NoraRequestError("selectedProxy must be a proxy preset name string.", "NORA_CONNECTION_PROXY_INVALID");
       }
-      connMgr.selectedProfile = matched.id;
-      extSettings.connectionManager = connMgr;
-      nextSettings.extension_settings = extSettings;
-      updatedFields.push("activeConnectionProfile");
+      const wantedProxy = request.selectedProxy.trim();
+      const rawProxies = Array.isArray(settings.proxies) ? settings.proxies.filter(isRecord) : [];
+      if (!wantedProxy || wantedProxy.toLowerCase() === "none") {
+        const noneEntry = rawProxies.find((p) => typeof p.name === "string" && p.name.toLowerCase() === "none");
+        nextSettings.selected_proxy = noneEntry
+          ? {
+            ...noneEntry,
+            name: String(noneEntry.name),
+            url: typeof noneEntry.url === "string" ? noneEntry.url : "",
+            password: typeof noneEntry.password === "string" ? noneEntry.password : "",
+          }
+          : { name: "None", url: "", password: "" };
+        expectedProxyName = String((nextSettings.selected_proxy as Record<string, unknown>).name);
+      } else {
+        const matchedProxy = rawProxies.find((p) => typeof p.name === "string" && p.name === wantedProxy);
+        if (!matchedProxy) {
+          throw new NoraRequestError(
+            `Proxy preset '${wantedProxy}' was not found in settings.proxies.`,
+            "NORA_CONNECTION_PROXY_NOT_FOUND",
+          );
+        }
+        nextSettings.selected_proxy = {
+          ...matchedProxy,
+          name: String(matchedProxy.name),
+          url: typeof matchedProxy.url === "string" ? matchedProxy.url : "",
+          password: typeof matchedProxy.password === "string" ? matchedProxy.password : "",
+        };
+        expectedProxyName = String(matchedProxy.name);
+      }
+      pushUpdated("selectedProxy");
     }
 
     if (updatedFields.length === 0) {
@@ -636,6 +784,12 @@ export class StChatGroupBgConnPlane {
     const after = await this.getConnection();
     if (request.chatCompletionSource !== undefined && after.chatCompletionSource !== effectiveSource) {
       throw new NoraRequestError("Connection source update failed readback verification.", "NORA_SETTINGS_VERIFY_FAILED");
+    }
+    if (matchedProfile && after.activeConnectionProfile !== matchedProfile.id) {
+      throw new NoraRequestError("Connection Profile selection failed readback verification.", "NORA_SETTINGS_VERIFY_FAILED");
+    }
+    if (expectedProxyName !== null && after.selectedProxy !== expectedProxyName) {
+      throw new NoraRequestError("Selected proxy update failed readback verification.", "NORA_SETTINGS_VERIFY_FAILED");
     }
 
     return {

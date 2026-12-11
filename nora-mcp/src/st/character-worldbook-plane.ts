@@ -537,7 +537,8 @@ export class StCharacterWorldbookPlane {
 
     const available = new Set(await this.listWorldbookNames());
     const { settings } = await readStSettings(this.http);
-    const currentWi = isRecord(settings.world_info) ? settings.world_info : {};
+    const currentWiSettings = isRecord(settings.world_info_settings) ? settings.world_info_settings : {};
+    const currentWi = isRecord(currentWiSettings.world_info) ? currentWiSettings.world_info : {};
     let nextList: string[];
 
     if (request.books !== undefined) {
@@ -566,15 +567,19 @@ export class StCharacterWorldbookPlane {
 
     const nextSettings: Record<string, unknown> = {
       ...settings,
-      world_info: {
-        ...currentWi,
-        globalSelect: nextList,
+      world_info_settings: {
+        ...currentWiSettings,
+        world_info: {
+          ...currentWi,
+          globalSelect: nextList,
+        },
       },
     };
     await saveStSettings(this.http, nextSettings);
 
     const after = await readStSettings(this.http);
-    const afterWi = isRecord(after.settings.world_info) ? after.settings.world_info : {};
+    const afterWiSettings = isRecord(after.settings.world_info_settings) ? after.settings.world_info_settings : {};
+    const afterWi = isRecord(afterWiSettings.world_info) ? afterWiSettings.world_info : {};
     const verified = asStringArray(afterWi.globalSelect);
     if (verified.length !== nextList.length || verified.some((v, idx) => v !== nextList[idx])) {
       throw new NoraRequestError("Global worldbook selection failed readback verification.", "NORA_SETTINGS_VERIFY_FAILED");

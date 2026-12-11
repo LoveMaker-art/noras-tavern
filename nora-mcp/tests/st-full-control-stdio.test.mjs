@@ -196,3 +196,80 @@ test('Stdio st-mcp -> vanilla ST 1.19.1 end-to-end exercises new control planes,
     assert.match(auditLog, /st\.connection\.get/);
     assert.equal(auditLog.includes('sk-super-secret'), false);
 });
+
+test('Regression: st.chat.authors_note action:get works in read-only mode while action:update is blocked', async t => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'st-mcp-ro-an-')));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const dataRoot = path.join(root, 'vanilla-st');
+    const userDataRoot = path.join(dataRoot, 'default-user');
+    const stRoot = path.join(root, 'st-app');
+    const logsDir = path.join(root, 'logs');
+    const configPath = path.join(root, 'vanilla-st-runtime', 'config.yaml');
+    for (const dir of [path.join(userDataRoot, 'chats', 'Alice'), stRoot, logsDir, path.dirname(configPath)]) {
+        await fs.mkdir(dir, { recursive: true });
+    }
+    await fs.writeFile(path.join(stRoot, 'package.json'), JSON.stringify({ name: 'sillytavern', version: '1.19.1' }));
+    const chatPath = path.join(userDataRoot, 'chats', 'Alice', 'session.jsonl');
+    const initialChat = [
+        JSON.stringify({ user_name: 'Player', character_name: 'Alice', chat_metadata: { note_prompt: 'Read-only note', note_depth: 3, note_interval: 1 } }),
+        JSON.stringify({ name: 'Alice', is_user: false, mes: 'Hello.' }),
+    ].join('\n') + '\n';
+    await fs.writeFile(chatPath, initialChat);
+
+    const srv = http.createServer((req, res) => {
+        res.setHeader('content-type', 'application/json');
+        if (req.url === '/version') {
+            res.end(JSON.stringify({ pkgVersion: '1.19.1', gitBranch: 'release' }));
+            return;
+        }
+        if (req.url === '/csrf-token') {
+            res.end(JSON.stringify({ token: 'csrf-ro' }));
+            return;
+        }
+        res.statusCode = 404;
+        res.end(JSON.stringify({ error: 'not found' }));
+    });
+    await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    t.after(() => srv.close());
+    const port = srv.address().port;
+    await fs.writeFile(configPath, `port: ${port}\ndataRoot: ${JSON.stringify(dataRoot)}\nlisten: false\n`);
+
+    const transport = new StdioClientTransport({
+        command: process.execPath,
+        args: [path.join(mcpRoot, 'dist', 'server.js')],
+        env: {
+            PATH: process.env.PATH || '',
+            ST_MCP_MODE: 'read-only',
+            ST_MCP_RUNTIME_MODE: 'vanilla-st',
+            ST_MCP_STATE_ROOT: root,
+            ST_MCP_ST_ROOT: stRoot,
+            ST_MCP_NATIVE_DATA_ROOT: dataRoot,
+            ST_MCP_USER_DATA_ROOT: userDataRoot,
+            ST_MCP_CONFIG_PATH: configPath,
+            ST_MCP_BASE_URL: `http://127.0.0.1:${port}`,
+            ST_MCP_LOG_DIRS: logsDir,
+        },
+        stderr: 'pipe',
+    });
+    const client = new Client({ name: 'st-ro-client', version: '0.1.0' });
+    await client.connect(transport);
+    t.after(() => client.close().catch(() => {}));
+
+    const got = await client.callTool({
+        name: 'st.chat.authors_note',
+        arguments: { action: 'get', avatar: 'Alice.png', chatFile: 'session.jsonl' },
+    });
+    assert.equal(got.isError === true, false);
+    const gotData = JSON.parse(got.content[0].text);
+    assert.equal(gotData.ok, true);
+    assert.equal(gotData.note.prompt, 'Read-only note');
+
+    const blocked = await client.callTool({
+        name: 'st.chat.authors_note',
+        arguments: { action: 'update', avatar: 'Alice.png', chatFile: 'session.jsonl', prompt: 'Mutated', confirm: true },
+    });
+    assert.equal(blocked.isError, true);
+    const blockedData = JSON.parse(blocked.content[0].text);
+    assert.equal(blockedData.code, 'NORA_READ_ONLY_DENIED');
+    assert.equal(await fs.readFile(chatPath, 'utf8'), initialChat);
+});

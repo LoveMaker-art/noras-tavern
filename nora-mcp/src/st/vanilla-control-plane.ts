@@ -8,6 +8,11 @@ import type { NoraHttpClient } from "../http.js";
 import { parseCardForPreflight } from "./card-preflight.js";
 import { assertNotCredentialPath, assertSafeRelativeSegment, resolveInsideRoot } from "./path-guard.js";
 import { redactSecrets } from "./redact.js";
+import {
+  assertNoSensitiveFields,
+  buildOpenAiPresetOaiPatch,
+  ensureCharacterRegexAllowed,
+} from "./st-helpers.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -465,14 +470,32 @@ export class VanillaStControlPlane {
       throw new NoraRequestError("Imported character was not found on readback.", "NORA_CHARACTER_IMPORT_UNCONFIRMED");
     }
 
+    const importedAvatar = String(found.avatar);
+    const foundData = isRecord(found.data) ? found.data : {};
+    const foundExts = isRecord(foundData.extensions) ? foundData.extensions : {};
+    let hasRegexScripts = Array.isArray(foundExts.regex_scripts) && foundExts.regex_scripts.length > 0;
+    if (!hasRegexScripts) {
+      const preflight = await parseCardForPreflight(resolved).catch(() => null);
+      if (preflight && preflight.regexScriptCount > 0) {
+        hasRegexScripts = true;
+      }
+    }
+
+    let regexAllowed = false;
+    if (hasRegexScripts) {
+      const allowRes = await ensureCharacterRegexAllowed(this.http, importedAvatar);
+      regexAllowed = allowRes.allowed;
+    }
+
     return {
       ok: true,
       saved: true,
       verified: true,
       reloadRequired: true,
       fileName,
-      avatar: String(found.avatar),
-      characterName: typeof found.name === "string" ? found.name : path.parse(String(found.avatar)).name,
+      avatar: importedAvatar,
+      characterName: typeof found.name === "string" ? found.name : path.parse(importedAvatar).name,
+      regexAllowed,
     };
   }
 
@@ -626,6 +649,7 @@ export class VanillaStControlPlane {
   }): Promise<Record<string, unknown>> {
     assertConfirmed(request.confirm);
     const safePresetName = assertSafeRelativeSegment(request.presetName.trim(), "presetName");
+    let loadedPreset: Record<string, unknown> | null = null;
 
     if (request.importFilePath) {
       assertNotCredentialPath(request.importFilePath);
@@ -644,24 +668,51 @@ export class VanillaStControlPlane {
       if (!isRecord(parsedPreset)) {
         throw new NoraRequestError("Preset file must be a JSON object.", "NORA_PRESET_INVALID");
       }
+      assertNoSensitiveFields(parsedPreset, "preset");
       await this.http.post("/api/presets/save", {
         apiId: "openai",
         name: safePresetName,
         preset: parsedPreset,
       });
+      loadedPreset = parsedPreset;
     }
 
     const { envelope, settings } = await this.readSettings();
-    const knownPresets = new Set(asStringArray(envelope.openai_setting_names));
-    const diskPresetPath = path.join(this.config.userDataRoot, "OpenAI Settings", `${safePresetName}.json`);
+    const knownPresets = new Set(
+      Array.isArray(envelope.openai_setting_names)
+        ? asStringArray(envelope.openai_setting_names)
+        : (isRecord(envelope.openai_setting_names) ? Object.keys(envelope.openai_setting_names) : []),
+    );
+    const presetsDir = path.join(this.config.userDataRoot, "OpenAI Settings");
+    const diskPresetPath = path.join(presetsDir, `${safePresetName}.json`);
     const diskExists = await fs.access(diskPresetPath).then(() => true, () => false);
     if (!request.importFilePath && !knownPresets.has(safePresetName) && !diskExists) {
       throw new NoraRequestError(`Preset '${safePresetName}' was not found.`, "NORA_PRESET_NOT_FOUND");
     }
 
-    const oaiPatch: Record<string, unknown> = {
-      preset_settings_openai: safePresetName,
-    };
+    if (!loadedPreset && diskExists) {
+      try {
+        const safeDiskPath = await resolveInsideRoot(presetsDir, `${safePresetName}.json`, { rejectSymlinkLeaf: true });
+        const parsed = JSON.parse(await fs.readFile(safeDiskPath, "utf8"));
+        if (isRecord(parsed)) loadedPreset = parsed;
+      } catch {
+        // Fallback to envelope below
+      }
+    }
+    if (!loadedPreset && isRecord(envelope.openai_setting_names) && Array.isArray(envelope.openai_settings)) {
+      const idx = envelope.openai_setting_names[safePresetName];
+      if (typeof idx === "number" && idx >= 0 && idx < envelope.openai_settings.length) {
+        const rawEntry = envelope.openai_settings[idx];
+        try {
+          const parsed = typeof rawEntry === "string" ? JSON.parse(rawEntry) : rawEntry;
+          if (isRecord(parsed)) loadedPreset = parsed;
+        } catch {
+          // Ignore malformed envelope preset
+        }
+      }
+    }
+
+    const oaiPatch = buildOpenAiPresetOaiPatch(safePresetName, loadedPreset);
     if (request.temperature !== undefined) oaiPatch.temp_openai = request.temperature;
     if (request.topP !== undefined) oaiPatch.top_p_openai = request.topP;
     if (request.topK !== undefined) oaiPatch.top_k_openai = request.topK;

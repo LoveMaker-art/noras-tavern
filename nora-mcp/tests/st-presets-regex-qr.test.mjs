@@ -215,6 +215,92 @@ test('Preset list, inspect, save (sampling + Prompt Manager), and delete enforce
     assert.deepEqual(after.preset.prompts.map(p => p.identifier), ['main', 'style_guard']);
     assert.deepEqual(after.preset.prompt_order[0].order.map(o => o.identifier), ['style_guard', 'main']);
 
+    // Verify selectActive:true actually merged prompts, prompt_order, and mapped sampling into oai_settings
+    const activeOai = mock.getSettings().oai_settings;
+    assert.equal(activeOai.preset_settings_openai, 'Nora-CN-RP-Default');
+    assert.equal(activeOai.temp_openai, 1.05);
+    assert.equal(activeOai.top_p_openai, 0.92);
+    assert.equal(activeOai.openai_max_tokens, 2048);
+    assert.deepEqual(activeOai.prompts.map(p => p.identifier), ['main', 'style_guard']);
+    assert.deepEqual(activeOai.prompt_order[0].order.map(o => o.identifier), ['style_guard', 'main']);
+    assert.equal(activeOai.custom_url, 'https://model.example/v1');
+
+    // Non-openai preset categories also activate cleanly when selectActive: true
+    const savedInstruct = await plane.savePreset({
+        name: 'ChatML',
+        apiId: 'instruct',
+        preset: { name: 'ChatML', input_sequence: '<|im_start|>user\n', output_sequence: '<|im_start|>assistant\n' },
+        selectActive: true,
+        confirm: true,
+    });
+    assert.equal(savedInstruct.selectedActive, true);
+    assert.equal(mock.getSettings().power_user.instruct.preset, 'ChatML');
+    assert.equal(mock.getSettings().power_user.instruct.output_sequence, '<|im_start|>assistant\n');
+
+    const savedSysprompt = await plane.savePreset({
+        name: 'StrictRP',
+        apiId: 'sysprompt',
+        preset: { name: 'StrictRP', content: 'Stay in world.' },
+        selectActive: true,
+        confirm: true,
+    });
+    assert.equal(savedSysprompt.selectedActive, true);
+    assert.equal(mock.getSettings().power_user.sysprompt.preset, 'StrictRP');
+    assert.equal(mock.getSettings().power_user.sysprompt.content, 'Stay in world.');
+
+    const savedContext = await plane.savePreset({
+        name: 'CompactCtx',
+        apiId: 'context',
+        preset: { name: 'CompactCtx', story_string: '{{description}}' },
+        selectActive: true,
+        confirm: true,
+    });
+    assert.equal(savedContext.selectedActive, true);
+    assert.equal(mock.getSettings().power_user.context.preset, 'CompactCtx');
+
+    const savedReasoning = await plane.savePreset({
+        name: 'ThinkTag',
+        apiId: 'reasoning',
+        preset: { name: 'ThinkTag', prefix: '<think>', suffix: '</think>' },
+        selectActive: true,
+        confirm: true,
+    });
+    assert.equal(savedReasoning.selectedActive, true);
+    assert.equal(mock.getSettings().power_user.reasoning.preset, 'ThinkTag');
+    assert.equal(mock.getSettings().power_user.reasoning.prefix, '<think>');
+
+    const savedTextgen = await plane.savePreset({
+        name: 'MinP-Default',
+        apiId: 'textgenerationwebui',
+        preset: { temp: 0.8, min_p: 0.05 },
+        selectActive: true,
+        confirm: true,
+    });
+    assert.equal(savedTextgen.selectedActive, true);
+    assert.equal(mock.getSettings().textgenerationwebui_settings.preset, 'MinP-Default');
+    assert.equal(mock.getSettings().textgenerationwebui_settings.min_p, 0.05);
+
+    const savedNovel = await plane.savePreset({
+        name: 'ClioRP',
+        apiId: 'novel',
+        preset: { temperature: 1.2 },
+        selectActive: true,
+        confirm: true,
+    });
+    assert.equal(savedNovel.selectedActive, true);
+    assert.equal(mock.getSettings().nai_settings.preset_settings_novel, 'ClioRP');
+
+    const savedKobold = await plane.savePreset({
+        name: 'KoboldRP',
+        apiId: 'kobold',
+        preset: { temp: 0.75 },
+        selectActive: true,
+        confirm: true,
+    });
+    assert.equal(savedKobold.selectedActive, true);
+    assert.equal(mock.getSettings().kai_settings.preset_settings, 'KoboldRP');
+    assert.equal(mock.getSettings().preset_settings, 'KoboldRP');
+
     // Delete preset
     const del = await plane.deletePreset({ name: 'ChatML', apiId: 'instruct', confirm: true });
     assert.equal(del.ok, true);
@@ -267,12 +353,30 @@ test('Regex CRUD supports both global and character scopes while preserving unre
     assert.equal(createdChar.ok, true);
     assert.equal(createdChar.scope, 'character');
     assert.equal(mock.characters.get('Aria.png').data.extensions.regex_scripts.length, 1);
+    // Character-scoped regex upsert automatically allows Aria.png in extension_settings.character_allowed_regex
+    assert.deepEqual(mock.getSettings().extension_settings.character_allowed_regex, ['Aria.png']);
+
+    // Second upsert must deduplicate character_allowed_regex
+    await plane.upsertRegex({
+        scope: 'character',
+        avatar: 'Aria.png',
+        scriptName: 'Second Rule',
+        findRegex: '/foo/g',
+        replaceString: 'bar',
+        confirm: true,
+    });
+    assert.deepEqual(mock.getSettings().extension_settings.character_allowed_regex, ['Aria.png']);
 
     await plane.setRegexEnabled({ scope: 'character', avatar: 'Aria.png', id: createdChar.id, enabled: false, confirm: true });
     assert.equal(mock.characters.get('Aria.png').data.extensions.regex_scripts[0].disabled, true);
 
+    // Removing from allowlist then re-enabling via setRegexEnabled(scope:'character', enabled:true) re-adds Aria.png
+    mock.getSettings().extension_settings.character_allowed_regex = [];
+    await plane.setRegexEnabled({ scope: 'character', avatar: 'Aria.png', id: createdChar.id, enabled: true, confirm: true });
+    assert.deepEqual(mock.getSettings().extension_settings.character_allowed_regex, ['Aria.png']);
+
     await plane.deleteRegex({ scope: 'character', avatar: 'Aria.png', id: createdChar.id, confirm: true });
-    assert.equal(mock.characters.get('Aria.png').data.extensions.regex_scripts.length, 0);
+    assert.equal(mock.characters.get('Aria.png').data.extensions.regex_scripts.length, 1);
 });
 
 test('Quick Reply set upsert & delete preserve model config and update global setList cleanly', async t => {
@@ -297,4 +401,66 @@ test('Quick Reply set upsert & delete preserve model config and update global se
     assert.equal(deleted.ok, true);
     assert.equal(deleted.deleted, true);
     assert.equal(mock.qrSets.has('RP Helpers'), false);
+});
+
+test('Regression: st.quick_reply.upsert_set preserves omitted set-level and item-level fields on update', async t => {
+    const mock = await createPresetMock(t);
+    const existingSet = {
+        version: 2,
+        name: 'RichSet',
+        disableSend: true,
+        placeBeforeInput: true,
+        injectInput: true,
+        color: 'rgba(10, 20, 30, 0.5)',
+        onlyBorderColor: true,
+        qrList: [
+            {
+                id: 7,
+                icon: 'fa-wand-magic-sparkles',
+                showLabel: true,
+                label: 'Cast Spell',
+                title: 'Original tooltip',
+                message: '/echo old',
+                contextList: [{ set: 'SubMenu', isChained: true }],
+                preventAutoExecute: false,
+                isHidden: true,
+                executeOnStartup: true,
+                executeOnUser: false,
+                executeOnAi: true,
+                executeOnChatChange: false,
+                executeOnGroupMemberDraft: false,
+                executeOnNewChat: true,
+                automationId: 'spell-auto-1',
+            },
+        ],
+    };
+    mock.qrSets.set('RichSet', structuredClone(existingSet));
+    await fs.writeFile(path.join(mock.userDataRoot, 'QuickReplies', 'RichSet.json'), JSON.stringify(existingSet, null, 2));
+
+    const plane = new StPresetsRegexQrPlane({ userDataRoot: mock.userDataRoot }, mock.http);
+    const updated = await plane.upsertQuickReplySet({
+        name: 'RichSet',
+        qrList: [
+            { id: 7, label: 'Cast Spell', message: '/echo updated' },
+        ],
+        confirm: true,
+    });
+    assert.equal(updated.ok, true);
+    const stored = mock.qrSets.get('RichSet');
+    assert.equal(stored.disableSend, true);
+    assert.equal(stored.placeBeforeInput, true);
+    assert.equal(stored.injectInput, true);
+    assert.equal(stored.color, 'rgba(10, 20, 30, 0.5)');
+    assert.equal(stored.onlyBorderColor, true);
+    assert.equal(stored.qrList[0].message, '/echo updated');
+    assert.equal(stored.qrList[0].icon, 'fa-wand-magic-sparkles');
+    assert.equal(stored.qrList[0].showLabel, true);
+    assert.equal(stored.qrList[0].title, 'Original tooltip');
+    assert.deepEqual(stored.qrList[0].contextList, [{ set: 'SubMenu', isChained: true }]);
+    assert.equal(stored.qrList[0].preventAutoExecute, false);
+    assert.equal(stored.qrList[0].isHidden, true);
+    assert.equal(stored.qrList[0].executeOnStartup, true);
+    assert.equal(stored.qrList[0].executeOnAi, true);
+    assert.equal(stored.qrList[0].executeOnNewChat, true);
+    assert.equal(stored.qrList[0].automationId, 'spell-auto-1');
 });

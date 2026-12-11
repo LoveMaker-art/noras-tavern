@@ -105,6 +105,10 @@ const SKIP_INSTANCE_ASSERT_TOOLS = new Set([
   "nora.persona.update_soul",
 ]);
 
+export const MIXED_READ_WRITE_TOOLS = new Set([
+  "st.chat.authors_note",
+]);
+
 export function isVanillaStTool(name: string): boolean {
   return name.startsWith("st.") || VANILLA_NORA_TOOLS.has(name);
 }
@@ -114,7 +118,7 @@ export function allowedTool(
   mode: NoraMcpConfig["mode"],
   runtimeMode: NoraMcpConfig["runtimeMode"] = "auto",
 ): boolean {
-  const modeAllowed = READ_TOOLS.has(name) || (mode === "operator" && WRITE_TOOLS.has(name));
+  const modeAllowed = READ_TOOLS.has(name) || MIXED_READ_WRITE_TOOLS.has(name) || (mode === "operator" && WRITE_TOOLS.has(name));
   if (!modeAllowed) return false;
   if (runtimeMode === "vanilla-st") return isVanillaStTool(name);
   return true;
@@ -124,7 +128,7 @@ export function visibleTools(
   mode: NoraMcpConfig["mode"],
   runtimeMode: NoraMcpConfig["runtimeMode"] = "auto",
 ): string[] {
-  const all = [...READ_TOOLS, ...(mode === "operator" ? WRITE_TOOLS : [])];
+  const all = [...new Set([...READ_TOOLS, ...MIXED_READ_WRITE_TOOLS, ...(mode === "operator" ? WRITE_TOOLS : [])])];
   return all.filter((name) => allowedTool(name, mode, runtimeMode));
 }
 async function assertLegacyInstance(config: Pick<NoraMcpConfig, "userDataRoot">, http: Pick<NoraHttpClient, "get">): Promise<void> {
@@ -191,6 +195,9 @@ export function createToolRegistrar(server: McpServer, config: NoraMcpConfig, ht
       };
       try {
         const isReadOnlySubAction = name === "st.chat.authors_note" && args.action === "get";
+        if (config.mode === "read-only" && !readOnly && !isReadOnlySubAction) {
+          throw new NoraRequestError("Write actions are disabled in read-only mode.", "NORA_READ_ONLY_DENIED");
+        }
         if (!readOnly && !isReadOnlySubAction && args.confirm !== true) {
           const code = VANILLA_ST_CONFIRM_TOOLS.has(name) ? "CONFIRMATION_REQUIRED" : "NORA_CONFIRMATION_REQUIRED";
           throw new NoraRequestError("This write requires the user's confirmation.", code);

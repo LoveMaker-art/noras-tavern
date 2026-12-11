@@ -135,7 +135,8 @@ test('Stdio MCP server identifies itself as st-mcp 0.4.0 when started with ST_MC
     assert.equal(serverVersion?.version, '0.4.0');
 
     const { tools } = await client.listTools();
-    assert.equal(tools.length, 30, 'vanilla-st read-only must expose only the 30 active read-only tools (25 st.* + 5 nora.*)');
+    assert.equal(tools.length, 31, 'vanilla-st read-only must expose the 31 active read-capable tools (26 st.* incl. authors_note get + 5 nora.*)');
+    assert.ok(tools.some(t => t.name === 'st.chat.authors_note'));
     for (const tool of tools) {
         assert.ok(
             tool.name.startsWith('st.') || ['nora.status', 'nora.control_map', 'nora.config_locations', 'nora.local_index', 'nora.persona.read_soul'].includes(tool.name),
