@@ -82,6 +82,10 @@ test('Wave 2A-2 (1): bounded read outputs prevent context explosion and support 
             openai_max_tokens: 4096,
             prompts: hugePrompts,
             prompt_order: [{ character_id: 100001, order: hugePrompts.map(p => ({ identifier: p.identifier, enabled: true })) }],
+            extensions: {
+                SPreset: { blob: 'E'.repeat(150000) },
+                regex_scripts: Array.from({ length: 40 }, (_, i) => ({ id: `rx_${i}`, replaceString: 'R'.repeat(4000) })),
+            },
         }),
     );
 
@@ -210,16 +214,19 @@ test('Wave 2A-2 (1): bounded read outputs prevent context explosion and support 
     assert.ok(presetCompact.totalChars > 80000);
     assert.ok(presetCompact.preset.prompts.length < 50);
     assert.ok(presetCompact.preset.prompts[0].content.length < 400);
+    assert.ok(JSON.stringify(presetCompact).length < 40000, `preset.inspect compact too large: ${JSON.stringify(presetCompact).length}`);
 
     const presetById = await prqPlane.inspectPreset({ name: 'HugePreset', apiId: 'openai', identifier: 'target_block' });
     assert.equal(presetById.preset.prompts.length, 1);
     assert.equal(presetById.preset.prompts[0].identifier, 'target_block');
     assert.equal(presetById.preset.prompts[0].content, hugePrompts[3].content);
+    assert.ok(JSON.stringify(presetById).length < 40000, `preset.inspect identifier mode too large: ${JSON.stringify(presetById).length}`);
 
     const presetFull = await prqPlane.inspectPreset({ name: 'HugePreset', apiId: 'openai', full: true });
     assert.equal(presetFull.truncated, false);
     assert.equal(presetFull.preset.prompts.length, 50);
     assert.equal(presetFull.preset.prompts[3].content, hugePrompts[3].content);
+    assert.equal(presetFull.preset.extensions.SPreset.blob.length, 150000);
 
     // 6) regex.registry bounded previews + targeted expansion
     const rxRes = await insp.regexRegistry();

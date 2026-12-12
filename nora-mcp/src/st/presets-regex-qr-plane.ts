@@ -229,12 +229,52 @@ export class StPresetsRegexQrPlane {
       };
     }
 
+    const summarizeLargeNonPromptField = (key: string, value: unknown): { value: unknown; didTruncate: boolean } => {
+      if (typeof value === "string" && value.length > 1000) {
+        return { value: truncateText(value, 1000).text, didTruncate: true };
+      }
+      if (value && typeof value === "object") {
+        const limit = key === "prompt_order" ? 20000 : 8000;
+        const size = measureJsonChars(value);
+        if (size > limit) {
+          if (Array.isArray(value)) {
+            return {
+              value: {
+                truncated: true,
+                totalChars: size,
+                length: value.length,
+              },
+              didTruncate: true,
+            };
+          }
+          const keys = Object.keys(value);
+          return {
+            value: {
+              truncated: true,
+              totalChars: size,
+              keyCount: keys.length,
+              keys: keys.slice(0, 30),
+            },
+            didTruncate: true,
+          };
+        }
+      }
+      return { value, didTruncate: false };
+    };
+
     if (request.identifier) {
       const targetId = request.identifier.trim();
       const matchedPrompts = allPrompts
         ? allPrompts.filter((p) => String(p.identifier || "") === targetId)
         : [];
-      const focusedPreset: Record<string, unknown> = { ...sanitizedObj };
+      const focusedPreset: Record<string, unknown> = {};
+      let focusedTruncated = false;
+      for (const [k, v] of Object.entries(sanitizedObj)) {
+        if (k === "prompts") continue;
+        const bounded = summarizeLargeNonPromptField(k, v);
+        if (bounded.didTruncate) focusedTruncated = true;
+        focusedPreset[k] = bounded.value;
+      }
       if (allPrompts) {
         focusedPreset.prompts = matchedPrompts;
       }
@@ -245,7 +285,7 @@ export class StPresetsRegexQrPlane {
         name: safeName,
         redactedKeys,
         filteredByIdentifier: targetId,
-        truncated: false,
+        truncated: focusedTruncated,
         totalChars,
         ...(allPrompts ? { promptCount: allPrompts.length } : {}),
         preset: focusedPreset,
@@ -275,12 +315,9 @@ export class StPresetsRegexQrPlane {
         });
         continue;
       }
-      if (typeof v === "string" && v.length > 1000) {
-        truncated = true;
-        boundedPreset[k] = truncateText(v, 1000).text;
-        continue;
-      }
-      boundedPreset[k] = v;
+      const bounded = summarizeLargeNonPromptField(k, v);
+      if (bounded.didTruncate) truncated = true;
+      boundedPreset[k] = bounded.value;
     }
 
     return {
