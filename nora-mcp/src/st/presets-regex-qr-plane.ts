@@ -511,6 +511,15 @@ export class StPresetsRegexQrPlane {
     if (request.preset !== undefined) {
       assertNoSensitiveFields(request.preset, "preset");
     }
+    if (request.sampling !== undefined) {
+      assertNoSensitiveFields(request.sampling, "sampling");
+    }
+    if (request.prompts !== undefined) {
+      assertNoSensitiveFields(request.prompts, "prompts");
+    }
+    if (request.promptOrder !== undefined) {
+      assertNoSensitiveFields(request.promptOrder, "promptOrder");
+    }
 
     let current: Record<string, unknown> = {};
     let existingFound = false;
@@ -564,8 +573,6 @@ export class StPresetsRegexQrPlane {
       }
       merged.prompt_order = existingOrders;
     }
-
-    assertNoSensitiveFields(merged, "preset");
 
     const preEditSnapshot = await capturePreEditSnapshot({
       stateRoot: resolveSnapshotStateRoot(this.config),
@@ -1301,6 +1308,7 @@ export class StPresetsRegexQrPlane {
     preset: Record<string, unknown>,
     scripts: Record<string, unknown>[],
   ): Promise<Record<string, unknown>[]> {
+    assertNoSensitiveFields(scripts, "extensions.regex_scripts");
     const existingExt = isRecord(preset.extensions) ? { ...preset.extensions } : {};
     const nextPreset: Record<string, unknown> = {
       ...preset,
@@ -1309,7 +1317,6 @@ export class StPresetsRegexQrPlane {
         regex_scripts: scripts,
       },
     };
-    assertNoSensitiveFields(nextPreset, "preset");
     await this.http.post("/api/presets/save", {
       apiId,
       name: safePresetName,

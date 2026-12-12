@@ -464,3 +464,139 @@ test('Regression: st.quick_reply.upsert_set preserves omitted set-level and item
     assert.equal(stored.qrList[0].executeOnNewChat, true);
     assert.equal(stored.qrList[0].automationId, 'spell-auto-1');
 });
+
+test('Regression: official ST preset with existing proxy_password allows savePreset & preset regex edits while rejecting caller-supplied secrets', async t => {
+    const mock = await createPresetMock(t);
+    const defaultPresetPath = path.join(mock.userDataRoot, 'OpenAI Settings', 'Default.json');
+    await fs.writeFile(
+        defaultPresetPath,
+        JSON.stringify({
+            temperature: 1,
+            openai_max_tokens: 300,
+            proxy_password: '',
+            prompts: [
+                { identifier: 'main', name: 'Main Prompt', role: 'system', content: 'Default prompt.' },
+            ],
+            prompt_order: [
+                { character_id: 100001, order: [{ identifier: 'main', enabled: true }] },
+            ],
+            extensions: {
+                regex_scripts: [],
+            },
+        }, null, 2),
+    );
+
+    const plane = new StPresetsRegexQrPlane({ userDataRoot: mock.userDataRoot }, mock.http);
+
+    // 1. savePreset with sampling (openai_max_tokens) and prompts succeeds and preserves existing proxy_password
+    const savedSamplingAndPrompts = await plane.savePreset({
+        name: 'Default',
+        apiId: 'openai',
+        sampling: { openai_max_tokens: 1024 },
+        prompts: [
+            { identifier: 'l2_guard', name: 'L2 Guard', role: 'system', content: 'Keep formatting clean.' },
+        ],
+        confirm: true,
+    });
+    assert.equal(savedSamplingAndPrompts.ok, true);
+    assert.equal(savedSamplingAndPrompts.saved, true);
+    assert.equal(savedSamplingAndPrompts.promptCount, 2);
+
+    const rawAfterSave = JSON.parse(await fs.readFile(defaultPresetPath, 'utf8'));
+    assert.equal(rawAfterSave.openai_max_tokens, 1024);
+    assert.equal(rawAfterSave.proxy_password, '');
+    assert.deepEqual(rawAfterSave.prompts.map(p => p.identifier), ['main', 'l2_guard']);
+
+    // 2. savePreset with preset patch (max_tokens) succeeds and preserves existing proxy_password
+    const savedPresetPatch = await plane.savePreset({
+        name: 'Default',
+        apiId: 'openai',
+        preset: { max_tokens: 2048 },
+        confirm: true,
+    });
+    assert.equal(savedPresetPatch.ok, true);
+    const rawAfterPatch = JSON.parse(await fs.readFile(defaultPresetPath, 'utf8'));
+    assert.equal(rawAfterPatch.max_tokens, 2048);
+    assert.equal(rawAfterPatch.proxy_password, '');
+
+    // 3. Preset regex scripts (writePresetRegexScripts via preset_upsert / reorder / preset_delete) succeed and preserve proxy_password
+    const upserted1 = await plane.manageRegex({
+        action: 'preset_upsert',
+        apiId: 'openai',
+        presetName: 'Default',
+        scriptName: 'Trim OOC',
+        findRegex: '/\\(OOC:.*?\\)/g',
+        replaceString: '',
+        confirm: true,
+    });
+    assert.equal(upserted1.ok, true);
+    assert.equal(upserted1.saved, true);
+
+    const upserted2 = await plane.manageRegex({
+        action: 'preset_upsert',
+        apiId: 'openai',
+        presetName: 'Default',
+        scriptName: 'Normalize Quotes',
+        findRegex: '/“|”/g',
+        replaceString: '"',
+        confirm: true,
+    });
+    assert.equal(upserted2.ok, true);
+
+    const reordered = await plane.manageRegex({
+        action: 'reorder',
+        scope: 'preset',
+        apiId: 'openai',
+        presetName: 'Default',
+        orderedIds: [upserted2.id, upserted1.id],
+        confirm: true,
+    });
+    assert.equal(reordered.ok, true);
+    assert.deepEqual(reordered.order, [upserted2.id, upserted1.id]);
+
+    const rawAfterRegex = JSON.parse(await fs.readFile(defaultPresetPath, 'utf8'));
+    assert.equal(rawAfterRegex.proxy_password, '');
+    assert.equal(rawAfterRegex.extensions.regex_scripts.length, 2);
+
+    const deletedRegex = await plane.manageRegex({
+        action: 'preset_delete',
+        apiId: 'openai',
+        presetName: 'Default',
+        id: upserted1.id,
+        confirm: true,
+    });
+    assert.equal(deletedRegex.ok, true);
+    assert.equal(deletedRegex.deleted, true);
+
+    const rawAfterDelete = JSON.parse(await fs.readFile(defaultPresetPath, 'utf8'));
+    assert.equal(rawAfterDelete.proxy_password, '');
+    assert.equal(rawAfterDelete.extensions.regex_scripts.length, 1);
+
+    // 4. Caller-supplied sensitive keys or secret values are still hard-rejected
+    for (const badReq of [
+        { name: 'Default', apiId: 'openai', preset: { proxy_password: '' }, confirm: true },
+        { name: 'Default', apiId: 'openai', preset: { proxy_password: 'leaked' }, confirm: true },
+        { name: 'Default', apiId: 'openai', preset: { api_key: 'sk-12345678' }, confirm: true },
+        {
+            name: 'Default',
+            apiId: 'openai',
+            prompts: [{ identifier: 'bad_prompt', name: 'Bad', role: 'system', content: 'Use sk-1234567890abcdef' }],
+            confirm: true,
+        },
+    ]) {
+        await assert.rejects(plane.savePreset(badReq), { code: 'NORA_SENSITIVE_FIELD_DENIED' });
+    }
+
+    await assert.rejects(
+        plane.manageRegex({
+            action: 'preset_upsert',
+            apiId: 'openai',
+            presetName: 'Default',
+            scriptName: 'Leak Key',
+            findRegex: '/foo/g',
+            replaceString: 'sk-1234567890abcdef',
+            confirm: true,
+        }),
+        { code: 'NORA_SENSITIVE_FIELD_DENIED' },
+    );
+});
