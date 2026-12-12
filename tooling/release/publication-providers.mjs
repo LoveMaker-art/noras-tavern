@@ -153,7 +153,7 @@ export function githubProvider({repository, execute=command, log=console.log, pa
                 let latest;try{latest=await api('releases/latest');}catch(error){if(!/\(HTTP 404\)/.test(error.diagnostics||''))throw error;}
                 if(latest){assert.ok(!latest.draft&&!latest.prerelease);noDowngrade(latest.tag_name,p.plan.tag);}
             } else {
-                for(const item of (await paginated('releases?per_page=100','release')).filter(item=>!item.draft&&item.prerelease))noDowngrade(item.tag_name,p.plan.tag);
+                for(const item of (await paginated('releases?per_page=100','release')).filter(item=>!item.draft&&item.prerelease&&/^v\d+\.\d+\.\d+-beta\.\d+$/.test(item.tag_name||'')))noDowngrade(item.tag_name,p.plan.tag);
             }
         },
         async promote(p){await execute('gh',['release','edit',p.plan.tag,'--repo',repository,'--draft=false',`--prerelease=${p.plan.channel==='beta'}`,`--latest=${p.plan.channel==='stable'}`],{timeout:120000,log});},

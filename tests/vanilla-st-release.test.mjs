@@ -558,14 +558,17 @@ test('vanilla-st-input.mjs and build-core-components.mjs CLI validate arguments 
     assert.match(`${badComponentArgs.stdout}\n${badComponentArgs.stderr}`, /build-core-components\.mjs/i);
 });
 
-test('v3.0.0-beta.1 version, compatibility declaration, and offline component-only beta packaging/sealing pipeline succeed with zero launcher zips', async t => {
+test('v3.x version, compatibility declaration, and offline component-only packaging/sealing pipeline succeed with zero launcher zips', async t => {
     const versionText = fs.readFileSync(path.join(root, 'app/.tavern-release-version'), 'utf8').trim();
-    assert.equal(versionText, '3.0.0-beta.1');
+    assert.match(versionText, /^3\.\d+\.\d+(?:-beta\.\d+)?$/);
+    const expectedTag = `v${versionText}`;
+    const expectedChannel = versionText.includes('-beta.') ? 'beta' : 'stable';
+    const otherChannel = expectedChannel === 'beta' ? 'stable' : 'beta';
 
-    const compat = readPublicationCompatibility(root, { versions: { tavern: '3.0.0-beta.1' }, launcherVersion: '2.2.9' }, { candidate: true });
-    assert.equal(compat.compatibilityFile, 'tooling/release/compatibility/v3.0.0-beta.1.json');
+    const compat = readPublicationCompatibility(root, { versions: { tavern: versionText }, launcherVersion: '2.2.9' }, { candidate: true });
+    assert.equal(compat.compatibilityFile, `tooling/release/compatibility/${expectedTag}.json`);
     assert.equal(compat.updateCompatibility.schema, 'nora-core-launcher-compatibility/1');
-    assert.equal(compat.updateCompatibility.coreVersion, '3.0.0-beta.1');
+    assert.equal(compat.updateCompatibility.coreVersion, versionText);
     assert.deepEqual(compat.updateCompatibility.launcherVersions, ['2.2.9']);
     assert.deepEqual(compat.updateCompatibility.previousCoreVersions, ['2.7.3', '2.6.5']);
     assert.deepEqual(compat.updateCompatibility.capabilities, {
@@ -574,7 +577,7 @@ test('v3.0.0-beta.1 version, compatibility declaration, and offline component-on
         telemetrySchema: 3,
         faultSchema: 2,
     });
-    assert.equal(releasePublicationTag({ versions: { tavern: versionText } }), 'v3.0.0-beta.1');
+    assert.equal(releasePublicationTag({ versions: { tavern: versionText } }), expectedTag);
 
     const work = makeTempDir(t, 'v3-beta-pipeline-');
     const cachedArchive = path.join(root, '.cache/vanilla-st', readVanillaStPin(root).pin.archiveName);
@@ -610,7 +613,7 @@ test('v3.0.0-beta.1 version, compatibility declaration, and offline component-on
 
     const builtManifest = json(path.join(builtDir, 'release-manifest.json'));
     assert.equal(builtManifest.schema, 'tavern-release/v2');
-    assert.equal(builtManifest.versions.tavern, '3.0.0-beta.1');
+    assert.equal(builtManifest.versions.tavern, versionText);
     assert.equal(builtManifest.legacyAppDelivery, undefined);
     assert.equal(builtManifest.bootstrap?.minimumLauncherVersion, '2.2.9');
     assert.ok(builtManifest.archives.app && builtManifest.archives.ops && builtManifest.archives['nora-mcp']);
@@ -673,15 +676,15 @@ test('v3.0.0-beta.1 version, compatibility declaration, and offline component-on
     const distribution = await prepareDistribution({
         root: batchDir,
         output: discoveryDir,
-        tag: 'v3.0.0-beta.1',
+        tag: expectedTag,
         commit: sealedManifest.commit,
-        body: 'Nora Tavern 3.0.0-beta.1 cloud core preview',
+        body: `Nora Tavern ${versionText} cloud core preview`,
     });
-    assert.equal(distribution.plan.channel, 'beta');
+    assert.equal(distribution.plan.channel, expectedChannel);
     assert.equal(distribution.plan.mode, 'components');
-    assert.equal(distribution.release.prerelease, true);
-    assert.equal(fs.existsSync(path.join(discoveryDir, 'channels/beta.json')), true);
-    assert.equal(fs.existsSync(path.join(discoveryDir, 'channels/stable.json')), false);
+    assert.equal(distribution.release.prerelease, expectedChannel === 'beta');
+    assert.equal(fs.existsSync(path.join(discoveryDir, `channels/${expectedChannel}.json`)), true);
+    assert.equal(fs.existsSync(path.join(discoveryDir, `channels/${otherChannel}.json`)), false);
     assert.equal(distribution.release.assets.filter(a => /Nora-Tavern-Launcher.*\.zip$/i.test(a.name)).length, 0);
 
     const sealed = await sealPublication(distribution, {
@@ -693,5 +696,5 @@ test('v3.0.0-beta.1 version, compatibility declaration, and offline component-on
     });
     const finalState = await executePublication(sealed, { stage: 'seal', log: () => {} });
     assert.equal(finalState.status, 'sealed');
-    assert.deepEqual(sealed.plan.objects.filter(o => o.phase === 'channel').map(o => o.key), ['channels/beta.json']);
+    assert.deepEqual(sealed.plan.objects.filter(o => o.phase === 'channel').map(o => o.key), [`channels/${expectedChannel}.json`]);
 });

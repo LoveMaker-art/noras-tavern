@@ -443,3 +443,33 @@ test('GitHub concurrent uploads serialize release refreshes so sibling assets ne
     await provider.assertReady(p);
     assert.equal(uploaded.length,3);
 });
+
+test('GitHub beta checkPromotion ignores unrelated legacy prerelease tags while still blocking beta downgrades',async()=>{
+    const repository='LoveMaker-art/noras-tavern',tag='v3.0.0-beta.2',commit='b'.repeat(40);
+    const p={plan:{tag,commit,channel:'beta',body:'Beta 2.\n',objects:[]},stateDir:os.tmpdir()};
+    const draftRelease={id:99,tag_name:tag,target_commitish:commit,draft:true,prerelease:true,body:'Beta 2.',
+        url:`https://api.github.com/repos/${repository}/releases/99`,assets_url:`https://api.github.com/repos/${repository}/releases/99/assets`,
+        html_url:`https://github.com/${repository}/releases/tag/untagged-99`};
+    let existingReleases=[
+        draftRelease,
+        {id:1,tag_name:'v2.5.8-beta.2',draft:false,prerelease:true},
+        {id:2,tag_name:'launcher-test-upgrade-20260921-268bd11',draft:false,prerelease:true},
+        {id:3,tag_name:'v2.0.8-rc.2',draft:false,prerelease:true},
+    ];
+    const execute=async(program,args)=>{
+        assert.equal(program,'gh');
+        const endpoint=args.at(-1);
+        const base=`repos/${repository}`;
+        if(endpoint===`${base}/git/ref/tags/${encodeURIComponent(tag)}`)return JSON.stringify({object:{type:'commit',sha:commit}});
+        if(endpoint===`${base}/releases/tags/${encodeURIComponent(tag)}`)throw Object.assign(new Error('Not Found'),{diagnostics:'gh: Not Found (HTTP 404)'});
+        if(endpoint===`${base}/releases?per_page=100`)return JSON.stringify([existingReleases]);
+        if(endpoint===`${base}/releases/99`)return JSON.stringify(draftRelease);
+        if(endpoint===`${base}/releases/99/assets?per_page=100`)return JSON.stringify([[]]);
+        assert.fail(`Unexpected endpoint: ${endpoint}`);
+    };
+    const provider=githubProvider({repository,execute,log:()=>{}});
+    await provider.begin(p);
+    await provider.checkPromotion(p);
+    existingReleases=[...existingReleases,{id:4,tag_name:'v3.0.0-beta.3',draft:false,prerelease:true}];
+    await assert.rejects(provider.checkPromotion(p),/Refusing to downgrade GitHub channel/);
+});
