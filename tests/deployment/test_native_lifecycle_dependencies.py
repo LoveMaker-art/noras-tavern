@@ -66,13 +66,44 @@ class NativeLifecycleDependencyTests(unittest.TestCase):
 
     def test_shipped_source_matches_runtime_version_contract(self):
         lifecycle = load_lifecycle()
-        app = ROOT / "app"
         contract = json.loads(
-            (app / "native-runtime.json").read_text(encoding="utf-8")
+            (ROOT / "app/native-runtime.json").read_text(encoding="utf-8")
         )
         with tempfile.TemporaryDirectory(prefix="nora-source-contract-") as temporary:
-            runtime = lifecycle.NativeRuntime.for_test(temporary, app, contract)
-            runtime.verify_source()
+            root = Path(temporary)
+            fixture_app = root / "app"
+            engine = fixture_app / contract["source_dir"]
+            files = {
+                "server.js": "// fixture server\n",
+                "default/config.yaml": "port: 8000\n",
+                "package.json": json.dumps({"name": "sillytavern", "version": contract["upstream_tag"]}),
+                "package-lock.json": '{"lockfileVersion":3}\n',
+                ".nora-upstream.json": json.dumps({
+                    "schema": 1,
+                    "engine": contract["engine"],
+                    "integration": "nora-source",
+                    "repository": contract["upstream_repository"],
+                    "tag": contract["upstream_tag"],
+                    "commit": contract["upstream_commit"],
+                    "version": contract["upstream_tag"],
+                }),
+                "public/index.html": '<html><body class="no-blur nora-product"></body></html>\n',
+                "src/server-main.js": "function computeBrowserAssetManifest() {}\n",
+                "src/workspace.js": "function createExtensionsRouteHandler() {}\n",
+                "src/middleware/webpack-serve.js": "// Nora pinned build output v4\n",
+            }
+            for relative, content in files.items():
+                target = engine / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content, encoding="utf-8")
+            runtime = lifecycle.NativeRuntime.for_test(root / "state", fixture_app, contract)
+            verified = runtime.verify_source()
+            self.assertTrue(verified["ok"])
+            self.assertEqual(verified["version"], contract["upstream_tag"])
+            self.assertEqual(verified["commit"], contract["upstream_commit"])
+            (engine / "package.json").write_text(json.dumps({"name": "sillytavern", "version": "0.0.0"}), encoding="utf-8")
+            with self.assertRaisesRegex(lifecycle.NativeLifecycleError, "version does not match"):
+                runtime.verify_source()
 
     def test_ready_marker_does_not_hide_a_missing_direct_dependency(self):
         lifecycle = load_lifecycle()
