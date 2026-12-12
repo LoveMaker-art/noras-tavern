@@ -336,15 +336,29 @@ class GreetingTemplateTests(unittest.TestCase):
                 self.assertNotIn("discord.gg", body)
                 self.assertIn("四格图标", body)
                 self.assertIn("调整我的人设", body)
+                self.assertIn("API", body)
+                self.assertIn("找卡", body)
+            elif language == "繁體中文":
+                self.assertIn("https://discord.gg/2fxP9uYvpV2", body)
+                self.assertNotIn("904830926", body)
+                self.assertIn("API", body)
+                self.assertIn("找卡", body)
             else:
                 self.assertIn("https://discord.gg/2fxP9uYvpV2", body)
                 self.assertNotIn("904830926", body)
-        self.assertIn("陈屿的苏州雨巷", prompt)
-        self.assertIn("许清禾的厦门海风", prompt)
-        self.assertIn("Chen Yu's Rainy Alleys of Suzhou", prompt)
-        self.assertIn("Xu Qinghe's Sea Breeze in Xiamen", prompt)
-        self.assertNotIn("Daniel", prompt)
-        self.assertNotIn("Sophie", prompt)
+                self.assertIn("API", body)
+                self.assertIn("import", body.lower())
+        for retired in (
+            "陈屿的苏州雨巷",
+            "许清禾的厦门海风",
+            "陳嶼的蘇州雨巷",
+            "許清禾的廈門海風",
+            "Chen Yu's Rainy Alleys of Suzhou",
+            "Xu Qinghe's Sea Breeze in Xiamen",
+            "Daniel",
+            "Sophie",
+        ):
+            self.assertNotIn(retired, prompt)
 
 
 if __name__ == "__main__":

@@ -13,13 +13,13 @@
 | 破限/文风预设、Prompt Manager 顺序与开关、采样参数、宏（`{{char}}`/`{{user}}`/`{{getvar}}`）、Text vs Chat Completion | [presets-and-macros.md](presets-and-macros.md) | `st.preset.list` / `inspect` / `apply` / `save` / `delete` |
 | 状态栏/美化正则、全局 vs 角色局部正则、Markdown Only vs Prompt Only、深度过滤、快捷回复按钮与斜杠命令 | [regex-and-quick-replies.md](regex-and-quick-replies.md) | `st.regex.registry` / `upsert` / `set_enabled` / `delete`；`st.quick_reply.registry` / `upsert_set` / `delete_set` |
 | 第三方插件安装/更新/卸载/配置、酒馆助手 / 提示词模板 / MVU 协同、社区卡依赖、`1.19.1` `<style>` 安全限制 | [extensions-and-community-cards.md](extensions-and-community-cards.md) | `st.card.preflight`；`st.extension.registry` / `install` / `set_enabled` / `update` / `uninstall` / `settings_get` / `settings_update`；`st.mvu.settings.get` / `entries` |
-| API 源与自选 API 安全配置、Connection Profiles、手机端美化与背景图、Author's Note、聊天管理、高频报错大白话诊断 | [connections-mobile-and-troubleshooting.md](connections-mobile-and-troubleshooting.md) | `st.connection.get` / `st.connection.secrets_list` / `st.connection.configure` / `st.connection.profile_manage` / `st.connection.update`；`st.appearance.get` / `st.appearance.update`；`st.background.list` / `st.background.manage`；`st.chat.read_recent` / `st.chat.search` / `st.chat.manage` / `st.chat.authors_note`；`st.logs.read` |
+| API 源与自选 API 安全配置、Connection Profiles、手机端美化与背景图、Author's Note、聊天管理、高频报错通俗诊断 | [connections-mobile-and-troubleshooting.md](connections-mobile-and-troubleshooting.md) | `st.connection.get` / `st.connection.secrets_list` / `st.connection.configure` / `st.connection.profile_manage` / `st.connection.update`；`st.appearance.get` / `st.appearance.update`；`st.background.list` / `st.background.manage`；`st.chat.read_recent` / `st.chat.search` / `st.chat.manage` / `st.chat.authors_note`；`st.logs.read` |
 
 ---
 
 ## 2. SillyTavern 1.19.1 顶栏九大功能入口地图
 
-从左到右，原版 SillyTavern 顶栏 9 个图标对应功能与玩家大白话指路方式：
+从左到右，原版 SillyTavern 顶栏 9 个图标对应功能与玩家听得懂的指路方式：
 
 1. **顶部第 1 个（滑块图标 · AI 响应配置）**：Chat Completion / Text Completion 采样参数（温度、Top P、上下文长度、最大回复字数）与 **Prompt Manager（提示词管理器）**；切换/编辑文风与破限预设都在这里。
 2. **顶部第 2 个（插头图标 · API 连接）**：选择 API 类型（Chat Completion / Text Completion 等）、服务商源（OpenAI / Claude / Google / DeepSeek / OpenRouter / Custom 等）、模型名与 **Connection Profiles（连接方案）**。玩家既可在酒馆网页填写，也可在对话中委托 Nora 通过只写安全通道配置 Chat Completion 自选 API（默认先做 8 秒只读连通探测再落盘，支持按名称切换或删除旧档；Nora 永不读取或回显已存明文密钥）。
@@ -33,11 +33,11 @@
 
 ---
 
-## 3. 玩家大白话术语对照表（对外回复禁说黑话）
+## 3. 玩家常用术语对照表（对外回复禁说黑话）
 
-面向玩家回复时，必须把内部概念翻译为自然大白话：
+面向玩家回复时，必须把内部概念翻译为自然日常、玩家听得懂的表达（直接自然交流，不要在回复中把风格说明挂在嘴边）：
 
-| 内部概念 | 面向玩家的大白话表达 |
+| 内部概念 | 面向玩家的自然日常表达 |
 | --- | --- |
 | Character Card / Avatar PNG | 角色卡 / 角色头像卡 |
 | World Info / Lorebook | 世界书 / 设定集 |
