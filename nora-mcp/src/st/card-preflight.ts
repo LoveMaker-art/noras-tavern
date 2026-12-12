@@ -1,11 +1,17 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import zlib from "node:zlib";
+import YAML from "yaml";
 import { NoraRequestError } from "../errors.js";
 
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const MAX_CARD_BYTES = 64 * 1024 * 1024;
 const MAX_METADATA_BYTES = 8 * 1024 * 1024;
+const MAX_ZIP_ENTRIES = 2000;
+const MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES = 64 * 1024 * 1024;
+const ZIP_EOCD_SIGNATURE = 0x06054b50;
+const ZIP_CENTRAL_SIGNATURE = 0x02014b50;
+const ZIP_LOCAL_SIGNATURE = 0x04034b50;
 
 const STANDARD_EXTENSION_KEYS = new Set([
   "talkativeness",
@@ -33,7 +39,7 @@ export interface DetectedDependency {
 export interface ParsedCardSummary {
   spec: string;
   cardName: string;
-  format: "png" | "json";
+  format: "png" | "json" | "charx" | "yaml" | "byaf";
   hasWorldbook: boolean;
   worldbookEntryCount: number;
   regexScriptCount: number;
@@ -142,6 +148,286 @@ function parsePngCard(buffer: Buffer): Record<string, unknown> {
   throw new NoraRequestError("PNG does not contain chara or ccv3 character card metadata.", "NORA_CARD_INVALID");
 }
 
+interface ZipEntryMeta {
+  normalizedName: string;
+  method: number;
+  compressedSize: number;
+  uncompressedSize: number;
+  localHeaderOffset: number;
+}
+
+function assertSafeZipEntryPath(rawPath: string): string {
+  if (!rawPath || rawPath.includes("\0")) {
+    throw new NoraRequestError("Archive contains an invalid or null-byte entry path.", "NORA_CARD_ZIP_SLIP_DENIED");
+  }
+  if (/^[A-Za-z]:/.test(rawPath) || rawPath.startsWith("/") || rawPath.startsWith("\\")) {
+    throw new NoraRequestError("Archive contains an absolute path entry (zip-slip blocked).", "NORA_CARD_ZIP_SLIP_DENIED");
+  }
+  const normalized = rawPath.replace(/\\/g, "/");
+  const segments = normalized.split("/");
+  const cleanSegments: string[] = [];
+  for (const seg of segments) {
+    if (seg === "..") {
+      throw new NoraRequestError("Archive contains a parent-directory traversal entry (zip-slip blocked).", "NORA_CARD_ZIP_SLIP_DENIED");
+    }
+    if (seg === "" || seg === ".") continue;
+    cleanSegments.push(seg);
+  }
+  return cleanSegments.join("/");
+}
+
+function parseZipEntries(buffer: Buffer): Map<string, ZipEntryMeta> {
+  if (buffer.length < 22) {
+    throw new NoraRequestError("File is not a valid ZIP archive.", "NORA_CARD_INVALID");
+  }
+  const minEocd = Math.max(0, buffer.length - 65557);
+  let eocdPos = -1;
+  for (let pos = buffer.length - 22; pos >= minEocd; pos -= 1) {
+    if (buffer.readUInt32LE(pos) !== ZIP_EOCD_SIGNATURE) continue;
+    const commentLen = buffer.readUInt16LE(pos + 20);
+    if (pos + 22 + commentLen === buffer.length) {
+      eocdPos = pos;
+      break;
+    }
+  }
+  if (eocdPos < 0) {
+    throw new NoraRequestError("Archive is missing ZIP end-of-central-directory record.", "NORA_CARD_INVALID");
+  }
+
+  const totalEntries = buffer.readUInt16LE(eocdPos + 10);
+  if (totalEntries > MAX_ZIP_ENTRIES) {
+    throw new NoraRequestError("Archive exceeds maximum allowed ZIP entry count.", "NORA_CARD_ZIP_BOMB_DENIED");
+  }
+  const cdSize = buffer.readUInt32LE(eocdPos + 12);
+  const cdOffsetHeader = buffer.readUInt32LE(eocdPos + 16);
+
+  let cdOffset = cdOffsetHeader;
+  let offsetShift = 0;
+  if (cdOffset + 4 > buffer.length || buffer.readUInt32LE(cdOffset) !== ZIP_CENTRAL_SIGNATURE) {
+    const inferredCdOffset = eocdPos - cdSize;
+    if (inferredCdOffset >= 0 && inferredCdOffset + 4 <= buffer.length && buffer.readUInt32LE(inferredCdOffset) === ZIP_CENTRAL_SIGNATURE) {
+      cdOffset = inferredCdOffset;
+      offsetShift = inferredCdOffset - cdOffsetHeader;
+    } else {
+      throw new NoraRequestError("ZIP central directory offset is invalid.", "NORA_CARD_INVALID");
+    }
+  }
+
+  const entries = new Map<string, ZipEntryMeta>();
+  let cursor = cdOffset;
+  let totalUncompressed = 0;
+
+  for (let i = 0; i < totalEntries; i += 1) {
+    if (cursor + 46 > buffer.length || buffer.readUInt32LE(cursor) !== ZIP_CENTRAL_SIGNATURE) {
+      throw new NoraRequestError("Corrupt ZIP central directory entry.", "NORA_CARD_INVALID");
+    }
+    const method = buffer.readUInt16LE(cursor + 10);
+    const compressedSize = buffer.readUInt32LE(cursor + 20);
+    const uncompressedSize = buffer.readUInt32LE(cursor + 24);
+    const nameLen = buffer.readUInt16LE(cursor + 28);
+    const extraLen = buffer.readUInt16LE(cursor + 30);
+    const commentLen = buffer.readUInt16LE(cursor + 32);
+    const localHeaderOffset = buffer.readUInt32LE(cursor + 42) + offsetShift;
+
+    const nameEnd = cursor + 46 + nameLen;
+    if (nameEnd + extraLen + commentLen > buffer.length) {
+      throw new NoraRequestError("ZIP central directory entry exceeds archive bounds.", "NORA_CARD_INVALID");
+    }
+    const rawName = buffer.subarray(cursor + 46, nameEnd).toString("utf8");
+    const isDir = rawName.endsWith("/") || rawName.endsWith("\\");
+    const normalizedName = assertSafeZipEntryPath(rawName);
+
+    if (
+      uncompressedSize === 0xffffffff
+      || uncompressedSize > MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES
+      || totalUncompressed + uncompressedSize > MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES
+    ) {
+      throw new NoraRequestError("Archive uncompressed size exceeds safety limits (zip-bomb blocked).", "NORA_CARD_ZIP_BOMB_DENIED");
+    }
+    totalUncompressed += uncompressedSize;
+
+    if (!isDir && normalizedName) {
+      entries.set(normalizedName.toLowerCase(), {
+        normalizedName,
+        method,
+        compressedSize,
+        uncompressedSize,
+        localHeaderOffset,
+      });
+    }
+    cursor = nameEnd + extraLen + commentLen;
+  }
+
+  return entries;
+}
+
+function extractZipEntryBuffer(buffer: Buffer, entry: ZipEntryMeta, maxBytes = MAX_METADATA_BYTES): Buffer {
+  if (entry.uncompressedSize > maxBytes) {
+    throw new NoraRequestError("Archive entry exceeds maximum allowed metadata size (zip-bomb blocked).", "NORA_CARD_ZIP_BOMB_DENIED");
+  }
+  const offset = entry.localHeaderOffset;
+  if (offset < 0 || offset + 30 > buffer.length || buffer.readUInt32LE(offset) !== ZIP_LOCAL_SIGNATURE) {
+    throw new NoraRequestError("Corrupt ZIP local file header.", "NORA_CARD_INVALID");
+  }
+  const localNameLen = buffer.readUInt16LE(offset + 26);
+  const localExtraLen = buffer.readUInt16LE(offset + 28);
+  const dataStart = offset + 30 + localNameLen + localExtraLen;
+  const dataEnd = dataStart + entry.compressedSize;
+  if (dataEnd > buffer.length) {
+    throw new NoraRequestError("ZIP entry data exceeds archive bounds.", "NORA_CARD_INVALID");
+  }
+  const payload = buffer.subarray(dataStart, dataEnd);
+  if (entry.method === 0) {
+    if (payload.length > maxBytes) {
+      throw new NoraRequestError("Stored ZIP entry exceeds metadata size limit.", "NORA_CARD_ZIP_BOMB_DENIED");
+    }
+    return payload;
+  }
+  if (entry.method === 8) {
+    try {
+      const inflated = zlib.inflateRawSync(payload, { maxOutputLength: maxBytes });
+      if (inflated.length > maxBytes) {
+        throw new NoraRequestError("Inflated ZIP entry exceeds metadata size limit.", "NORA_CARD_ZIP_BOMB_DENIED");
+      }
+      return inflated;
+    } catch (error) {
+      if (error instanceof NoraRequestError) throw error;
+      const errCode = (error as { code?: string })?.code;
+      if (errCode === "ERR_BUFFER_TOO_LARGE" || error instanceof RangeError) {
+        throw new NoraRequestError("Inflated ZIP entry exceeds metadata size limit (zip-bomb blocked).", "NORA_CARD_ZIP_BOMB_DENIED");
+      }
+      throw new NoraRequestError("Failed to decompress ZIP entry.", "NORA_CARD_INVALID");
+    }
+  }
+  throw new NoraRequestError(`Unsupported ZIP compression method (${entry.method}).`, "NORA_CARD_INVALID");
+}
+
+function parseCharxCard(buffer: Buffer): Record<string, unknown> {
+  const entries = parseZipEntries(buffer);
+  const cardEntry = entries.get("card.json");
+  if (!cardEntry) {
+    throw new NoraRequestError("CharX archive does not contain card.json.", "NORA_CARD_INVALID");
+  }
+  const cardBuffer = extractZipEntryBuffer(buffer, cardEntry, MAX_METADATA_BYTES);
+  const parsed = JSON.parse(cardBuffer.toString("utf8"));
+  if (!isRecord(parsed)) {
+    throw new NoraRequestError("CharX card.json is not a valid JSON object.", "NORA_CARD_INVALID");
+  }
+  return parsed;
+}
+
+function parseYamlCard(buffer: Buffer): Record<string, unknown> {
+  if (buffer.length > MAX_METADATA_BYTES) {
+    throw new NoraRequestError("YAML character card exceeds maximum allowed metadata size.", "NORA_CARD_TOO_LARGE");
+  }
+  const parsed = YAML.parse(buffer.toString("utf8"));
+  if (!isRecord(parsed)) {
+    throw new NoraRequestError("YAML character card is not a valid object.", "NORA_CARD_INVALID");
+  }
+  if (isRecord(parsed.data)) {
+    return parsed;
+  }
+  return {
+    spec: typeof parsed.spec === "string" ? parsed.spec : "chara_card_v2",
+    name: typeof parsed.name === "string" ? parsed.name : "",
+    description: typeof parsed.description === "string" ? parsed.description : (typeof parsed.context === "string" ? parsed.context : ""),
+    personality: typeof parsed.personality === "string" ? parsed.personality : "",
+    scenario: typeof parsed.scenario === "string" ? parsed.scenario : "",
+    first_mes: typeof parsed.first_mes === "string" ? parsed.first_mes : (typeof parsed.greeting === "string" ? parsed.greeting : ""),
+    mes_example: typeof parsed.mes_example === "string" ? parsed.mes_example : "",
+    data: {
+      name: typeof parsed.name === "string" ? parsed.name : "",
+      description: typeof parsed.description === "string" ? parsed.description : (typeof parsed.context === "string" ? parsed.context : ""),
+      personality: typeof parsed.personality === "string" ? parsed.personality : "",
+      scenario: typeof parsed.scenario === "string" ? parsed.scenario : "",
+      first_mes: typeof parsed.first_mes === "string" ? parsed.first_mes : (typeof parsed.greeting === "string" ? parsed.greeting : ""),
+      mes_example: typeof parsed.mes_example === "string" ? parsed.mes_example : "",
+      system_prompt: typeof parsed.system_prompt === "string" ? parsed.system_prompt : "",
+      post_history_instructions: typeof parsed.post_history_instructions === "string" ? parsed.post_history_instructions : "",
+      creator_notes: typeof parsed.creator_notes === "string" ? parsed.creator_notes : "",
+      alternate_greetings: Array.isArray(parsed.alternate_greetings) ? parsed.alternate_greetings : [],
+      ...(isRecord(parsed.character_book) ? { character_book: parsed.character_book } : {}),
+      extensions: isRecord(parsed.extensions) ? parsed.extensions : {},
+    },
+  };
+}
+
+function parseByafCard(buffer: Buffer): Record<string, unknown> {
+  const entries = parseZipEntries(buffer);
+  const manifestEntry = entries.get("manifest.json");
+  if (!manifestEntry) {
+    throw new NoraRequestError("BYAF archive does not contain manifest.json.", "NORA_CARD_INVALID");
+  }
+  const manifest = JSON.parse(extractZipEntryBuffer(buffer, manifestEntry, MAX_METADATA_BYTES).toString("utf8"));
+  if (!isRecord(manifest) || !Array.isArray(manifest.characters) || manifest.characters.length === 0 || typeof manifest.characters[0] !== "string") {
+    throw new NoraRequestError("BYAF manifest.json is missing a valid characters array.", "NORA_CARD_INVALID");
+  }
+  const safeCharPath = assertSafeZipEntryPath(manifest.characters[0]).toLowerCase();
+  const charEntry = entries.get(safeCharPath);
+  if (!charEntry) {
+    throw new NoraRequestError("BYAF archive is missing the referenced character JSON.", "NORA_CARD_INVALID");
+  }
+  const character = JSON.parse(extractZipEntryBuffer(buffer, charEntry, MAX_METADATA_BYTES).toString("utf8"));
+  if (!isRecord(character)) {
+    throw new NoraRequestError("BYAF character JSON is not an object.", "NORA_CARD_INVALID");
+  }
+
+  const scenarios: Record<string, unknown>[] = [];
+  if (Array.isArray(manifest.scenarios)) {
+    for (const rawScenarioPath of manifest.scenarios.slice(0, 50)) {
+      if (typeof rawScenarioPath !== "string" || !rawScenarioPath.trim()) continue;
+      const safeScenarioPath = assertSafeZipEntryPath(rawScenarioPath).toLowerCase();
+      const scenarioEntry = entries.get(safeScenarioPath);
+      if (!scenarioEntry) continue;
+      try {
+        const parsedScenario = JSON.parse(extractZipEntryBuffer(buffer, scenarioEntry, MAX_METADATA_BYTES).toString("utf8"));
+        if (isRecord(parsedScenario)) scenarios.push(parsedScenario);
+      } catch {
+        // Skip malformed optional scenario entry
+      }
+    }
+  }
+
+  const firstScenario = scenarios[0] || {};
+  const firstMessages = Array.isArray(firstScenario.firstMessages) ? firstScenario.firstMessages : [];
+  const firstMesText = isRecord(firstMessages[0]) && typeof firstMessages[0].text === "string" ? firstMessages[0].text : "";
+  const altGreetings: string[] = [];
+  for (const sc of scenarios.slice(1)) {
+    const msgs = Array.isArray(sc.firstMessages) ? sc.firstMessages : [];
+    const text = isRecord(msgs[0]) && typeof msgs[0].text === "string" ? msgs[0].text : "";
+    if (text && text !== firstMesText && !altGreetings.includes(text)) {
+      altGreetings.push(text);
+    }
+  }
+
+  const loreItems = Array.isArray(character.loreItems) ? character.loreItems.filter(isRecord) : [];
+  const bookEntries = loreItems.map((item, idx) => ({
+    uid: idx,
+    keys: typeof item.key === "string" ? item.key.split(",").map((k) => k.trim()).filter(Boolean) : [],
+    content: typeof item.value === "string" ? item.value : "",
+    enabled: true,
+    insertion_order: idx,
+  }));
+
+  return {
+    spec: "chara_card_v2",
+    spec_version: "2.0",
+    data: {
+      name: String(character.name || character.displayName || ""),
+      description: typeof character.persona === "string" ? character.persona : "",
+      personality: "",
+      scenario: typeof firstScenario.narrative === "string" ? firstScenario.narrative : "",
+      first_mes: firstMesText,
+      mes_example: "",
+      system_prompt: typeof firstScenario.formattingInstructions === "string" ? firstScenario.formattingInstructions : "",
+      post_history_instructions: "",
+      alternate_greetings: altGreetings,
+      ...(bookEntries.length > 0 ? { character_book: { entries: bookEntries, extensions: {} } } : {}),
+      extensions: {},
+    },
+  };
+}
+
 function collectTextCorpus(rawCard: Record<string, unknown>, data: Record<string, unknown>): string {
   const parts: string[] = [];
   const pushStr = (value: unknown) => {
@@ -181,8 +467,8 @@ function collectTextCorpus(rawCard: Record<string, unknown>, data: Record<string
 
 export async function parseCardForPreflight(resolvedFilePath: string): Promise<ParsedCardSummary> {
   const ext = path.extname(resolvedFilePath).toLowerCase();
-  if (ext !== ".png" && ext !== ".json") {
-    throw new NoraRequestError("Card preflight only supports .png or .json character cards.", "NORA_CARD_UNSUPPORTED_FORMAT");
+  if (![".png", ".json", ".charx", ".yaml", ".yml", ".byaf"].includes(ext)) {
+    throw new NoraRequestError("Card preflight only supports .png, .json, .charx, .yaml/.yml, or .byaf character cards.", "NORA_CARD_UNSUPPORTED_FORMAT");
   }
   const stat = await fs.stat(resolvedFilePath);
   if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_CARD_BYTES) {
@@ -193,6 +479,12 @@ export async function parseCardForPreflight(resolvedFilePath: string): Promise<P
   try {
     if (ext === ".png") {
       rawCard = parsePngCard(buffer);
+    } else if (ext === ".charx") {
+      rawCard = parseCharxCard(buffer);
+    } else if (ext === ".yaml" || ext === ".yml") {
+      rawCard = parseYamlCard(buffer);
+    } else if (ext === ".byaf") {
+      rawCard = parseByafCard(buffer);
     } else {
       const parsed = JSON.parse(buffer.toString("utf8"));
       if (!isRecord(parsed)) throw new Error("JSON card is not an object");
@@ -280,10 +572,20 @@ export async function parseCardForPreflight(resolvedFilePath: string): Promise<P
     });
   }
 
+  const format: ParsedCardSummary["format"] = ext === ".png"
+    ? "png"
+    : ext === ".charx"
+      ? "charx"
+      : (ext === ".yaml" || ext === ".yml")
+        ? "yaml"
+        : ext === ".byaf"
+          ? "byaf"
+          : "json";
+
   return {
     spec,
     cardName,
-    format: ext === ".png" ? "png" : "json",
+    format,
     hasWorldbook: bookEntries.length > 0,
     worldbookEntryCount: bookEntries.length,
     regexScriptCount: regexScripts.length,

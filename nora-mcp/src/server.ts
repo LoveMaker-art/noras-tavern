@@ -146,7 +146,7 @@ server.tool(
 
 server.tool(
   "st.card.preflight",
-  "Read-only static dependency preflight for a PNG or JSON community character card. Never writes files or installs extensions.",
+  "Read-only static dependency preflight for a PNG, JSON, CharX (.charx), YAML/YML, or BYAF (.byaf) community character card with zip-slip and zip-bomb guards. Never writes files or installs extensions.",
   {
     filePath: z.string().min(1),
   },
@@ -220,7 +220,7 @@ server.tool(
 
 server.tool(
   "st.appearance.update",
-  "Whitelist-merge SillyTavern mobile appearance/theme/font/CSS fields into power_user without touching model endpoints or extension switches. Requires confirm: true.",
+  "Whitelist-merge SillyTavern mobile appearance/theme/font/CSS and high-frequency UX switches into power_user without touching model endpoints or extension switches. Requires confirm: true.",
   {
     themeName: z.string().min(1).max(160).optional(),
     fontScale: z.number().min(0.5).max(2.5).optional(),
@@ -231,6 +231,15 @@ server.tool(
     avatarStyle: z.number().int().min(0).max(3).optional(),
     chatDisplay: z.number().int().min(0).max(2).optional(),
     noShadows: z.boolean().optional(),
+    waifuMode: z.boolean().optional(),
+    autoScrollChatToBottom: z.boolean().optional(),
+    timestampsEnabled: z.boolean().optional(),
+    timerEnabled: z.boolean().optional(),
+    messageTokenCountEnabled: z.boolean().optional(),
+    reducedMotion: z.boolean().optional(),
+    compactInputArea: z.boolean().optional(),
+    hotswapEnabled: z.boolean().optional(),
+    sendOnEnter: z.union([z.literal(-1), z.literal(0), z.literal(1)]).optional(),
     customCss: z.string().max(50000).optional(),
     colors: z.record(z.string()).optional(),
     confirm: z.boolean().optional(),
@@ -239,8 +248,25 @@ server.tool(
 );
 
 server.tool(
+  "st.theme.manage",
+  "List themes (action: 'list', read-only) or save/import via /api/themes/save, delete via /api/themes/delete, or apply a SillyTavern theme (requires confirm: true, enforces sensitive-key & CSS guards and pre-edit snapshots).",
+  {
+    action: z.enum(["list", "save", "delete", "apply"]),
+    name: z.string().min(1).max(160).optional(),
+    theme: z.record(z.unknown()).optional(),
+    importFilePath: z.string().min(1).optional(),
+    apply: z.boolean().optional(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await vanilla.manageTheme(request)),
+);
+
+const reasoningEffortEnum = z.enum(["auto", "low", "medium", "high", "min", "max"]);
+const postProcessingEnum = z.enum(["", "claude", "merge", "merge_tools", "semi", "semi_tools", "strict", "strict_tools", "single"]);
+
+server.tool(
   "st.preset.apply",
-  "Select a Chat Completion preset and whitelisted sampling parameters via read-merge-save without modifying model endpoints or extension switches. Optionally imports a preset JSON file from uploadRoot first. Requires confirm: true.",
+  "Select a Chat Completion preset and whitelisted sampling/reasoning parameters via read-merge-save without modifying model endpoints or extension switches. Optionally imports a preset JSON file from uploadRoot first. Requires confirm: true.",
   {
     presetName: z.string().min(1).max(160),
     importFilePath: z.string().min(1).optional(),
@@ -252,6 +278,9 @@ server.tool(
     maxTokens: z.number().int().min(1).max(128000).optional(),
     maxContext: z.number().int().min(512).max(2000000).optional(),
     stream: z.boolean().optional(),
+    reasoningEffort: reasoningEffortEnum.optional(),
+    showThoughts: z.boolean().optional(),
+    customPromptPostProcessing: postProcessingEnum.optional(),
     confirm: z.boolean().optional(),
   },
   async (request) => textResult(await vanilla.applyPreset(request)),
@@ -360,6 +389,64 @@ server.tool(
   async (request) => textResult(await charWorldbook.exportCharacter(request)),
 );
 
+server.tool(
+  "st.character.manage",
+  "Manage SillyTavern character lifecycle: create (/api/characters/create), rename (/api/characters/rename), duplicate (/api/characters/duplicate), edit_avatar (/api/characters/edit-avatar, validated image <=12 MiB in uploadRoot), or toggle favorite. Captures pre-edit snapshots and verifies readback. Requires confirm: true.",
+  {
+    action: z.enum(["create", "rename", "duplicate", "edit_avatar", "favorite"]),
+    avatar: z.string().min(1).max(200).optional(),
+    name: z.string().min(1).max(200).optional(),
+    newName: z.string().min(1).max(200).optional(),
+    description: z.string().max(200000).optional(),
+    personality: z.string().max(100000).optional(),
+    scenario: z.string().max(100000).optional(),
+    firstMes: z.string().max(100000).optional(),
+    mesExample: z.string().max(100000).optional(),
+    creatorNotes: z.string().max(100000).optional(),
+    systemPrompt: z.string().max(100000).optional(),
+    postHistoryInstructions: z.string().max(100000).optional(),
+    alternateGreetings: z.array(z.string().max(100000)).max(100).optional(),
+    tags: z.array(z.string().max(100)).max(100).optional(),
+    worldbook: z.string().max(200).optional(),
+    creator: z.string().max(200).optional(),
+    characterVersion: z.string().max(100).optional(),
+    avatarFilePath: z.string().min(1).optional(),
+    fav: z.boolean().optional(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await charWorldbook.manageCharacter(request)),
+);
+
+server.tool(
+  "st.tag.list",
+  "List SillyTavern tags, tag folders (NONE/OPEN/CLOSED), and character tag_map assignments (read-only). Optionally inspects assigned tags and favorite status for one character avatar.",
+  {
+    avatar: z.string().min(1).max(200).optional(),
+  },
+  async (request) => textResult(await charWorldbook.listTags(request)),
+);
+
+server.tool(
+  "st.tag.manage",
+  "Create/update/delete SillyTavern tags & tag folders (with tag_map cascade cleanup), assign/unassign tags to characters/groups, or toggle character favorite (fav). Captures pre-edit snapshots and verifies readback. Requires confirm: true.",
+  {
+    action: z.enum(["create", "update", "delete", "assign", "unassign", "set_favorite"]),
+    id: z.string().min(1).max(160).optional(),
+    name: z.string().min(1).max(160).optional(),
+    newName: z.string().min(1).max(160).optional(),
+    color: z.string().max(80).optional(),
+    color2: z.string().max(80).optional(),
+    folderType: z.enum(["NONE", "OPEN", "CLOSED"]).optional(),
+    avatar: z.string().min(1).max(200).optional(),
+    entityKey: z.string().min(1).max(200).optional(),
+    tagIds: z.array(z.string().min(1).max(160)).max(100).optional(),
+    tagNames: z.array(z.string().min(1).max(160)).max(100).optional(),
+    fav: z.boolean().optional(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await charWorldbook.manageTag(request)),
+);
+
 const worldbookEntryFields = {
   uid: z.number().int().min(0).optional(),
   key: z.array(z.string().max(500)).max(200).optional(),
@@ -441,6 +528,64 @@ server.tool(
 );
 
 server.tool(
+  "st.worldbook.settings_get",
+  "Read SillyTavern World Info global engine parameters (depth, budget, budget_cap, recursive, max_recursion_steps, min_activations, case_sensitive, match_whole_words, include_names, overflow_alert, use_group_scoring, insertion/character strategy), globalSelect, charLore bindings, and optional chat_metadata.world_info (read-only).",
+  {
+    avatar: z.string().min(1).max(200).optional(),
+    chatFile: z.string().min(1).max(260).optional(),
+    isGroup: z.boolean().optional(),
+  },
+  async (request) => textResult(await charWorldbook.getWorldbookSettings(request)),
+);
+
+server.tool(
+  "st.worldbook.settings_update",
+  "Update SillyTavern World Info global engine parameters (settings.world_info_settings), character extra lorebook bindings (charLore), or a specific chat's chat_metadata.world_info with pre-edit snapshots and readback verification. Requires confirm: true.",
+  {
+    world_info_depth: z.number().int().min(0).max(100).optional(),
+    world_info_budget: z.number().int().min(0).max(100).optional(),
+    world_info_budget_cap: z.number().int().min(0).max(2000000).optional(),
+    world_info_recursive: z.boolean().optional(),
+    world_info_max_recursion_steps: z.number().int().min(0).max(100).optional(),
+    world_info_min_activations: z.number().int().min(0).max(100).optional(),
+    world_info_min_activations_depth_max: z.number().int().min(0).max(1000).optional(),
+    world_info_case_sensitive: z.boolean().optional(),
+    world_info_match_whole_words: z.boolean().optional(),
+    world_info_include_names: z.boolean().optional(),
+    world_info_overflow_alert: z.boolean().optional(),
+    world_info_insertion_strategy: z.number().int().min(0).max(2).optional(),
+    world_info_use_group_scoring: z.boolean().optional(),
+    world_info_character_strategy: z.number().int().min(0).max(2).optional(),
+    charLore: z.object({
+      avatar: z.string().min(1).max(200),
+      extraBooks: z.array(z.string().min(1).max(200)).max(100),
+    }).optional(),
+    chatWorldbook: z.object({
+      avatar: z.string().min(1).max(200).optional(),
+      chatFile: z.string().min(1).max(260),
+      isGroup: z.boolean().optional(),
+      book: z.string().max(200),
+    }).optional(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await charWorldbook.updateWorldbookSettings(request)),
+);
+
+server.tool(
+  "st.worldbook.manage",
+  "Rename (updating globalSelect/charLore references), duplicate, or export a SillyTavern World Info book to uploadRoot/exports/ with pre-edit snapshots and readback verification. Requires confirm: true.",
+  {
+    action: z.enum(["rename", "duplicate", "export"]),
+    book: z.string().min(1).max(200),
+    newName: z.string().min(1).max(200).optional(),
+    fileName: z.string().min(1).max(200).optional(),
+    overwrite: z.boolean().optional(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await charWorldbook.manageWorldbook(request)),
+);
+
+server.tool(
   "st.preset.list",
   "List SillyTavern presets across Chat Completion, Text Completion, Instruct, Context, Sysprompt, and Reasoning categories (read-only).",
   {
@@ -470,11 +615,18 @@ server.tool(
       temperature: z.number().min(0).max(5).optional(),
       top_p: z.number().min(0).max(1).optional(),
       top_k: z.number().int().min(0).max(500).optional(),
+      top_a: z.number().min(0).max(1).optional(),
+      min_p: z.number().min(0).max(1).optional(),
+      repetition_penalty: z.number().min(0).max(5).optional(),
       frequency_penalty: z.number().min(-2).max(2).optional(),
       presence_penalty: z.number().min(-2).max(2).optional(),
       openai_max_tokens: z.number().int().min(1).max(128000).optional(),
       openai_max_context: z.number().int().min(512).max(2000000).optional(),
       stream_openai: z.boolean().optional(),
+      reasoning_effort: reasoningEffortEnum.optional(),
+      show_thoughts: z.boolean().optional(),
+      custom_prompt_post_processing: postProcessingEnum.optional(),
+      seed: z.number().int().optional(),
     }).optional(),
     prompts: z.array(z.object({
       identifier: z.string().min(1).max(160),
@@ -508,6 +660,20 @@ server.tool(
     confirm: z.boolean().optional(),
   },
   async (request) => textResult(await presetsRegexQr.deletePreset(request)),
+);
+
+server.tool(
+  "st.preset.manage",
+  "Restore a built-in default SillyTavern preset via /api/presets/restore (with pre-edit snapshot & optional selectActive) or export any of the 8 preset categories sanitized to uploadRoot/exports/. Requires confirm: true.",
+  {
+    action: z.enum(["restore", "export"]),
+    name: z.string().min(1).max(200),
+    apiId: presetApiEnum.optional(),
+    selectActive: z.boolean().optional(),
+    fileName: z.string().min(1).max(200).optional(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await presetsRegexQr.managePreset(request)),
 );
 
 server.tool(

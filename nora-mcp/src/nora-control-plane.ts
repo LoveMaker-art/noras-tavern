@@ -141,12 +141,12 @@ export class NoraControlPlane {
         stTools: {
           prefix: "st.*",
           owns: [
-            "Character cards: dependency preflight, official import, inspect, merge-update, export, delete",
-            "World Info (worldbooks): list, inspect, entries, create, upsert/delete entries, global active list",
-            "Presets & Prompt Manager: list, inspect, apply, save, delete",
+            "Character cards & tags: dependency preflight (PNG/JSON/CharX/YAML/BYAF), official import, inspect, create/rename/duplicate/edit-avatar/favorite, merge-update, export, delete, tags & folders",
+            "World Info (worldbooks): list, inspect, entries, engine settings & charLore/chat bindings, create, rename/duplicate/export, upsert/delete entries, global active list",
+            "Presets & Prompt Manager: list, inspect, apply, save, restore/export, delete",
             "Regex scripts (global & character) and Quick Reply V2 sets",
             "Frontend extensions & MVU: registry, safe isolated install/update/uninstall, enable/disable, non-secret settings",
-            "Player User Personas (isolated from Nora SOUL.md), groups, backgrounds, and mobile appearance",
+            "Player User Personas (isolated from Nora SOUL.md), groups, backgrounds, themes, and mobile appearance/UX toggles",
             "Chats & Author's Note: bounded read-only recent/search companionship, rename/export/delete, Author's Note get/update",
             "Model connections (read-only metadata, write-only Chat Completion API key configuration with <=8s connectivity probe, Connection Profile switch/delete) and code-layer redacted log troubleshooting",
           ],
@@ -228,20 +228,20 @@ export class NoraControlPlane {
           {
             domain: "characters",
             location: path.join(this.config.userDataRoot, "characters"),
-            readTools: ["st.card.preflight", "st.card.search_public", "st.card.fetch_public", "st.character.list", "st.character.inspect", "st.character.chats"],
-            writeTools: ["st.character.import", "st.character.update", "st.character.delete", "st.character.export"],
+            readTools: ["st.card.preflight", "st.card.search_public", "st.card.fetch_public", "st.character.list", "st.character.inspect", "st.character.chats", "st.tag.list"],
+            writeTools: ["st.character.import", "st.character.manage", "st.character.update", "st.character.delete", "st.character.export", "st.tag.manage"],
           },
           {
             domain: "worldbooks",
             location: path.join(this.config.userDataRoot, "worlds"),
-            readTools: ["st.worldbook.list", "st.worldbook.inspect", "st.worldbook.entries"],
-            writeTools: ["st.worldbook.create", "st.worldbook.upsert_entry", "st.worldbook.delete_entry", "st.worldbook.delete", "st.worldbook.set_global"],
+            readTools: ["st.worldbook.list", "st.worldbook.inspect", "st.worldbook.entries", "st.worldbook.settings_get"],
+            writeTools: ["st.worldbook.create", "st.worldbook.settings_update", "st.worldbook.manage", "st.worldbook.upsert_entry", "st.worldbook.delete_entry", "st.worldbook.delete", "st.worldbook.set_global"],
           },
           {
             domain: "presets_regex_qr",
             location: path.join(this.config.userDataRoot, "settings.json"),
             readTools: ["st.preset.list", "st.preset.inspect", "st.regex.registry", "st.quick_reply.registry"],
-            writeTools: ["st.preset.apply", "st.preset.save", "st.preset.delete", "st.regex.upsert", "st.regex.set_enabled", "st.regex.delete", "st.quick_reply.upsert_set", "st.quick_reply.delete_set"],
+            writeTools: ["st.preset.apply", "st.preset.save", "st.preset.manage", "st.preset.delete", "st.regex.upsert", "st.regex.set_enabled", "st.regex.delete", "st.quick_reply.upsert_set", "st.quick_reply.delete_set"],
           },
           {
             domain: "extensions_and_mvu",
@@ -252,8 +252,8 @@ export class NoraControlPlane {
           {
             domain: "chats_groups_backgrounds_appearance_connections",
             location: this.config.userDataRoot,
-            readTools: ["st.chat.read_recent", "st.chat.search", "st.chat.authors_note", "st.group.list", "st.background.list", "st.appearance.get", "st.user_persona.list", "st.connection.get", "st.connection.secrets_list", "st.logs.read"],
-            writeTools: ["st.chat.manage", "st.chat.authors_note", "st.group.upsert", "st.group.delete", "st.background.manage", "st.appearance.update", "st.user_persona.upsert", "st.user_persona.delete", "st.connection.update", "st.connection.configure", "st.connection.profile_manage"],
+            readTools: ["st.chat.read_recent", "st.chat.search", "st.chat.authors_note", "st.group.list", "st.background.list", "st.appearance.get", "st.theme.manage", "st.user_persona.list", "st.connection.get", "st.connection.secrets_list", "st.logs.read"],
+            writeTools: ["st.chat.manage", "st.chat.authors_note", "st.group.upsert", "st.group.delete", "st.background.manage", "st.appearance.update", "st.theme.manage", "st.user_persona.upsert", "st.user_persona.delete", "st.connection.update", "st.connection.configure", "st.connection.profile_manage"],
           },
         ],
       };
