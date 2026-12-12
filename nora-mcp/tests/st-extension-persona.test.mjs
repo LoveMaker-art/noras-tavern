@@ -29,15 +29,38 @@ async function createExtPersonaMock(t) {
     await fs.writeFile(path.join(userDataRoot, 'User Avatars', 'adventurer.png'), Buffer.from([137, 80, 78, 71]));
 
     let settings = {
+        user_avatar: 'default.png',
+        username: 'Player',
         oai_settings: { custom_url: 'https://keep.example/v1' },
         power_user: {
             theme: 'Nora Mobile Comfort',
             personas: { 'default.png': 'Player' },
             persona_descriptions: { 'default.png': { description: 'Starter', position: 0, depth: 2, role: 0, title: '' } },
             default_persona: 'default.png',
+            persona_description: 'Starter',
+            persona_description_position: 0,
+            persona_description_depth: 2,
+            persona_description_role: 0,
+            persona_description_lorebook: '',
         },
         extension_settings: {
             disabledExtensions: ['third-party/community-widget'],
+            mvu_settings: {
+                '更新方式': '额外模型解析',
+                '额外模型解析配置': {
+                    '模型名称': 'gpt-4o',
+                    '最大回复token数': 4096,
+                    '温度': 0.7,
+                },
+                tags: ['a', 'b'],
+            },
+            quickReplyV2: {
+                isEnabled: true,
+                config: {
+                    isPopout: false,
+                    setList: [{ set: 'Default', isVisible: true }],
+                },
+            },
             community_widget: {
                 theme: 'dark',
                 maxItems: 5,
@@ -202,4 +225,107 @@ test('User Persona list/upsert/delete manage power_user personas and stay 100% i
 
     // SOUL.md is byte-for-byte untouched
     assert.equal(await fs.readFile(path.join(mock.hermesHome, 'SOUL.md'), 'utf8'), '# Untouched Nora SOUL\n');
+});
+
+test('Regression: st.extension.settings_update performs plain-object deep merge preserving sibling nested keys and arrays', async t => {
+    const mock = await createExtPersonaMock(t);
+    const plane = new StExtensionPersonaPlane(
+        { userDataRoot: mock.userDataRoot, stRoot: mock.stRoot, gitTimeoutMs: 60000 },
+        mock.http,
+    );
+
+    // Patching one nested key in mvu_settings must preserve sibling nested keys and keep arrays as arrays
+    const mvuPatched = await plane.updateExtensionSettings({
+        extensionKey: 'mvu_settings',
+        patch: {
+            '额外模型解析配置': { '温度': 0.35 },
+            tags: ['x', 'y', 'z'],
+        },
+        confirm: true,
+    });
+    assert.equal(mvuPatched.ok, true);
+    const mvuAfter = mock.getSettings().extension_settings.mvu_settings;
+    assert.equal(mvuAfter['更新方式'], '额外模型解析');
+    assert.equal(mvuAfter['额外模型解析配置']['模型名称'], 'gpt-4o');
+    assert.equal(mvuAfter['额外模型解析配置']['最大回复token数'], 4096);
+    assert.equal(mvuAfter['额外模型解析配置']['温度'], 0.35);
+    assert.equal(Array.isArray(mvuAfter.tags), true);
+    assert.deepEqual(mvuAfter.tags, ['x', 'y', 'z']);
+
+    // Patching nested quickReplyV2.config must preserve config.setList array verbatim
+    const qrPatched = await plane.updateExtensionSettings({
+        extensionKey: 'quickReplyV2',
+        patch: { config: { isPopout: true } },
+        confirm: true,
+    });
+    assert.equal(qrPatched.ok, true);
+    const qrAfter = mock.getSettings().extension_settings.quickReplyV2;
+    assert.equal(qrAfter.isEnabled, true);
+    assert.equal(qrAfter.config.isPopout, true);
+    assert.equal(Array.isArray(qrAfter.config.setList), true);
+    assert.deepEqual(qrAfter.config.setList, [{ set: 'Default', isVisible: true }]);
+});
+
+test('Regression: User Persona upsert syncs runtime fields & creates missing avatar file; delete removes exclusive avatar file safely', async t => {
+    const mock = await createExtPersonaMock(t);
+    await fs.writeFile(path.join(mock.userDataRoot, 'User Avatars', 'user-default.png'), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+    const plane = new StExtensionPersonaPlane(
+        { userDataRoot: mock.userDataRoot, stRoot: mock.stRoot, gitTimeoutMs: 60000 },
+        mock.http,
+    );
+
+    // Upsert new persona with setDefault: true -> syncs user_avatar, username, power_user.persona_description* AND creates avatar file
+    const created = await plane.upsertUserPersona({
+        avatarId: 'wanderer.png',
+        name: 'Kael',
+        description: 'A quiet cartographer.',
+        position: 9,
+        depth: 3,
+        role: 1,
+        lorebook: 'KaelLore',
+        setDefault: true,
+        confirm: true,
+    });
+    assert.equal(created.ok, true);
+    assert.equal(mock.getSettings().user_avatar, 'wanderer.png');
+    assert.equal(mock.getSettings().username, 'Kael');
+    assert.equal(mock.getSettings().power_user.persona_description, 'A quiet cartographer.');
+    assert.equal(mock.getSettings().power_user.persona_description_position, 9);
+    assert.equal(mock.getSettings().power_user.persona_description_depth, 3);
+    assert.equal(mock.getSettings().power_user.persona_description_role, 1);
+    assert.equal(mock.getSettings().power_user.persona_description_lorebook, 'KaelLore');
+    const avatarStat = await fs.stat(path.join(mock.userDataRoot, 'User Avatars', 'wanderer.png'));
+    assert.ok(avatarStat.isFile() && avatarStat.size > 0);
+
+    // Updating the active persona without setDefault still syncs runtime fields
+    await plane.upsertUserPersona({
+        avatarId: 'wanderer.png',
+        name: 'Kael II',
+        description: 'Veteran cartographer.',
+        confirm: true,
+    });
+    assert.equal(mock.getSettings().username, 'Kael II');
+    assert.equal(mock.getSettings().power_user.persona_description, 'Veteran cartographer.');
+
+    // Upserting a non-default, non-current persona does NOT overwrite active runtime persona
+    await plane.upsertUserPersona({
+        avatarId: 'side-alt.png',
+        name: 'Alt',
+        description: 'Alt desc',
+        confirm: true,
+    });
+    assert.equal(mock.getSettings().user_avatar, 'wanderer.png');
+    assert.equal(mock.getSettings().username, 'Kael II');
+    assert.equal(mock.getSettings().power_user.persona_description, 'Veteran cartographer.');
+
+    // Deleting exclusive persona removes its avatar file on disk to prevent ST resurrecting [Unnamed Persona]
+    const deleted = await plane.deleteUserPersona({ avatarId: 'wanderer.png', confirm: true });
+    assert.equal(deleted.ok, true);
+    assert.equal(await fs.access(path.join(mock.userDataRoot, 'User Avatars', 'wanderer.png')).then(() => true, () => false), false);
+    assert.notEqual(mock.getSettings().user_avatar, 'wanderer.png');
+
+    // Deleting user-default.png persona must NEVER delete protected built-in user-default.png image file
+    await plane.upsertUserPersona({ avatarId: 'user-default.png', name: 'DefaultUser', confirm: true });
+    await plane.deleteUserPersona({ avatarId: 'user-default.png', confirm: true });
+    assert.equal(await fs.access(path.join(mock.userDataRoot, 'User Avatars', 'user-default.png')).then(() => true, () => false), true);
 });

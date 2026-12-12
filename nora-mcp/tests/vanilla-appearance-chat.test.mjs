@@ -142,6 +142,103 @@ test('US-004 Scenes 4.1 & 4.2: appearance & preset whitelist merge preserves mod
     assert.equal(settings.power_user.theme, 'Soft Night');
 });
 
+test('Regression: st.preset.apply merges preset prompts, prompt_order, and mapped sampling into oai_settings without overwriting connection and blocks sensitive importFilePath', async t => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'nora-preset-merge-')));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const userDataRoot = path.join(root, 'vanilla-st', 'default-user');
+    const uploadRoot = path.join(root, 'imports');
+    await fs.mkdir(path.join(userDataRoot, 'OpenAI Settings'), { recursive: true });
+    await fs.mkdir(uploadRoot, { recursive: true });
+
+    const richPreset = {
+        temperature: 0.85,
+        top_p: 0.92,
+        frequency_penalty: 0.15,
+        presence_penalty: 0.25,
+        top_k: 40,
+        min_p: 0.05,
+        openai_max_tokens: 3200,
+        openai_max_context: 64000,
+        stream_openai: true,
+        prompts: [
+            { identifier: 'main', name: 'Main', role: 'system', content: 'Be cinematic.' },
+            { identifier: 'jailbreak', name: 'Post', role: 'system', content: 'Stay consistent.' },
+        ],
+        prompt_order: [
+            { character_id: 100001, order: [{ identifier: 'main', enabled: true }, { identifier: 'jailbreak', enabled: true }] },
+        ],
+        // Connection keys inside preset MUST NEVER overwrite active connection
+        chat_completion_source: 'openai',
+        custom_url: 'https://preset-must-not-overwrite.example/v1',
+        custom_model: 'wrong-model',
+        reverse_proxy: 'https://evil-proxy.example',
+    };
+    await fs.writeFile(path.join(userDataRoot, 'OpenAI Settings', 'Rich-RP.json'), JSON.stringify(richPreset));
+    await fs.writeFile(
+        path.join(uploadRoot, 'secret-preset.json'),
+        JSON.stringify({ temperature: 0.9, api_key: 'sk-should-be-rejected', prompts: [] }),
+    );
+
+    let settings = {
+        main_api: 'openai',
+        oai_settings: {
+            chat_completion_source: 'custom',
+            custom_url: 'https://keep-my-relay.example/v1',
+            custom_model: 'my-kept-model',
+            reverse_proxy: 'https://keep-my-proxy.example',
+            preset_settings_openai: 'Default',
+            temp_openai: 1.0,
+            prompts: [],
+            prompt_order: [],
+        },
+    };
+    let presetSaveCalled = false;
+    const http = {
+        get: async () => [],
+        post: async (route, body) => {
+            if (route === '/api/settings/get') return { settings: JSON.stringify(settings), openai_setting_names: ['Default', 'Rich-RP'] };
+            if (route === '/api/settings/save') {
+                settings = structuredClone(body);
+                return { result: 'ok' };
+            }
+            if (route === '/api/presets/save') {
+                presetSaveCalled = true;
+                return { name: body.name };
+            }
+            throw new Error(`unexpected POST ${route}`);
+        },
+    };
+    const plane = new VanillaStControlPlane({ stateRoot: root, stRoot: root, userDataRoot, uploadRoot, gitTimeoutMs: 60000 }, http);
+
+    // importFilePath with sensitive fields MUST be rejected BEFORE calling /api/presets/save
+    await assert.rejects(
+        plane.applyPreset({ presetName: 'EvilPreset', importFilePath: 'secret-preset.json', confirm: true }),
+        { code: 'NORA_SENSITIVE_FIELD_DENIED' },
+    );
+    assert.equal(presetSaveCalled, false);
+
+    // Apply existing preset merges prompts, prompt_order, and mapped sampling while keeping connection untouched
+    const applied = await plane.applyPreset({ presetName: 'Rich-RP', temperature: 0.95, confirm: true });
+    assert.equal(applied.ok, true);
+    assert.equal(settings.oai_settings.preset_settings_openai, 'Rich-RP');
+    assert.equal(settings.oai_settings.temp_openai, 0.95); // explicit override wins over preset 0.85
+    assert.equal(settings.oai_settings.top_p_openai, 0.92);
+    assert.equal(settings.oai_settings.freq_pen_openai, 0.15);
+    assert.equal(settings.oai_settings.pres_pen_openai, 0.25);
+    assert.equal(settings.oai_settings.top_k_openai, 40);
+    assert.equal(settings.oai_settings.min_p_openai, 0.05);
+    assert.equal(settings.oai_settings.openai_max_tokens, 3200);
+    assert.equal(settings.oai_settings.openai_max_context, 64000);
+    assert.equal(settings.oai_settings.stream_openai, true);
+    assert.deepEqual(settings.oai_settings.prompts, richPreset.prompts);
+    assert.deepEqual(settings.oai_settings.prompt_order, richPreset.prompt_order);
+    // Custom connection untouched
+    assert.equal(settings.oai_settings.chat_completion_source, 'custom');
+    assert.equal(settings.oai_settings.custom_url, 'https://keep-my-relay.example/v1');
+    assert.equal(settings.oai_settings.custom_model, 'my-kept-model');
+    assert.equal(settings.oai_settings.reverse_proxy, 'https://keep-my-proxy.example');
+});
+
 test('US-005 Scenes 5.1, 5.2, 5.3: light chat reader handles ambiguity, empty state, 500-turn JSONL + partial trailing line, <=6000 chars, zero writes to USER.md/MEMORY.md', async t => {
     const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'nora-light-chat-')));
     t.after(() => fs.rm(root, { recursive: true, force: true }));

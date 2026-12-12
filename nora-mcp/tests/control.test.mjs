@@ -243,7 +243,7 @@ await describe("discovery", async () => {
     const { default: fs } = await import("node:fs/promises");
     const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
     const { StdioClientTransport } = await import("@modelcontextprotocol/sdk/client/stdio.js");
-    const { READ_TOOLS, WRITE_TOOLS } = await import("../dist/tool-policy.js");
+    const { READ_TOOLS, WRITE_TOOLS, visibleTools } = await import("../dist/tool-policy.js");
 
     test('server source declares exactly the supported MCP tool surface', async () => {
         const source = await fs.readFile(new URL('../src/server.ts', import.meta.url), 'utf8');
@@ -259,8 +259,9 @@ await describe("discovery", async () => {
         await client.connect(transport);
         try {
             const { tools } = await client.listTools();
-            const expected = [...READ_TOOLS, ...(mode === 'operator' ? WRITE_TOOLS : [])].sort();
+            const expected = visibleTools(mode).sort();
             assert.deepEqual(tools.map(x => x.name).sort(), expected);
+            assert.ok(tools.some(x => x.name === 'st.chat.authors_note'), 'st.chat.authors_note must be exposed for read-only action:get');
             assert.ok(tools.every(x => x.annotations && x.annotations.readOnlyHint === READ_TOOLS.has(x.name)));
             const denied = await client.callTool({ name: 'st.dev.run', arguments: { confirm: true, command: 'sh', args: ['-c', 'exit 99'] } });
             assert.equal(denied.isError, true);

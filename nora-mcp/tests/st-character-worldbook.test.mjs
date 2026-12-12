@@ -34,7 +34,13 @@ function createMockEnv(t) {
         main_api: 'openai',
         oai_settings: { custom_url: 'https://keep.example/v1', openai_model: 'gpt-4o' },
         power_user: { theme: 'Nora Mobile Comfort' },
-        world_info: { globalSelect: ['Realm'], scanDepth: 4 },
+        world_info_settings: {
+            world_info: { globalSelect: ['Realm'] },
+            world_info_depth: 2,
+            world_info_budget: 25,
+            world_info_recursive: true,
+            world_info_character_strategy: 1,
+        },
         extension_settings: { disabledExtensions: ['third-party/foo'] },
     };
     const deletePayloads = [];
@@ -256,13 +262,24 @@ test('Worldbook create, entry CRUD (full ST 1.19 fields), globalSelect toggle, a
     assert.equal(updated.entry.content, 'Updated mana lore.');
     assert.deepEqual(updated.entry.key, ['mana', 'leyline']);
 
-    // Global worldbook toggle preserves all unrelated settings
+    // Global worldbook toggle writes ST 1.19.1 world_info_settings.world_info.globalSelect and preserves all engine fields
     const globalRes = await plane.setGlobalWorldbooks({ add: ['Arcane'], confirm: true });
     assert.equal(globalRes.ok, true);
     assert.deepEqual(globalRes.globalSelect, ['Realm', 'Arcane']);
+    assert.deepEqual(mock.getSettings().world_info_settings.world_info.globalSelect, ['Realm', 'Arcane']);
+    assert.equal(mock.getSettings().world_info_settings.world_info_depth, 2);
+    assert.equal(mock.getSettings().world_info_settings.world_info_budget, 25);
+    assert.equal(mock.getSettings().world_info_settings.world_info_recursive, true);
+    assert.equal(mock.getSettings().world_info_settings.world_info_character_strategy, 1);
+    assert.equal('world_info' in mock.getSettings(), false);
     assert.equal(mock.getSettings().oai_settings.custom_url, 'https://keep.example/v1');
     assert.equal(mock.getSettings().power_user.theme, 'Nora Mobile Comfort');
     assert.deepEqual(mock.getSettings().extension_settings.disabledExtensions, ['third-party/foo']);
+
+    const removedGlobal = await plane.setGlobalWorldbooks({ remove: ['Realm'], confirm: true });
+    assert.deepEqual(removedGlobal.globalSelect, ['Arcane']);
+    assert.deepEqual(mock.getSettings().world_info_settings.world_info.globalSelect, ['Arcane']);
+    assert.equal(mock.getSettings().world_info_settings.world_info_budget, 25);
 
     // Delete entry
     const delEntry = await plane.deleteWorldbookEntry({ book: 'Arcane', uid: 0, confirm: true });

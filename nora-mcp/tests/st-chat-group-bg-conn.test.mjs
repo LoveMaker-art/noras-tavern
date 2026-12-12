@@ -33,13 +33,24 @@ async function createDomainMock(t) {
     ]);
     let settings = {
         main_api: 'openai',
-        selected_proxy: '',
-        background_all: 'castle.jpg',
+        proxies: [
+            { name: 'None', url: '', password: '' },
+            { name: 'CorpProxy', url: 'https://proxy.example/v1', password: 'proxy-secret-do-not-leak' },
+        ],
+        selected_proxy: { name: 'None', url: '', password: '' },
+        background: {
+            name: 'castle.jpg',
+            url: 'url("backgrounds/castle.jpg")',
+            fitting: 'cover',
+            animation: false,
+            sortOrder: 'az',
+        },
         oai_settings: {
             chat_completion_source: 'deepseek',
             deepseek_model: 'deepseek-chat',
             openai_model: 'gpt-4o',
             custom_url: 'https://api.example.com/v1',
+            reverse_proxy: 'https://stale-proxy.example/v1',
             api_key_custom: 'sk-must-not-leak',
         },
         extension_settings: {
@@ -49,6 +60,7 @@ async function createDomainMock(t) {
                 profiles: [
                     { id: 'prof-1', name: 'DeepSeek Main', mode: 'cc', api: 'deepseek', model: 'deepseek-chat', preset: 'Nora-CN-RP-Default', 'secret-id': 'sec-uuid-1', apiKey: 'sk-hidden-key' },
                     { id: 'prof-2', name: 'Claude Story', mode: 'cc', api: 'claude', model: 'claude-3-7-sonnet', preset: 'Nora-CN-RP-Default', 'secret-id': 'sec-uuid-2' },
+                    { id: 'prof-3', name: 'Custom Relay', mode: 'cc', api: 'custom', model: 'relay-model-x', 'api-url': 'https://relay.example.com/v1', 'secret-id': 'sec-uuid-3' },
                 ],
             },
         },
@@ -64,6 +76,9 @@ async function createDomainMock(t) {
                 return { result: 'ok' };
             }
             if (route === '/api/chats/rename') {
+                if (!body.avatar_url) {
+                    throw new Error('HTTP 400: avatar_url required on single-chat /api/chats/rename');
+                }
                 const dir = path.join(userDataRoot, 'chats', String(body.avatar_url).replace(/\.png$/i, ''));
                 await fs.rename(path.join(dir, body.original_file), path.join(dir, body.renamed_file));
                 return { ok: true, sanitizedFileName: path.parse(body.renamed_file).name };
@@ -74,6 +89,9 @@ async function createDomainMock(t) {
                 return { ok: true };
             }
             if (route === '/api/chats/export') {
+                if (!body.avatar_url) {
+                    throw new Error('HTTP 400: avatar_url required on single-chat /api/chats/export');
+                }
                 const dir = path.join(userDataRoot, 'chats', String(body.avatar_url).replace(/\.png$/i, ''));
                 const raw = await fs.readFile(path.join(dir, body.file), 'utf8');
                 return { message: 'ok', result: raw };
@@ -199,7 +217,14 @@ test('Groups CRUD and Backgrounds list/import/set_default/delete enforce validat
 
     const setDef = await plane.manageBackground({ action: 'set_default', name: 'night.png', confirm: true });
     assert.equal(setDef.ok, true);
-    assert.equal(mock.getSettings().background_all, 'night.png');
+    assert.deepEqual(mock.getSettings().background, {
+        name: 'night.png',
+        url: 'url("backgrounds/night.png")',
+        fitting: 'cover',
+        animation: false,
+        sortOrder: 'az',
+    });
+    assert.equal('background_all' in mock.getSettings(), false);
 
     const bgList = await plane.listBackgrounds();
     assert.equal(bgList.activeBackground, 'night.png');
@@ -222,7 +247,7 @@ test('Non-secret connection get/update strips all keys/secrets and switches sour
     assert.equal(conn.chatCompletionSource, 'deepseek');
     assert.equal(conn.activeModel, 'deepseek-chat');
     assert.equal(conn.activeConnectionProfile, 'prof-1');
-    assert.equal(conn.connectionProfiles.length, 2);
+    assert.equal(conn.connectionProfiles.length, 3);
 
     // Zero secret leakage anywhere in JSON output
     const serialized = JSON.stringify(conn);
@@ -250,4 +275,153 @@ test('Non-secret connection get/update strips all keys/secrets and switches sour
     assert.equal(mock.getSettings().oai_settings.chat_completion_source, 'claude');
     assert.equal(mock.getSettings().oai_settings.claude_model, 'claude-3-7-sonnet');
     assert.equal(mock.getSettings().extension_settings.connectionManager.selectedProfile, 'prof-2');
+});
+
+test('Regression: background URL encoding + legacy background_all read compat + never writes background_all', async t => {
+    const mock = await createDomainMock(t);
+    mock.backgrounds.add('moon light.png');
+    // Simulate legacy settings with background_all only
+    const cur = mock.getSettings();
+    delete cur.background;
+    cur.background_all = 'castle.jpg';
+
+    const plane = new StChatGroupBgConnPlane(
+        { stateRoot: mock.root, userDataRoot: mock.userDataRoot, uploadRoot: mock.uploadRoot },
+        mock.http,
+    );
+    const legacyList = await plane.listBackgrounds();
+    assert.equal(legacyList.activeBackground, 'castle.jpg');
+
+    const setRes = await plane.manageBackground({ action: 'set_default', name: 'moon light.png', confirm: true });
+    assert.equal(setRes.ok, true);
+    assert.equal(mock.getSettings().background.name, 'moon light.png');
+    assert.equal(mock.getSettings().background.url, 'url("backgrounds/moon%20light.png")');
+    assert.equal(mock.getSettings().background.fitting, 'classic');
+    // Must not overwrite background_all with new value
+    assert.notEqual(mock.getSettings().background_all, 'moon light.png');
+    const afterList = await plane.listBackgrounds();
+    assert.equal(afterList.activeBackground, 'moon light.png');
+});
+
+test('Regression: SOURCE_MODEL_KEY_MAP supports fireworks/zai/vertexai, profile syncs oai_settings, and selectedProxy preserves ST proxy object', async t => {
+    const mock = await createDomainMock(t);
+    const plane = new StChatGroupBgConnPlane(
+        { stateRoot: mock.root, userDataRoot: mock.userDataRoot, uploadRoot: mock.uploadRoot },
+        mock.http,
+    );
+
+    // fireworks and zai map to their real ST model keys instead of falling back to custom_model/openai_model
+    await plane.updateConnection({ chatCompletionSource: 'fireworks', model: 'accounts/fireworks/models/kimi-k2', confirm: true });
+    assert.equal(mock.getSettings().oai_settings.fireworks_model, 'accounts/fireworks/models/kimi-k2');
+    assert.equal((await plane.getConnection()).activeModel, 'accounts/fireworks/models/kimi-k2');
+
+    await plane.updateConnection({ chatCompletionSource: 'zai', model: 'glm-4.6', confirm: true });
+    assert.equal(mock.getSettings().oai_settings.zai_model, 'glm-4.6');
+    assert.equal((await plane.getConnection()).activeModel, 'glm-4.6');
+
+    // vertexai read-only compatibility
+    mock.getSettings().oai_settings.chat_completion_source = 'vertexai';
+    mock.getSettings().oai_settings.vertexai_model = 'gemini-2.5-pro';
+    assert.equal((await plane.getConnection()).activeModel, 'gemini-2.5-pro');
+
+    // Switching Connection Profile ONLY by profileName syncs non-secret runtime fields into oai_settings
+    const switchedClaude = await plane.updateConnection({ profileName: 'Claude Story', confirm: true });
+    assert.equal(switchedClaude.ok, true);
+    assert.equal(mock.getSettings().extension_settings.connectionManager.selectedProfile, 'prof-2');
+    assert.equal(mock.getSettings().oai_settings.chat_completion_source, 'claude');
+    assert.equal(mock.getSettings().oai_settings.claude_model, 'claude-3-7-sonnet');
+    assert.equal(mock.getSettings().oai_settings.reverse_proxy, '');
+
+    const switchedCustom = await plane.updateConnection({ profileId: 'prof-3', confirm: true });
+    assert.equal(switchedCustom.ok, true);
+    assert.equal(mock.getSettings().oai_settings.chat_completion_source, 'custom');
+    assert.equal(mock.getSettings().oai_settings.custom_model, 'relay-model-x');
+    assert.equal(mock.getSettings().oai_settings.custom_url, 'https://relay.example.com/v1');
+
+    // selectedProxy matches full object from settings.proxies and never leaks password or writes bare string
+    const proxyRes = await plane.updateConnection({ selectedProxy: 'CorpProxy', confirm: true });
+    assert.equal(proxyRes.ok, true);
+    assert.deepEqual(mock.getSettings().selected_proxy, {
+        name: 'CorpProxy',
+        url: 'https://proxy.example/v1',
+        password: 'proxy-secret-do-not-leak',
+    });
+    assert.equal(JSON.stringify(proxyRes).includes('proxy-secret-do-not-leak'), false);
+    assert.equal((await plane.getConnection()).selectedProxy, 'CorpProxy');
+
+    // Clearing selectedProxy sets canonical None object (not bare string)
+    await plane.updateConnection({ selectedProxy: '', confirm: true });
+    assert.deepEqual(mock.getSettings().selected_proxy, { name: 'None', url: '', password: '' });
+
+    // Unknown proxy name or invalid non-string type rejected cleanly
+    await assert.rejects(
+        plane.updateConnection({ selectedProxy: 'NonExistentProxy', confirm: true }),
+        { code: 'NORA_CONNECTION_PROXY_NOT_FOUND' },
+    );
+    await assert.rejects(
+        plane.updateConnection({ selectedProxy: { name: 'Bad' }, confirm: true }),
+        { code: 'NORA_CONNECTION_PROXY_INVALID' },
+    );
+});
+
+test('Regression: st.chat.manage rename and export with isGroup=true use group chats path and sync group metadata without 400', async t => {
+    const mock = await createDomainMock(t);
+    const groupChatsDir = path.join(mock.userDataRoot, 'group chats');
+    await fs.mkdir(groupChatsDir, { recursive: true });
+    const groupChatPath = path.join(groupChatsDir, '1001-session.jsonl');
+    await fs.writeFile(groupChatPath, [
+        JSON.stringify({ chat_metadata: { note_prompt: 'Group note' } }),
+        JSON.stringify({ name: 'Alice', is_user: false, mes: 'Welcome knights.' }),
+        JSON.stringify({ name: 'System', is_system: true, mes: 'Hidden system note.' }),
+        JSON.stringify({ name: 'Player', is_user: true, mes: 'Ready!' }),
+    ].join('\n') + '\n');
+    mock.groups.set('1001', {
+        id: '1001',
+        name: 'Knights',
+        members: ['Alice.png'],
+        chat_id: '1001-session',
+        chats: ['1001-session', '1001-older'],
+    });
+
+    const plane = new StChatGroupBgConnPlane(
+        { stateRoot: mock.root, userDataRoot: mock.userDataRoot, uploadRoot: mock.uploadRoot },
+        mock.http,
+    );
+
+    const exportedJsonl = await plane.manageChat({
+        action: 'export',
+        isGroup: true,
+        chatFile: '1001-session.jsonl',
+        format: 'jsonl',
+        confirm: true,
+    });
+    assert.equal(exportedJsonl.ok, true);
+    assert.match(await fs.readFile(exportedJsonl.exportPath, 'utf8'), /Welcome knights/);
+
+    const exportedTxt = await plane.manageChat({
+        action: 'export',
+        isGroup: true,
+        chatFile: '1001-session.jsonl',
+        format: 'txt',
+        confirm: true,
+    });
+    assert.equal(exportedTxt.ok, true);
+    const txtBody = await fs.readFile(exportedTxt.exportPath, 'utf8');
+    assert.match(txtBody, /Alice: Welcome knights\./);
+    assert.match(txtBody, /Player: Ready!/);
+    assert.equal(txtBody.includes('Hidden system note'), false);
+
+    const renamed = await plane.manageChat({
+        action: 'rename',
+        isGroup: true,
+        chatFile: '1001-session.jsonl',
+        newName: '1001-renamed.jsonl',
+        confirm: true,
+    });
+    assert.equal(renamed.ok, true);
+    assert.equal(renamed.chatFile, '1001-renamed.jsonl');
+    assert.equal(await fs.access(path.join(groupChatsDir, '1001-renamed.jsonl')).then(() => true, () => false), true);
+    assert.equal(await fs.access(groupChatPath).then(() => true, () => false), false);
+    assert.equal(mock.groups.get('1001').chat_id, '1001-renamed');
+    assert.deepEqual(mock.groups.get('1001').chats, ['1001-renamed', '1001-older']);
 });

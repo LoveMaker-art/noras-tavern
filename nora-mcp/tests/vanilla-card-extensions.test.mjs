@@ -312,5 +312,68 @@ test('US-003 Scene 3.3: st.character.import uses official ST endpoint, verifies 
     assert.equal(res.reloadRequired, true);
     assert.equal(res.avatar, 'Alice.png');
     assert.equal(res.characterName, 'Alice');
+    assert.equal(res.regexAllowed, false);
     assert.deepEqual(calls.map(c => c[0]), ['/api/characters/import', '/api/characters/all']);
+});
+
+test('Regression: st.character.import auto-allows character_allowed_regex for cards with regex_scripts and deduplicates', async t => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'nora-char-regex-')));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const uploadRoot = path.join(root, 'imports');
+    await fs.mkdir(uploadRoot, { recursive: true });
+    const cardPath = path.join(uploadRoot, 'complex-rpg.png');
+    await fs.writeFile(cardPath, buildTestPngCard({
+        spec: 'chara_card_v2',
+        data: {
+            name: 'ComplexRPG',
+            extensions: {
+                regex_scripts: [{ id: 'r1', scriptName: 'Render HUD', findRegex: '/<hud>/g', replaceString: '' }],
+            },
+        },
+    }));
+
+    let settings = {
+        extension_settings: {
+            character_allowed_regex: ['Existing.png'],
+        },
+    };
+    const characters = [];
+    const http = {
+        get: async () => [],
+        post: async (route, body) => {
+            if (route === '/api/characters/import') {
+                characters.push({
+                    avatar: 'ComplexRPG.png',
+                    name: 'ComplexRPG',
+                    data: {
+                        name: 'ComplexRPG',
+                        extensions: {
+                            regex_scripts: [{ id: 'r1', scriptName: 'Render HUD', findRegex: '/<hud>/g', replaceString: '' }],
+                        },
+                    },
+                });
+                return { file_name: 'ComplexRPG' };
+            }
+            if (route === '/api/characters/all') return characters;
+            if (route === '/api/settings/get') return { settings: JSON.stringify(settings) };
+            if (route === '/api/settings/save') {
+                settings = structuredClone(body);
+                return { result: 'ok' };
+            }
+            throw new Error(`unexpected POST ${route}`);
+        },
+    };
+    const plane = new VanillaStControlPlane({
+        stateRoot: root,
+        stRoot: root,
+        userDataRoot: root,
+        uploadRoot,
+        gitTimeoutMs: 60000,
+    }, http);
+
+    const res = await plane.importCharacter({ filePath: cardPath, confirm: true });
+    assert.equal(res.ok, true);
+    assert.equal(res.avatar, 'ComplexRPG.png');
+    assert.equal(res.regexAllowed, true);
+    assert.deepEqual(settings.extension_settings.character_allowed_regex, ['Existing.png', 'ComplexRPG.png']);
 });

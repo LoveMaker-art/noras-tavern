@@ -7,6 +7,8 @@ import { assertSafeRelativeSegment, resolveInsideRoot } from "./path-guard.js";
 import {
   assertConfirmed,
   assertNoSensitiveFields,
+  buildOpenAiPresetOaiPatch,
+  ensureCharacterRegexAllowed,
   type HttpSubset,
   isRecord,
   readStSettings,
@@ -36,6 +38,37 @@ const PRESET_API_DIRS: Record<PresetApiId, string> = {
 };
 
 const ALL_PRESET_APIS = Object.keys(PRESET_API_DIRS) as PresetApiId[];
+
+const NON_OPENAI_PRESET_EXCLUDED_KEYS = new Set([
+  "api_server",
+  "server_urls",
+  "streaming_url",
+  "model_novel",
+  "streaming_novel",
+  "streaming_kobold",
+  "mancer_model",
+  "togetherai_model",
+  "ollama_model",
+  "vllm_model",
+  "aphrodite_model",
+  "llamacpp_model",
+  "custom_model",
+  "infermaticai_model",
+  "dreamgen_model",
+  "openrouter_model",
+  "featherless_model",
+  "tabby_model",
+  "generic_model",
+]);
+
+function filterNonOpenAiPresetFields(presetData: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(presetData)) {
+    if (NON_OPENAI_PRESET_EXCLUDED_KEYS.has(k)) continue;
+    out[k] = structuredClone(v);
+  }
+  return out;
+}
 
 type ConfigSubset = Pick<NoraMcpConfig, "userDataRoot">;
 
@@ -252,22 +285,88 @@ export class StPresetsRegexQrPlane {
     }
 
     let selectedActive = false;
-    if (request.selectActive && apiId === "openai") {
+    if (request.selectActive) {
       const { settings } = await readStSettings(this.http);
-      const currentOai = isRecord(settings.oai_settings) ? settings.oai_settings : {};
-      await saveStSettings(this.http, {
-        ...settings,
-        oai_settings: {
+      const nextSettings: Record<string, unknown> = { ...settings };
+
+      if (apiId === "openai") {
+        const currentOai = isRecord(settings.oai_settings) ? settings.oai_settings : {};
+        const oaiPatch = buildOpenAiPresetOaiPatch(safeName, verifyParsed);
+        nextSettings.oai_settings = {
           ...currentOai,
-          preset_settings_openai: safeName,
-        },
-      });
-      const after = await readStSettings(this.http);
-      const afterOai = isRecord(after.settings.oai_settings) ? after.settings.oai_settings : {};
-      if (afterOai.preset_settings_openai !== safeName) {
-        throw new NoraRequestError("Selecting saved preset failed readback verification.", "NORA_SETTINGS_VERIFY_FAILED");
+          ...oaiPatch,
+        };
+        await saveStSettings(this.http, nextSettings);
+        const after = await readStSettings(this.http);
+        const afterOai = isRecord(after.settings.oai_settings) ? after.settings.oai_settings : {};
+        if (afterOai.preset_settings_openai !== safeName) {
+          throw new NoraRequestError("Selecting saved preset failed readback verification.", "NORA_SETTINGS_VERIFY_FAILED");
+        }
+        selectedActive = true;
+      } else if (apiId === "textgenerationwebui") {
+        const currentTg = isRecord(settings.textgenerationwebui_settings) ? settings.textgenerationwebui_settings : {};
+        nextSettings.textgenerationwebui_settings = {
+          ...currentTg,
+          ...filterNonOpenAiPresetFields(verifyParsed),
+          preset: safeName,
+        };
+        await saveStSettings(this.http, nextSettings);
+        const after = await readStSettings(this.http);
+        const afterTg = isRecord(after.settings.textgenerationwebui_settings) ? after.settings.textgenerationwebui_settings : {};
+        if (afterTg.preset !== safeName) {
+          throw new NoraRequestError("Selecting saved TextGen preset failed readback verification.", "NORA_SETTINGS_VERIFY_FAILED");
+        }
+        selectedActive = true;
+      } else if (apiId === "novel") {
+        const currentNai = isRecord(settings.nai_settings) ? settings.nai_settings : {};
+        nextSettings.nai_settings = {
+          ...currentNai,
+          ...filterNonOpenAiPresetFields(verifyParsed),
+          preset_settings_novel: safeName,
+        };
+        await saveStSettings(this.http, nextSettings);
+        const after = await readStSettings(this.http);
+        const afterNai = isRecord(after.settings.nai_settings) ? after.settings.nai_settings : {};
+        if (afterNai.preset_settings_novel !== safeName) {
+          throw new NoraRequestError("Selecting saved NovelAI preset failed readback verification.", "NORA_SETTINGS_VERIFY_FAILED");
+        }
+        selectedActive = true;
+      } else if (apiId === "kobold") {
+        const currentKai = isRecord(settings.kai_settings) ? settings.kai_settings : {};
+        nextSettings.kai_settings = {
+          ...currentKai,
+          ...filterNonOpenAiPresetFields(verifyParsed),
+          preset_settings: safeName,
+        };
+        nextSettings.preset_settings = safeName;
+        await saveStSettings(this.http, nextSettings);
+        const after = await readStSettings(this.http);
+        const afterKai = isRecord(after.settings.kai_settings) ? after.settings.kai_settings : {};
+        if (afterKai.preset_settings !== safeName) {
+          throw new NoraRequestError("Selecting saved KoboldAI preset failed readback verification.", "NORA_SETTINGS_VERIFY_FAILED");
+        }
+        selectedActive = true;
+      } else {
+        // Advanced formatting categories stored under power_user: instruct, context, sysprompt, reasoning
+        const currentPu = isRecord(settings.power_user) ? { ...settings.power_user } : {};
+        const currentSection = isRecord(currentPu[apiId]) ? currentPu[apiId] as Record<string, unknown> : {};
+        const mergedSection: Record<string, unknown> = {
+          ...currentSection,
+          ...filterNonOpenAiPresetFields(verifyParsed),
+          preset: safeName,
+          ...(apiId === "sysprompt" || apiId === "reasoning" ? { name: safeName } : {}),
+        };
+        currentPu[apiId] = mergedSection;
+        nextSettings.power_user = currentPu;
+        await saveStSettings(this.http, nextSettings);
+        const after = await readStSettings(this.http);
+        const afterPu = isRecord(after.settings.power_user) ? after.settings.power_user : {};
+        const afterSection = isRecord(afterPu[apiId]) ? afterPu[apiId] as Record<string, unknown> : {};
+        if (afterSection.preset !== safeName) {
+          throw new NoraRequestError(`Selecting saved ${apiId} preset failed readback verification.`, "NORA_SETTINGS_VERIFY_FAILED");
+        }
+        selectedActive = true;
       }
-      selectedActive = true;
     }
 
     return {
@@ -408,13 +507,19 @@ export class StPresetsRegexQrPlane {
       throw new NoraRequestError("Regex script failed readback verification.", "NORA_REGEX_VERIFY_FAILED");
     }
 
+    let regexAllowed: boolean | undefined;
+    if (scope === "character" && request.avatar) {
+      const allowRes = await ensureCharacterRegexAllowed(this.http, request.avatar);
+      regexAllowed = allowRes.allowed;
+    }
+
     return {
       ok: true,
       saved: true,
       verified: true,
       reloadRequired: true,
       scope,
-      ...(scope === "character" ? { avatar: request.avatar } : {}),
+      ...(scope === "character" ? { avatar: request.avatar, regexAllowed } : {}),
       id,
       created,
       script: verified,
@@ -456,13 +561,19 @@ export class StPresetsRegexQrPlane {
       throw new NoraRequestError("Regex toggle failed readback verification.", "NORA_REGEX_VERIFY_FAILED");
     }
 
+    let regexAllowed: boolean | undefined;
+    if (scope === "character" && request.avatar && request.enabled) {
+      const allowRes = await ensureCharacterRegexAllowed(this.http, request.avatar);
+      regexAllowed = allowRes.allowed;
+    }
+
     return {
       ok: true,
       saved: true,
       verified: true,
       reloadRequired: true,
       scope,
-      ...(scope === "character" ? { avatar: request.avatar } : {}),
+      ...(scope === "character" ? { avatar: request.avatar, ...(regexAllowed !== undefined ? { regexAllowed } : {}) } : {}),
       id: targetId,
       scriptName: targetName,
       enabled: !Boolean(verified.disabled),
@@ -515,33 +626,77 @@ export class StPresetsRegexQrPlane {
     assertConfirmed(request.confirm);
     const safeName = assertSafeRelativeSegment(request.name.trim(), "quick reply set name");
 
-    const qrList = request.qrList.map((item, idx) => ({
-      id: item.id ?? idx + 1,
-      icon: "",
-      showLabel: false,
-      label: item.label,
-      title: item.title ?? "",
-      message: item.message,
-      contextList: [],
-      preventAutoExecute: true,
-      isHidden: Boolean(item.isHidden),
-      executeOnStartup: Boolean(item.executeOnStartup),
-      executeOnUser: Boolean(item.executeOnUser),
-      executeOnAi: Boolean(item.executeOnAi),
-      executeOnChatChange: Boolean(item.executeOnChatChange),
-      executeOnGroupMemberDraft: Boolean(item.executeOnGroupMemberDraft),
-      executeOnNewChat: Boolean(item.executeOnNewChat),
-      automationId: item.automationId ?? "",
-    }));
+    // Load existing Quick Reply set (disk first, fallback to settings envelope) so omitted fields are preserved
+    let existingSet: Record<string, unknown> = {};
+    const qrDir = path.join(this.config.userDataRoot, "QuickReplies");
+    try {
+      const existingPath = await resolveInsideRoot(qrDir, `${safeName}.json`, { rejectSymlinkLeaf: true });
+      const parsed = JSON.parse(await fs.readFile(existingPath, "utf8"));
+      if (isRecord(parsed)) existingSet = parsed;
+    } catch {
+      const { envelope: preEnvelope } = await readStSettings(this.http);
+      const existingPresets = Array.isArray(preEnvelope.quickReplyPresets) ? preEnvelope.quickReplyPresets.filter(isRecord) : [];
+      const foundExisting = existingPresets.find((p) => p.name === safeName);
+      if (foundExisting) existingSet = foundExisting;
+    }
 
-    const payload = {
+    const existingItems = Array.isArray(existingSet.qrList) ? existingSet.qrList.filter(isRecord) : [];
+    const usedExisting = new Set<number>();
+
+    const qrList = request.qrList.map((item, idx) => {
+      let matchIdx = -1;
+      if (item.id !== undefined) {
+        matchIdx = existingItems.findIndex((entry, i) => !usedExisting.has(i) && entry.id === item.id);
+      }
+      if (matchIdx < 0) {
+        matchIdx = existingItems.findIndex((entry, i) => !usedExisting.has(i) && String(entry.label || "") === item.label);
+      }
+      const prev = matchIdx >= 0 ? existingItems[matchIdx] : {};
+      if (matchIdx >= 0) usedExisting.add(matchIdx);
+
+      return {
+        icon: "",
+        showLabel: false,
+        title: "",
+        contextList: [],
+        preventAutoExecute: true,
+        isHidden: false,
+        executeOnStartup: false,
+        executeOnUser: false,
+        executeOnAi: false,
+        executeOnChatChange: false,
+        executeOnGroupMemberDraft: false,
+        executeOnNewChat: false,
+        automationId: "",
+        ...structuredClone(prev),
+        id: item.id ?? (typeof prev.id === "number" ? prev.id : idx + 1),
+        label: item.label,
+        message: item.message,
+        ...(item.title !== undefined ? { title: item.title } : {}),
+        ...(item.isHidden !== undefined ? { isHidden: item.isHidden } : {}),
+        ...(item.automationId !== undefined ? { automationId: item.automationId } : {}),
+        ...(item.executeOnStartup !== undefined ? { executeOnStartup: item.executeOnStartup } : {}),
+        ...(item.executeOnUser !== undefined ? { executeOnUser: item.executeOnUser } : {}),
+        ...(item.executeOnAi !== undefined ? { executeOnAi: item.executeOnAi } : {}),
+        ...(item.executeOnChatChange !== undefined ? { executeOnChatChange: item.executeOnChatChange } : {}),
+        ...(item.executeOnGroupMemberDraft !== undefined ? { executeOnGroupMemberDraft: item.executeOnGroupMemberDraft } : {}),
+        ...(item.executeOnNewChat !== undefined ? { executeOnNewChat: item.executeOnNewChat } : {}),
+      };
+    });
+
+    const payload: Record<string, unknown> = {
       version: 2,
-      name: safeName,
-      disableSend: Boolean(request.disableSend),
-      placeBeforeInput: Boolean(request.placeBeforeInput),
-      injectInput: Boolean(request.injectInput),
-      color: request.color ?? "rgba(0, 0, 0, 0)",
+      disableSend: false,
+      placeBeforeInput: false,
+      injectInput: false,
+      color: "rgba(0, 0, 0, 0)",
       onlyBorderColor: false,
+      ...structuredClone(existingSet),
+      name: safeName,
+      ...(request.disableSend !== undefined ? { disableSend: request.disableSend } : {}),
+      ...(request.placeBeforeInput !== undefined ? { placeBeforeInput: request.placeBeforeInput } : {}),
+      ...(request.injectInput !== undefined ? { injectInput: request.injectInput } : {}),
+      ...(request.color !== undefined ? { color: request.color } : {}),
       qrList,
     };
 

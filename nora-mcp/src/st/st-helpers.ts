@@ -336,6 +336,138 @@ export async function atomicWriteExportFile(
   return { exportPath: targetPath, bytes: bytes.length, sha256 };
 }
 
+const FORBIDDEN_MERGE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+/**
+ * Pure plain-object deep merge: recursively merges nested plain objects while
+ * keeping arrays verbatim (never converting arrays to indexed objects) and
+ * ignoring prototype-pollution keys.
+ */
+export function deepMergePlainObjects(
+  base: Record<string, unknown>,
+  patch: Record<string, unknown>,
+): Record<string, unknown> {
+  const result: Record<string, unknown> = structuredClone(base);
+  for (const [key, value] of Object.entries(patch)) {
+    if (FORBIDDEN_MERGE_KEYS.has(key)) continue;
+    if (Array.isArray(value)) {
+      result[key] = structuredClone(value);
+    } else if (isPlainObject(value) && isPlainObject(result[key])) {
+      result[key] = deepMergePlainObjects(result[key] as Record<string, unknown>, value);
+    } else {
+      result[key] = structuredClone(value);
+    }
+  }
+  return result;
+}
+
+/**
+ * Non-connection Chat Completion preset keys mapped to their ST 1.19.1 `oai_settings`
+ * counterparts (derived from ST `public/scripts/openai.js` `settingsToUpdate` where `is_connection === false`).
+ * Connection/endpoint/model/secret keys are intentionally excluded so activating a preset
+ * never overwrites user connection configuration or API keys.
+ */
+export const OPENAI_PRESET_TO_OAI_SETTINGS_MAP: Readonly<Record<string, string>> = Object.freeze({
+  temperature: "temp_openai",
+  frequency_penalty: "freq_pen_openai",
+  presence_penalty: "pres_pen_openai",
+  top_p: "top_p_openai",
+  top_k: "top_k_openai",
+  top_a: "top_a_openai",
+  min_p: "min_p_openai",
+  repetition_penalty: "repetition_penalty_openai",
+  max_context_unlocked: "max_context_unlocked",
+  openai_max_context: "openai_max_context",
+  openai_max_tokens: "openai_max_tokens",
+  stream_openai: "stream_openai",
+  prompts: "prompts",
+  prompt_order: "prompt_order",
+  names_behavior: "names_behavior",
+  send_if_empty: "send_if_empty",
+  impersonation_prompt: "impersonation_prompt",
+  new_chat_prompt: "new_chat_prompt",
+  new_example_chat_prompt: "new_example_chat_prompt",
+  continue_nudge_prompt: "continue_nudge_prompt",
+  bias_preset_selected: "bias_preset_selected",
+  wi_format: "wi_format",
+  scenario_format: "scenario_format",
+  personality_format: "personality_format",
+  assistant_prefill: "assistant_prefill",
+  assistant_impersonation: "assistant_impersonation",
+  use_sysprompt: "use_sysprompt",
+  squash_system_messages: "squash_system_messages",
+  media_inlining: "media_inlining",
+  inline_image_quality: "inline_image_quality",
+  continue_prefill: "continue_prefill",
+  continue_postfix: "continue_postfix",
+  function_calling: "function_calling",
+  tool_call_recurse_limit: "tool_call_recurse_limit",
+  tool_reasoning_mode: "tool_reasoning_mode",
+  show_thoughts: "show_thoughts",
+  reasoning_effort: "reasoning_effort",
+  verbosity: "verbosity",
+  enable_web_search: "enable_web_search",
+  seed: "seed",
+  n: "n",
+  request_images: "request_images",
+  request_image_aspect_ratio: "request_image_aspect_ratio",
+  request_image_resolution: "request_image_resolution",
+  extensions: "extensions",
+});
+
+export function buildOpenAiPresetOaiPatch(
+  presetName: string,
+  presetData: Record<string, unknown> | null,
+): Record<string, unknown> {
+  const patch: Record<string, unknown> = {
+    preset_settings_openai: presetName,
+  };
+  if (!presetData) return patch;
+  for (const [presetKey, oaiKey] of Object.entries(OPENAI_PRESET_TO_OAI_SETTINGS_MAP)) {
+    if (presetData[presetKey] === undefined) continue;
+    if (presetKey === "extensions") {
+      if (isRecord(presetData.extensions)) {
+        patch.extensions = stripSensitiveFields(presetData.extensions).sanitized;
+      }
+      continue;
+    }
+    patch[oaiKey] = structuredClone(presetData[presetKey]);
+  }
+  return patch;
+}
+
+export async function ensureCharacterRegexAllowed(
+  http: Pick<NoraHttpClient, "post">,
+  avatar: string,
+): Promise<{ allowed: boolean; added: boolean }> {
+  const safeAvatar = assertSafeRelativeSegment(avatar.trim(), "avatar");
+  const { settings } = await readStSettings(http);
+  const extSettings = isRecord(settings.extension_settings) ? { ...settings.extension_settings } : {};
+  const current = asStringArray(extSettings.character_allowed_regex);
+  if (current.includes(safeAvatar)) {
+    return { allowed: true, added: false };
+  }
+  const nextAllowed = [...current, safeAvatar];
+  extSettings.character_allowed_regex = nextAllowed;
+  await saveStSettings(http, {
+    ...settings,
+    extension_settings: extSettings,
+  });
+  const after = await readStSettings(http);
+  const afterExt = isRecord(after.settings.extension_settings) ? after.settings.extension_settings : {};
+  const verified = asStringArray(afterExt.character_allowed_regex);
+  if (!verified.includes(safeAvatar)) {
+    throw new NoraRequestError("Failed to verify character_allowed_regex update.", "NORA_SETTINGS_VERIFY_FAILED");
+  }
+  return { allowed: true, added: true };
+}
+
 export async function atomicWriteTextFile(targetPath: string, content: string, mode = 0o600): Promise<void> {
   const bytes = Buffer.from(content, "utf8");
   const tmpPath = `${targetPath}.tmp-${process.pid}-${crypto.randomUUID()}`;

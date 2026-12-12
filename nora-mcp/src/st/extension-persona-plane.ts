@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -10,6 +11,7 @@ import {
   asStringArray,
   assertConfirmed,
   assertNoSensitiveFields,
+  deepMergePlainObjects,
   type HttpSubset,
   isRecord,
   readStSettings,
@@ -21,6 +23,11 @@ import {
 const execFileAsync = promisify(execFile);
 
 const RESERVED_SETTINGS_KEYS = new Set(["disabledExtensions", "disabled_extensions"]);
+const PROTECTED_USER_AVATARS = new Set(["user-default.png"]);
+const MINIMAL_AVATAR_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+  "base64",
+);
 
 export type GitPullFunction = (targetDir: string, options: { timeoutMs: number }) => Promise<string>;
 
@@ -230,7 +237,7 @@ export class StExtensionPersonaPlane {
     const { settings } = await readStSettings(this.http);
     const extSettings = isRecord(settings.extension_settings) ? { ...settings.extension_settings } : {};
     const current = isRecord(extSettings[safeKey]) ? extSettings[safeKey] as Record<string, unknown> : {};
-    const nextValue = request.replace ? structuredClone(request.patch) : { ...current, ...structuredClone(request.patch) };
+    const nextValue = request.replace ? structuredClone(request.patch) : deepMergePlainObjects(current, request.patch);
     extSettings[safeKey] = nextValue;
 
     await saveStSettings(this.http, {
@@ -301,6 +308,75 @@ export class StExtensionPersonaPlane {
     };
   }
 
+  private async ensureUserAvatarFileReady(avatarId: string): Promise<{ created: boolean }> {
+    const avatarsDir = path.join(this.config.userDataRoot, "User Avatars");
+    await fs.mkdir(avatarsDir, { recursive: true });
+    const targetPath = await resolveInsideRoot(avatarsDir, avatarId, {
+      mustExist: false,
+      rejectSymlinkLeaf: true,
+    });
+    const existingStat = await fs.lstat(targetPath).catch(() => null);
+    if (existingStat) {
+      if (!existingStat.isFile() || existingStat.isSymbolicLink()) {
+        throw new NoraRequestError(`User avatar path '${avatarId}' is not a regular file.`, "NORA_PERSONA_INVALID");
+      }
+      if (existingStat.size > 0) {
+        return { created: false };
+      }
+    }
+
+    let seedBytes: Buffer = MINIMAL_AVATAR_PNG;
+    const candidateSeeds = [
+      path.join(avatarsDir, "user-default.png"),
+      path.join(this.config.stRoot, "default", "content", "user-default.png"),
+    ];
+    for (const candidate of candidateSeeds) {
+      const stat = await fs.lstat(candidate).catch(() => null);
+      if (stat && stat.isFile() && !stat.isSymbolicLink() && stat.size > 0) {
+        seedBytes = await fs.readFile(candidate);
+        break;
+      }
+    }
+
+    const tmpPath = `${targetPath}.tmp-${process.pid}-${crypto.randomUUID()}`;
+    const fh = await fs.open(tmpPath, "wx", 0o644);
+    try {
+      await fh.writeFile(seedBytes);
+      await fh.sync();
+    } finally {
+      await fh.close();
+    }
+    try {
+      await fs.rename(tmpPath, targetPath);
+    } catch (error) {
+      await fs.unlink(tmpPath).catch(() => {});
+      throw error;
+    }
+    return { created: true };
+  }
+
+  private async cleanupExclusiveUserAvatarFile(avatarId: string): Promise<boolean> {
+    if (PROTECTED_USER_AVATARS.has(avatarId.toLowerCase())) {
+      return false;
+    }
+    const avatarsDir = path.join(this.config.userDataRoot, "User Avatars");
+    let targetPath: string;
+    try {
+      targetPath = await resolveInsideRoot(avatarsDir, avatarId, {
+        mustExist: false,
+        rejectSymlinkLeaf: true,
+      });
+    } catch {
+      return false;
+    }
+    const stat = await fs.lstat(targetPath).catch(() => null);
+    if (!stat || !stat.isFile() || stat.isSymbolicLink()) {
+      return false;
+    }
+    await fs.unlink(targetPath);
+    return true;
+  }
+
   async upsertUserPersona(request: UpsertUserPersonaRequest): Promise<Record<string, unknown>> {
     assertConfirmed(request.confirm);
     const avatarId = assertSafeRelativeSegment(request.avatarId.trim(), "avatarId");
@@ -308,6 +384,8 @@ export class StExtensionPersonaPlane {
     if (!name) {
       throw new NoraRequestError("Persona name must not be empty.", "NORA_PERSONA_INVALID");
     }
+
+    const avatarReady = await this.ensureUserAvatarFileReady(avatarId);
 
     const { settings } = await readStSettings(this.http);
     const powerUser = isRecord(settings.power_user) ? { ...settings.power_user } : {};
@@ -333,16 +411,33 @@ export class StExtensionPersonaPlane {
       powerUser.default_persona = avatarId;
     }
 
-    await saveStSettings(this.http, {
-      ...settings,
-      power_user: powerUser,
-    });
+    const nextSettings: Record<string, unknown> = { ...settings };
+    const shouldSyncRuntime =
+      request.setDefault === true
+      || settings.user_avatar === avatarId
+      || powerUser.default_persona === avatarId;
+
+    if (shouldSyncRuntime) {
+      nextSettings.user_avatar = avatarId;
+      nextSettings.username = name;
+      powerUser.persona_description = typeof nextDesc.description === "string" ? nextDesc.description : "";
+      powerUser.persona_description_position = typeof nextDesc.position === "number" ? nextDesc.position : 0;
+      powerUser.persona_description_depth = typeof nextDesc.depth === "number" ? nextDesc.depth : 2;
+      powerUser.persona_description_role = typeof nextDesc.role === "number" ? nextDesc.role : 0;
+      powerUser.persona_description_lorebook = typeof nextDesc.lorebook === "string" ? nextDesc.lorebook : "";
+    }
+
+    nextSettings.power_user = powerUser;
+    await saveStSettings(this.http, nextSettings);
 
     const after = await readStSettings(this.http);
     const afterPu = isRecord(after.settings.power_user) ? after.settings.power_user : {};
     const afterPersonas = isRecord(afterPu.personas) ? afterPu.personas : {};
     if (afterPersonas[avatarId] !== name) {
       throw new NoraRequestError("User Persona update failed readback verification.", "NORA_SETTINGS_VERIFY_FAILED");
+    }
+    if (shouldSyncRuntime && (after.settings.user_avatar !== avatarId || after.settings.username !== name)) {
+      throw new NoraRequestError("Active User Persona runtime sync failed readback verification.", "NORA_SETTINGS_VERIFY_FAILED");
     }
 
     return {
@@ -354,6 +449,8 @@ export class StExtensionPersonaPlane {
       avatarId,
       name,
       isDefault: afterPu.default_persona === avatarId,
+      runtimeSynced: shouldSyncRuntime,
+      avatarFileCreated: avatarReady.created,
       persona: nextDesc,
     };
   }
@@ -379,10 +476,32 @@ export class StExtensionPersonaPlane {
       powerUser.default_persona = null;
     }
 
-    await saveStSettings(this.http, {
-      ...settings,
-      power_user: powerUser,
-    });
+    const nextSettings: Record<string, unknown> = { ...settings };
+    if (settings.user_avatar === avatarId) {
+      const fallbackAvatar = (typeof powerUser.default_persona === "string" && powerUser.default_persona && Object.prototype.hasOwnProperty.call(personas, powerUser.default_persona))
+        ? powerUser.default_persona
+        : (Object.keys(personas).sort()[0] || null);
+      if (fallbackAvatar) {
+        const fbDesc = isRecord(descriptions[fallbackAvatar]) ? descriptions[fallbackAvatar] as Record<string, unknown> : {};
+        nextSettings.user_avatar = fallbackAvatar;
+        nextSettings.username = typeof personas[fallbackAvatar] === "string" ? personas[fallbackAvatar] : path.parse(fallbackAvatar).name;
+        powerUser.persona_description = typeof fbDesc.description === "string" ? fbDesc.description : "";
+        powerUser.persona_description_position = typeof fbDesc.position === "number" ? fbDesc.position : 0;
+        powerUser.persona_description_depth = typeof fbDesc.depth === "number" ? fbDesc.depth : 2;
+        powerUser.persona_description_role = typeof fbDesc.role === "number" ? fbDesc.role : 0;
+        powerUser.persona_description_lorebook = typeof fbDesc.lorebook === "string" ? fbDesc.lorebook : "";
+      } else {
+        nextSettings.user_avatar = "user-default.png";
+        powerUser.persona_description = "";
+        powerUser.persona_description_position = 0;
+        powerUser.persona_description_depth = 2;
+        powerUser.persona_description_role = 0;
+        powerUser.persona_description_lorebook = "";
+      }
+    }
+
+    nextSettings.power_user = powerUser;
+    await saveStSettings(this.http, nextSettings);
 
     const after = await readStSettings(this.http);
     const afterPu = isRecord(after.settings.power_user) ? after.settings.power_user : {};
@@ -391,6 +510,8 @@ export class StExtensionPersonaPlane {
       throw new NoraRequestError("User Persona deletion failed readback verification.", "NORA_SETTINGS_VERIFY_FAILED");
     }
 
+    const avatarFileDeleted = await this.cleanupExclusiveUserAvatarFile(avatarId);
+
     return {
       ok: true,
       saved: true,
@@ -398,6 +519,7 @@ export class StExtensionPersonaPlane {
       reloadRequired: true,
       isolatedFromNoraSoul: true,
       avatarId,
+      avatarFileDeleted,
     };
   }
 }
