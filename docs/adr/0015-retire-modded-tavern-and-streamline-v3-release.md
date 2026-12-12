@@ -53,3 +53,17 @@
   - 执行 `node tooling/release/package-release.mjs --candidate --require-vanilla-st` 在无旧引擎情况下产出包含 `app`、`ops`、`nora-mcp` 三包与 `vanillaSt` 描述符的合法 3.0 候选包；
   - 执行 `npm test`、`node --test tests/vanilla-st-release.test.mjs`、`node tooling/checks/core-source-gate.mjs` 与 `node --test .githooks/tests/staged.test.mjs` 全绿通过。
 - **重新决策触发条件**：若未来决定恢复仓内自维护前端引擎，或在第 2 批演进 `tavern-release` 协议版本与桌面兼容传输层时，应追加新 ADR 明确边界。
+
+## 第 2 批增补（2026-12-12）：云端核心去桌面冗余、极狐传输提速与 3.0.0-beta.1 版本声明
+
+在第 1 批剥离仓内魔改引擎的基础上，第 2 批完成 3.0 云端核心发布流水线收敛：
+
+1. **云端核心发版停止重复打包与上传 440 MB 老桌面启动器**：
+   - `tooling/release/package-release.mjs`（`--components-only` 模式）与 `tooling/release/build-core-components.mjs` 不再拉取或复制 `Nora-Tavern-Launcher-2.2.9-*.zip`、`nora-launcher-*.json` 与 `legacy-app-delivery.json` 到云端核心组件批；
+   - `tooling/release/core-assets.mjs` 与 `tooling/release/final-consumer.mjs` 对不含 `legacyAppDelivery` 的云端组件批显式拒绝任何 `Nora-Tavern-Launcher*`／`nora-launcher-*`／`legacy-app-delivery.json` 混入，同时保留完整桌面整合路径与既有 `legacy-app-delivery.mjs` 导出及冻结夹具 `tests/fixtures/legacy-core-consumers/`；
+   - `assertLegacyAppHead` 在无 `legacyAppDelivery` 的云端核心 beta/stable 发布中直接跳过远端桌面目录拉取，不再阻断发版；`release-manifest.json` 仍保留 `tavern-release/v2`、`bootstrap.minimumLauncherVersion`（桌面升级拒绝保护）、`app`/`ops`/`nora-mcp` 三包与 `vanillaSt` 描述符。
+2. **极狐传输层实例内缓存与受控并发资产准备（零安全降级）**：
+   - `tooling/release/jihulab-transport.mjs` 在同一 transport 实例内缓存只读项目元信息（`GET /api/v4/projects/:id` 与命名空间策略）以及目标 tag 的 `packageId` 与已上传文件清单，并在并发初始化时合并在途请求；每次上传前仍执行防覆盖校验、上传后实时拉取 `package_files` 验证唯一性并继续执行匿名完整 SHA-256 回读，`assertReady`／`channelPromotion` 仍执行全量新鲜盘点；
+   - `tooling/release/publication-state.mjs` 在 `phase === 'asset'` 阶段支持受控并发准备（默认并发度 `4`，可通过 `assetConcurrency` 覆盖），保持 `publication-state.json` 同步原子落盘、`catalogue` 严格在全部 `asset` 校验通过后执行、`channel` 严格作为最后一步原子切换；`githubProvider` 串行化 release 刷新防止并发上传覆盖资产快照。
+3. **版本升级至 `3.0.0-beta.1` 与 beta 兼容声明**：
+   - 更新 `app/.tavern-release-version` 为 `3.0.0-beta.1`，新增 `tooling/release/compatibility/v3.0.0-beta.1.json`（声明 `launcherVersions: ["2.2.9"]` 与 `previousCoreVersions: ["2.7.3", "2.6.5"]`），打通 `v3.0.0-beta.1` 从组件打包、封存到 `channels/beta.json` 的离线全链路校验（不触碰 `channels/stable.json`）。

@@ -59,7 +59,15 @@ async function consume({plan,release}) {
     assert.ok(expected);assert.equal(digest(Buffer.from(selected.releaseManifestText)),expected.sha256,'Core selected different metadata');
     modes[mode]={planValidated:true,manifestSha256:expected.sha256};
    }report.platforms[target]=modes;
-  }return {...report,requests:calls,legacyApp:await verifyLegacyConsumers({plan,release})};
+  }
+  const legacyApp=product.legacyAppDelivery
+   ?await verifyLegacyConsumers({plan,release})
+   :(()=>{
+     assert.ok(componentOnly,'Full core publication requires legacy APP delivery verification');
+     assert.ok(![...assets.keys()].some(name=>/Nora-Tavern-Launcher|nora-launcher-|legacy-app-delivery\.json/.test(name)),'Cloud component publication must not include desktop launcher assets');
+     return {schema:'nora-core-legacy-consumers/1',skipped:true,reason:'no-legacy-app-delivery',cases:[]};
+    })();
+  return {...report,requests:calls,legacyApp};
  } finally {for(const name of Object.keys(require.cache))if(name.startsWith(directory+path.sep))delete require.cache[name];fs.rmSync(directory,{recursive:true,force:true});}
 }
 export async function verifyFinalConsumers(publication) {

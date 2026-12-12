@@ -91,8 +91,12 @@ export function verifyCoreDirectory(root,{commit,target,allowCandidate=false,com
   assert.equal(platformProduct.launcherVersion,product.launcherVersion);assert.deepEqual(platformProduct.legacyAppDelivery,product.legacyAppDelivery,'Platform delivery adapter differs');
   if(product.vanillaSt!==undefined)assert.deepEqual(platformProduct.vanillaSt,product.vanillaSt,'Platform vanillaSt descriptor differs');
  }
- const pin=verifyLegacyDelivery(root,product,{complete:!target});
- const allowed=new Set(target?[]:Object.keys(pin.assets).filter(name=>name!=='release-manifest.json'));
- const all=files(root);assert.ok(!Object.keys(all).some(name=>/Nora-Tavern-Launcher|nora-launcher-|\.(?:exe|dmg|asar)$/.test(name)&&!allowed.has(name)),'Unpinned desktop asset in core publication');
+ let allowed=new Set();
+ if(!componentsOnly||product.legacyAppDelivery){
+  const pin=verifyLegacyDelivery(root,product,{complete:!target});
+  allowed=new Set(target?[]:Object.keys(pin.assets).filter(name=>name!=='release-manifest.json'));
+ }
+ const all=files(root);
+ assert.ok(!Object.keys(all).some(name=>(/Nora-Tavern-Launcher|nora-launcher-|\.(?:exe|dmg|asar)$/.test(name)||(!product.legacyAppDelivery&&name==='legacy-app-delivery.json'))&&!allowed.has(name)),'Unpinned desktop asset in core publication');
  return {product,files:all};
 }

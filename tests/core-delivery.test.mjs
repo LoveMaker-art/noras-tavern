@@ -144,3 +144,55 @@ test('publication refuses a stale APP pin from either catalogue without performi
   assert.ok(calls.length>0);
  });
 });
+
+test('cloud 3.0 component batch builds and prepares without legacy desktop launcher zips or pin blocking',async t=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'cloud-core-components-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const output=path.join(root,'batch'),commit='a'.repeat(40);fs.mkdirSync(output);
+ const archives={};
+ for(const part of ['app','ops','nora-mcp']){
+  const name=`nora-tavern-${part}.tar.gz`,bytes=Buffer.from('synthetic cloud '+part);
+  fs.writeFileSync(path.join(output,name),bytes);
+  archives[part]={name,size:bytes.length,sha256:digest(bytes)};
+ }
+ const product={
+  schema:'tavern-release/v2',commit,candidate:false,dirty:false,
+  versions:{tavern:'3.0.0-beta.1'},
+  updateCompatibility:{schema:'nora-core-launcher-compatibility/1',coreVersion:'3.0.0-beta.1',launcherVersions:['2.2.9'],previousCoreVersions:['2.7.3','2.6.5'],capabilities:{operationSchema:'nora-operation/1',executorProtocol:'nora-operation-executor/1',telemetrySchema:3,faultSchema:2}},
+  sourceFiles:{'core.js':'f'.repeat(64)},
+  externalInputs:{maintenance:{sha256:'b'.repeat(64)}},
+  artifacts:{},archives,modules:{},
+ };
+ fs.writeFileSync(path.join(output,'release-manifest.json'),JSON.stringify(product)+'\n');
+ const receipt={schema:'nora-core-components-acceptance/1',commit,qualified:true,
+  sourceGate:{checks:qualificationChecks.map(name=>({name,status:0,signal:null,error:null})),sourceDigest:'c'.repeat(64)},
+  inputs:{maintenance:'d'.repeat(64)},files:files(output)};
+ fs.writeFileSync(path.join(output,'core-batch-acceptance.json'),JSON.stringify(receipt));
+
+ const checked=verifyBatch(output,{commit});
+ assert.equal(checked.receipt.schema,'nora-core-components-acceptance/1');
+ const distribution=await prepareDistribution({root:output,output:path.join(root,'state/discovery'),tag:'v3.0.0-beta.1',commit});
+ assert.equal(distribution.plan.mode,'components');
+ assert.equal(distribution.plan.channel,'beta');
+ assert.deepEqual(distribution.plan.objects.filter(o=>o.phase==='channel').map(o=>o.key),['channels/beta.json']);
+ assert.equal(distribution.release.assets.filter(a=>/Nora-Tavern-Launcher.*\.zip$/i.test(a.name)).length,0);
+ assert.equal(distribution.release.assets.some(a=>/nora-launcher-|legacy-app-delivery\.json/.test(a.name)),false);
+
+ // assertLegacyAppHead must not block or perform network calls when no legacy desktop delivery is attached.
+ const headBeta=await assertLegacyAppHead(product,{fetcher:async()=>{assert.fail('must not fetch when no legacyAppDelivery');}});
+ assert.equal(headBeta.verified,true);assert.equal(headBeta.skipped,true);assert.deepEqual(headBeta.requests,[]);
+ const headStable=await assertLegacyAppHead({...product,versions:{tavern:'3.0.0'}},{fetcher:async()=>{assert.fail('must not fetch when no legacyAppDelivery');}});
+ assert.equal(headStable.verified,true);assert.equal(headStable.skipped,true);assert.deepEqual(headStable.requests,[]);
+
+ // Dropping any desktop launcher zip or manifest into a launcher-free component batch must be rejected.
+ fs.writeFileSync(path.join(output,'Nora-Tavern-Launcher-2.2.9-win32-x64-update.zip'),'forbidden');
+ assert.throws(()=>verifyCoreDirectory(output,{commit,componentsOnly:true}),/Unpinned desktop asset/);
+ fs.rmSync(path.join(output,'Nora-Tavern-Launcher-2.2.9-win32-x64-update.zip'));
+ fs.writeFileSync(path.join(output,'nora-launcher-win32-x64.json'),'{}');
+ assert.throws(()=>verifyCoreDirectory(output,{commit,componentsOnly:true}),/Unpinned desktop asset/);
+ fs.rmSync(path.join(output,'nora-launcher-win32-x64.json'));
+
+ // build-core-components.mjs must not bundle or fetch legacy desktop launcher zips.
+ const builderSource=fs.readFileSync(new URL('../tooling/release/build-core-components.mjs',import.meta.url),'utf8');
+ assert.equal(builderSource.includes('copyLegacyDelivery'),false);
+ assert.equal(builderSource.includes('prepareLegacyInputs'),false);
+});

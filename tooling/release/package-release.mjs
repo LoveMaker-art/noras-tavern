@@ -20,11 +20,11 @@ const componentsOnly=!runtimeManifestPath;
 if(runtimeManifestPath&&process.argv.includes('--components-only'))throw Error('Component builds do not accept a runtime manifest');
 const { stage, files, identity } = createReleaseSource(root, { candidate });
 const minimumLauncherVersion=readMaintenancePin(stage).compatibility.minimumLauncherVersion;
-const legacy=declareLegacyApp(identity,stage);
-Object.assign(identity,legacy.identity);
+const legacy=componentsOnly?null:declareLegacyApp(identity,stage);
+if(legacy)Object.assign(identity,legacy.identity);
 // createReleaseSource already binds the immutable Git export for stable builds.
 // Read the declaration from that export, never a second live worktree read.
-const {updateCompatibility}=readPublicationCompatibility(stage,{versions:{tavern:fs.readFileSync(path.join(stage,'app/.tavern-release-version'),'utf8').trim()},launcherVersion:legacy.pin.version},{compatibilityFile,candidate:true});
+const {updateCompatibility}=readPublicationCompatibility(stage,{versions:{tavern:fs.readFileSync(path.join(stage,'app/.tavern-release-version'),'utf8').trim()},...(legacy?{launcherVersion:legacy.pin.version}:{})},{compatibilityFile,candidate:true});
 function run(command, args, cwd = stage, extraEnv = {}) {
     const resolved = buildCommand(command, args);
     return execFileSync(resolved.command, resolved.args, { cwd, stdio: 'inherit', env: { ...process.env, ...extraEnv } });
@@ -61,7 +61,7 @@ try {
     assertNoraSystemArtifacts(members);
     const release = path.join(root, 'release', `${candidate ? 'candidate' : 'stable'}-${identity.commit.slice(0, 12)}-${Date.now()}`);
     fs.mkdirSync(release, { recursive: true });
-    fs.writeFileSync(path.join(release,deliveryAsset),legacy.bytes,{flag:'wx'});
+    if(legacy)fs.writeFileSync(path.join(release,deliveryAsset),legacy.bytes,{flag:'wx'});
     const checksums = [];
     identity.archives = {};
     for (const part of ['app', 'ops', 'nora-mcp']) {

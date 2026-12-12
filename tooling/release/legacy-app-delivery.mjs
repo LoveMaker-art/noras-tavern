@@ -69,6 +69,7 @@ export async function prepareLegacyInputs({directory=root,cache=path.join(direct
 // A core must not conceal an APP published after this reviewed input was pinned.
 // Check both independent discovery sources before any remote write; failure is closed.
 export async function assertLegacyAppHead(product,{fetcher=fetch,policy}={}) {
+ if(!product?.legacyAppDelivery)return {verified:true,skipped:true,reason:'no-legacy-app-delivery',requests:[]};
  policy||=(await import('./release-policy.mjs')).readReleasePolicy();
  const pinVersion=product.launcherVersion,calls=[],seen=new Map();assert.match(pinVersion,version);
  const read=async url=>{

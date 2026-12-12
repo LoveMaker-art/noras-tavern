@@ -202,3 +202,128 @@ test('changed sealed bytes, different source identity and tampered plan prevent 
         assert.deepEqual(f.events,[]);
     });
 });
+
+test('asset preparation runs concurrently up to configured limit while keeping checkpoint atomic and catalogue/channel strictly last',async t=>{
+    const directory=fs.mkdtempSync(path.join(os.tmpdir(),'nora-publication-concurrent-'));
+    t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
+    const root=path.join(directory,'assets'),stateDir=path.join(directory,'state');
+    fs.mkdirSync(root);fs.mkdirSync(stateDir);
+    const tag='v3.0.0-beta.1',commit='a'.repeat(40),repository='LoveMaker-art/noras-tavern';
+    const release={tag_name:tag,body:'Beta release.',published_at:'2026-12-12T00:00:00Z',draft:false,prerelease:true,assets:[]};
+    const objects=[];
+    for(let i=1;i<=6;i++){
+        const name=`part-${i}.tar.gz`,file=path.join(root,name);
+        fs.writeFileSync(file,`sealed-payload-${i}`);
+        const object={phase:'asset',key:`releases/${tag}/${name}`,file,...await fileDigest(file)};
+        objects.push(object);
+        release.assets.push({name,state:'uploaded',size:object.size,digest:`sha256:${object.sha256}`,browser_download_url:`https://github.com/${repository}/releases/download/${tag}/${name}`});
+    }
+    for(const [phase,key,file,value] of [
+        ['catalogue',`releases/${tag}/release.json`,path.join(stateDir,'release.json'),release],
+        ['channel','channels/beta.json',path.join(stateDir,'beta.json'),[release]],
+    ]){
+        fs.writeFileSync(file,JSON.stringify(value));
+        objects.push({phase,key,file,...await fileDigest(file)});
+    }
+    const publication=await sealPublication({plan:{tag,commit,mode:'components',channel:'beta',objects},release},
+        {root,stateDir,repository,sourceRun:'456',destinations:['jihulab']});
+
+    let active=0,maxActive=0;
+    const events=[],remote=new Map();
+    const provider={
+        begin:async()=>events.push('begin'),
+        inspect:async object=>remote.has(object.key)?'matching':'missing',
+        upload:async object=>{
+            if(object.phase==='asset'){
+                active++;if(active>maxActive)maxActive=active;
+                events.push(`upload-start:${object.key}`);
+                await new Promise(resolve=>setTimeout(resolve,35));
+                remote.set(object.key,object.sha256);
+                events.push(`upload-end:${object.key}`);
+                active--;
+            }else{
+                events.push(`upload-catalogue:${object.key}`);
+                remote.set(object.key,object.sha256);
+            }
+        },
+        verify:async object=>{assert.equal(remote.get(object.key),object.sha256);events.push(`verify:${object.key}`);},
+        assertReady:async()=>events.push('ready'),
+        checkPromotion:async()=>events.push('check-promotion'),
+        promote:async()=>events.push('promote'),
+        verifyPromotion:async()=>events.push('verify-promotion'),
+    };
+
+    await executePublication(publication,{stage:'all',providers:{jihulab:provider},assetConcurrency:3,log:()=>{}});
+    assert.equal(maxActive,3,'asset preparation must execute up to configured concurrency limit');
+    const catalogueStart=events.indexOf(`upload-catalogue:releases/${tag}/release.json`);
+    assert.ok(catalogueStart>0,'catalogue must be uploaded');
+    for(let i=1;i<=6;i++){
+        const verifiedAt=events.indexOf(`verify:releases/${tag}/part-${i}.tar.gz`);
+        assert.ok(verifiedAt>0&&verifiedAt<catalogueStart,`asset part-${i} must verify before catalogue starts`);
+    }
+    assert.ok(events.indexOf(`verify:releases/${tag}/release.json`)<events.indexOf('ready'));
+    assert.ok(events.indexOf('ready')<events.indexOf('check-promotion'));
+    assert.ok(events.indexOf('check-promotion')<events.indexOf('promote'));
+    assert.ok(events.indexOf('promote')<events.indexOf('verify-promotion'));
+
+    // Reload persisted checkpoint from disk to verify atomic state consistency.
+    const reloaded=await loadPublication({root,stateDir,repository,tag,commit,sourceRun:'456',mode:'components',destinations:['jihulab']});
+    assert.equal(reloaded.state.status,'published');
+    assert.equal(reloaded.state.sources.jihulab.promoted,true);
+    assert.equal(Object.keys(reloaded.state.sources.jihulab.objects).length,7);
+});
+
+test('concurrent asset failure waits for in-flight siblings to checkpoint and never uploads catalogue or promotes',async t=>{
+    const directory=fs.mkdtempSync(path.join(os.tmpdir(),'nora-publication-concurrent-fail-'));
+    t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
+    const root=path.join(directory,'assets'),stateDir=path.join(directory,'state');
+    fs.mkdirSync(root);fs.mkdirSync(stateDir);
+    const tag='v3.0.0-beta.1',commit='a'.repeat(40),repository='LoveMaker-art/noras-tavern';
+    const release={tag_name:tag,body:'Beta release.',published_at:'2026-12-12T00:00:00Z',draft:false,prerelease:true,assets:[]};
+    const objects=[];
+    for(let i=1;i<=5;i++){
+        const name=`part-${i}.tar.gz`,file=path.join(root,name);
+        fs.writeFileSync(file,`sealed-payload-${i}`);
+        const object={phase:'asset',key:`releases/${tag}/${name}`,file,...await fileDigest(file)};
+        objects.push(object);
+        release.assets.push({name,state:'uploaded',size:object.size,digest:`sha256:${object.sha256}`,browser_download_url:`https://github.com/${repository}/releases/download/${tag}/${name}`});
+    }
+    for(const [phase,key,file,value] of [
+        ['catalogue',`releases/${tag}/release.json`,path.join(stateDir,'release.json'),release],
+        ['channel','channels/beta.json',path.join(stateDir,'beta.json'),[release]],
+    ]){
+        fs.writeFileSync(file,JSON.stringify(value));
+        objects.push({phase,key,file,...await fileDigest(file)});
+    }
+    const publication=await sealPublication({plan:{tag,commit,mode:'components',channel:'beta',objects},release},
+        {root,stateDir,repository,sourceRun:'457',destinations:['jihulab']});
+
+    const events=[],remote=new Map();
+    const provider={
+        begin:async()=>events.push('begin'),
+        inspect:async object=>remote.has(object.key)?'matching':'missing',
+        upload:async object=>{
+            events.push(`upload:${object.key}`);
+            if(object.key.endsWith('part-2.tar.gz')){
+                await new Promise(resolve=>setTimeout(resolve,10));
+                throw new Error('simulated part-2 failure');
+            }
+            await new Promise(resolve=>setTimeout(resolve,40));
+            remote.set(object.key,object.sha256);
+        },
+        verify:async object=>{assert.equal(remote.get(object.key),object.sha256);events.push(`verify:${object.key}`);},
+        assertReady:async()=>events.push('ready'),
+        checkPromotion:async()=>events.push('check-promotion'),
+        promote:async()=>events.push('promote'),
+        verifyPromotion:async()=>events.push('verify-promotion'),
+    };
+
+    await assert.rejects(executePublication(publication,{stage:'all',providers:{jihulab:provider},assetConcurrency:3,log:()=>{}}),/preparation failed/);
+    assert.equal(events.some(e=>e.includes('release.json')),false,'catalogue must not upload when an asset failed');
+    assert.equal(events.includes('promote'),false,'channel must never promote after failure');
+    assert.equal(events.includes(`upload:releases/${tag}/part-5.tar.gz`),false,'unstarted assets should not launch after sibling failure');
+    const reloaded=await loadPublication({root,stateDir,repository,tag,commit,sourceRun:'457',mode:'components',destinations:['jihulab']});
+    assert.equal(reloaded.state.status,'failed');
+    assert.ok(reloaded.state.sources.jihulab.objects[`releases/${tag}/part-1.tar.gz`],'in-flight sibling must finish checkpointing');
+    assert.equal(reloaded.state.sources.jihulab.objects[`releases/${tag}/part-2.tar.gz`],undefined);
+});

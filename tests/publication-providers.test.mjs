@@ -399,3 +399,47 @@ test('SourceForge core pointer retry preserves its sealed identity and detects c
     assert.deepEqual(calls,['channels/stable.json','channels/stable.json']);
     remote.set(objects[1].key,'0'.repeat(64));await assert.rejects(provider.verifyPromotion(p));
 });
+
+test('GitHub concurrent uploads serialize release refreshes so sibling assets never overwrite each other',async t=>{
+    const repository='LoveMaker-art/noras-tavern',tag='v3.0.0-beta.1',commit='a'.repeat(40);
+    const objects=[1,2,3].map(i=>({phase:'asset',key:`releases/${tag}/part-${i}.tar.gz`,size:3,sha256:String(i).repeat(64),file:`/sealed/part-${i}.tar.gz`}));
+    const p={plan:{tag,commit,channel:'beta',body:'Beta.\n',objects},stateDir:os.tmpdir()};
+    const draftTag='untagged-1d64a7233db611c820cf',uploaded=[];
+    const release={id:1,tag_name:tag,target_commitish:commit,draft:true,prerelease:true,body:'Beta.',
+        url:`https://api.github.com/repos/${repository}/releases/1`,assets_url:`https://api.github.com/repos/${repository}/releases/1/assets`,
+        html_url:`https://github.com/${repository}/releases/tag/${draftTag}`};
+    let refreshCalls=0;
+    const execute=async(program,args)=>{
+        assert.equal(program,'gh');
+        const endpoint=args.at(-1);
+        if(args[0]==='api'){
+            const base=`repos/${repository}`;
+            if(endpoint===`${base}/git/ref/tags/${encodeURIComponent(tag)}`)return JSON.stringify({object:{type:'commit',sha:commit}});
+            if(endpoint===`${base}/releases/tags/${encodeURIComponent(tag)}`)throw Object.assign(new Error('Not Found'),{diagnostics:'gh: Not Found (HTTP 404)'});
+            if(endpoint===`${base}/releases?per_page=100`)return JSON.stringify([[release]]);
+            if(endpoint===`${base}/releases/1`){
+                const turn=++refreshCalls;
+                await new Promise(resolve=>setTimeout(resolve,turn===2?30:5));
+                return JSON.stringify(release);
+            }
+            if(endpoint===`${base}/releases/1/assets?per_page=100`)return JSON.stringify([[...uploaded]]);
+            assert.fail(`Unexpected endpoint: ${endpoint}`);
+        }
+        assert.equal(args[0],'release');assert.equal(args[1],'upload');
+        const object=objects.find(o=>o.file===args[3]);assert.ok(object);
+        const id=10+objects.indexOf(object),name=path.basename(object.key);
+        uploaded.push({id,name,state:'uploaded',size:object.size,digest:'sha256:'+object.sha256,
+            url:`https://api.github.com/repos/${repository}/releases/assets/${id}`,
+            browser_download_url:`https://github.com/${repository}/releases/download/${draftTag}/${name}`});
+        return '';
+    };
+    const provider=githubProvider({repository,execute,log:()=>{}});
+    await provider.begin(p);
+    await Promise.all(objects.map(async object=>{
+        assert.equal(await provider.inspect(object,null,p),'missing');
+        await provider.upload(object,p);
+        await provider.verify(object,p);
+    }));
+    await provider.assertReady(p);
+    assert.equal(uploaded.length,3);
+});

@@ -181,8 +181,9 @@ export async function loadPublication({root, stateDir, repository, tag, commit, 
 }
 
 export async function executePublication(publication, {stage = 'seal', providers, publisherCommit = '', log = console.log,
-    verifyConsumers = verifyFinalConsumers} = {}) {
+    verifyConsumers = verifyFinalConsumers, assetConcurrency = 4} = {}) {
     assert.ok(stages.has(stage), 'Invalid publication stage');
+    assert.ok(Number.isSafeInteger(assetConcurrency) && assetConcurrency >= 1 && assetConcurrency <= 32, 'Invalid publication asset concurrency');
     const {state, plan, stateDir} = publication;
     const selected = destinations(plan.destinations);
     if(stage!=='seal'&&selected.includes('jihulab'))assert.equal(state.checkpointKind,undefined,
@@ -221,9 +222,11 @@ export async function executePublication(publication, {stage = 'seal', providers
         }
     }
     const progress = (source, phase, object) => {
-        state.active = {source, phase, key: object?.key || null, startedAt: new Date().toISOString()};
-        state.activeSources ||= {};state.activeSources[source]=state.active;save();
+        const entry = {source, phase, key: object?.key || null, startedAt: new Date().toISOString()};
+        state.active = entry;
+        state.activeSources ||= {};state.activeSources[source]=entry;save();
         log(`${source} ${phase}${object ? ` ${object.key} (${object.size} bytes)` : ''}`);
+        return entry;
     };
     try {
         if (stage === 'prepare' || stage === 'all') {
@@ -232,31 +235,54 @@ export async function executePublication(publication, {stage = 'seal', providers
             // checkpoint; neither source may promote a channel in this phase.
             const results = await Promise.allSettled(prepareOrder.map(async source => {
                 const provider = providers[source], checkpoint = state.sources[source];checkpoint.ready=false;save();
+                const prepareObject = async object => {
+                    let currentPhase = progress(source, 'inspect', object);
+                    try {
+                        const receipt = checkpoint.objects[object.key];
+                        const existing = await provider.inspect(object, receipt, publication);
+                        assert.ok(['missing', 'matching'].includes(existing), 'Invalid remote inspection result');
+                        if (existing === 'missing') {
+                            assert.ok(source!=='jihulab'||!Object.hasOwn(checkpoint.uploadIntents||{},object.key),
+                                'Unresolved JihuLab upload intent: remote object is still missing; refusing automatic re-PUT');
+                            assert.ok(!object.reference, 'Referenced immutable asset is missing; never create it under an old tag');
+                            currentPhase = progress(source, 'upload', object); await provider.upload(object, publication);
+                            currentPhase = progress(source, 'verify', object); await provider.verify(object, publication);
+                        }
+                        checkpoint.objects[object.key] = {sha256: object.sha256, size: object.size, verifiedAt: new Date().toISOString()};
+                        // A resumed intent reaches this point only after the real
+                        // Jihu provider rechecks uniqueness and full anonymous SHA.
+                        if(source==='jihulab'&&checkpoint.uploadIntents)delete checkpoint.uploadIntents[object.key];
+                        save();
+                        log(`${source} verified ${object.key} sha256=${object.sha256}`);
+                    } catch(error) {
+                        if(error&&typeof error==='object'&&!error.publicationPhase)error.publicationPhase=currentPhase;
+                        throw error;
+                    }
+                };
                 try {
                 progress(source, 'begin'); await provider.begin(publication);
                 const objects = plan.objects.filter(item => item.phase !== 'channel' && (source !== 'github' || item.phase === 'asset'));
-                for (const object of objects) {
-                    progress(source, 'inspect', object);
-                    const receipt = checkpoint.objects[object.key];
-                    const existing = await provider.inspect(object, receipt, publication);
-                    assert.ok(['missing', 'matching'].includes(existing), 'Invalid remote inspection result');
-                    if (existing === 'missing') {
-                        assert.ok(source!=='jihulab'||!Object.hasOwn(checkpoint.uploadIntents||{},object.key),
-                            'Unresolved JihuLab upload intent: remote object is still missing; refusing automatic re-PUT');
-                        assert.ok(!object.reference, 'Referenced immutable asset is missing; never create it under an old tag');
-                        progress(source, 'upload', object); await provider.upload(object, publication);
-                        progress(source, 'verify', object); await provider.verify(object, publication);
-                    }
-                    checkpoint.objects[object.key] = {sha256: object.sha256, size: object.size, verifiedAt: new Date().toISOString()};
-                    // A resumed intent reaches this point only after the real
-                    // Jihu provider rechecks uniqueness and full anonymous SHA.
-                    if(source==='jihulab'&&checkpoint.uploadIntents)delete checkpoint.uploadIntents[object.key];
-                    save();
-                    log(`${source} verified ${object.key} sha256=${object.sha256}`);
+                const assetObjects = objects.filter(item => item.phase === 'asset');
+                const catalogueObjects = objects.filter(item => item.phase === 'catalogue');
+                if (assetObjects.length) {
+                    let nextIndex = 0, firstError = null;
+                    const workerCount = Math.min(assetConcurrency, assetObjects.length);
+                    await Promise.all(Array.from({length: workerCount}, async () => {
+                        while (!firstError) {
+                            const index = nextIndex++;
+                            if (index >= assetObjects.length) return;
+                            try { await prepareObject(assetObjects[index]); }
+                            catch (error) { if (!firstError) firstError = error; return; }
+                        }
+                    }));
+                    if (firstError) throw firstError;
+                }
+                for (const object of catalogueObjects) {
+                    await prepareObject(object);
                 }
                 progress(source, 'ready-check'); await provider.assertReady(publication);
                 checkpoint.ready = true;delete state.activeSources[source];save();
-                } catch(error){error.publicationPhase=state.activeSources[source];throw error;}
+                } catch(error){if(error&&typeof error==='object'&&!error.publicationPhase)error.publicationPhase=state.activeSources[source];throw error;}
             }));
             const errors = results.filter(result => result.status === 'rejected').map(result => result.reason);
             if (errors.length) throw new AggregateError(errors, 'Publication preparation failed; resume the sealed plan');

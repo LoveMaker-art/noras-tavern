@@ -135,6 +135,8 @@ export function createJihuTransport(input,{source,fetcher=fetch,privateToken,log
     const token=privateToken??protectedBytes(config.tokenFile,'private token',16384).toString('utf8').trim();
     assert.ok(typeof token==='string'&&token.length>0&&token.length<=16384&&!/[\s\x00-\x1f\x7f]/.test(token),'Invalid JihuLab private token');
     const snapshots=new WeakMap(),attemptedUploads=new Set();
+    let cachedPreflight=null,preflightInFlight=null,inventorySeq=0;
+    const tagInventoryCache=new Map(),tagInventoryInFlight=new Map();
     const publicUrl=key=>{
         assert.ok(immutableKey.test(key)||channelKey.test(key),'Invalid JihuLab public object key');
         if(channelKey.test(key))return selected.channelBaseUrl+key;
@@ -196,7 +198,7 @@ export function createJihuTransport(input,{source,fetcher=fetch,privateToken,log
             throw failure(`API ${method} ${target.pathname} request failed`);
         } finally {budget.close();await cancel(response);}
     }
-    async function preflight() {
+    async function runPreflight() {
         const {value:project}=await api(projectApi,{authenticated:false});
         assert.ok(project&&project.id===config.projectId&&project.path_with_namespace===config.projectPath
             &&project.visibility==='public'&&project.default_branch===config.branch,'JihuLab project public identity differs');
@@ -218,7 +220,7 @@ export function createJihuTransport(input,{source,fetcher=fetch,privateToken,log
         // An explicit protected publisher configuration may choose the
         // controlled single-publisher protocol below. It does not claim that
         // JihuLab atomically rejects a concurrent manual duplicate upload.
-        if(inventoryPolicy)return project;
+        if(inventoryPolicy){cachedPreflight=project;return project;}
         // Generic duplicate policy is namespace-level, not project-level.
         // https://docs.gitlab.cn/docs/jh/user/packages/generic_packages/
         const query=`query { namespace(fullPath: ${JSON.stringify(namespace)}) { fullPath packageSettings { genericDuplicatesAllowed genericDuplicateExceptionRegex } } }`;
@@ -229,8 +231,18 @@ export function createJihuTransport(input,{source,fetcher=fetch,privateToken,log
         const settings=value.data.namespace.packageSettings;
         assert.ok(settings?.genericDuplicatesAllowed===false&&['',null].includes(settings.genericDuplicateExceptionRegex),
             'JihuLab immutable publishing requires disabled generic duplicates with no exception policy');
+        cachedPreflight=project;
         return project;
     }
+    async function preflight({useCache=false}={}) {
+        if(useCache&&cachedPreflight)return cachedPreflight;
+        if(useCache&&preflightInFlight)return await preflightInFlight;
+        const pending=runPreflight();
+        preflightInFlight=pending;
+        try {return await pending;}
+        finally {if(preflightInFlight===pending)preflightInFlight=null;}
+    }
+    const ensurePreflight=()=>preflight({useCache:true});
     const packageStatuses=['default','hidden','processing','error','pending_destruction','deprecated'];
     async function inventoryPages(url,signal) {
         const rows=[];
@@ -246,8 +258,28 @@ export function createJihuTransport(input,{source,fetcher=fetch,privateToken,log
         }
         throw failure('inventory pagination limit exceeded');
     }
-    async function inventory(tag,signal) {
-        version(tag);const packages=[],ids=new Set();
+    async function fetchPackageFiles(packageId,signal) {
+        const files=await inventoryPages(`${projectApi}/packages/${packageId}/package_files`,signal),fileIds=new Set();
+        for(const file of files) {
+            assert.ok(file&&Number.isSafeInteger(file.id)&&file.id>0&&file.package_id===packageId
+                &&typeof file.file_name==='string'&&/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(file.file_name)
+                &&Number.isSafeInteger(file.size)&&file.size>0&&file.size<=maxAssetBytes
+                &&typeof file.file_sha256==='string'&&/^[a-f0-9]{64}$/.test(file.file_sha256),
+                'Invalid JihuLab file inventory identity, size, or SHA-256');
+            assert.ok(!fileIds.has(file.id),'Duplicate JihuLab file inventory id');fileIds.add(file.id);
+        }
+        return files;
+    }
+    function updateTagCache(tag,packageId,files,seq) {
+        const previous=tagInventoryCache.get(tag);
+        if(!previous||seq>=previous.seq) {
+            tagInventoryCache.set(tag,{packageId:packageId??previous?.packageId??null,files,seq});
+        } else if(packageId!=null&&previous.packageId==null) {
+            tagInventoryCache.set(tag,{...previous,packageId});
+        }
+    }
+    async function fetchFullInventory(tag,signal) {
+        version(tag);const seq=++inventorySeq,packages=[],ids=new Set();
         for(const status of packageStatuses) {
             const url=new URL(projectApi+'/packages');
             for(const [key,value] of Object.entries({package_type:'generic',package_name:config.packageName,package_version:tag,status}))
@@ -264,18 +296,33 @@ export function createJihuTransport(input,{source,fetcher=fetch,privateToken,log
             }
         }
         assert.ok(packages.length<=1,'Duplicate JihuLab inventory packages for the exact name and version');
-        if(!packages.length)return [];
+        if(!packages.length){updateTagCache(tag,null,[],seq);return {packageId:null,files:[]};}
         assert.ok(packages[0].status==='default','JihuLab inventory package is processing, hidden, or otherwise unavailable');
-        const files=await inventoryPages(`${projectApi}/packages/${packages[0].id}/package_files`,signal),fileIds=new Set();
-        for(const file of files) {
-            assert.ok(file&&Number.isSafeInteger(file.id)&&file.id>0&&file.package_id===packages[0].id
-                &&typeof file.file_name==='string'&&/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(file.file_name)
-                &&Number.isSafeInteger(file.size)&&file.size>0&&file.size<=maxAssetBytes
-                &&typeof file.file_sha256==='string'&&/^[a-f0-9]{64}$/.test(file.file_sha256),
-                'Invalid JihuLab file inventory identity, size, or SHA-256');
-            assert.ok(!fileIds.has(file.id),'Duplicate JihuLab file inventory id');fileIds.add(file.id);
+        const packageId=packages[0].id;
+        const files=await fetchPackageFiles(packageId,signal);
+        updateTagCache(tag,packageId,files,seq);
+        return {packageId,files};
+    }
+    async function inventory(tag,signal,{useCache=false}={}) {
+        if(useCache) {
+            if(tagInventoryCache.has(tag))return tagInventoryCache.get(tag).files;
+            if(tagInventoryInFlight.has(tag))return (await tagInventoryInFlight.get(tag)).files;
+            const pending=fetchFullInventory(tag,signal);
+            tagInventoryInFlight.set(tag,pending);
+            try {return (await pending).files;}
+            finally {if(tagInventoryInFlight.get(tag)===pending)tagInventoryInFlight.delete(tag);}
         }
-        return files;
+        return (await fetchFullInventory(tag,signal)).files;
+    }
+    async function refreshInventoryAfterUpload(tag,signal) {
+        const cached=tagInventoryCache.get(tag);
+        if(cached?.packageId!=null) {
+            const seq=++inventorySeq;
+            const files=await fetchPackageFiles(cached.packageId,signal);
+            updateTagCache(tag,cached.packageId,files,seq);
+            return files;
+        }
+        return (await fetchFullInventory(tag,signal)).files;
     }
     function matchesInventory(object,files,{allowMissing=false,publication}={}) {
         const [,tag,name]=immutableKey.exec(object.key),matches=files.filter(file=>file.file_name===name);
@@ -293,8 +340,8 @@ export function createJihuTransport(input,{source,fetcher=fetch,privateToken,log
     }
     async function verifyIdentity(object,options={}) {
         objectIdentity(object);if(!inventoryPolicy)return;
-        const budget=deadline(totalTimeout);
-        try {return matchesInventory(object,await inventory(immutableKey.exec(object.key)[1],budget.signal),options);}
+        const budget=deadline(totalTimeout),tag=immutableKey.exec(object.key)[1];
+        try {return matchesInventory(object,await inventory(tag,budget.signal,{useCache:Boolean(options.useCache??options.allowMissing)}),options);}
         finally {budget.close();}
     }
     async function verifyPreparedIdentities(p) {
@@ -377,7 +424,7 @@ export function createJihuTransport(input,{source,fetcher=fetch,privateToken,log
         assert.ok(!object.reference,'Cannot upload a referenced JihuLab immutable object');
         const local=await sealedFile(object,{snapshot:true});
         try {
-            await preflight();
+            await ensurePreflight();
             const identity=inventoryPolicy?await verifyIdentity(object,{allowMissing:true}):null;
             const exists=await immutableExists(object);
             if(inventoryPolicy)assert.ok(exists===(identity==='matching'),'JihuLab inventory and public object identity disagree');
@@ -394,7 +441,11 @@ export function createJihuTransport(input,{source,fetcher=fetch,privateToken,log
                 // PUT is attempted once. A committed response loss is accepted
                 // only when inventory uniqueness and anonymous full bytes both
                 // prove the sealed result; any ambiguity blocks the channel.
-                await verifyIdentity(object);await verifyObject(object);
+                const tag=immutableKey.exec(object.key)[1],budget=deadline(totalTimeout);
+                try {matchesInventory(object,await refreshInventoryAfterUpload(tag,budget.signal));}
+                catch(error) {tagInventoryCache.delete(tag);throw error;}
+                finally {budget.close();}
+                await verifyObject(object);
                 if(uploadError)log('jihulab immutable upload resolved by unique inventory and anonymous full SHA-256');
             } else if(uploadError) {
                 // A network failure can arrive after creation. Never retry PUT:
@@ -455,7 +506,7 @@ export function createJihuTransport(input,{source,fetcher=fetch,privateToken,log
     const channelPromotion={
         async check(p) {
             const objects=pointers(p);
-            const bytes=await Promise.all(objects.map(targetBytes));await preflight();
+            const bytes=await Promise.all(objects.map(targetBytes));await ensurePreflight();
             await verifyPreparedIdentities(p);
             const entries=[];
             for(const [index,object] of objects.entries()){
@@ -469,7 +520,7 @@ export function createJihuTransport(input,{source,fetcher=fetch,privateToken,log
             assert.ok(baseline&&baseline.tag===p.plan.tag&&baseline.entries.length===objects.length
                 &&objects.every((target,index)=>target.key===baseline.entries[index].key&&target.sha256===baseline.entries[index].sha256),
                 'JihuLab channel promotion requires a matching checked snapshot');
-            const bytes=await Promise.all(objects.map(targetBytes));await preflight();await verifyPreparedIdentities(p);
+            const bytes=await Promise.all(objects.map(targetBytes));await ensurePreflight();await verifyPreparedIdentities(p);
             const currents=[];
             for(const [index,target] of objects.entries()){
                 const current=await repositorySnapshot(target),previous=baseline.entries[index].current;
