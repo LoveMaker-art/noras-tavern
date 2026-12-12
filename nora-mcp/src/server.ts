@@ -17,6 +17,7 @@ import { readRecentVanillaChat, searchVanillaChat } from "./st/chat-reader.js";
 import { readVanillaStLogs } from "./st/logs-reader.js";
 import { readSoulFile, updateSoulFile } from "./st/persona-soul.js";
 import { fetchPublicCardToStaging, searchPublicCards } from "./st/external-cards.js";
+import { manageSnapshots } from "./st/snapshots.js";
 import { createToolRegistrar, visibleTools } from "./tool-policy.js";
 
 const config = loadConfig();
@@ -728,6 +729,37 @@ server.tool(
 );
 
 server.tool(
+  "st.regex.manage",
+  "Manage SillyTavern regex scripts: read-only dry_run (<=8000 chars, bounded ReDoS-safe regex preview, zero arbitrary JS execution), or confirmed reorder / preset_upsert / preset_delete (preset.extensions.regex_scripts) with pre-edit snapshots and readback verification.",
+  {
+    action: z.enum(["reorder", "preset_upsert", "preset_delete", "dry_run"]),
+    scope: z.enum(["global", "character", "preset"]).optional(),
+    avatar: z.string().min(1).max(200).optional(),
+    presetName: z.string().min(1).max(200).optional(),
+    apiId: presetApiEnum.optional(),
+    orderedIds: z.array(z.string().min(1).max(200)).max(300).optional(),
+    id: z.string().min(1).max(160).optional(),
+    scriptName: z.string().min(1).max(200).optional(),
+    findRegex: z.string().min(1).max(20000).optional(),
+    replaceString: z.string().max(50000).optional(),
+    trimStrings: z.array(z.string().max(1000)).max(50).optional(),
+    placement: z.array(z.number().int().min(1).max(6)).max(10).optional(),
+    disabled: z.boolean().optional(),
+    markdownOnly: z.boolean().optional(),
+    promptOnly: z.boolean().optional(),
+    runOnEdit: z.boolean().optional(),
+    substituteRegex: z.union([z.literal(0), z.literal(1), z.literal(2)]).optional(),
+    minDepth: z.number().int().min(0).max(10000).nullable().optional(),
+    maxDepth: z.number().int().min(0).max(10000).nullable().optional(),
+    allowPresetRegex: z.boolean().optional(),
+    sampleText: z.string().max(16000).optional(),
+    includeDisabled: z.boolean().optional(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await presetsRegexQr.manageRegex(request)),
+);
+
+server.tool(
   "st.quick_reply.upsert_set",
   "Create or update a SillyTavern Quick Reply V2 set and optionally toggle its global active state without modifying unrelated settings. Requires confirm: true.",
   {
@@ -764,6 +796,35 @@ server.tool(
     confirm: z.boolean().optional(),
   },
   async (request) => textResult(await presetsRegexQr.deleteQuickReplySet(request)),
+);
+
+server.tool(
+  "st.quick_reply.manage",
+  "Manage Quick Reply V2 character bindings (bind_character / unbind_character in extension_settings.quickReplyV2.charConfig) and incremental single-button edits (add_item / update_item / delete_item) without rewriting unrelated buttons. Requires confirm: true.",
+  {
+    action: z.enum(["bind_character", "unbind_character", "add_item", "update_item", "delete_item"]),
+    name: z.string().min(1).max(200),
+    avatar: z.string().min(1).max(200).optional(),
+    isVisible: z.boolean().optional(),
+    id: z.number().int().min(0).optional(),
+    label: z.string().min(1).max(120).optional(),
+    item: z.object({
+      id: z.number().int().min(0).optional(),
+      label: z.string().min(1).max(120).optional(),
+      title: z.string().max(300).optional(),
+      message: z.string().max(50000).optional(),
+      isHidden: z.boolean().optional(),
+      automationId: z.string().max(120).optional(),
+      executeOnStartup: z.boolean().optional(),
+      executeOnUser: z.boolean().optional(),
+      executeOnAi: z.boolean().optional(),
+      executeOnChatChange: z.boolean().optional(),
+      executeOnGroupMemberDraft: z.boolean().optional(),
+      executeOnNewChat: z.boolean().optional(),
+    }).optional(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await presetsRegexQr.manageQuickReply(request)),
 );
 
 server.tool(
@@ -808,6 +869,19 @@ server.tool(
 );
 
 server.tool(
+  "st.extension.git",
+  "Inspect installed third-party SillyTavern extension git version (action: 'version', read-only), list branches (action: 'branches', read-only), or switch branch (action: 'switch_branch', requires confirm: true; blocks built-in/reserved extensions).",
+  {
+    action: z.enum(["version", "branches", "switch_branch"]),
+    extensionName: z.string().min(1).max(200),
+    branch: z.string().min(1).max(120).optional(),
+    global: z.boolean().optional(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await extPersona.manageExtensionGit(request)),
+);
+
+server.tool(
   "st.user_persona.list",
   "List SillyTavern player User Personas (power_user.personas / persona_descriptions / default_persona), strictly isolated from Nora SOUL.md.",
   {},
@@ -847,6 +921,75 @@ server.tool(
 );
 
 server.tool(
+  "st.user_persona.manage",
+  "Manage SillyTavern player User Persona avatars & active runtime persona (strictly isolated from Nora SOUL.md): read-only list_avatars (/api/avatars/get), or confirmed upload_avatar (<=12 MiB from uploadRoot via /api/avatars/upload) and switch_active (syncs user_avatar, username, power_user.persona_description*).",
+  {
+    action: z.enum(["list_avatars", "upload_avatar", "switch_active"]),
+    filePath: z.string().min(1).optional(),
+    overwriteName: z.string().min(1).max(200).optional(),
+    avatarId: z.string().min(1).max(200).optional(),
+    setDefault: z.boolean().optional(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await extPersona.manageUserPersona(request)),
+);
+
+server.tool(
+  "st.chat.recent",
+  "List recently active SillyTavern chats via /api/chats/recent with bounded redacted previews (strictly read-only, zero model calls).",
+  {
+    limit: z.number().int().min(1).max(50).optional(),
+    maxPreviewChars: z.number().int().min(40).max(400).optional(),
+  },
+  async (request) => textResult(await chatGroupBgConn.listRecentChats(request)),
+);
+
+server.tool(
+  "st.chat.group_read",
+  "Read recent turns or search keywords in a SillyTavern group chat via /api/chats/group/get with <=6,000-char light companionship budget and zero extra model calls (strictly read-only).",
+  {
+    groupId: z.string().min(1).max(120).optional(),
+    chatId: z.string().min(1).max(260).optional(),
+    query: z.string().min(1).max(128).optional(),
+    limit: z.number().int().min(1).max(20).optional(),
+    maxHits: z.number().int().min(1).max(5).optional(),
+    contextBefore: z.number().int().min(0).max(2).optional(),
+    contextAfter: z.number().int().min(0).max(2).optional(),
+    maxChars: z.number().int().min(500).max(6000).optional(),
+  },
+  async (request) => textResult(await chatGroupBgConn.readGroupChat(request)),
+);
+
+server.tool(
+  "st.chat.import",
+  "Import a validated chat file (.jsonl/.json/.txt <=32 MiB from uploadRoot) into a character or group chat via official /api/chats/import or /api/chats/group/import with disk readback verification. Requires confirm: true.",
+  {
+    filePath: z.string().min(1),
+    avatar: z.string().min(1).max(200).optional(),
+    characterName: z.string().min(1).max(200).optional(),
+    userName: z.string().min(1).max(200).optional(),
+    isGroup: z.boolean().optional(),
+    groupId: z.string().min(1).max(120).optional(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await chatGroupBgConn.importChat(request)),
+);
+
+server.tool(
+  "st.chat.bookmarks",
+  "List (action: 'list', read-only) or create (action: 'create', requires confirm: true) SillyTavern chat checkpoints/bookmarks without modifying any original chat messages.",
+  {
+    action: z.enum(["list", "create"]),
+    avatar: z.string().min(1).max(200),
+    chatFile: z.string().min(1).max(260).optional(),
+    bookmarkName: z.string().min(1).max(260).optional(),
+    messageIndex: z.number().int().min(0).optional(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await chatGroupBgConn.manageChatBookmarks(request)),
+);
+
+server.tool(
   "st.chat.manage",
   "Manage SillyTavern chat files (rename, export to controlled exports directory, or delete). Never sends or generates story messages. Requires confirm: true.",
   {
@@ -863,20 +1006,40 @@ server.tool(
 
 server.tool(
   "st.chat.authors_note",
-  "Read (action: 'get') or update (action: 'update', requires confirm: true) a SillyTavern chat's Author's Note metadata (prompt, depth, interval, position, role) without modifying any chat message lines.",
+  "Read (action: 'get') or update (action: 'update', requires confirm: true) SillyTavern Author's Note across chat (chat_metadata), default (extension_settings.note), or character (extension_settings.note.chara) scopes without modifying chat messages.",
   {
     action: z.enum(["get", "update"]),
+    scope: z.enum(["chat", "default", "character"]).optional(),
     avatar: z.string().min(1).max(200).optional(),
-    chatFile: z.string().min(1).max(260),
+    chatFile: z.string().min(1).max(260).optional(),
     isGroup: z.boolean().optional(),
     prompt: z.string().max(100000).optional(),
     depth: z.number().int().min(0).max(1000).optional(),
     interval: z.number().int().min(0).max(1000).optional(),
     position: z.number().int().min(0).max(2).optional(),
     role: z.number().int().min(0).max(2).optional(),
+    useChara: z.boolean().optional(),
+    allowWIScan: z.boolean().optional(),
     confirm: z.boolean().optional(),
   },
   async (request) => textResult(await chatGroupBgConn.authorsNote(request)),
+);
+
+server.tool(
+  "st.variables.manage",
+  "Read (action: 'get', read-only, strips sensitive fields) or mutate (action: 'set'/'delete', requires confirm: true, rejects secrets) SillyTavern global (extension_settings.variables.global) or local chat (chat_metadata.variables) variables with pre-edit snapshots.",
+  {
+    action: z.enum(["get", "set", "delete"]),
+    scope: z.enum(["global", "local"]).optional(),
+    avatar: z.string().min(1).max(200).optional(),
+    chatFile: z.string().min(1).max(260).optional(),
+    isGroup: z.boolean().optional(),
+    key: z.string().min(1).max(200).optional(),
+    value: z.unknown().optional(),
+    maxChars: z.number().int().min(500).max(16000).optional(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await chatGroupBgConn.manageVariables(request)),
 );
 
 server.tool(
@@ -922,14 +1085,47 @@ server.tool(
 
 server.tool(
   "st.background.manage",
-  "Import a validated image (PNG/JPEG/WebP/GIF <=12 MiB from uploadRoot), set default background, or delete a SillyTavern background image. Requires confirm: true.",
+  "Manage SillyTavern backgrounds: read-only list_folders (/api/backgrounds/folders), or confirmed import (<=12 MiB from uploadRoot), set_default, delete, rename (/api/backgrounds/rename), set_fitting (classic/cover/contain/stretch/center), lock_chat / unlock_chat (chat_metadata.custom_background).",
   {
-    action: z.enum(["import", "set_default", "delete"]),
+    action: z.enum(["import", "set_default", "delete", "rename", "set_fitting", "lock_chat", "unlock_chat", "list_folders"]),
     filePath: z.string().min(1).optional(),
     name: z.string().min(1).max(260).optional(),
+    newName: z.string().min(1).max(260).optional(),
+    fitting: z.enum(["classic", "cover", "contain", "stretch", "center"]).optional(),
+    avatar: z.string().min(1).max(200).optional(),
+    chatFile: z.string().min(1).max(260).optional(),
+    isGroup: z.boolean().optional(),
     confirm: z.boolean().optional(),
   },
   async (request) => textResult(await chatGroupBgConn.manageBackground(request)),
+);
+
+server.tool(
+  "st.tokenizer.count",
+  "Count tokens for text or chat messages via official /api/tokenizers/openai/count (with deterministic fallback estimation), capped at 100,000 input characters (read-only).",
+  {
+    text: z.string().max(100000).optional(),
+    messages: z.array(z.object({
+      role: z.string().min(1).max(40).optional(),
+      name: z.string().max(120).optional(),
+      content: z.string().max(100000),
+    })).max(500).optional(),
+    model: z.string().min(1).max(120).optional(),
+  },
+  async (request) => textResult(await chatGroupBgConn.countTokens(request)),
+);
+
+server.tool(
+  "st.snapshot.manage",
+  "Manage SillyTavern native settings snapshots and local pre-edit rolling snapshots (zero plaintext secrets): read-only list_st (/api/settings/get-snapshots) & list_pre_edit, or confirmed make_st (/api/settings/make-snapshot) & restore_st (/api/settings/restore-snapshot).",
+  {
+    action: z.enum(["list_st", "list_pre_edit", "make_st", "restore_st"]),
+    name: z.string().min(1).max(260).optional(),
+    domain: z.enum(["preset", "worldbook", "regex", "quick-reply", "character", "appearance", "tag", "theme", "persona", "variables", "snapshot"]).optional(),
+    limit: z.number().int().min(1).max(200).optional(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await manageSnapshots(config, http, request)),
 );
 
 server.tool(

@@ -24,6 +24,7 @@ export const READ_TOOLS = new Set([
   "st.preset.list", "st.preset.inspect", "st.extension.settings_get", "st.user_persona.list",
   "st.group.list", "st.background.list", "st.connection.get", "st.connection.secrets_list",
   "st.worldbook.settings_get", "st.tag.list",
+  "st.chat.recent", "st.chat.group_read", "st.tokenizer.count",
 ]);
 export const WRITE_TOOLS = new Set([
   "nora.backup.download", "nora.backup.protect", "nora.backup.delete", "nora.backup.restore",
@@ -43,13 +44,15 @@ export const WRITE_TOOLS = new Set([
   "st.tag.manage",
   "st.preset.save", "st.preset.delete", "st.preset.manage",
   "st.theme.manage",
-  "st.regex.upsert", "st.regex.set_enabled", "st.regex.delete",
-  "st.quick_reply.upsert_set", "st.quick_reply.delete_set",
-  "st.extension.update", "st.extension.uninstall", "st.extension.settings_update",
-  "st.user_persona.upsert", "st.user_persona.delete",
-  "st.chat.manage", "st.chat.authors_note",
+  "st.regex.upsert", "st.regex.set_enabled", "st.regex.delete", "st.regex.manage",
+  "st.quick_reply.upsert_set", "st.quick_reply.delete_set", "st.quick_reply.manage",
+  "st.extension.update", "st.extension.uninstall", "st.extension.settings_update", "st.extension.git",
+  "st.user_persona.upsert", "st.user_persona.delete", "st.user_persona.manage",
+  "st.chat.manage", "st.chat.authors_note", "st.chat.import", "st.chat.bookmarks",
+  "st.variables.manage",
   "st.group.upsert", "st.group.delete",
   "st.background.manage",
+  "st.snapshot.manage",
   "st.connection.update",
   "st.connection.configure",
   "st.connection.profile_manage",
@@ -81,18 +84,26 @@ const VANILLA_ST_CONFIRM_TOOLS = new Set([
   "st.regex.upsert",
   "st.regex.set_enabled",
   "st.regex.delete",
+  "st.regex.manage",
   "st.quick_reply.upsert_set",
   "st.quick_reply.delete_set",
+  "st.quick_reply.manage",
   "st.extension.update",
   "st.extension.uninstall",
   "st.extension.settings_update",
+  "st.extension.git",
   "st.user_persona.upsert",
   "st.user_persona.delete",
+  "st.user_persona.manage",
   "st.chat.manage",
   "st.chat.authors_note",
+  "st.chat.import",
+  "st.chat.bookmarks",
+  "st.variables.manage",
   "st.group.upsert",
   "st.group.delete",
   "st.background.manage",
+  "st.snapshot.manage",
   "st.connection.update",
   "st.connection.configure",
   "st.connection.profile_manage",
@@ -119,6 +130,13 @@ const SKIP_INSTANCE_ASSERT_TOOLS = new Set([
 export const MIXED_READ_WRITE_TOOLS = new Set([
   "st.chat.authors_note",
   "st.theme.manage",
+  "st.regex.manage",
+  "st.user_persona.manage",
+  "st.background.manage",
+  "st.chat.bookmarks",
+  "st.variables.manage",
+  "st.extension.git",
+  "st.snapshot.manage",
 ]);
 
 export function isVanillaStTool(name: string): boolean {
@@ -219,7 +237,14 @@ export function createToolRegistrar(server: McpServer, config: NoraMcpConfig, ht
       };
       try {
         const isReadOnlySubAction = (name === "st.chat.authors_note" && args.action === "get")
-          || (name === "st.theme.manage" && args.action === "list");
+          || (name === "st.theme.manage" && args.action === "list")
+          || (name === "st.regex.manage" && args.action === "dry_run")
+          || (name === "st.user_persona.manage" && args.action === "list_avatars")
+          || (name === "st.background.manage" && args.action === "list_folders")
+          || (name === "st.chat.bookmarks" && args.action === "list")
+          || (name === "st.variables.manage" && args.action === "get")
+          || (name === "st.extension.git" && (args.action === "version" || args.action === "branches"))
+          || (name === "st.snapshot.manage" && (args.action === "list_st" || args.action === "list_pre_edit"));
         if (config.mode === "read-only" && !readOnly && !isReadOnlySubAction) {
           throw new NoraRequestError("Write actions are disabled in read-only mode.", "NORA_READ_ONLY_DENIED");
         }

@@ -38,7 +38,7 @@ SillyTavern 1.19.1 原生支持导入 **PNG（嵌入 `chara` / `ccv3` 元数据�
   - **绑定（Connections）**：可将某个马甲锁定到特定角色或特定群聊，切换角色时自动换马甲。
   - **注入位置（Position）**：通常在 Prompt Manager 里由 `Persona Description` 标记控制；也支持按深度（At Depth，默认 Depth 2，System 角色）插入，让模型在长对话里更不容易忘记“你”是谁。
   - **绑马甲世界书（Lorebook）**：可给玩家马甲单独挂一本世界书（比如主角装备/背景设定）。
-- **对应 `st-mcp` 工具**：`st.user_persona.list`、`st.user_persona.upsert`、`st.user_persona.delete`（写操作需 `confirm: true`，生效需刷新页面）。
+- **对应 `st-mcp` 工具**：`st.user_persona.list`、`st.user_persona.upsert`、`st.user_persona.delete`、`st.user_persona.manage`（只读 `list_avatars` 查看头像库；确认后支持 `upload_avatar` 上传 ≤12 MiB 本地头像与 `switch_active` 一键切换当前启用马甲并同步运行态字段；写操作均需 `confirm: true`，生效需刷新页面）。
 
 ---
 
@@ -55,4 +55,4 @@ SillyTavern 1.19.1 原生支持导入 **PNG（嵌入 `chara` / `ccv3` 元数据�
   - `1 · Join Character Cards（合并全部卡）`：把所有群成员人设拼在一起发给模型，互动连贯但 Token 消耗更高；
   - `2 · Join (Exclude Muted)`：合并未禁言成员的人设。
 - **静音（Disabled Members）与自回复（Allow Self Responses）**：可临时禁言不在场的角色，避免抢话；一般关闭“允许自回复”防止同一角色连发刷屏。
-- **对应 `st-mcp` 工具**：`st.group.list`、`st.group.upsert`、`st.group.delete`。
+- **对应 `st-mcp` 工具**：`st.group.list`、`st.chat.group_read`（只读群聊近期对话或关键词搜索，复用 ≤6,000 字轻读聊预算）、`st.group.upsert`、`st.group.delete`。
