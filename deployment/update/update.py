@@ -1259,7 +1259,7 @@ def prepare_vanilla_st_candidate(release_dir, work, install_root, manifest):
     return candidate, dep_mode
 
 
-def discover_vanilla_st_service(install_root, vanilla_st_root, service_module, *, manager_config=None):
+def discover_vanilla_st_service(install_root, vanilla_st_root, service_module, *, manager_config=None, hermes_home=None):
     service = service_module.ManagedService.discover(install_root, vanilla_st_root, manager_config=manager_config)
     if service is not None:
         return service
@@ -1276,6 +1276,7 @@ def discover_vanilla_st_service(install_root, vanilla_st_root, service_module, *
             sm_mod=service_module,
             manager_config=manager_config,
             require_legacy_lifecycle=False,
+            hermes_home=Path(hermes_home) if hermes_home is not None else None,
         )
     return None
 
@@ -2180,7 +2181,7 @@ def _install_vanilla_st(
     service = None
     service_snapshot = None
     if not is_sunset_migration:
-        service = discover_vanilla_st_service(install_root, install_root / "apps/sillytavern-vanilla", service_module)
+        service = discover_vanilla_st_service(install_root, install_root / "apps/sillytavern-vanilla", service_module, hermes_home=hermes_home)
         service_snapshot = service.snapshot() if service else None
 
     swaps = []

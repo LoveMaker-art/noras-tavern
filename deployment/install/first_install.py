@@ -1355,7 +1355,7 @@ def start_vanilla_st(hermes_home: Path, install_root: Path, port: int) -> dict:
     service = None
     if sm_path.is_file():
         sm_mod = module_at("first_install_vanilla_sm", sm_path)
-        service = updater.discover_vanilla_st_service(install_root, vanilla_st_root, sm_mod)
+        service = updater.discover_vanilla_st_service(install_root, vanilla_st_root, sm_mod, hermes_home=hermes_home)
 
     pid = None
     if service is not None:
@@ -1385,7 +1385,7 @@ def start_vanilla_st(hermes_home: Path, install_root: Path, port: int) -> dict:
     return {"pid": pid, "port": int(port), "health": health}
 
 
-def stop_vanilla_st_runtime(install_root: Path) -> dict:
+def stop_vanilla_st_runtime(install_root: Path, *, hermes_home: Path | None = None) -> dict:
     """Stop a failed vanilla SillyTavern first-install runtime before rolling back files."""
     vanilla_st_root = install_root / "apps/sillytavern-vanilla"
     active_state = state_root(install_root)
@@ -1396,7 +1396,7 @@ def stop_vanilla_st_runtime(install_root: Path) -> dict:
         sm_path = HERE.parent / "updater/service_manager.py"
     if sm_path.is_file():
         sm_mod = module_at("first_install_stop_vanilla_sm", sm_path)
-        service = updater.discover_vanilla_st_service(install_root, vanilla_st_root, sm_mod)
+        service = updater.discover_vanilla_st_service(install_root, vanilla_st_root, sm_mod, hermes_home=hermes_home)
         if service is not None:
             try:
                 service.stop()

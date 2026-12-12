@@ -554,6 +554,7 @@ def _discover_clawnest_dropin_service(
     sm_mod,
     manager_config: str | Path | None = None,
     require_legacy_lifecycle: bool = True,
+    hermes_home: Path | None = None,
 ) -> _DropinVanillaService | None:
     """Detect ClawNest container layout: supervisord watches <install_root>/.clawling/supervisord/*.conf."""
     if require_legacy_lifecycle:
@@ -582,16 +583,23 @@ def _discover_clawnest_dropin_service(
     if not socket_path:
         return None
     include_patterns = shlex.split(document.get("include", "files", fallback=""))
-    target_dir = (install_root / ".clawling/supervisord").resolve()
-    matched = False
-    for pattern in include_patterns:
-        pat_path = Path(pattern)
-        if not pat_path.is_absolute():
-            pat_path = (main_cfg.parent / pat_path).resolve()
-        if pat_path.parent.resolve() == target_dir:
-            matched = True
+    candidate_dirs = [(install_root / ".clawling/supervisord").resolve()]
+    if hermes_home is not None:
+        hh_dir = (Path(hermes_home) / ".clawling/supervisord").resolve()
+        if hh_dir not in candidate_dirs:
+            candidate_dirs.append(hh_dir)
+    target_dir = None
+    for candidate in candidate_dirs:
+        for pattern in include_patterns:
+            pat_path = Path(pattern)
+            if not pat_path.is_absolute():
+                pat_path = (main_cfg.parent / pat_path).resolve()
+            if pat_path.parent.resolve() == candidate:
+                target_dir = candidate
+                break
+        if target_dir is not None:
             break
-    if not matched:
+    if target_dir is None:
         return None
     target_dir.mkdir(parents=True, exist_ok=True)
     log_path = install_root / "tavern-state/vanilla-st-runtime/logs/server.log"
@@ -1232,6 +1240,7 @@ def migrate_to_vanilla_st(
                         install_root,
                         vanilla_data=vanilla_data,
                         sm_mod=sm_mod,
+                        hermes_home=hermes_home,
                     )
                     if dropin is not None:
                         service_manager = dropin

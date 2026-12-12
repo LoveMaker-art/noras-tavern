@@ -1738,6 +1738,35 @@ class VanillaStMigrationTests(unittest.TestCase):
             self.assertNotIn("nora_mvu_compatibility", healed["chara"]["data"]["extensions"])
             self.assertIn("PreMigrated.png", mod.collect_character_regex_avatars(migrated_chars_3))
 
+    def test_clawnest_dropin_discovers_hermes_home_supervisord_when_install_root_is_subdir(self):
+        mod = load_module("nora_vanilla_dropin_subdir", UPDATER / "vanilla_st_migration.py")
+        sm_mod = load_module("nora_vanilla_dropin_subdir_sm", UPDATER / "service_manager.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            hermes_home = root / "opt-data"
+            install_root = hermes_home / "tavern-core"
+            dropin_dir = hermes_home / ".clawling/supervisord"
+            dropin_dir.mkdir(parents=True)
+            install_root.mkdir(parents=True)
+            sup_conf = root / "supervisord.conf"
+            sup_conf.write_text(
+                "[unix_http_server]\n"
+                "file = /tmp/supervisor.sock\n"
+                "[include]\n"
+                f"files = {dropin_dir}/*.conf\n",
+                encoding="utf-8",
+            )
+            svc = mod._discover_clawnest_dropin_service(
+                install_root,
+                vanilla_data=install_root / "tavern-state/vanilla-st",
+                sm_mod=sm_mod,
+                manager_config=sup_conf,
+                require_legacy_lifecycle=False,
+                hermes_home=hermes_home,
+            )
+            self.assertIsNotNone(svc)
+            self.assertEqual(svc.file.resolve(), (dropin_dir / "sillytavern-vanilla.conf").resolve())
+
 
 if __name__ == "__main__":
     unittest.main()
