@@ -440,6 +440,22 @@ def download_release(directory: Path, tag=None, *, desktop=False, expected_core=
                 or isinstance(descriptor["size"], bool) or descriptor["size"] != asset["size"]):
             raise RuntimeError("首次安装组件大小与发布清单不一致：" + name)
         download_asset(release, asset_name, directory / name, expected_sha256=descriptor.get("sha256"))
+    vanilla = manifest.get("vanillaSt")
+    if isinstance(vanilla, dict) and vanilla.get("archive"):
+        vname = vanilla.get("archive")
+        vsha = vanilla.get("sha256")
+        if (not isinstance(vname, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', vname)
+                or not isinstance(vsha, str) or not re.fullmatch(r'[a-f0-9]{64}', vsha)):
+            raise RuntimeError("首次安装原版 SillyTavern 组件缺少发布清单身份：" + str(vname))
+        entry = physical.get(vname) if physical else None
+        asset_name = entry.get('asset') if entry else vname
+        if entry and entry.get('sha256') != vsha:
+            raise RuntimeError('原始核心档案与完整系统不一致。')
+        asset = release["asset_index"].get(asset_name)
+        if release.get("shared_assets") and (not asset or not isinstance(vanilla.get("size"), int)
+                or isinstance(vanilla["size"], bool) or vanilla["size"] != asset["size"]):
+            raise RuntimeError("首次安装组件大小与发布清单不一致：" + vname)
+        download_asset(release, asset_name, directory / vname, expected_sha256=vsha)
     return release
 
 
@@ -456,6 +472,16 @@ def verify_release(directory: Path, *, allow_candidate: bool = False) -> str:
     manifest = json.loads((directory / "release-manifest.json").read_text(encoding="utf-8"))
     if manifest.get("schema") != "tavern-release/v2" or (manifest.get("candidate") and not allow_candidate):
         raise RuntimeError("首次安装默认只允许正式 Nora Tavern v2 发布包")
+    vanilla = manifest.get("vanillaSt")
+    if isinstance(vanilla, dict) and vanilla.get("archive"):
+        vname = vanilla["archive"]
+        if not isinstance(vname, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', vname):
+            raise RuntimeError("发布文件非法：" + str(vname))
+        if not (directory / vname).is_file():
+            raise RuntimeError("发布文件缺失：" + vname)
+        actual = sha(directory / vname)
+        if actual != checks.get(vname) or actual != vanilla.get("sha256"):
+            raise RuntimeError("发布文件校验失败：" + vname)
     return checks["release-manifest.json"]
 
 

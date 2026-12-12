@@ -1638,6 +1638,7 @@ def _install(args, operation_id, context_ref) -> dict:
                 template_mod.provision_vanilla_st_data(
                     vanilla_data,
                     source_root=source,
+                    st_source_dir=install_root / "apps/sillytavern-vanilla",
                     port=args.port,
                     config_path=vanilla_cfg,
                     existing_mode="incremental",

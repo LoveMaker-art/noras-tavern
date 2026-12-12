@@ -200,6 +200,37 @@ class FirstInstallSharedAssets(unittest.TestCase):
         FIRST.validate_source('https://release-assets.githubusercontent.com/github-production-release-asset/fixture?signature=fixture',
                               self.url(FIRST.ASSETS[2], self.old))
 
+    def test_first_install_downloads_and_verifies_vanilla_st_archive_when_declared(self):
+        vanilla_name = 'nora-vanilla-st-1.19.1.tar.gz'
+        vanilla_body = b'vanilla sillytavern sealed archive bytes'
+        self.payloads[vanilla_name] = vanilla_body
+        self.manifest['vanillaSt'] = {
+            'version': '1.19.1',
+            'archive': vanilla_name,
+            'sha256': SHA(vanilla_body),
+            'size': len(vanilla_body),
+        }
+        self.index['assets'].append({
+            'name': vanilla_name,
+            'asset_release_tag': self.old,
+            'size': len(vanilla_body),
+            'sha256': SHA(vanilla_body),
+        })
+        self.reseal()
+        with patch.object(FIRST, 'open_source', side_effect=self.fetch):
+            FIRST.download_release(self.directory)
+        self.assertTrue((self.directory / vanilla_name).is_file())
+        self.assertEqual((self.directory / vanilla_name).read_bytes(), vanilla_body)
+        self.assertIn(self.url(vanilla_name, self.old), self.requests)
+        self.assertEqual(FIRST.verify_release(self.directory), SHA(self.physical['release-manifest.json']))
+        # Tampering or removing the declared vanillaSt archive must fail verify_release.
+        (self.directory / vanilla_name).write_bytes(b'corrupted')
+        with self.assertRaisesRegex(RuntimeError, '校验失败'):
+            FIRST.verify_release(self.directory)
+        (self.directory / vanilla_name).unlink()
+        with self.assertRaisesRegex(RuntimeError, '发布文件缺失'):
+            FIRST.verify_release(self.directory)
+
 
 if __name__ == '__main__':
     unittest.main()
