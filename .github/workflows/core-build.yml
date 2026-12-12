@@ -37,7 +37,6 @@ jobs:
           python -m venv .cache/test-venv
           "$PWD/.cache/test-venv/bin/python" -m pip install -r requirements-core-test.txt
           printf 'NORA_TEST_PYTHON=%s\n' "$PWD/.cache/test-venv/bin/python" >> "$GITHUB_ENV"
-      - run: npm --prefix app/engine/sillytavern ci --no-audit --no-fund
       - run: npm --prefix nora-mcp ci --ignore-scripts --no-audit --no-fund
       - name: Qualify fixed core source and consumers
         run: node tooling/checks/core-source-gate.mjs

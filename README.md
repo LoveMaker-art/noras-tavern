@@ -1,6 +1,6 @@
 <div align="center">
 
-<p><img src="app/engine/sillytavern/public/tavern-icon-dbf4ecbd54ec.png" width="136" height="136" alt="诺拉"></p>
+<p><img src="story-profile/public/story-profile-icon-v2.png" width="136" height="136" alt="诺拉"></p>
 <h1>诺拉·酒馆</h1>
 <p><strong>Nora Tavern</strong></p>
 <h3>以诺拉为核心的开源角色扮演陪伴项目</h3>
@@ -152,4 +152,4 @@ Nora Tavern 致力于打造一个专属的角色扮演陪伴型 Agent：**Nora�
 
 ### 致谢与许可
 
-本项目基于 **SillyTavern** 二次开发，诺拉运行于 **Hermes Agent**。使用、修改或分发代码请遵守各组件开源许可证，包括 [SillyTavern 的 AGPL-3.0 许可证](app/engine/sillytavern/LICENSE)。
+本项目基于 **SillyTavern** 构建，诺拉运行于 **Hermes Agent**。使用、修改或分发代码请遵守各组件开源许可证，包括 [SillyTavern 的 AGPL-3.0 许可证](https://github.com/SillyTavern/SillyTavern/blob/release/LICENSE)。

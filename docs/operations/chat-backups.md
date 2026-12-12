@@ -33,7 +33,7 @@
 ### 文件替换与大清单读取
 
 - Windows 文件替换重试期间保持会话锁，每次原子替换前重新校验前置条件，规范聊天替换完成后再提交账本变更；永久拒绝时完整保留原文件。
-- 大清单哈希采用有界并行与流式缓冲，保持摘要、大小与路径身份校验（实现见 [chat-backup-store.js](../../app/engine/sillytavern/src/chat-backup-store.js)）。
+- 大清单哈希采用有界并行与流式缓冲，保持摘要、大小与路径身份校验（v2.x 归档实现见 `archive/v2-modded-tavern-final` 下的 `app/engine/sillytavern/src/chat-backup-store.js`，见 [ADR 0015](../adr/0015-retire-modded-tavern-and-streamline-v3-release.md)）。
 
 <a id="release-gate"></a>
 ## Release Gate

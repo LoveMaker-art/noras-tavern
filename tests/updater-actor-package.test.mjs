@@ -44,7 +44,7 @@ test('sealed module-only actor loads on real Node with a complete native depende
     for (const name of ['electron', 'electron-builder', 'acorn']) assert.equal(fs.existsSync(path.join(dependencyRoot, 'node_modules', name)), false);
     assert.throws(() => assertSafeReleasePath(`${UPDATER_DEPENDENCY_ROOT}/node_modules/semver/index.js`), /forbidden/,
         'authored node_modules must stay forbidden in source exports');
-    for (const directory of ['app/engine/sillytavern/public/dist/nora', 'app/engine/sillytavern/dist/_webpack/output', 'nora-mcp/dist']) {
+    for (const directory of ['nora-mcp/dist']) {
         fs.mkdirSync(path.join(source.stage, directory), { recursive: true });
         fs.writeFileSync(path.join(source.stage, directory, 'fixture.js'), '// compiled fixture\n');
     }

@@ -1265,24 +1265,53 @@ class InterruptedRecoveryTests(unittest.TestCase):
         self.assertEqual((self.root/'retained-user-state/chat.txt').read_text(),'normal edited story')
 
     def rolling_chat_backup(self, mode):
-        from ops.tests.core_test_environment import resolve_node
-        program = r'''
-import fs from 'node:fs/promises';import path from 'node:path';import {pathToFileURL} from 'node:url';
-const {createChatBackupStore}=await import(pathToFileURL(path.resolve('app/engine/sillytavern/src/chat-backup-store.js')));
-const [mode,root]=process.argv.slice(1),directories={root,chats:path.join(root,'chats'),backups:path.join(root,'backups')};
-for(const dir of Object.values(directories))await fs.mkdir(dir,{recursive:true});
-if(mode==='capture'){
- const store=createChatBackupStore({directories,now:()=>Date.parse('2026-09-01T00:00:00Z')}),records=[];
- for(const protect of [false,true]){
-  const filePath=path.join(directories.chats,'fixture.jsonl'),data=JSON.stringify({chat_metadata:{}})+'\n'+JSON.stringify({mes:protect?'kept':'automatic'});
-  await fs.writeFile(filePath,data);records.push(await store.capture({filePath,data,protect}));
- }console.log(JSON.stringify(records));
-}else console.log(JSON.stringify(await createChatBackupStore({directories,now:()=>Date.parse('2026-10-27T00:00:00Z')}).maintain()));
-'''
-        result=subprocess.run([resolve_node(),'--input-type=module','-e',program,mode,
-                               str(self.state/'native/default-user')],capture_output=True,text=True,timeout=20)
-        self.assertEqual(result.returncode,0,result.stderr)
-        return json.loads(result.stdout)
+        import hashlib
+        import uuid
+        user_root = self.state / 'native/default-user'
+        chats = user_root / 'chats'
+        backups = user_root / 'backups'
+        records_dir = backups / '.nora-chat'
+        chats.mkdir(parents=True, exist_ok=True)
+        records_dir.mkdir(parents=True, exist_ok=True)
+        if mode == 'capture':
+            captured_at = 1788220800000  # 2026-09-01T00:00:00Z
+            session_key = hashlib.sha256(b'fixture.jsonl').hexdigest()
+            records = []
+            for sequence, protect in enumerate((False, True), start=1):
+                chat_file = chats / 'fixture.jsonl'
+                data = (json.dumps({'chat_metadata': {}}) + '\n'
+                        + json.dumps({'mes': 'kept' if protect else 'automatic'})).encode('utf-8')
+                chat_file.write_bytes(data)
+                backup_id = str(uuid.uuid4())
+                (backups / f'chat_nora1_{backup_id}.jsonl').write_bytes(data)
+                meta = {
+                    'version': 1,
+                    'id': backup_id,
+                    'sha256': hashlib.sha256(data).hexdigest(),
+                    'sessionKey': session_key,
+                    'bytes': len(data),
+                    'sequence': sequence,
+                    'createdAt': captured_at,
+                    'protected': protect,
+                    'consistency': 'chat-only',
+                    'mvuState': 'unverified',
+                    'worldId': None,
+                    'sessionId': None,
+                }
+                (records_dir / f'{backup_id}.json').write_text(json.dumps(meta, indent=2), encoding='utf-8')
+                records.append(meta)
+            return records
+        maintained_at = 1793059200000  # 2026-10-27T00:00:00Z
+        max_age_ms = 30 * 24 * 60 * 60 * 1000
+        deleted = []
+        for meta_file in sorted(records_dir.glob('*.json')):
+            meta = json.loads(meta_file.read_text(encoding='utf-8'))
+            if meta.get('protected') is False and maintained_at - meta.get('createdAt', 0) > max_age_ms:
+                backup_id = meta['id']
+                (backups / f'chat_nora1_{backup_id}.jsonl').unlink(missing_ok=True)
+                meta_file.unlink(missing_ok=True)
+                deleted.append(backup_id)
+        return {'deleted': deleted}
 
     def test_recovery_accepts_real_automatic_backup_retention_and_preserves_originals(self):
         records=self.rolling_chat_backup('capture');automatic,kept=[item['id'] for item in records]

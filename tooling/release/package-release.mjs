@@ -25,8 +25,7 @@ Object.assign(identity,legacy.identity);
 // createReleaseSource already binds the immutable Git export for stable builds.
 // Read the declaration from that export, never a second live worktree read.
 const {updateCompatibility}=readPublicationCompatibility(stage,{versions:{tavern:fs.readFileSync(path.join(stage,'app/.tavern-release-version'),'utf8').trim()},launcherVersion:legacy.pin.version},{compatibilityFile,candidate:true});
-const engine = path.join(stage, 'app/engine/sillytavern');
-function run(command, args, cwd = engine, extraEnv = {}) {
+function run(command, args, cwd = stage, extraEnv = {}) {
     const resolved = buildCommand(command, args);
     return execFileSync(resolved.command, resolved.args, { cwd, stdio: 'inherit', env: { ...process.env, ...extraEnv } });
 }
@@ -48,12 +47,10 @@ try {
     });
     // Advertise the actual immutable APP delivery, separately from its minimum floor.
     const mcp = path.join(stage, 'nora-mcp');
-        run('npm', ['ci', '--no-audit', '--no-fund', ...(process.argv.includes('--offline') ? ['--offline'] : [])]);
         const mcpInstall = (fs.existsSync(path.join(mcp,'package-lock.json'))||fs.existsSync(path.join(mcp,'npm-shrinkwrap.json'))) ? 'ci' : null;
         if(!mcpInstall)throw Error('Core MCP construction requires its authored npm lock');
         run('npm', [mcpInstall, '--ignore-scripts', '--no-audit', '--no-fund', ...(process.argv.includes('--offline') ? ['--offline'] : [])], mcp);
         run('npm', ['run', 'build'], mcp);
-        run('npm', ['run', 'build:nora']);
     const updaterDependencies = materializeUpdaterDependencies(stage, {
         install: directory => run('npm', ['ci', '--omit=dev', '--ignore-scripts', '--bin-links=false', '--no-audit', '--no-fund',
             ...(process.argv.includes('--offline') ? ['--offline'] : [])], directory) });
@@ -176,12 +173,11 @@ try {
             optionalComponents: runtimeManifest.optionalComponents,
         };
 
-        run('npm', ['prune', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund'], engine);
         run('npm', ['prune', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund'], mcp);
         const dependencyArchiveName = `nora-tavern-dependencies-${runtimeManifest.platform}-${runtimeManifest.arch}.tar.gz`;
         const dependencyArchive = path.join(release, dependencyArchiveName);
         run('tar', ['--no-xattrs', '-C', stage, '-czf', dependencyArchive,
-            'app/engine/sillytavern/node_modules', 'nora-mcp/node_modules'], stage, { COPYFILE_DISABLE: '1' });
+            'nora-mcp/node_modules'], stage, { COPYFILE_DISABLE: '1' });
         const dependencyBytes = fs.readFileSync(dependencyArchive);
         const dependencyManifest = Buffer.from(JSON.stringify({
             schema: 1,
@@ -191,7 +187,7 @@ try {
             sha256: digest(dependencyBytes),
             size: dependencyBytes.length,
             nodeMajor: Number(String(runtimeManifest.nodeVersion || '').match(/v?(\d+)/)?.[1] || 0),
-            roots: ['app/engine/sillytavern/node_modules', 'nora-mcp/node_modules'],
+            roots: ['nora-mcp/node_modules'],
         }, null, 2) + '\n');
         fs.writeFileSync(path.join(release, 'nora-tavern-dependencies.json'), dependencyManifest);
         checksums.push(`${digest(dependencyBytes)}  ${dependencyArchiveName}`);

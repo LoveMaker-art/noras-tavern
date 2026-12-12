@@ -22,11 +22,6 @@ const splitNull = (value) => value.split('\0').filter(Boolean).map((path) => pos
 const excludedPrefixes = [
     '.codebase-memory/',
     '.git/',
-    'app/engine/sillytavern/data/',
-    'app/engine/sillytavern/node_modules/',
-    'app/engine/sillytavern/public/scripts/extensions/third-party/',
-    'app/engine/sillytavern/src/electron/node_modules/',
-    'app/native-extensions/JS-Slash-Runner/vendor/',
     'local-state/',
     'release/',
 ];
@@ -59,14 +54,6 @@ function classifyRole(path) {
     if (path.startsWith('deployment/')) return `deployment-${path.split('/')[1]}`;
     if (path.startsWith('tooling/')) return 'build-and-check-tool';
     if (path.startsWith('app/story_profile_runtime/')) return 'generated-profile-runtime';
-    if (path.startsWith('app/engine/sillytavern/public/dist/nora/') || path === 'app/engine/sillytavern/public/lib-core.js') return 'generated-runtime';
-    if (path.startsWith('app/engine/sillytavern/build/') || path.endsWith('webpack.nora.config.mjs') || path.endsWith('webpack.config.js')) return 'build-tool';
-    if (path.startsWith('app/engine/sillytavern/src/nora-') || path.startsWith('app/engine/sillytavern/src/endpoints/nora-')) return 'backend-nora';
-    if (path.startsWith('app/engine/sillytavern/src/')) return 'backend-compatibility-engine';
-    if (path.startsWith('app/engine/sillytavern/public/scripts/nora-') || path === 'app/engine/sillytavern/public/nora-entry.js') return 'frontend-nora-runtime';
-    if (path.startsWith('app/engine/sillytavern/public/') && ['.js', '.mjs', '.html'].includes(extname(path))) return 'frontend-compatibility-engine';
-    if (path.startsWith('app/native-extensions/nora-ui/')) return 'nora-ui-extension';
-    if (path.startsWith('app/native-extensions/nora-mvu/')) return 'nora-mvu-extension';
     if (path.startsWith('app/native-extensions/')) return 'native-compatibility-extension';
     if (path === 'app/native_lifecycle.py' || path === 'app/native_model_config.py') return 'lifecycle';
     if (path.startsWith('ops/')) return 'operations';
@@ -78,9 +65,6 @@ function classifyRole(path) {
 
 function isGenerated(path) {
     return path.startsWith('app/story_profile_runtime/')
-        || path.startsWith('app/engine/sillytavern/public/dist/nora/')
-        || path === 'app/engine/sillytavern/public/lib-core.js'
-        || path === 'app/native-extensions/JS-Slash-Runner/dist/index.js'
         || path === 'app/native-extensions/JS-Slash-Runner-vanilla/dist/index.vanilla.js';
 }
 

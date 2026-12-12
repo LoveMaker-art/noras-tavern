@@ -2,34 +2,63 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { verifyWorlds } from '../updater/verify-worlds.mjs';
-import { createNoraWorldCore } from '../../app/engine/sillytavern/src/nora-world-core/index.js';
 
-const app = fileURLToPath(new URL('../../app', import.meta.url));
+const FIXTURE_WORLD_STORE = `import path from 'node:path';
+export class WorldStore {
+    constructor({ root, fileSystem }) {
+        this.root = root;
+        this.fs = fileSystem;
+        this.worlds = [];
+    }
+    async load() {
+        const worldsDir = path.join(this.root, 'worlds');
+        const entries = (await this.fs.readdir(worldsDir)).filter(name => name.endsWith('.json')).sort();
+        this.worlds = [];
+        for (const name of entries) {
+            const file = path.join(worldsDir, name);
+            try {
+                const parsed = JSON.parse(await this.fs.readFile(file, 'utf8'));
+                if (!parsed || typeof parsed.world_id !== 'string' || !Array.isArray(parsed.sessions?.items)) {
+                    throw new Error('Invalid world manifest');
+                }
+                this.worlds.push(parsed);
+            } catch {
+                await this.fs.rename(file, path.join(this.root, 'quarantine/worlds', name));
+            }
+        }
+    }
+    async list() {
+        return this.worlds;
+    }
+}
+`;
 
 async function fixture(t) {
-    const native = await fs.mkdtemp(path.join(os.tmpdir(), 'update-worlds-'));
-    t.after(() => fs.rm(native, { recursive: true, force: true }));
+    const base = await fs.mkdtemp(path.join(os.tmpdir(), 'update-worlds-'));
+    t.after(() => fs.rm(base, { recursive: true, force: true }));
+    const app = path.join(base, 'app');
+    const storeFile = path.join(app, 'engine/sillytavern/src/nora-world-core/store.js');
+    await fs.mkdir(path.dirname(storeFile), { recursive: true });
+    await fs.writeFile(storeFile, FIXTURE_WORLD_STORE);
+    const native = path.join(base, 'native');
     const root = path.join(native, 'default-user/nora-world-core');
-    const core = createNoraWorldCore({ root, materializer: {
-        async materialize() {
-            return {
-                runtimeCard: { engine: 'sillytavern', binding: { avatar: 'fixture.png' }, ownership: 'owned' },
-                defaultSession: { engine: 'sillytavern', binding: { chat_id: 'fixture-chat' }, openingState: 'empty' },
-                knowledge: [], declaredCapabilities: [],
-            };
+    await fs.mkdir(path.join(root, 'worlds'), { recursive: true });
+    await fs.mkdir(path.join(root, 'quarantine/worlds'), { recursive: true });
+    await fs.writeFile(path.join(root, 'worlds/world-fixture.json'), JSON.stringify({
+        world_id: 'world:fixture',
+        name: 'Fixture',
+        sessions: {
+            default_session_id: 'session:fixture',
+            items: [{ session_id: 'session:fixture' }],
         },
-    } });
-    await core.createWorld({ name: 'Fixture', persona: {},
-        source: { type: 'character-card', sha256: 'a'.repeat(64), original_name: 'fixture.png', format: 'v3-png' },
-    }, { idempotencyKey: 'fixture-operation' });
-    return { native, root };
+    }, null, 2) + '\n');
+    return { app, native, root };
 }
 
 test('verification reads existing worlds and sessions using the product loader', async t => {
-    const { native, root } = await fixture(t);
+    const { app, native, root } = await fixture(t);
     const files = await fs.readdir(path.join(root, 'worlds'));
     const bytes = await fs.readFile(path.join(root, 'worlds', files[0]));
     const result = await verifyWorlds(app, native);
@@ -39,7 +68,7 @@ test('verification reads existing worlds and sessions using the product loader',
 });
 
 test('incompatible worlds fail verification without moving or rewriting the file', async t => {
-    const { native, root } = await fixture(t);
+    const { app, native, root } = await fixture(t);
     const file = path.join(root, 'worlds/broken.json');
     await fs.writeFile(file, '{broken');
     const quarantine = await fs.readdir(path.join(root, 'quarantine/worlds'));
@@ -49,7 +78,7 @@ test('incompatible worlds fail verification without moving or rewriting the file
 });
 
 test('every account is verified, not only default-user', async t => {
-    const { native, root } = await fixture(t);
+    const { app, native, root } = await fixture(t);
     await fs.cp(path.dirname(root), path.join(native, 'second-user'), { recursive: true });
     assert.deepEqual(Object.keys(await verifyWorlds(app, native)).sort(), ['default-user', 'second-user']);
 });

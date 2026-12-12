@@ -21,10 +21,10 @@
 | `schema-script-start/error/rejection/console` | Helper iframe 前置日志转发的卡片脚本启动、导入、语法与运行错误 |
 | `schema-check` | 当时卡片、脚本开关、角色脚本许可与运行阶段 |
 | `model-request/response` | Tavern 聊天补全 HTTP 边界上按请求 ID 匹配的前端消息、响应／工具调用、取消与状态 |
-| `provider-request` | OpenAI／custom 分支在完成 provider／custom-body 变换后、实际发送前的脱敏请求字段（采集点见 [chat-completions.js](../../app/engine/sillytavern/src/endpoints/backends/chat-completions.js)） |
+| `provider-request` | OpenAI／custom 分支在完成 provider／custom-body 变换后、实际发送前的脱敏请求字段（v2.x 归档采集点见 `app/engine/sillytavern/src/endpoints/backends/chat-completions.js`） |
 | `parser-input/accepted/rejected` | MVU 解析器实际收到的文本及接受／拒绝结果（按页面与聊天身份关联，避免与并发请求混淆） |
 
-追踪实现见 [nora-mvu-trace.js](../../app/engine/sillytavern/src/nora-mvu-trace.js)，对应回归见 [nora-mvu-trace.test.mjs](../../app/engine/sillytavern/tests/nora-mvu-trace.test.mjs)。
+v2.x 归档追踪实现见标签 `archive/v2-modded-tavern-final` 下的 `app/engine/sillytavern/src/nora-mvu-trace.js` 与 `app/engine/sillytavern/tests/nora-mvu-trace.test.mjs`（退役说明见 [ADR 0015](../adr/0015-retire-modded-tavern-and-streamline-v3-release.md)）。
 
 <a id="liveware-startup"></a>
 ## Liveware 启动与入口投递

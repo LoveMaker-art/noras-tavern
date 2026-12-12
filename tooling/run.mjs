@@ -65,7 +65,7 @@ const stop = signal => {
 };
 const signalHandlers = new Map(['SIGINT', 'SIGTERM'].map(signal => [signal, () => stop(signal)]));
 try {
-    for(const directory of ['node_modules','app/engine/sillytavern/node_modules','nora-mcp/node_modules']){
+    for(const directory of ['node_modules','nora-mcp/node_modules']){
         const source=path.join(root,directory);if(!fs.existsSync(source))continue;
         const target=path.join(stage,directory==='node_modules'?'ops/installer/desktop/node_modules':directory);
         fs.mkdirSync(path.dirname(target),{recursive:true});fs.symlinkSync(fs.realpathSync(source),target,process.platform==='win32'?'junction':'dir');
@@ -92,7 +92,6 @@ try {
     const invocation = buildCommand(command, mappedArgs);
     const environment = withTestNodePath({ ...process.env, NORA_TEST_NODE: process.env.NORA_TEST_NODE || process.execPath,
         NORA_MAINTENANCE_CACHE:path.resolve(process.env.NORA_MAINTENANCE_CACHE||path.join(root,'.cache/maintenance-input')),
-        NORA_TAVERN_SOURCE:path.join(stage,'app/engine/sillytavern'),
         PYTHONDONTWRITEBYTECODE: '1', PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' }, process.execPath);
     child = spawn(invocation.command, invocation.args, { cwd: stage, stdio: 'inherit', env: environment });
     for (const [signal, handler] of signalHandlers) process.on(signal, handler);

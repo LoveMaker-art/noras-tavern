@@ -49,7 +49,27 @@ class CoreTavernModelTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.marker = Path(self.temp.name) / "launcher-model.json"
-        self.settings = json.loads((ROOT / "app/engine/sillytavern/default/content/settings.json").read_text())
+        self.settings = {
+            "main_api": "openai",
+            "oai_settings": {
+                "chat_completion_source": "openai",
+                "openai_max_context": 4096,
+                "openai_max_tokens": 300,
+                "custom_url": "",
+                "custom_model": "",
+                "claude_model": "",
+                "google_model": "",
+                "reverse_proxy": "",
+                "max_context_unlocked": False,
+                "stream_openai": True,
+            },
+            "extension_settings": {
+                "nora_ui": {
+                    "modelProfiles": [],
+                    "activeModel": "",
+                },
+            },
+        }
 
     def test_every_launcher_provider_selects_correct_source_and_secret(self):
         for provider, (_, source, key, _) in MODULE.LAUNCHER_PROVIDERS.items():
