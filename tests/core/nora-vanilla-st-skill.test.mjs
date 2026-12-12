@@ -546,3 +546,36 @@ test('st-mcp-wave2b-runtime (Wave 2B-2): all 11 new ST 1.19.1 runtime/interactio
     assert.ok(kbConn.includes('st.tokenizer.count'));
     assert.ok(kbConn.includes('st.snapshot.manage'));
 });
+
+test('st-mcp-wave2c-advanced (Wave 2C): all 9 advanced ST 1.19.1 tools are registered and documented in vanilla-st.md and st-kb', () => {
+    const registeredTools = extractRegisteredMcpTools();
+    const vanillaRef = read('nora/skills/creative/tavern/references/vanilla-st.md');
+    const kbExt = read('nora/skills/creative/tavern/references/st-kb/extensions-and-community-cards.md');
+    const kbConn = read('nora/skills/creative/tavern/references/st-kb/connections-mobile-and-troubleshooting.md');
+
+    const wave2cTools = [
+        'st.databank.manage',
+        'st.summarize.manage',
+        'st.vectors.manage',
+        'st.translate.manage',
+        'st.sprites.manage',
+        'st.gallery.manage',
+        'st.assets.manage',
+        'st.advanced_ui.manage',
+        'st.config.inspect',
+    ];
+    for (const toolName of wave2cTools) {
+        assert.ok(registeredTools.has(toolName), `Missing Wave 2C tool in server.ts: ${toolName}`);
+        assert.ok(vanillaRef.includes(toolName), `vanilla-st.md must document ${toolName}`);
+    }
+
+    assert.ok(kbExt.includes('st.databank.manage'));
+    assert.ok(kbExt.includes('st.summarize.manage'));
+    assert.ok(kbExt.includes('st.vectors.manage'));
+    assert.ok(kbExt.includes('st.translate.manage'));
+    assert.ok(kbExt.includes('st.sprites.manage'));
+    assert.ok(kbExt.includes('st.gallery.manage'));
+    assert.ok(kbExt.includes('st.assets.manage'));
+    assert.ok(kbConn.includes('st.advanced_ui.manage'));
+    assert.ok(kbConn.includes('st.config.inspect'));
+});

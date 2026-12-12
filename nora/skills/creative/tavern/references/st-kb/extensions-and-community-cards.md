@@ -55,4 +55,12 @@
   - `st.extension.git`（`switch_branch` 切换第三方扩展分支，硬禁止修改内置/保留扩展）；
   - `st.extension.uninstall`（硬禁止卸载内置/保留扩展并自动清理禁用列表）；
   - `st.extension.settings_update`（仅改非敏感配置，代码层硬拒一切密钥/令牌字段）。
+- **内置进阶模块全覆盖（全部遵守只读放行、写入需 `confirm: true`、零明文凭据、绝不生图与零后台模型调用）**：
+  - **Data Bank 资料库附件**：`st.databank.manage`（只读 `list`；确认后 `upload` ≤12 MiB 安全本地文件、`delete`、`set_disabled`）；
+  - **Summarize 摘要设置与聊天摘要**：`st.summarize.manage`（只读 `get_settings`/`get_chat_memory`；确认后 `update_settings`/`set_chat_memory`，仅改聊天头元数据、绝不改消息正文、绝不触发后台摘要模型调用）；
+  - **Vector Storage 向量库**：`st.vectors.manage`（只读 `get_settings`/`list`；确认后 `update_settings`/`delete`/`purge`/`purge_all`）；
+  - **Translate 翻译配置**：`st.translate.manage`（只读 `get_settings` 自动剥离凭据；确认后 `update_settings` 仅改非敏感项且不做外部调用）；
+  - **Sprites 表情立绘**：`st.sprites.manage`（只读 `list`；确认后 `upload` ≤12 MiB 图片、`delete`、`update_settings`）；
+  - **Gallery 图库文件管理**：`st.gallery.manage`（只读 `list_folders`/`list`；确认后 `upload` ≤12 MiB 已有本地图片、`delete`——严格仅做已有文件管理，绝不生图）；
+  - **Assets 资源包**：`st.assets.manage`（只读 `list`/`list_character`；确认后 `delete`）。
 - **刷新提醒**：扩展安装、更新、启停、卸载或配置修改后，回复**首行必须加粗**：`**请先刷新 SillyTavern 页面再继续操作**`。

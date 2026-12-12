@@ -24,7 +24,8 @@ export type PreEditSnapshotDomain =
   | "theme"
   | "persona"
   | "variables"
-  | "snapshot";
+  | "snapshot"
+  | "advanced";
 
 export const DEFAULT_MAX_PRE_EDIT_SNAPSHOTS = 5;
 export const PRE_EDIT_SNAPSHOTS_DIR = "st-pre-edit-snapshots";
@@ -192,6 +193,7 @@ const VALID_PRE_EDIT_DOMAINS = new Set<string>([
   "persona",
   "variables",
   "snapshot",
+  "advanced",
 ]);
 
 /**

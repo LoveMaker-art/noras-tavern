@@ -148,6 +148,7 @@ export class NoraControlPlane {
             "Frontend extensions & MVU: registry, safe isolated install/update/uninstall, git version/branches/switch_branch, enable/disable, non-secret settings",
             "Player User Personas (isolated from Nora SOUL.md, incl. avatar upload & active switch), groups, backgrounds (folders, rename, fitting, chat lock), themes, and mobile appearance/UX toggles",
             "Chats, Variables, Tokenizer & Snapshots: bounded read-only recent/search/group_read companionship, import, bookmarks, Author's Note (chat/default/character), global/local variables, token counting, and native/pre-edit settings snapshots",
+            "Advanced ST modules: Data Bank attachments, Summarize settings & chat_metadata.memory (zero model calls), Vector Storage settings & collections, Translate non-secret config, character expression Sprites, Gallery existing image files (zero image generation), Assets packs, Logit Bias/CFG/MovingUI, and strictly read-only redacted config.yaml diagnostics",
             "Model connections (read-only metadata, write-only Chat Completion API key configuration with <=8s connectivity probe, Connection Profile switch/delete) and code-layer redacted log troubleshooting",
           ],
         },

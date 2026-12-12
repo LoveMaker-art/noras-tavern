@@ -135,7 +135,7 @@ test('Stdio MCP server identifies itself as st-mcp 0.4.0 when started with ST_MC
     assert.equal(serverVersion?.version, '0.4.0');
 
     const { tools } = await client.listTools();
-    assert.equal(tools.length, 46, 'vanilla-st read-only must expose the 46 active read-capable tools (41 st.* incl. mixed read-only sub-actions + 5 nora.*)');
+    assert.equal(tools.length, 55, 'vanilla-st read-only must expose the 55 active read-capable tools (50 st.* incl. mixed read-only sub-actions + 5 nora.*)');
     assert.ok(tools.some(t => t.name === 'st.chat.authors_note'));
     assert.ok(tools.some(t => t.name === 'st.worldbook.settings_get'));
     assert.ok(tools.some(t => t.name === 'st.tag.list'));
@@ -150,6 +150,15 @@ test('Stdio MCP server identifies itself as st-mcp 0.4.0 when started with ST_MC
     assert.ok(tools.some(t => t.name === 'st.extension.git'));
     assert.ok(tools.some(t => t.name === 'st.tokenizer.count'));
     assert.ok(tools.some(t => t.name === 'st.snapshot.manage'));
+    assert.ok(tools.some(t => t.name === 'st.databank.manage'));
+    assert.ok(tools.some(t => t.name === 'st.summarize.manage'));
+    assert.ok(tools.some(t => t.name === 'st.vectors.manage'));
+    assert.ok(tools.some(t => t.name === 'st.translate.manage'));
+    assert.ok(tools.some(t => t.name === 'st.sprites.manage'));
+    assert.ok(tools.some(t => t.name === 'st.gallery.manage'));
+    assert.ok(tools.some(t => t.name === 'st.assets.manage'));
+    assert.ok(tools.some(t => t.name === 'st.advanced_ui.manage'));
+    assert.ok(tools.some(t => t.name === 'st.config.inspect'));
     assert.ok(tools.some(t => t.name === 'st.card.search_public'));
     assert.ok(tools.some(t => t.name === 'st.card.fetch_public'));
     for (const tool of tools) {
@@ -160,7 +169,7 @@ test('Stdio MCP server identifies itself as st-mcp 0.4.0 when started with ST_MC
     }
 });
 
-test('Stdio MCP hides all 51 retired 1.x legacy tools in vanilla-st operator mode while preserving 136 tools in legacy mode', async t => {
+test('Stdio MCP hides all 51 retired 1.x legacy tools in vanilla-st operator mode while preserving 145 tools in legacy mode', async t => {
     const tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'st-mcp-surface-')));
     t.after(() => fs.rm(tmp, { recursive: true, force: true }));
 
@@ -185,7 +194,7 @@ test('Stdio MCP hides all 51 retired 1.x legacy tools in vanilla-st operator mod
 
     const vanillaClient = await startClient('vanilla-st');
     const vanillaTools = (await vanillaClient.listTools()).tools.map((item) => item.name);
-    assert.equal(vanillaTools.length, 85, 'vanilla-st operator must expose exactly 85 active tools (79 st.* + 6 nora.*)');
+    assert.equal(vanillaTools.length, 94, 'vanilla-st operator must expose exactly 94 active tools (88 st.* + 6 nora.*)');
     for (const retired of [
         'nora.world.list', 'nora.world.import', 'nora.story.progress', 'nora.story.card',
         'nora.ledger.status', 'nora.backup.list', 'nora.library.list', 'nora.control.execute',
@@ -202,6 +211,8 @@ test('Stdio MCP hides all 51 retired 1.x legacy tools in vanilla-st operator mod
         'st.regex.manage', 'st.quick_reply.manage', 'st.user_persona.manage', 'st.extension.git',
         'st.chat.recent', 'st.chat.group_read', 'st.chat.import', 'st.chat.bookmarks',
         'st.variables.manage', 'st.tokenizer.count', 'st.snapshot.manage',
+        'st.databank.manage', 'st.summarize.manage', 'st.vectors.manage', 'st.translate.manage',
+        'st.sprites.manage', 'st.gallery.manage', 'st.assets.manage', 'st.advanced_ui.manage', 'st.config.inspect',
         'st.connection.secrets_list', 'st.connection.configure', 'st.connection.profile_manage',
         'nora.status', 'nora.control_map', 'nora.config_locations', 'nora.local_index',
         'nora.persona.read_soul', 'nora.persona.update_soul',
@@ -213,7 +224,7 @@ test('Stdio MCP hides all 51 retired 1.x legacy tools in vanilla-st operator mod
     const controlMap = JSON.parse(controlMapRes.content[0].text);
     assert.equal(controlMap.runtimeMode, 'vanilla-st');
     assert.equal(controlMap.retiredLegacyTools, 'hidden-in-vanilla-st');
-    assert.equal(controlMap.availableTools.length, 85);
+    assert.equal(controlMap.availableTools.length, 94);
     assert.equal(controlMap.frontendExecution, 'not-used-in-vanilla-st');
 
     const locationsRes = await vanillaClient.callTool({ name: 'nora.config_locations', arguments: {} });
@@ -224,7 +235,7 @@ test('Stdio MCP hides all 51 retired 1.x legacy tools in vanilla-st operator mod
 
     const legacyClient = await startClient('legacy');
     const legacyTools = (await legacyClient.listTools()).tools.map((item) => item.name);
-    assert.equal(legacyTools.length, 136, 'legacy operator mode must preserve all 136 tools for 1.x compatibility');
+    assert.equal(legacyTools.length, 145, 'legacy operator mode must preserve all 145 tools for 1.x compatibility');
     assert.ok(legacyTools.includes('nora.world.import'));
     assert.ok(legacyTools.includes('nora.story.progress'));
 });

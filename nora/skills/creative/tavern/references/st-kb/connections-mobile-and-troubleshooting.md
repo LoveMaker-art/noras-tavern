@@ -31,6 +31,7 @@ SillyTavern 1.19.1 支持在顶栏第 2 个图标（插头）配置主 API：
   - 高频 UX 开关：`waifuMode`、`autoScrollChatToBottom`、`timestampsEnabled`、`timerEnabled`、`messageTokenCountEnabled`、`reducedMotion`、`compactInputArea`、`hotswapEnabled`、`sendOnEnter`（`-1`=禁用、`0`=自动、`1`=回车发送）；
   - `customCss`（受安全检查保护的纯样式微调，兼容安全字体声明并拦截外部脚本/远程 `@import`）。
 - **主题管理**：使用 `st.theme.manage`（`list` 只读查看现有与当前激活主题；`save`/`delete`/`apply` 需 `confirm: true`，保存/导入主题 JSON 时自动拦截敏感凭据字段与危险 CSS，并落盘改前滚动快照）。
+- **进阶采样与布局（Logit Bias / CFG Scale / MovingUI）**：使用 `st.advanced_ui.manage`（`get` 只读查看 `bias_preset_selected`/`bias_presets`、`cfg` 与 `movingUI` 布局；确认后支持 `update_logit_bias`/`update_cfg`/`update_moving_ui` 白名单深合并写入并自动落盘改前滚动快照）。
 - **背景图管理**：使用 `st.background.list` 与 `st.background.manage`（只读 `list_folders` 查看背景文件夹；写操作需 `confirm: true`，支持 `import` 常见图片 ≤ 12 MiB、`set_default`、`rename`、`set_fitting` 适配模式 `classic`/`cover`/`contain`/`stretch`/`center`、`lock_chat`/`unlock_chat` 锁定聊天级专属背景、`delete`）。
 - **重要提醒**：修改外观、预设或背景后，回复首行加粗 `**请先刷新 SillyTavern 页面再继续操作**`，并提醒玩家**刷新前不要在旧网页里点保存**，避免旧页面缓存覆盖刚写入的新配置。
 
@@ -44,10 +45,11 @@ SillyTavern 1.19.1 支持在顶栏第 2 个图标（插头）配置主 API：
   - 陪聊看剧情：只读 `st.chat.recent`（列出近期活跃聊天）、`st.chat.read_recent`（单聊近期 10–20 轮，≤ 6,000 字）、`st.chat.search`（关键词检索，≤ 5 处）或 `st.chat.group_read`（群聊近期对话或关键词检索，≤ 6,000 字），严格告知已读/未读范围，虚构剧情绝不写入 `MEMORY.md`。
   - 导入与书签：`st.chat.import`（从安全上传目录导入 `.jsonl`/`.json`/`.txt` 单聊或群聊，`confirm: true`）；`st.chat.bookmarks`（`list` 只读；`create` 需 `confirm: true`，新建独立检查点文件，绝不改写原聊天正文）。
   - 文件管理：`st.chat.manage` 支持 `rename` / `export` / `delete`（均需 `confirm: true`，导出至受控目录；**不代发或代重生成剧情消息**，游玩体验留在 ST 网页）。
-- **ST 变量、Token 计数与设置快照**：
+- **ST 变量、Token 计数、原生快照与运行期配置只读诊断**：
   - 变量管理：`st.variables.manage`（`get` 只读并自动剥离敏感键；`set`/`delete` 需 `confirm: true` 并拦截敏感凭据），支持全局（`scope: "global"`）与聊天局部（`scope: "local"`）。
   - Token 计数：`st.tokenizer.count`（只读，输入上限 100,000 字符，优先调用官方分词接口并在不可用时自动估算降级）。
   - 设置快照：`st.snapshot.manage`（只读 `list_st` / `list_pre_edit` 查看 ST 原生设置快照与改前滚动快照；确认后 `make_st` / `restore_st` 创建或恢复 ST 原生设置快照，全程零明文密钥）。
+  - 运行期配置只读诊断：`st.config.inspect`（严格只读解析运行期 `config.yaml`，递归剥离/脱敏 `basicAuthUser`、密码、Cookie、密钥、令牌、白名单与代理 URL 凭据，仅返回端口、监听、扩展开关、性能与代理等安全诊断项，严禁修改 `config.yaml`）。
 
 ---
 
