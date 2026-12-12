@@ -603,10 +603,11 @@ test('L2 live-audit prompt tightening (E-01, E-07, E-21, E-23) is enforced acros
         assert.match(text, /已完成两件事/, `${label} must forbid prepending openers like "已完成两件事"`);
         assert.match(text, /办好了/, `${label} must forbid prepending openers like "办好了"`);
 
-        // E-21: Explicit ban on meta-talk (preserves US-002's zero-literal "大白话" anti-priming contract)
+        // E-21: Explicit ban on meta-talk (preserves US-002's zero-literal "大白话"/"白话" anti-priming contract)
+        assert.ok(!text.includes('白话'), `${label} must not contain literal "白话" anti-priming token`);
         assert.match(text, /元话术/, `${label} must explicitly forbid 元话术 (meta-talk)`);
         assert.match(text, /我来给你拆解/, `${label} must forbid "我来给你拆解" meta-talk`);
-        assert.match(text, /用白话拆给你听|用白话讲/, `${label} must forbid plain-language self-declaration meta-talk`);
+        assert.match(text, /用通俗的话讲/, `${label} must forbid plain-language self-declaration meta-talk`);
 
         // E-23: Strict multi-card disambiguation — never auto-pick 1st card from st.chat.recent timestamp
         assert.match(text, /ambiguous-character/, `${label} must reference ambiguous-character status`);
