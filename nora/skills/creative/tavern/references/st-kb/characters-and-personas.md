@@ -16,13 +16,15 @@ SillyTavern 1.19.1 原生支持导入 **PNG（嵌入 `chara` / `ccv3` 元数据�
   - **Character Regex（角色局部正则，`extensions.regex_scripts`）**：仅在该角色对话内生效的美化/状态栏清洗规则。
 
 ### 对应 `st-mcp` 工具与护栏
-- 导卡前先只读预检：`st.card.preflight`（检查依赖插件、世界书条目数、局部正则数，零写入）。
-- 查看角色：`st.character.list`、`st.character.inspect`。
-- 导卡/编辑/导出/删除（全部需明确确认 `confirm: true`）：
+- 导卡前先只读预检：`st.card.preflight`（支持 PNG、JSON、CharX、YAML/YML、BYAF，内存级防路径穿越与解压炸弹，检查依赖插件、世界书条目数、局部正则数，零写入）。
+- 查看角色与标签：`st.character.list`、`st.character.inspect`、`st.tag.list`（可查看全部标签、标签文件夹类型 `NONE`/`OPEN`/`CLOSED`、角色分配关系与收藏状态）。
+- 导卡/生命周期/标签收藏（全部写操作需明确确认 `confirm: true`，自动落盘改前滚动快照）：
   - `st.character.import`（官方导卡并回读校验）；
+  - `st.character.manage`（新建角色卡 `create`、重命名 `rename`、复制 `duplicate`、安全本地换头像 `edit_avatar` ≤ 12 MiB、收藏开关 `favorite`）；
   - `st.character.update`（合并更新人设、开场白、替代开场白、标签、绑卡世界书、Depth Prompt 等，不破坏卡内其他扩展数据）；
   - `st.character.export`（导出 JSON 或 PNG 到受控导出目录）；
-  - `st.character.delete`（默认 `deleteChats: false` 保留聊天记录；除非玩家明确要求连聊天一起删，严禁传 `deleteChats: true`）。
+  - `st.character.delete`（默认 `deleteChats: false` 保留聊天记录；除非玩家明确要求连聊天一起删，严禁传 `deleteChats: true`）；
+  - `st.tag.manage`（新建/重命名/改色/设文件夹 `folderType`、删除并级联清理 `tag_map`、给角色绑定或解绑标签，并支持切换角色收藏 `set_favorite`）。
 
 ---
 

@@ -411,6 +411,7 @@ export const OPENAI_PRESET_TO_OAI_SETTINGS_MAP: Readonly<Record<string, string>>
   tool_reasoning_mode: "tool_reasoning_mode",
   show_thoughts: "show_thoughts",
   reasoning_effort: "reasoning_effort",
+  custom_prompt_post_processing: "custom_prompt_post_processing",
   verbosity: "verbosity",
   enable_web_search: "enable_web_search",
   seed: "seed",

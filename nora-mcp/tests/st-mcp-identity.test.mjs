@@ -135,8 +135,11 @@ test('Stdio MCP server identifies itself as st-mcp 0.4.0 when started with ST_MC
     assert.equal(serverVersion?.version, '0.4.0');
 
     const { tools } = await client.listTools();
-    assert.equal(tools.length, 33, 'vanilla-st read-only must expose the 33 active read-capable tools (28 st.* incl. authors_note get + 5 nora.*)');
+    assert.equal(tools.length, 36, 'vanilla-st read-only must expose the 36 active read-capable tools (31 st.* incl. authors_note get & theme list + 5 nora.*)');
     assert.ok(tools.some(t => t.name === 'st.chat.authors_note'));
+    assert.ok(tools.some(t => t.name === 'st.worldbook.settings_get'));
+    assert.ok(tools.some(t => t.name === 'st.tag.list'));
+    assert.ok(tools.some(t => t.name === 'st.theme.manage'));
     assert.ok(tools.some(t => t.name === 'st.card.search_public'));
     assert.ok(tools.some(t => t.name === 'st.card.fetch_public'));
     for (const tool of tools) {
@@ -147,7 +150,7 @@ test('Stdio MCP server identifies itself as st-mcp 0.4.0 when started with ST_MC
     }
 });
 
-test('Stdio MCP hides all 51 retired 1.x legacy tools in vanilla-st operator mode while preserving 117 tools in legacy mode', async t => {
+test('Stdio MCP hides all 51 retired 1.x legacy tools in vanilla-st operator mode while preserving 125 tools in legacy mode', async t => {
     const tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'st-mcp-surface-')));
     t.after(() => fs.rm(tmp, { recursive: true, force: true }));
 
@@ -172,7 +175,7 @@ test('Stdio MCP hides all 51 retired 1.x legacy tools in vanilla-st operator mod
 
     const vanillaClient = await startClient('vanilla-st');
     const vanillaTools = (await vanillaClient.listTools()).tools.map((item) => item.name);
-    assert.equal(vanillaTools.length, 66, 'vanilla-st operator must expose exactly 66 active tools (60 st.* + 6 nora.*)');
+    assert.equal(vanillaTools.length, 74, 'vanilla-st operator must expose exactly 74 active tools (68 st.* + 6 nora.*)');
     for (const retired of [
         'nora.world.list', 'nora.world.import', 'nora.story.progress', 'nora.story.card',
         'nora.ledger.status', 'nora.backup.list', 'nora.library.list', 'nora.control.execute',
@@ -183,7 +186,9 @@ test('Stdio MCP hides all 51 retired 1.x legacy tools in vanilla-st operator mod
     }
     for (const active of [
         'st.card.search_public', 'st.card.fetch_public',
-        'st.character.import', 'st.chat.read_recent', 'st.extension.install',
+        'st.character.import', 'st.character.manage', 'st.chat.read_recent', 'st.extension.install',
+        'st.worldbook.settings_get', 'st.worldbook.settings_update', 'st.worldbook.manage',
+        'st.tag.list', 'st.tag.manage', 'st.preset.manage', 'st.theme.manage',
         'st.connection.secrets_list', 'st.connection.configure', 'st.connection.profile_manage',
         'nora.status', 'nora.control_map', 'nora.config_locations', 'nora.local_index',
         'nora.persona.read_soul', 'nora.persona.update_soul',
@@ -195,7 +200,7 @@ test('Stdio MCP hides all 51 retired 1.x legacy tools in vanilla-st operator mod
     const controlMap = JSON.parse(controlMapRes.content[0].text);
     assert.equal(controlMap.runtimeMode, 'vanilla-st');
     assert.equal(controlMap.retiredLegacyTools, 'hidden-in-vanilla-st');
-    assert.equal(controlMap.availableTools.length, 66);
+    assert.equal(controlMap.availableTools.length, 74);
     assert.equal(controlMap.frontendExecution, 'not-used-in-vanilla-st');
 
     const locationsRes = await vanillaClient.callTool({ name: 'nora.config_locations', arguments: {} });
@@ -206,7 +211,7 @@ test('Stdio MCP hides all 51 retired 1.x legacy tools in vanilla-st operator mod
 
     const legacyClient = await startClient('legacy');
     const legacyTools = (await legacyClient.listTools()).tools.map((item) => item.name);
-    assert.equal(legacyTools.length, 117, 'legacy operator mode must preserve all 117 tools for 1.x compatibility');
+    assert.equal(legacyTools.length, 125, 'legacy operator mode must preserve all 125 tools for 1.x compatibility');
     assert.ok(legacyTools.includes('nora.world.import'));
     assert.ok(legacyTools.includes('nora.story.progress'));
 });

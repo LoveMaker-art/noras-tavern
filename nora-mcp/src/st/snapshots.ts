@@ -10,7 +10,9 @@ export type PreEditSnapshotDomain =
   | "regex"
   | "quick-reply"
   | "character"
-  | "appearance";
+  | "appearance"
+  | "tag"
+  | "theme";
 
 export const DEFAULT_MAX_PRE_EDIT_SNAPSHOTS = 5;
 export const PRE_EDIT_SNAPSHOTS_DIR = "st-pre-edit-snapshots";

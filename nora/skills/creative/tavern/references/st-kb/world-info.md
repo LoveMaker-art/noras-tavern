@@ -55,5 +55,8 @@
 6. **刚改完没刷新网页**：通过 `st-mcp` 修改世界书或全局开关后，必须先刷新 SillyTavern 页面再发消息。
 
 ### 对应 `st-mcp` 工具
-- 只读：`st.worldbook.list`、`st.worldbook.inspect`、`st.worldbook.entries`。
-- 写入（均需 `confirm: true`）：`st.worldbook.create`、`st.worldbook.upsert_entry`、`st.worldbook.delete_entry`、`st.worldbook.delete`、`st.worldbook.set_global`。
+- 只读：`st.worldbook.list`、`st.worldbook.inspect`、`st.worldbook.entries`、`st.worldbook.settings_get`（读取全局引擎扫描深度/预算/递归/匹配策略、`globalSelect`、`charLore` 角色附加绑定与单局聊天世界书绑定）。
+- 写入（均需 `confirm: true`，自动落盘改前滚动快照）：
+  - `st.worldbook.settings_update`（修改全局引擎参数、`charLore` 角色附加世界书、以及指定聊天的 `chat_metadata.world_info` 绑定）；
+  - `st.worldbook.manage`（世界书重命名 `rename` 并同步更新绑定引用、复制 `duplicate`、受控导出 `export`）；
+  - `st.worldbook.create`、`st.worldbook.upsert_entry`、`st.worldbook.delete_entry`、`st.worldbook.delete`、`st.worldbook.set_global`。

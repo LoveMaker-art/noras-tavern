@@ -28,7 +28,9 @@ SillyTavern 1.19.1 支持在顶栏第 2 个图标（插头）配置主 API：
   - `blurStrength` / `noShadows`（降低毛玻璃模糊与阴影减轻发热）；
   - `avatarStyle`（`0`=圆、`1`=方、`2`=圆角矩形、`3`=隐藏头像节省横屏空间）；
   - `chatDisplay`（`0`=默认气泡、`1`=无气泡文档阅读流、`2`=紧凑模式）；
-  - `customCss`（受安全检查保护的纯样式微调）。
+  - 高频 UX 开关：`waifuMode`、`autoScrollChatToBottom`、`timestampsEnabled`、`timerEnabled`、`messageTokenCountEnabled`、`reducedMotion`、`compactInputArea`、`hotswapEnabled`、`sendOnEnter`（`-1`=禁用、`0`=自动、`1`=回车发送）；
+  - `customCss`（受安全检查保护的纯样式微调，兼容安全字体声明并拦截外部脚本/远程 `@import`）。
+- **主题管理**：使用 `st.theme.manage`（`list` 只读查看现有与当前激活主题；`save`/`delete`/`apply` 需 `confirm: true`，保存/导入主题 JSON 时自动拦截敏感凭据字段与危险 CSS，并落盘改前滚动快照）。
 - **背景图管理**：使用 `st.background.list` 与 `st.background.manage`（`import` 限制常见图片格式 ≤ 12 MiB、`set_default`、`delete`）。
 - **重要提醒**：修改外观、预设或背景后，回复首行加粗 `**请先刷新 SillyTavern 页面再继续操作**`，并提醒玩家**刷新前不要在旧网页里点保存**，避免旧页面缓存覆盖刚写入的新配置。
 

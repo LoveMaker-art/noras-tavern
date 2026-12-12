@@ -45,9 +45,10 @@ const RESERVED_EXTENSION_NAMES = new Set([
 const ALLOWED_CARD_EXTENSIONS = new Set([".png", ".json", ".charx", ".yaml", ".yml", ".byaf"]);
 const MAX_CARD_IMPORT_BYTES = 64 * 1024 * 1024;
 const MAX_PRESET_BYTES = 10 * 1024 * 1024;
+const MAX_THEME_BYTES = 2 * 1024 * 1024;
 const MAX_CSS_LENGTH = 50000;
 
-// US-004 Guardrail #4: Strict whitelist of appearance keys under power_user
+// US-004 Guardrail #4 + Wave 2B-1: Strict whitelist of appearance & high-frequency UX keys under power_user
 const POWER_USER_APPEARANCE_WHITELIST = new Set([
   "theme",
   "font_scale",
@@ -69,10 +70,27 @@ const POWER_USER_APPEARANCE_WHITELIST = new Set([
   "chat_display",
   "noShadows",
   "waifuMode",
+  "auto_scroll_chat_to_bottom",
+  "timestamps_enabled",
+  "timer_enabled",
+  "message_token_count_enabled",
+  "reduced_motion",
+  "compact_input_area",
+  "hotswap_enabled",
+  "send_on_enter",
   "custom_css",
 ]);
 
-const UNSAFE_CSS_PATTERN = /<\s*\/?\s*script|javascript\s*:|expression\s*\(|@import\s+url\s*\(\s*['"]?https?:/i;
+const FORBIDDEN_THEME_SMUGGLE_KEYS = new Set([
+  "oai_settings",
+  "extension_settings",
+  "api_server",
+  "server_urls",
+  "secrets",
+  "world_info_settings",
+]);
+
+const UNSAFE_CSS_PATTERN = /<\s*\/?\s*script|javascript\s*:|expression\s*\(|@import\s+(?:url\s*\(\s*)?['"]?https?:|@import\s+url\s*\(\s*['"]?\/\/|behavior\s*:|-moz-binding\s*:/i;
 
 export type CloneFunction = (url: string, targetDir: string, options: { branch?: string; timeoutMs: number }) => Promise<void>;
 
@@ -566,6 +584,15 @@ export class VanillaStControlPlane {
     avatarStyle?: number;
     chatDisplay?: number;
     noShadows?: boolean;
+    waifuMode?: boolean;
+    autoScrollChatToBottom?: boolean;
+    timestampsEnabled?: boolean;
+    timerEnabled?: boolean;
+    messageTokenCountEnabled?: boolean;
+    reducedMotion?: boolean;
+    compactInputArea?: boolean;
+    hotswapEnabled?: boolean;
+    sendOnEnter?: -1 | 0 | 1;
     customCss?: string;
     colors?: Record<string, string>;
     confirm?: boolean;
@@ -584,7 +611,7 @@ export class VanillaStControlPlane {
       }
       for (const [key, value] of Object.entries(rawTheme)) {
         if (!POWER_USER_APPEARANCE_WHITELIST.has(key)) continue;
-        if (key === "custom_css" && typeof value === "string" && UNSAFE_CSS_PATTERN.test(value)) {
+        if (key === "custom_css" && typeof value === "string" && (value.length > MAX_CSS_LENGTH || UNSAFE_CSS_PATTERN.test(value))) {
           throw new NoraRequestError("Theme CSS contains disallowed script/import patterns.", "NORA_CSS_UNSAFE");
         }
         patch[key] = value;
@@ -600,6 +627,15 @@ export class VanillaStControlPlane {
     if (request.avatarStyle !== undefined) patch.avatar_style = request.avatarStyle;
     if (request.chatDisplay !== undefined) patch.chat_display = request.chatDisplay;
     if (request.noShadows !== undefined) patch.noShadows = request.noShadows;
+    if (request.waifuMode !== undefined) patch.waifuMode = request.waifuMode;
+    if (request.autoScrollChatToBottom !== undefined) patch.auto_scroll_chat_to_bottom = request.autoScrollChatToBottom;
+    if (request.timestampsEnabled !== undefined) patch.timestamps_enabled = request.timestampsEnabled;
+    if (request.timerEnabled !== undefined) patch.timer_enabled = request.timerEnabled;
+    if (request.messageTokenCountEnabled !== undefined) patch.message_token_count_enabled = request.messageTokenCountEnabled;
+    if (request.reducedMotion !== undefined) patch.reduced_motion = request.reducedMotion;
+    if (request.compactInputArea !== undefined) patch.compact_input_area = request.compactInputArea;
+    if (request.hotswapEnabled !== undefined) patch.hotswap_enabled = request.hotswapEnabled;
+    if (request.sendOnEnter !== undefined) patch.send_on_enter = request.sendOnEnter;
 
     if (request.customCss !== undefined) {
       if (request.customCss.length > MAX_CSS_LENGTH || UNSAFE_CSS_PATTERN.test(request.customCss)) {
@@ -666,6 +702,190 @@ export class VanillaStControlPlane {
   }
 
   /**
+   * Wave 2B-1: Manage SillyTavern themes (list, save/import via /api/themes/save,
+   * delete via /api/themes/delete, apply via whitelisted power_user merge).
+   */
+  async manageTheme(request: {
+    action: "list" | "save" | "delete" | "apply";
+    name?: string;
+    theme?: Record<string, unknown>;
+    importFilePath?: string;
+    apply?: boolean;
+    confirm?: boolean;
+  }): Promise<Record<string, unknown>> {
+    const themesDir = path.join(this.config.userDataRoot, "themes");
+
+    if (request.action === "list") {
+      const { settings } = await this.readSettings();
+      const powerUser = isRecord(settings.power_user) ? settings.power_user : {};
+      const entries = await fs.readdir(themesDir, { withFileTypes: true }).catch(() => []);
+      const themes = entries
+        .filter((entry) => entry.isFile() && !entry.isSymbolicLink() && entry.name.toLowerCase().endsWith(".json"))
+        .map((entry) => path.parse(entry.name).name)
+        .sort();
+      return {
+        ok: true,
+        readOnly: true,
+        action: "list",
+        activeTheme: typeof powerUser.theme === "string" ? powerUser.theme : null,
+        themeCount: themes.length,
+        themes,
+      };
+    }
+
+    assertConfirmed(request.confirm);
+
+    if (request.action === "apply") {
+      if (!request.name || !request.name.trim()) {
+        throw new NoraRequestError("name is required to apply a theme.", "NORA_THEME_INVALID");
+      }
+      const safeName = assertSafeRelativeSegment(request.name.trim(), "theme name");
+      const applied = await this.updateAppearance({ themeName: safeName, confirm: true });
+      return {
+        ...applied,
+        action: "apply",
+        name: safeName,
+      };
+    }
+
+    if (request.action === "delete") {
+      if (!request.name || !request.name.trim()) {
+        throw new NoraRequestError("name is required to delete a theme.", "NORA_THEME_INVALID");
+      }
+      const safeName = assertSafeRelativeSegment(request.name.trim(), "theme name");
+      let themeFile: string;
+      try {
+        themeFile = await resolveInsideRoot(themesDir, `${safeName}.json`, { rejectSymlinkLeaf: true });
+      } catch {
+        throw new NoraRequestError(`Theme '${safeName}' not found.`, "NORA_THEME_NOT_FOUND");
+      }
+      let existingTheme: unknown = null;
+      try {
+        existingTheme = JSON.parse(await fs.readFile(themeFile, "utf8"));
+      } catch {
+        existingTheme = null;
+      }
+      const preEditSnapshot = await capturePreEditSnapshot({
+        stateRoot: resolveSnapshotStateRoot(this.config),
+        domain: "theme",
+        targetKey: safeName,
+        operation: "st.theme.manage:delete",
+        state: { name: safeName, theme: existingTheme },
+      });
+
+      await this.http.post("/api/themes/delete", { name: safeName }, { acceptTextOk: true });
+
+      const stillExists = await fs.access(themeFile).then(() => true, () => false);
+      if (stillExists) {
+        throw new NoraRequestError(`Theme '${safeName}' still exists after deletion.`, "NORA_THEME_VERIFY_FAILED");
+      }
+      return {
+        ok: true,
+        saved: true,
+        deleted: true,
+        verified: true,
+        reloadRequired: true,
+        action: "delete",
+        name: safeName,
+        preEditSnapshot,
+      };
+    }
+
+    // action === "save"
+    let rawTheme: Record<string, unknown> | null = null;
+    if (request.importFilePath) {
+      assertNotCredentialPath(request.importFilePath);
+      const resolved = await resolveInsideRoot(this.config.uploadRoot, request.importFilePath, {
+        rejectSymlinkLeaf: true,
+        code: "NORA_IMPORT_PATH_DENIED",
+      });
+      if (path.extname(resolved).toLowerCase() !== ".json") {
+        throw new NoraRequestError("Theme import file must be a .json file.", "NORA_THEME_INVALID");
+      }
+      const stat = await fs.stat(resolved);
+      if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_THEME_BYTES) {
+        throw new NoraRequestError("Theme import file must be a regular file up to 2 MiB.", "NORA_THEME_INVALID");
+      }
+      const parsed = JSON.parse(await fs.readFile(resolved, "utf8"));
+      if (!isRecord(parsed)) {
+        throw new NoraRequestError("Theme import file must contain a JSON object.", "NORA_THEME_INVALID");
+      }
+      rawTheme = parsed;
+    } else if (request.theme !== undefined) {
+      rawTheme = structuredClone(request.theme);
+    } else {
+      throw new NoraRequestError("Provide either theme object or importFilePath to save a theme.", "NORA_THEME_INVALID");
+    }
+
+    assertNoSensitiveFields(rawTheme, "theme");
+    for (const key of Object.keys(rawTheme)) {
+      if (FORBIDDEN_THEME_SMUGGLE_KEYS.has(key)) {
+        throw new NoraRequestError(`Theme payload cannot include non-theme settings key '${key}'.`, "NORA_WHITELIST_FIELD_DENIED");
+      }
+    }
+    if (typeof rawTheme.custom_css === "string") {
+      if (rawTheme.custom_css.length > MAX_CSS_LENGTH || UNSAFE_CSS_PATTERN.test(rawTheme.custom_css)) {
+        throw new NoraRequestError("Theme custom_css exceeds safety limits or contains disallowed script/import patterns.", "NORA_CSS_UNSAFE");
+      }
+    }
+
+    const rawName = (request.name && request.name.trim())
+      || (typeof rawTheme.name === "string" && rawTheme.name.trim())
+      || "";
+    if (!rawName) {
+      throw new NoraRequestError("Theme name is required to save a theme.", "NORA_THEME_INVALID");
+    }
+    const safeName = assertSafeRelativeSegment(rawName, "theme name");
+
+    let previousTheme: unknown = null;
+    let existed = false;
+    try {
+      const existingPath = await resolveInsideRoot(themesDir, `${safeName}.json`, { rejectSymlinkLeaf: true });
+      previousTheme = JSON.parse(await fs.readFile(existingPath, "utf8"));
+      existed = true;
+    } catch {
+      previousTheme = null;
+    }
+
+    const preEditSnapshot = await capturePreEditSnapshot({
+      stateRoot: resolveSnapshotStateRoot(this.config),
+      domain: "theme",
+      targetKey: safeName,
+      operation: "st.theme.manage:save",
+      state: { name: safeName, existed, previousTheme },
+    });
+
+    const payload: Record<string, unknown> = {
+      ...rawTheme,
+      name: safeName,
+    };
+    await this.http.post("/api/themes/save", payload, { acceptTextOk: true });
+
+    const savedFile = await resolveInsideRoot(themesDir, `${safeName}.json`, { rejectSymlinkLeaf: true });
+    const verifyParsed = JSON.parse(await fs.readFile(savedFile, "utf8"));
+    if (!isRecord(verifyParsed)) {
+      throw new NoraRequestError("Saved theme failed readback verification.", "NORA_THEME_VERIFY_FAILED");
+    }
+
+    let applied = false;
+    if (request.apply === true) {
+      await this.updateAppearance({ themeName: safeName, confirm: true });
+      applied = true;
+    }
+
+    return {
+      ok: true,
+      saved: true,
+      verified: true,
+      reloadRequired: true,
+      action: "save",
+      name: safeName,
+      applied,
+      preEditSnapshot,
+    };
+  }
+
+  /**
    * US-004: Read-then-whitelist-merge-then-save for Chat Completion preset & sampling fields.
    * Never mutates model endpoint URLs, API keys, model names, or extension switches.
    */
@@ -680,6 +900,9 @@ export class VanillaStControlPlane {
     maxTokens?: number;
     maxContext?: number;
     stream?: boolean;
+    reasoningEffort?: string;
+    showThoughts?: boolean;
+    customPromptPostProcessing?: string;
     confirm?: boolean;
   }): Promise<Record<string, unknown>> {
     assertConfirmed(request.confirm);
@@ -775,6 +998,11 @@ export class VanillaStControlPlane {
     if (request.maxTokens !== undefined) oaiPatch.openai_max_tokens = request.maxTokens;
     if (request.maxContext !== undefined) oaiPatch.openai_max_context = request.maxContext;
     if (request.stream !== undefined) oaiPatch.stream_openai = request.stream;
+    if (request.reasoningEffort !== undefined) oaiPatch.reasoning_effort = request.reasoningEffort;
+    if (request.showThoughts !== undefined) oaiPatch.show_thoughts = request.showThoughts;
+    if (request.customPromptPostProcessing !== undefined) {
+      oaiPatch.custom_prompt_post_processing = request.customPromptPostProcessing;
+    }
 
     const nextSettings: Record<string, unknown> = {
       ...settings,
@@ -790,6 +1018,18 @@ export class VanillaStControlPlane {
     const afterOai = isRecord(after.settings.oai_settings) ? after.settings.oai_settings : {};
     if (afterOai.preset_settings_openai !== safePresetName) {
       throw new NoraRequestError("Preset selection failed readback verification.", "NORA_SETTINGS_VERIFY_FAILED");
+    }
+    if (request.reasoningEffort !== undefined && afterOai.reasoning_effort !== request.reasoningEffort) {
+      throw new NoraRequestError("Preset reasoningEffort failed readback verification.", "NORA_SETTINGS_VERIFY_FAILED");
+    }
+    if (request.showThoughts !== undefined && afterOai.show_thoughts !== request.showThoughts) {
+      throw new NoraRequestError("Preset showThoughts failed readback verification.", "NORA_SETTINGS_VERIFY_FAILED");
+    }
+    if (
+      request.customPromptPostProcessing !== undefined
+      && afterOai.custom_prompt_post_processing !== request.customPromptPostProcessing
+    ) {
+      throw new NoraRequestError("Preset customPromptPostProcessing failed readback verification.", "NORA_SETTINGS_VERIFY_FAILED");
     }
 
     return {

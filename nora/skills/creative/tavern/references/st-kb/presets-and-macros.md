@@ -51,8 +51,9 @@ Prompt Manager 列表从上到下决定发给模型的最终顺序，常见积�
   - `{{// 注释文本}}`（纯注释，发给模型前会被静默剔除，不占 Token）。
 
 ### 对应 `st-mcp` 工具
-- 只读：`st.preset.list`（列出 Chat/Text/Instruct/Context/Sysprompt/Reasoning 全分类预设）、`st.preset.inspect`。
-- 写入（均需 `confirm: true`）：
-  - `st.preset.apply`（快速切换 Chat Completion 预设与白名单采样参数，或从上传目录导入预设 JSON）；
-  - `st.preset.save`（新建或合并编辑预设采样参数与 Prompt Manager 提示词块增删改/启停/排序）；
+- 只读：`st.preset.list`（列出 Chat/Text/Instruct/Context/Sysprompt/Reasoning 全 8 类预设）、`st.preset.inspect`。
+- 写入（均需 `confirm: true`，自动落盘改前滚动快照）：
+  - `st.preset.apply`（快速切换 Chat Completion 预设与白名单采样/思考链参数，含 `reasoningEffort`、`showThoughts`、`customPromptPostProcessing`、`stream`，或从上传目录导入预设 JSON）；
+  - `st.preset.save`（新建或合并编辑全 8 类预设的采样/思考链参数与 Prompt Manager 提示词块增删改/启停/排序）；
+  - `st.preset.manage`（通过官方恢复接口 `restore` 还原内置默认预设，或将脱敏后的预设受控 `export` 到导出目录）；
   - `st.preset.delete`（安全删除用户指定预设）。

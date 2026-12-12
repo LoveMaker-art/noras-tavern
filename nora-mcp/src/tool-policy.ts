@@ -23,6 +23,7 @@ export const READ_TOOLS = new Set([
   "st.card.preflight", "st.card.search_public", "st.card.fetch_public", "st.appearance.get", "st.chat.read_recent", "st.chat.search", "st.logs.read",
   "st.preset.list", "st.preset.inspect", "st.extension.settings_get", "st.user_persona.list",
   "st.group.list", "st.background.list", "st.connection.get", "st.connection.secrets_list",
+  "st.worldbook.settings_get", "st.tag.list",
 ]);
 export const WRITE_TOOLS = new Set([
   "nora.backup.download", "nora.backup.protect", "nora.backup.delete", "nora.backup.restore",
@@ -36,9 +37,12 @@ export const WRITE_TOOLS = new Set([
   "nora.ledger.configure", "nora.ledger.compress", "nora.ledger.reset", "nora.session.edit",
   "nora.persona.update_soul",
   "st.extension.install", "st.extension.set_enabled", "st.character.import", "st.appearance.update", "st.preset.apply",
-  "st.character.update", "st.character.delete", "st.character.export",
+  "st.character.update", "st.character.delete", "st.character.export", "st.character.manage",
   "st.worldbook.create", "st.worldbook.upsert_entry", "st.worldbook.delete_entry", "st.worldbook.delete", "st.worldbook.set_global",
-  "st.preset.save", "st.preset.delete",
+  "st.worldbook.settings_update", "st.worldbook.manage",
+  "st.tag.manage",
+  "st.preset.save", "st.preset.delete", "st.preset.manage",
+  "st.theme.manage",
   "st.regex.upsert", "st.regex.set_enabled", "st.regex.delete",
   "st.quick_reply.upsert_set", "st.quick_reply.delete_set",
   "st.extension.update", "st.extension.uninstall", "st.extension.settings_update",
@@ -61,13 +65,19 @@ const VANILLA_ST_CONFIRM_TOOLS = new Set([
   "st.character.update",
   "st.character.delete",
   "st.character.export",
+  "st.character.manage",
   "st.worldbook.create",
   "st.worldbook.upsert_entry",
   "st.worldbook.delete_entry",
   "st.worldbook.delete",
   "st.worldbook.set_global",
+  "st.worldbook.settings_update",
+  "st.worldbook.manage",
+  "st.tag.manage",
   "st.preset.save",
   "st.preset.delete",
+  "st.preset.manage",
+  "st.theme.manage",
   "st.regex.upsert",
   "st.regex.set_enabled",
   "st.regex.delete",
@@ -108,6 +118,7 @@ const SKIP_INSTANCE_ASSERT_TOOLS = new Set([
 
 export const MIXED_READ_WRITE_TOOLS = new Set([
   "st.chat.authors_note",
+  "st.theme.manage",
 ]);
 
 export function isVanillaStTool(name: string): boolean {
@@ -207,7 +218,8 @@ export function createToolRegistrar(server: McpServer, config: NoraMcpConfig, ht
         return {};
       };
       try {
-        const isReadOnlySubAction = name === "st.chat.authors_note" && args.action === "get";
+        const isReadOnlySubAction = (name === "st.chat.authors_note" && args.action === "get")
+          || (name === "st.theme.manage" && args.action === "list");
         if (config.mode === "read-only" && !readOnly && !isReadOnlySubAction) {
           throw new NoraRequestError("Write actions are disabled in read-only mode.", "NORA_READ_ONLY_DENIED");
         }

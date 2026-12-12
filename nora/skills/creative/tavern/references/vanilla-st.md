@@ -34,9 +34,9 @@ When a player asks to find community cards by genre/keywords/taste, or sends a p
 
 ### Step A: Read-only card preflight (zero writes)
 
-When a user sends a community PNG/JSON character card:
+When a user sends a community PNG, JSON, CharX (`.charx`), YAML/YML, or BYAF (`.byaf`) character card:
 
-1. Call `st.card.preflight` with `filePath` (and optionally `st.extension.registry` to check current enabled/disabled status).
+1. Call `st.card.preflight` with `filePath` (and optionally `st.extension.registry` to check current enabled/disabled status). For `.charx`/`.byaf` archives, preflight runs strictly in memory with zip-slip and zip-bomb guards and zero disk writes.
 2. Report in plain language:
    - Card name and whether it includes a worldbook or regex scripts;
    - Which required extensions are **already preinstalled** (such as built-in helper/template extensions);
@@ -64,11 +64,12 @@ If preflight finds missing third-party extensions:
 
 ## 3. Mobile Appearance & Preset Whitelist Merge (`US-004`)
 
-1. Read current state first with `st.appearance.get` (returns current whitelisted appearance fields, available themes, and active/available Chat Completion presets without secrets).
-2. Summarize only the requested visual or preset changes (e.g., mobile theme, font scale, chat width, fast UI mode, custom colors/CSS, or Chat Completion preset and sampling values) and obtain explicit confirmation.
+1. Read current state first with `st.appearance.get` (or `st.theme.manage` with `action: "list"` for saved themes).
+2. Summarize only the requested visual, UX, or preset changes (e.g., mobile theme, theme save/import/delete/apply, font scale, chat width, fast UI mode, high-frequency UX toggles like timestamps/timer/token count/auto-scroll/compact input/reduced motion/waifuMode/hotswap/send-on-enter, safe custom CSS, or Chat Completion preset and sampling/reasoning values like `reasoningEffort`/`showThoughts`/`customPromptPostProcessing`) and obtain explicit confirmation.
 3. Apply changes using:
    - `st.appearance.update` with whitelisted fields + `confirm: true`;
-   - `st.preset.apply` with `presetName` (optional `importFilePath` and whitelisted sampling params) + `confirm: true`.
+   - `st.theme.manage` (`save`/`delete`/`apply` + `confirm: true`, or read-only `list`);
+   - `st.preset.apply` with `presetName` (optional `importFilePath` and whitelisted sampling/reasoning params) + `confirm: true`, or `st.preset.manage` (`restore` built-in default / `export` sanitized JSON).
    Both tools perform a strict **read → whitelist-merge → save → readback** flow that preserves existing model endpoints, API credentials, and unrelated extension switches 100% untouched.
 4. Verify the readback receipt (`saved: true`, `reloadRequired: true`) and start your reply with:
    `**请先刷新 SillyTavern 页面再继续操作**`
@@ -184,9 +185,9 @@ All mutating tools below enforce `confirm: true` in code, perform readback verif
 
 | Domain | Read Tools | Controlled Write Tools (`confirm: true`) | On-Demand KB |
 | --- | --- | --- | --- |
-| **1. Character Cards** | `st.card.search_public`, `st.card.fetch_public`, `st.card.preflight`, `st.character.list`, `st.character.inspect`, `st.character.chats` | `st.character.import`, `st.character.update`, `st.character.delete` (defaults `deleteChats: false`), `st.character.export` | [characters-and-personas.md](st-kb/characters-and-personas.md) |
-| **2. World Info (Worldbooks)** | `st.worldbook.list`, `st.worldbook.inspect`, `st.worldbook.entries` | `st.worldbook.create`, `st.worldbook.upsert_entry`, `st.worldbook.delete_entry`, `st.worldbook.delete`, `st.worldbook.set_global` | [world-info.md](st-kb/world-info.md) |
-| **3. Presets & Prompt Manager** | `st.preset.list`, `st.preset.inspect` | `st.preset.apply`, `st.preset.save`, `st.preset.delete` | [presets-and-macros.md](st-kb/presets-and-macros.md) |
+| **1. Character Cards & Tags** | `st.card.search_public`, `st.card.fetch_public`, `st.card.preflight` (PNG/JSON/CharX/YAML/BYAF), `st.character.list`, `st.character.inspect`, `st.character.chats`, `st.tag.list` | `st.character.import`, `st.character.manage` (`create`/`rename`/`duplicate`/`edit_avatar`/`favorite`), `st.character.update`, `st.character.delete` (defaults `deleteChats: false`), `st.character.export`, `st.tag.manage` (`create`/`update`/`delete` with `tag_map` cascade/`assign`/`unassign`/`set_favorite`) | [characters-and-personas.md](st-kb/characters-and-personas.md) |
+| **2. World Info (Worldbooks)** | `st.worldbook.list`, `st.worldbook.inspect`, `st.worldbook.entries`, `st.worldbook.settings_get` (global engine params, `charLore`, chat binding) | `st.worldbook.create`, `st.worldbook.settings_update` (engine params, `charLore`, `chat_metadata.world_info`), `st.worldbook.manage` (`rename`/`duplicate`/`export`), `st.worldbook.upsert_entry`, `st.worldbook.delete_entry`, `st.worldbook.delete`, `st.worldbook.set_global` | [world-info.md](st-kb/world-info.md) |
+| **3. Presets & Prompt Manager** | `st.preset.list`, `st.preset.inspect` | `st.preset.apply` (incl. `reasoningEffort`/`showThoughts`/`customPromptPostProcessing`), `st.preset.save`, `st.preset.manage` (`restore`/`export`), `st.preset.delete` | [presets-and-macros.md](st-kb/presets-and-macros.md) |
 | **4. Regex Scripts** | `st.regex.registry` | `st.regex.upsert` (global & character), `st.regex.set_enabled`, `st.regex.delete` | [regex-and-quick-replies.md](st-kb/regex-and-quick-replies.md) |
 | **5. Quick Replies** | `st.quick_reply.registry` | `st.quick_reply.upsert_set`, `st.quick_reply.delete_set` | [regex-and-quick-replies.md](st-kb/regex-and-quick-replies.md) |
 | **6. Extensions & MVU** | `st.extension.registry`, `st.extension.settings_get` (strips sensitive keys), `st.plugin.registry`, `st.mvu.settings.get`, `st.mvu.entries` | `st.extension.install` (>10s, disabled by default), `st.extension.set_enabled`, `st.extension.update` (>10s), `st.extension.uninstall` (blocks built-in/reserved), `st.extension.settings_update` (rejects sensitive keys) | [extensions-and-community-cards.md](st-kb/extensions-and-community-cards.md) |
@@ -194,5 +195,5 @@ All mutating tools below enforce `confirm: true` in code, perform readback verif
 | **8. Chats & Author's Note** | `st.chat.read_recent`, `st.chat.search`, `st.chat.authors_note` (`action: "get"`) | `st.chat.manage` (`rename`/`export`/`delete` only—never sends story turns), `st.chat.authors_note` (`action: "update"`) | [connections-mobile-and-troubleshooting.md](st-kb/connections-mobile-and-troubleshooting.md) |
 | **9. Groups** | `st.group.list` | `st.group.upsert`, `st.group.delete` | [characters-and-personas.md](st-kb/characters-and-personas.md) |
 | **10. Backgrounds** | `st.background.list` | `st.background.manage` (`import` ≤12 MiB / `set_default` / `delete`) | [connections-mobile-and-troubleshooting.md](st-kb/connections-mobile-and-troubleshooting.md) |
-| **11. Mobile Appearance** | `st.appearance.get` | `st.appearance.update` | [connections-mobile-and-troubleshooting.md](st-kb/connections-mobile-and-troubleshooting.md) |
+| **11. Mobile Appearance & Themes** | `st.appearance.get`, `st.theme.manage` (`action: "list"`) | `st.appearance.update` (mobile theme/font/CSS + high-frequency `power_user` UX switches), `st.theme.manage` (`save`/`delete`/`apply`) | [connections-mobile-and-troubleshooting.md](st-kb/connections-mobile-and-troubleshooting.md) |
 | **12. Connections, Safe API Config & Logs** | `st.connection.get` (excludes all secrets), `st.connection.secrets_list` (zero-plaintext key handles & profiles), `st.logs.read`, `nora.persona.read_soul` | `st.connection.configure` (8s probe → write-only key + runtime/profile sync), `st.connection.profile_manage` (`switch`/`delete` profile or key handle), `st.connection.update` (source/model/sanitized URL/existing profile), `nora.persona.update_soul` | [connections-mobile-and-troubleshooting.md](st-kb/connections-mobile-and-troubleshooting.md) |

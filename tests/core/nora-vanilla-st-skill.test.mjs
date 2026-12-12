@@ -474,3 +474,36 @@ test('external-card-finder (item 11): tavern skill, vanilla-st.md, and ST KB ali
     assert.match(kbExt, /st\.card\.fetch_public/);
     assert.match(kbExt, /不静默导入|暂存|预检/);
 });
+
+test('st-mcp-wave2b-core (Wave 2B-1): all 8 new ST 1.19.1 tools are registered and documented in vanilla-st.md and st-kb', () => {
+    const registeredTools = extractRegisteredMcpTools();
+    const vanillaRef = read('nora/skills/creative/tavern/references/vanilla-st.md');
+    const kbChar = read('nora/skills/creative/tavern/references/st-kb/characters-and-personas.md');
+    const kbWi = read('nora/skills/creative/tavern/references/st-kb/world-info.md');
+    const kbPreset = read('nora/skills/creative/tavern/references/st-kb/presets-and-macros.md');
+    const kbConn = read('nora/skills/creative/tavern/references/st-kb/connections-mobile-and-troubleshooting.md');
+
+    const wave2bTools = [
+        'st.worldbook.settings_get',
+        'st.worldbook.settings_update',
+        'st.worldbook.manage',
+        'st.tag.list',
+        'st.tag.manage',
+        'st.character.manage',
+        'st.preset.manage',
+        'st.theme.manage',
+    ];
+    for (const toolName of wave2bTools) {
+        assert.ok(registeredTools.has(toolName), `Missing Wave 2B-1 tool in server.ts: ${toolName}`);
+        assert.ok(vanillaRef.includes(toolName), `vanilla-st.md must document ${toolName}`);
+    }
+
+    assert.ok(kbWi.includes('st.worldbook.settings_get'));
+    assert.ok(kbWi.includes('st.worldbook.settings_update'));
+    assert.ok(kbWi.includes('st.worldbook.manage'));
+    assert.ok(kbChar.includes('st.character.manage'));
+    assert.ok(kbChar.includes('st.tag.list'));
+    assert.ok(kbChar.includes('st.tag.manage'));
+    assert.ok(kbPreset.includes('st.preset.manage'));
+    assert.ok(kbConn.includes('st.theme.manage'));
+});
