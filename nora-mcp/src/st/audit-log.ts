@@ -34,6 +34,8 @@ interface AuditStats {
 
 const AUDITED_TOOLS = new Set([
   "st.card.preflight",
+  "st.card.search_public",
+  "st.card.fetch_public",
   "st.extension.install",
   "st.extension.set_enabled",
   "st.extension.update",

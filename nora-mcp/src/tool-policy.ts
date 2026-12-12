@@ -20,7 +20,7 @@ export const READ_TOOLS = new Set([
   "nora.persona.read_soul",
   "st.character.list", "st.character.inspect", "st.character.chats", "st.worldbook.list", "st.worldbook.inspect", "st.worldbook.entries",
   "st.mvu.settings.get", "st.mvu.entries", "st.extension.registry", "st.plugin.registry", "st.regex.registry", "st.quick_reply.registry",
-  "st.card.preflight", "st.appearance.get", "st.chat.read_recent", "st.chat.search", "st.logs.read",
+  "st.card.preflight", "st.card.search_public", "st.card.fetch_public", "st.appearance.get", "st.chat.read_recent", "st.chat.search", "st.logs.read",
   "st.preset.list", "st.preset.inspect", "st.extension.settings_get", "st.user_persona.list",
   "st.group.list", "st.background.list", "st.connection.get", "st.connection.secrets_list",
 ]);
@@ -103,6 +103,7 @@ const SKIP_INSTANCE_ASSERT_TOOLS = new Set([
   "nora.config_locations",
   "nora.persona.read_soul",
   "nora.persona.update_soul",
+  "st.card.search_public",
 ]);
 
 export const MIXED_READ_WRITE_TOOLS = new Set([
@@ -189,6 +190,18 @@ export function createToolRegistrar(server: McpServer, config: NoraMcpConfig, ht
           else if (typeof args.action === "string") out.action = args.action;
           if (typeof parsed?.wasActive === "boolean") out.wasActive = parsed.wasActive;
           out.saved = parsed?.saved === true;
+          return out;
+        }
+        if (name === "st.card.search_public") {
+          return {
+            source: typeof parsed?.source === "string" ? parsed.source : "chub.ai",
+            endpointHost: "api.chub.ai",
+          };
+        }
+        if (name === "st.card.fetch_public") {
+          const out: Partial<AuditEntry> = {};
+          if (typeof parsed?.source === "string") out.source = parsed.source;
+          if (typeof parsed?.endpointHost === "string") out.endpointHost = parsed.endpointHost;
           return out;
         }
         return {};

@@ -1,13 +1,13 @@
 ---
 name: tavern
-description: Manage official SillyTavern 1.19.1 via st-mcp (full 12-domain control: characters, worldbooks, presets/Prompt Manager, regex, quick replies, extensions, user personas, chat management & Author's Note, groups, backgrounds, appearance, safe write-only Chat Completion API config with 8s probe & Connection Profile management, read-only chat companionship, redacted logs, verbal SOUL.md edits, and on-demand ST 1.19.1 knowledge base) and legacy Nora Tavern worlds/chats/backups/models/plugins.
+description: Manage official SillyTavern 1.19.1 via st-mcp (full 12-domain control: public card search & staged fetch/preflight, characters, worldbooks, presets/Prompt Manager, regex, quick replies, extensions, user personas, chat management & Author's Note, groups, backgrounds, appearance, safe write-only Chat Completion API config with 8s probe & Connection Profile management, read-only chat companionship, redacted logs, verbal SOUL.md edits, and on-demand ST 1.19.1 knowledge base) and legacy Nora Tavern worlds/chats/backups/models/plugins.
 version: 2.1.0
 author: ClawChat Tavern
 license: AGPL-3.0-only
 metadata:
   hermes:
     category: creative
-    tags: [tavern, sillytavern, st-mcp, 原版酒馆, 酒馆, 导卡, 世界书, 预设, 正则, 快捷回复, 插件, 人设, 群聊, 美化, 陪聊, 排障, 世界, 聊天, MVU]
+    tags: [tavern, sillytavern, st-mcp, 原版酒馆, 酒馆, 找卡, 外部找卡, 导卡, 世界书, 预设, 正则, 快捷回复, 插件, 人设, 群聊, 美化, 陪聊, 排障, 世界, 聊天, MVU]
     revision: st-mcp-full-control-kb-20261210
 ---
 
@@ -21,6 +21,7 @@ Keep the user's request at its original scope: a query stays a query; a write ch
 
 Use for all SillyTavern 1.19.1 player-assistant tasks:
 - Answering SillyTavern 1.19.1 usage, UI navigation, World Info, Prompt Manager/macro, regex, extension, and troubleshooting questions using the on-demand `references/st-kb/` knowledge base;
+- Finding public community character cards by taste/keywords (`st.card.search_public`) or fetching public Chub links/`fullPath`/direct HTTPS `.png`/`.json` card links into isolated staging with automatic dependency preflight (`st.card.fetch_public`) without silent imports or bypassing login/CAPTCHA walls;
 - Managing character cards (preflight, import, edit, export, delete), World Info (books, entries, global active list), presets & Prompt Manager, global/character regex scripts, Quick Replies, third-party extensions (install, toggle, update, uninstall, non-secret settings), player User Personas, groups, backgrounds, mobile appearance, chat management & Author's Note, and safe write-only Chat Completion API configuration (8s read-only connectivity probe before persisting) plus zero-plaintext Connection Profile / key-handle switching and deletion;
 - Reading recent chat turns or searching earlier passages for real-time companionship without background summary models;
 - Troubleshooting status bar / extension / rendering errors via redacted logs;

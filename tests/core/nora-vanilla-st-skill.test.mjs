@@ -449,3 +449,28 @@ test('nora-greeting-taste-v2: trilingual greeting, starter-story removal, zero "
         assert.match(text, /API.*(?:密钥|Key)|凭据/, `${label} must ban credentials/API keys from memory`);
     }
 });
+
+test('external-card-finder (item 11): tavern skill, vanilla-st.md, and ST KB align on public card search, staged preflight, and zero-silent-import contract', () => {
+    const registeredTools = extractRegisteredMcpTools();
+    const skill = read('nora/skills/creative/tavern/SKILL.md');
+    const vanillaRef = read('nora/skills/creative/tavern/references/vanilla-st.md');
+    const kbExt = read('nora/skills/creative/tavern/references/st-kb/extensions-and-community-cards.md');
+    const kbReadme = read('nora/skills/creative/tavern/references/st-kb/README.md');
+
+    for (const toolName of ['st.card.search_public', 'st.card.fetch_public']) {
+        assert.ok(registeredTools.has(toolName), `Missing tool in server.ts: ${toolName}`);
+        assert.ok(vanillaRef.includes(toolName), `vanilla-st.md must document ${toolName}`);
+        assert.ok(kbExt.includes(toolName), `st-kb/extensions-and-community-cards.md must document ${toolName}`);
+        assert.ok(kbReadme.includes(toolName), `st-kb/README.md must reference ${toolName}`);
+    }
+
+    assert.match(skill, /外部找卡|找卡|public.*card/i);
+    assert.match(vanillaRef, /chub\.ai|Chub/);
+    assert.match(vanillaRef, /stagedFilePath|暂存/);
+    assert.match(vanillaRef, /st\.character\.import/);
+    assert.match(vanillaRef, /st\.extension\.install/);
+    assert.match(vanillaRef, /不绕过.*登录|不绕过.*验证码|免登录/);
+    assert.match(kbExt, /st\.card\.search_public/);
+    assert.match(kbExt, /st\.card\.fetch_public/);
+    assert.match(kbExt, /不静默导入|暂存|预检/);
+});
