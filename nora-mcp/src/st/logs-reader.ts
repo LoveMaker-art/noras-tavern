@@ -17,6 +17,7 @@ export interface ReadLogsRequest {
   tailLines?: number;
   maxChars?: number;
   filter?: string;
+  includeLines?: boolean;
 }
 
 async function existingDirs(dirs: string[]): Promise<string[]> {
@@ -158,11 +159,20 @@ export async function readVanillaStLogs(
     const extra = line.length + (boundedLines.length > 0 ? 1 : 0);
     if (charCount + extra > maxChars) {
       truncated = true;
+      if (boundedLines.length === 0 && maxChars > 16) {
+        const suffix = "…[truncated]";
+        const tailSlice = line.slice(-(maxChars - suffix.length));
+        boundedLines.unshift(`${suffix}${tailSlice}`);
+        charCount = boundedLines[0].length;
+      }
       break;
     }
     boundedLines.unshift(line);
     charCount += extra;
   }
+
+  const content = boundedLines.join("\n");
+  const totalChars = filtered.reduce((acc, line, idx) => acc + line.length + (idx > 0 ? 1 : 0), 0);
 
   return {
     ok: true,
@@ -173,8 +183,10 @@ export async function readVanillaStLogs(
     logFile: path.basename(resolvedFile),
     totalObservedLines: filtered.length,
     returnedLines: boundedLines.length,
+    totalChars,
+    returnedChars: content.length,
     truncated,
-    lines: boundedLines,
-    content: boundedLines.join("\n"),
+    content,
+    ...(request.includeLines ? { lines: boundedLines } : {}),
   };
 }

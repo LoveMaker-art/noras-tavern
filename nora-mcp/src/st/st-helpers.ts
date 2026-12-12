@@ -485,3 +485,139 @@ export async function atomicWriteTextFile(targetPath: string, content: string, m
     throw error;
   }
 }
+
+export interface TruncateTextResult {
+  text: string;
+  truncated: boolean;
+  totalChars: number;
+}
+
+export function truncateText(
+  value: string,
+  maxChars: number,
+  suffix = "…[truncated]",
+): TruncateTextResult {
+  const totalChars = value.length;
+  if (totalChars <= maxChars) {
+    return { text: value, truncated: false, totalChars };
+  }
+  const safeLimit = Math.max(0, maxChars - suffix.length);
+  return {
+    text: `${value.slice(0, safeLimit)}${suffix}`,
+    truncated: true,
+    totalChars,
+  };
+}
+
+export function measureJsonChars(value: unknown): number {
+  try {
+    const encoded = JSON.stringify(value ?? null);
+    return typeof encoded === "string" ? encoded.length : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export interface BoundJsonOptions {
+  maxTotalChars?: number;
+  maxStringChars?: number;
+  maxArrayItems?: number;
+  maxObjectKeys?: number;
+  maxDepth?: number;
+}
+
+export interface BoundJsonResult {
+  value: unknown;
+  truncated: boolean;
+  totalChars: number;
+}
+
+export function boundJsonValue(
+  input: unknown,
+  options: BoundJsonOptions = {},
+): BoundJsonResult {
+  const maxTotalChars = Math.max(256, Math.floor(options.maxTotalChars ?? 8000));
+  const maxStringChars = Math.max(64, Math.floor(options.maxStringChars ?? 500));
+  const maxArrayItems = Math.max(1, Math.floor(options.maxArrayItems ?? 30));
+  const maxObjectKeys = Math.max(1, Math.floor(options.maxObjectKeys ?? 60));
+  const maxDepth = Math.max(1, Math.floor(options.maxDepth ?? 6));
+
+  const totalChars = measureJsonChars(input);
+  if (totalChars <= maxTotalChars) {
+    return { value: input, truncated: false, totalChars };
+  }
+
+  let truncated = false;
+  const budget = { remaining: Math.max(200, maxTotalChars - 120) };
+
+  const visit = (node: unknown, depth: number): unknown => {
+    if (node === null || node === undefined || typeof node === "boolean" || typeof node === "number") {
+      budget.remaining -= String(node).length + 2;
+      return node;
+    }
+    if (typeof node === "string") {
+      const limit = Math.min(maxStringChars, Math.max(48, budget.remaining));
+      const res = truncateText(node, limit);
+      if (res.truncated) truncated = true;
+      budget.remaining -= res.text.length + 4;
+      return res.text;
+    }
+    if (depth >= maxDepth) {
+      truncated = true;
+      budget.remaining -= 24;
+      return Array.isArray(node)
+        ? `[Array(${node.length}) truncated]`
+        : "[Object truncated]";
+    }
+    if (Array.isArray(node)) {
+      const out: unknown[] = [];
+      for (let i = 0; i < node.length; i += 1) {
+        if (i >= maxArrayItems || budget.remaining <= 0) {
+          truncated = true;
+          break;
+        }
+        out.push(visit(node[i], depth + 1));
+      }
+      if (out.length < node.length) {
+        truncated = true;
+      }
+      return out;
+    }
+    if (isRecord(node)) {
+      const out: Record<string, unknown> = {};
+      const entries = Object.entries(node);
+      let kept = 0;
+      for (const [k, v] of entries) {
+        if (kept >= maxObjectKeys || budget.remaining <= 0) {
+          truncated = true;
+          break;
+        }
+        budget.remaining -= k.length + 4;
+        out[k] = visit(v, depth + 1);
+        kept += 1;
+      }
+      if (kept < entries.length) {
+        truncated = true;
+      }
+      return out;
+    }
+    return node;
+  };
+
+  const bounded = visit(input, 0);
+  return {
+    value: bounded,
+    truncated: true,
+    totalChars,
+  };
+}
+
+export {
+  capturePreEditSnapshot,
+  DEFAULT_MAX_PRE_EDIT_SNAPSHOTS,
+  PRE_EDIT_SNAPSHOTS_DIR,
+  resolveSnapshotStateRoot,
+  sanitizeSnapshotKey,
+  type PreEditSnapshotDomain,
+  type PreEditSnapshotReceipt,
+} from "./snapshots.js";

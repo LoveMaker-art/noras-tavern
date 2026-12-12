@@ -8,9 +8,11 @@ import {
   assertConfirmed,
   assertNoSensitiveFields,
   atomicWriteExportFile,
+  capturePreEditSnapshot,
   type HttpSubset,
   isRecord,
   readStSettings,
+  resolveSnapshotStateRoot,
   saveStSettings,
 } from "./st-helpers.js";
 
@@ -236,6 +238,14 @@ export class StCharacterWorldbookPlane {
       dataPatch.extensions = extPatch;
     }
 
+    const preEditSnapshot = await capturePreEditSnapshot({
+      stateRoot: resolveSnapshotStateRoot(this.config),
+      domain: "character",
+      targetKey: avatar,
+      operation: "st.character.update",
+      state: existing,
+    });
+
     await this.http.post(
       "/api/characters/merge-attributes",
       {
@@ -279,6 +289,7 @@ export class StCharacterWorldbookPlane {
       avatar,
       characterName: typeof after.name === "string" ? after.name : avatar,
       updatedFields,
+      preEditSnapshot,
     };
   }
 
@@ -291,6 +302,14 @@ export class StCharacterWorldbookPlane {
     if (!isRecord(existing)) {
       throw new NoraRequestError(`Character '${avatar}' not found.`, "NORA_CHARACTER_NOT_FOUND");
     }
+
+    const preEditSnapshot = await capturePreEditSnapshot({
+      stateRoot: resolveSnapshotStateRoot(this.config),
+      domain: "character",
+      targetKey: avatar,
+      operation: "st.character.delete",
+      state: existing,
+    });
 
     await this.http.post(
       "/api/characters/delete",
@@ -313,6 +332,7 @@ export class StCharacterWorldbookPlane {
       deleteChats,
       reloadRequired: true,
       avatar,
+      preEditSnapshot,
     };
   }
 
@@ -438,6 +458,15 @@ export class StCharacterWorldbookPlane {
 
     const existingEntry = isRecord(entries[String(uid)]) ? entries[String(uid)] as Record<string, unknown> : defaultWorldbookEntry(uid);
     const mergedEntry = mergeWorldbookEntryFields(existingEntry, request, uid);
+
+    const preEditSnapshot = await capturePreEditSnapshot({
+      stateRoot: resolveSnapshotStateRoot(this.config),
+      domain: "worldbook",
+      targetKey: safeBook,
+      operation: "st.worldbook.upsert_entry",
+      state: current,
+    });
+
     entries[String(uid)] = mergedEntry;
 
     await this.http.post("/api/worldinfo/edit", {
@@ -459,6 +488,7 @@ export class StCharacterWorldbookPlane {
       uid,
       created,
       entry: after.entries[String(uid)],
+      preEditSnapshot,
     };
   }
 
@@ -474,6 +504,14 @@ export class StCharacterWorldbookPlane {
     if (!Object.prototype.hasOwnProperty.call(current.entries, key)) {
       throw new NoraRequestError(`Worldbook entry uid=${request.uid} not found in '${safeBook}'.`, "NORA_WORLDBOOK_ENTRY_NOT_FOUND");
     }
+
+    const preEditSnapshot = await capturePreEditSnapshot({
+      stateRoot: resolveSnapshotStateRoot(this.config),
+      domain: "worldbook",
+      targetKey: safeBook,
+      operation: "st.worldbook.delete_entry",
+      state: current,
+    });
 
     const nextEntries = { ...current.entries };
     delete nextEntries[key];
@@ -496,6 +534,7 @@ export class StCharacterWorldbookPlane {
       book: safeBook,
       uid: request.uid,
       remainingEntries: Object.keys(after.entries).length,
+      preEditSnapshot,
     };
   }
 
@@ -507,6 +546,15 @@ export class StCharacterWorldbookPlane {
     if (!existingNames.includes(safeBook)) {
       throw new NoraRequestError(`Worldbook '${safeBook}' not found.`, "NORA_WORLDBOOK_NOT_FOUND");
     }
+
+    const existingBook = await this.http.post("/api/worldinfo/get", { name: safeBook }).catch(() => null);
+    const preEditSnapshot = await capturePreEditSnapshot({
+      stateRoot: resolveSnapshotStateRoot(this.config),
+      domain: "worldbook",
+      targetKey: safeBook,
+      operation: "st.worldbook.delete",
+      state: existingBook,
+    });
 
     await this.http.post("/api/worldinfo/delete", { name: safeBook }, { acceptTextOk: true });
 
@@ -521,6 +569,7 @@ export class StCharacterWorldbookPlane {
       deleted: true,
       reloadRequired: true,
       book: safeBook,
+      preEditSnapshot,
     };
   }
 
