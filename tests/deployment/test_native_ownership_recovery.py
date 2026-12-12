@@ -550,6 +550,24 @@ class NativeOwnershipRecoveryTests(unittest.TestCase):
                         candidate.kill.assert_called_once_with()
                 candidate.terminate.assert_called_once_with()
 
+    def test_stop_process_accepts_legacy_port_keyword_argument(self):
+        # Legacy v2.x native_lifecycle.py callers pass port= during v2->v3 sunset migration.
+        processes = self.processes
+        psutil = processes.psutil
+        self.assertIsNotNone(psutil, 'requires psutil')
+        candidate = mock.Mock(pid=200)
+        candidate.status.return_value = psutil.STATUS_RUNNING
+        candidate.create_time.return_value = self.evidence['created_at']
+        candidate.terminate.side_effect = lambda: setattr(candidate.create_time, 'return_value', 999)
+        clock = types.SimpleNamespace(monotonic=mock.Mock(side_effect=[0, 1]), sleep=mock.Mock())
+        with mock.patch.object(psutil, 'Process', return_value=candidate), \
+             mock.patch.object(processes, 'verify_owned_process', return_value=self.evidence), \
+             mock.patch.object(processes, 'time', clock):
+            result = processes.stop_process(self.evidence, self.current['script'], port=8799, stop=None)
+        self.assertEqual(result, {'pid': self.evidence['pid'], 'stopped': True})
+        candidate.terminate.assert_called_once_with()
+        candidate.kill.assert_not_called()
+
     def test_os_proof_rejects_foreign_owner_executable_listener_and_pid_reuse(self):
         psutil = self.processes.psutil
         if not psutil:

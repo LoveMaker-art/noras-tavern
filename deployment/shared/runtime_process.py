@@ -251,7 +251,8 @@ def _same_live_process(process):
         return None
 
 
-def stop_process(process, script, *, stop=None):
+def stop_process(process, script, *, port=None, stop=None):
+    del port  # Legacy v2.x native_lifecycle.py callers pass port= during sunset migration
     evidence = verify_owned_process(process, script)
 
     def authorized_signal_target():
