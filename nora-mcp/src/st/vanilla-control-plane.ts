@@ -11,7 +11,11 @@ import { redactSecrets } from "./redact.js";
 import {
   assertNoSensitiveFields,
   buildOpenAiPresetOaiPatch,
+  capturePreEditSnapshot,
   ensureCharacterRegexAllowed,
+  measureJsonChars,
+  resolveSnapshotStateRoot,
+  truncateText,
 } from "./st-helpers.js";
 
 const execFileAsync = promisify(execFile);
@@ -502,13 +506,24 @@ export class VanillaStControlPlane {
   /**
    * US-004: Read current whitelisted appearance settings, available themes, and presets.
    */
-  async getAppearance(): Promise<Record<string, unknown>> {
+  async getAppearance(options: { full?: boolean; maxCssChars?: number } = {}): Promise<Record<string, unknown>> {
     const { envelope, settings } = await this.readSettings();
     const powerUser = isRecord(settings.power_user) ? settings.power_user : {};
     const oai = isRecord(settings.oai_settings) ? settings.oai_settings : {};
     const appearance: Record<string, unknown> = {};
     for (const key of POWER_USER_APPEARANCE_WHITELIST) {
       if (key in powerUser) appearance[key] = powerUser[key];
+    }
+
+    const totalChars = measureJsonChars(appearance);
+    const rawCss = typeof appearance.custom_css === "string" ? appearance.custom_css : "";
+    const totalLength = rawCss.length;
+    const maxCssChars = Math.max(120, Math.floor(options.maxCssChars ?? 800));
+    let truncated = false;
+    if (options.full !== true && rawCss.length > maxCssChars) {
+      const cssRes = truncateText(rawCss, maxCssChars);
+      appearance.custom_css = cssRes.text;
+      truncated = cssRes.truncated;
     }
 
     const themesDir = path.join(this.config.userDataRoot, "themes");
@@ -524,6 +539,13 @@ export class VanillaStControlPlane {
       ok: true,
       readOnly: true,
       appearance,
+      truncated,
+      totalChars,
+      totalLength,
+      customCssMeta: {
+        truncated,
+        totalLength,
+      },
       availableThemes,
       activePreset: typeof oai.preset_settings_openai === "string" ? oai.preset_settings_openai : null,
       availablePresets,
@@ -600,9 +622,21 @@ export class VanillaStControlPlane {
       throw new NoraRequestError("At least one whitelisted appearance field must be provided.", "NORA_APPEARANCE_EMPTY");
     }
 
-    // Read current full settings -> merge ONLY whitelisted power_user keys -> save
+    // Read current full settings -> snapshot affected whitelisted appearance -> merge ONLY whitelisted power_user keys -> save
     const { settings } = await this.readSettings();
     const currentPowerUser = isRecord(settings.power_user) ? settings.power_user : {};
+    const preAppearanceState: Record<string, unknown> = {};
+    for (const key of POWER_USER_APPEARANCE_WHITELIST) {
+      if (key in currentPowerUser) preAppearanceState[key] = currentPowerUser[key];
+    }
+    const preEditSnapshot = await capturePreEditSnapshot({
+      stateRoot: resolveSnapshotStateRoot(this.config),
+      domain: "appearance",
+      targetKey: "power_user",
+      operation: "st.appearance.update",
+      state: preAppearanceState,
+    });
+
     const nextSettings: Record<string, unknown> = {
       ...settings,
       power_user: {
@@ -627,6 +661,7 @@ export class VanillaStControlPlane {
       reloadRequired: true,
       updatedFields,
       appearance: Object.fromEntries(updatedFields.map((key) => [key, afterPowerUser[key]])),
+      preEditSnapshot,
     };
   }
 
@@ -649,7 +684,7 @@ export class VanillaStControlPlane {
   }): Promise<Record<string, unknown>> {
     assertConfirmed(request.confirm);
     const safePresetName = assertSafeRelativeSegment(request.presetName.trim(), "presetName");
-    let loadedPreset: Record<string, unknown> | null = null;
+    let importedPreset: Record<string, unknown> | null = null;
 
     if (request.importFilePath) {
       assertNotCredentialPath(request.importFilePath);
@@ -669,12 +704,7 @@ export class VanillaStControlPlane {
         throw new NoraRequestError("Preset file must be a JSON object.", "NORA_PRESET_INVALID");
       }
       assertNoSensitiveFields(parsedPreset, "preset");
-      await this.http.post("/api/presets/save", {
-        apiId: "openai",
-        name: safePresetName,
-        preset: parsedPreset,
-      });
-      loadedPreset = parsedPreset;
+      importedPreset = parsedPreset;
     }
 
     const { envelope, settings } = await this.readSettings();
@@ -690,14 +720,38 @@ export class VanillaStControlPlane {
       throw new NoraRequestError(`Preset '${safePresetName}' was not found.`, "NORA_PRESET_NOT_FOUND");
     }
 
-    if (!loadedPreset && diskExists) {
+    let previousDiskPreset: Record<string, unknown> | null = null;
+    if (diskExists) {
       try {
         const safeDiskPath = await resolveInsideRoot(presetsDir, `${safePresetName}.json`, { rejectSymlinkLeaf: true });
         const parsed = JSON.parse(await fs.readFile(safeDiskPath, "utf8"));
-        if (isRecord(parsed)) loadedPreset = parsed;
+        if (isRecord(parsed)) previousDiskPreset = parsed;
       } catch {
         // Fallback to envelope below
       }
+    }
+
+    const currentOai = isRecord(settings.oai_settings) ? settings.oai_settings : {};
+    const preEditSnapshot = await capturePreEditSnapshot({
+      stateRoot: resolveSnapshotStateRoot(this.config),
+      domain: "preset",
+      targetKey: `openai__${safePresetName}`,
+      operation: "st.preset.apply",
+      state: {
+        presetName: safePresetName,
+        activePresetBefore: typeof currentOai.preset_settings_openai === "string" ? currentOai.preset_settings_openai : null,
+        oai_settings: currentOai,
+        previousDiskPreset,
+      },
+    });
+
+    let loadedPreset: Record<string, unknown> | null = importedPreset || previousDiskPreset;
+    if (importedPreset) {
+      await this.http.post("/api/presets/save", {
+        apiId: "openai",
+        name: safePresetName,
+        preset: importedPreset,
+      });
     }
     if (!loadedPreset && isRecord(envelope.openai_setting_names) && Array.isArray(envelope.openai_settings)) {
       const idx = envelope.openai_setting_names[safePresetName];
@@ -722,7 +776,6 @@ export class VanillaStControlPlane {
     if (request.maxContext !== undefined) oaiPatch.openai_max_context = request.maxContext;
     if (request.stream !== undefined) oaiPatch.stream_openai = request.stream;
 
-    const currentOai = isRecord(settings.oai_settings) ? settings.oai_settings : {};
     const nextSettings: Record<string, unknown> = {
       ...settings,
       oai_settings: {
@@ -745,6 +798,7 @@ export class VanillaStControlPlane {
       reloadRequired: true,
       presetName: safePresetName,
       updatedFields: Object.keys(oaiPatch),
+      preEditSnapshot,
     };
   }
 }

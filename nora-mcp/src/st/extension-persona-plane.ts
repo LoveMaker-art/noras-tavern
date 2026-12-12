@@ -11,13 +11,16 @@ import {
   asStringArray,
   assertConfirmed,
   assertNoSensitiveFields,
+  boundJsonValue,
   deepMergePlainObjects,
   type HttpSubset,
   isRecord,
+  measureJsonChars,
   readStSettings,
   RESERVED_EXTENSION_NAMES,
   saveStSettings,
   stripSensitiveFields,
+  truncateText,
 } from "./st-helpers.js";
 
 const execFileAsync = promisify(execFile);
@@ -197,13 +200,28 @@ export class StExtensionPersonaPlane {
     };
   }
 
-  async getExtensionSettings(request: { extensionKey: string }): Promise<Record<string, unknown>> {
+  async getExtensionSettings(request: {
+    extensionKey: string;
+    maxChars?: number;
+    full?: boolean;
+  }): Promise<Record<string, unknown>> {
     const safeKey = assertSafeRelativeSegment(request.extensionKey.trim(), "extensionKey");
     const { settings } = await readStSettings(this.http);
     const extSettings = isRecord(settings.extension_settings) ? settings.extension_settings : {};
     const found = Object.prototype.hasOwnProperty.call(extSettings, safeKey);
     const rawValue = found ? extSettings[safeKey] : null;
     const { sanitized, redactedKeys } = stripSensitiveFields(rawValue);
+    const maxChars = Math.max(500, Math.min(32000, Math.floor(request.maxChars ?? 8000)));
+    const totalChars = measureJsonChars(sanitized);
+
+    const bounded = request.full === true
+      ? { value: sanitized, truncated: false, totalChars }
+      : boundJsonValue(sanitized, {
+        maxTotalChars: maxChars,
+        maxStringChars: 500,
+        maxArrayItems: 30,
+        maxObjectKeys: 60,
+      });
 
     return {
       ok: true,
@@ -211,7 +229,9 @@ export class StExtensionPersonaPlane {
       extensionKey: safeKey,
       found,
       redactedKeys,
-      settings: sanitized,
+      truncated: bounded.truncated,
+      totalChars: bounded.totalChars,
+      settings: bounded.value,
     };
   }
 
@@ -264,7 +284,11 @@ export class StExtensionPersonaPlane {
     };
   }
 
-  async listUserPersonas(): Promise<Record<string, unknown>> {
+  async listUserPersonas(options: {
+    avatarId?: string;
+    full?: boolean;
+    maxDescriptionChars?: number;
+  } = {}): Promise<Record<string, unknown>> {
     const { settings } = await readStSettings(this.http);
     const powerUser = isRecord(settings.power_user) ? settings.power_user : {};
     const personasMap = isRecord(powerUser.personas) ? powerUser.personas : {};
@@ -281,7 +305,8 @@ export class StExtensionPersonaPlane {
       .sort();
 
     const allIds = [...new Set([...Object.keys(personasMap), ...Object.keys(descriptionsMap)])].sort();
-    const personas = allIds.map((avatarId) => {
+    const targetIds = options.avatarId ? allIds.filter((id) => id === options.avatarId) : allIds;
+    const rawPersonas = targetIds.map((avatarId) => {
       const descObj = isRecord(descriptionsMap[avatarId]) ? descriptionsMap[avatarId] as Record<string, unknown> : {};
       return {
         avatarId,
@@ -297,12 +322,32 @@ export class StExtensionPersonaPlane {
       };
     });
 
+    const totalChars = measureJsonChars(rawPersonas);
+    const wantFull = options.full === true || (Boolean(options.avatarId) && rawPersonas.length === 1);
+    const maxDescriptionChars = Math.max(80, Math.floor(options.maxDescriptionChars ?? 300));
+    let truncated = false;
+
+    const personas = rawPersonas.map((persona) => {
+      if (wantFull) return persona;
+      const descRes = truncateText(persona.description, maxDescriptionChars);
+      if (!descRes.truncated) return persona;
+      truncated = true;
+      return {
+        ...persona,
+        description: descRes.text,
+        descriptionLength: descRes.totalChars,
+        descriptionTruncated: true,
+      };
+    });
+
     return {
       ok: true,
       readOnly: true,
       isolatedFromNoraSoul: true,
       defaultPersona,
       count: personas.length,
+      truncated,
+      totalChars,
       personas,
       availableAvatars,
     };

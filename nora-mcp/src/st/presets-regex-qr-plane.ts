@@ -8,12 +8,16 @@ import {
   assertConfirmed,
   assertNoSensitiveFields,
   buildOpenAiPresetOaiPatch,
+  capturePreEditSnapshot,
   ensureCharacterRegexAllowed,
   type HttpSubset,
   isRecord,
+  measureJsonChars,
   readStSettings,
+  resolveSnapshotStateRoot,
   saveStSettings,
   stripSensitiveFields,
+  truncateText,
 } from "./st-helpers.js";
 
 export type PresetApiId =
@@ -70,7 +74,7 @@ function filterNonOpenAiPresetFields(presetData: Record<string, unknown>): Recor
   return out;
 }
 
-type ConfigSubset = Pick<NoraMcpConfig, "userDataRoot">;
+type ConfigSubset = Pick<NoraMcpConfig, "userDataRoot"> & Partial<Pick<NoraMcpConfig, "stateRoot">>;
 
 export interface PromptBlockInput {
   identifier: string;
@@ -190,7 +194,14 @@ export class StPresetsRegexQrPlane {
     };
   }
 
-  async inspectPreset(request: { name: string; apiId?: PresetApiId }): Promise<Record<string, unknown>> {
+  async inspectPreset(request: {
+    name: string;
+    apiId?: PresetApiId;
+    identifier?: string;
+    full?: boolean;
+    maxPromptChars?: number;
+    maxPrompts?: number;
+  }): Promise<Record<string, unknown>> {
     const apiId = request.apiId || "openai";
     const safeName = assertSafeRelativeSegment(request.name.trim(), "preset name");
     const folder = this.presetFolder(apiId);
@@ -200,13 +211,125 @@ export class StPresetsRegexQrPlane {
       throw new NoraRequestError("Preset file is not a valid JSON object.", "NORA_PRESET_INVALID");
     }
     const { sanitized, redactedKeys } = stripSensitiveFields(parsed);
+    const sanitizedObj = isRecord(sanitized) ? sanitized : {};
+    const totalChars = measureJsonChars(sanitizedObj);
+    const allPrompts = Array.isArray(sanitizedObj.prompts) ? sanitizedObj.prompts.filter(isRecord) : null;
+
+    if (request.full === true) {
+      return {
+        ok: true,
+        readOnly: true,
+        apiId,
+        name: safeName,
+        redactedKeys,
+        truncated: false,
+        totalChars,
+        ...(allPrompts ? { promptCount: allPrompts.length } : {}),
+        preset: sanitizedObj,
+      };
+    }
+
+    const summarizeLargeNonPromptField = (key: string, value: unknown): { value: unknown; didTruncate: boolean } => {
+      if (typeof value === "string" && value.length > 1000) {
+        return { value: truncateText(value, 1000).text, didTruncate: true };
+      }
+      if (value && typeof value === "object") {
+        const limit = key === "prompt_order" ? 20000 : 8000;
+        const size = measureJsonChars(value);
+        if (size > limit) {
+          if (Array.isArray(value)) {
+            return {
+              value: {
+                truncated: true,
+                totalChars: size,
+                length: value.length,
+              },
+              didTruncate: true,
+            };
+          }
+          const keys = Object.keys(value);
+          return {
+            value: {
+              truncated: true,
+              totalChars: size,
+              keyCount: keys.length,
+              keys: keys.slice(0, 30),
+            },
+            didTruncate: true,
+          };
+        }
+      }
+      return { value, didTruncate: false };
+    };
+
+    if (request.identifier) {
+      const targetId = request.identifier.trim();
+      const matchedPrompts = allPrompts
+        ? allPrompts.filter((p) => String(p.identifier || "") === targetId)
+        : [];
+      const focusedPreset: Record<string, unknown> = {};
+      let focusedTruncated = false;
+      for (const [k, v] of Object.entries(sanitizedObj)) {
+        if (k === "prompts") continue;
+        const bounded = summarizeLargeNonPromptField(k, v);
+        if (bounded.didTruncate) focusedTruncated = true;
+        focusedPreset[k] = bounded.value;
+      }
+      if (allPrompts) {
+        focusedPreset.prompts = matchedPrompts;
+      }
+      return {
+        ok: true,
+        readOnly: true,
+        apiId,
+        name: safeName,
+        redactedKeys,
+        filteredByIdentifier: targetId,
+        truncated: focusedTruncated,
+        totalChars,
+        ...(allPrompts ? { promptCount: allPrompts.length } : {}),
+        preset: focusedPreset,
+      };
+    }
+
+    const maxPromptChars = Math.max(80, Math.floor(request.maxPromptChars ?? 240));
+    const maxPrompts = Math.max(1, Math.min(200, Math.floor(request.maxPrompts ?? 30)));
+    let truncated = false;
+    const boundedPreset: Record<string, unknown> = {};
+
+    for (const [k, v] of Object.entries(sanitizedObj)) {
+      if (k === "prompts" && allPrompts) {
+        if (allPrompts.length > maxPrompts) truncated = true;
+        boundedPreset.prompts = allPrompts.slice(0, maxPrompts).map((p) => {
+          if (typeof p.content === "string" && p.content.length > maxPromptChars) {
+            truncated = true;
+            const res = truncateText(p.content, maxPromptChars);
+            return {
+              ...p,
+              content: res.text,
+              contentLength: res.totalChars,
+              contentTruncated: true,
+            };
+          }
+          return p;
+        });
+        continue;
+      }
+      const bounded = summarizeLargeNonPromptField(k, v);
+      if (bounded.didTruncate) truncated = true;
+      boundedPreset[k] = bounded.value;
+    }
+
     return {
       ok: true,
       readOnly: true,
       apiId,
       name: safeName,
       redactedKeys,
-      preset: sanitized,
+      truncated,
+      totalChars,
+      ...(allPrompts ? { promptCount: allPrompts.length } : {}),
+      preset: boundedPreset,
     };
   }
 
@@ -221,10 +344,14 @@ export class StPresetsRegexQrPlane {
     }
 
     let current: Record<string, unknown> = {};
+    let existingFound = false;
     try {
       const existingPath = await resolveInsideRoot(folder, `${safeName}.json`, { rejectSymlinkLeaf: true });
       const parsed = JSON.parse(await fs.readFile(existingPath, "utf8"));
-      if (isRecord(parsed)) current = parsed;
+      if (isRecord(parsed)) {
+        current = parsed;
+        existingFound = true;
+      }
     } catch {
       // New preset
     }
@@ -270,6 +397,14 @@ export class StPresetsRegexQrPlane {
     }
 
     assertNoSensitiveFields(merged, "preset");
+
+    const preEditSnapshot = await capturePreEditSnapshot({
+      stateRoot: resolveSnapshotStateRoot(this.config),
+      domain: "preset",
+      targetKey: `${apiId}__${safeName}`,
+      operation: "st.preset.save",
+      state: { apiId, name: safeName, existed: existingFound, preset: existingFound ? current : null },
+    });
 
     await this.http.post("/api/presets/save", {
       apiId,
@@ -378,6 +513,7 @@ export class StPresetsRegexQrPlane {
       name: safeName,
       promptCount: Array.isArray(verifyParsed.prompts) ? verifyParsed.prompts.length : 0,
       selectedActive,
+      preEditSnapshot,
     };
   }
 
@@ -387,6 +523,20 @@ export class StPresetsRegexQrPlane {
     const safeName = assertSafeRelativeSegment(request.name.trim(), "preset name");
     const folder = this.presetFolder(apiId);
     const filePath = await resolveInsideRoot(folder, `${safeName}.json`, { rejectSymlinkLeaf: true });
+
+    let existingPreset: unknown = null;
+    try {
+      existingPreset = JSON.parse(await fs.readFile(filePath, "utf8"));
+    } catch {
+      existingPreset = null;
+    }
+    const preEditSnapshot = await capturePreEditSnapshot({
+      stateRoot: resolveSnapshotStateRoot(this.config),
+      domain: "preset",
+      targetKey: `${apiId}__${safeName}`,
+      operation: "st.preset.delete",
+      state: { apiId, name: safeName, preset: existingPreset },
+    });
 
     await this.http.post("/api/presets/delete", { apiId, name: safeName }, { acceptTextOk: true });
 
@@ -402,6 +552,7 @@ export class StPresetsRegexQrPlane {
       reloadRequired: true,
       apiId,
       name: safeName,
+      preEditSnapshot,
     };
   }
 
@@ -496,6 +647,15 @@ export class StPresetsRegexQrPlane {
     };
 
     const created = existingIdx < 0;
+    const preEditScripts = structuredClone(scripts);
+    const preEditSnapshot = await capturePreEditSnapshot({
+      stateRoot: resolveSnapshotStateRoot(this.config),
+      domain: "regex",
+      targetKey: scope === "character" ? `character__${request.avatar}` : "global",
+      operation: "st.regex.upsert",
+      state: { scope, ...(scope === "character" ? { avatar: request.avatar } : {}), scripts: preEditScripts },
+    });
+
     if (created) scripts.push(script);
     else scripts[existingIdx] = script;
 
@@ -523,6 +683,7 @@ export class StPresetsRegexQrPlane {
       id,
       created,
       script: verified,
+      preEditSnapshot,
     };
   }
 
@@ -547,6 +708,14 @@ export class StPresetsRegexQrPlane {
     if (idx < 0) {
       throw new NoraRequestError("Target regex script was not found.", "NORA_REGEX_NOT_FOUND");
     }
+
+    const preEditSnapshot = await capturePreEditSnapshot({
+      stateRoot: resolveSnapshotStateRoot(this.config),
+      domain: "regex",
+      targetKey: scope === "character" ? `character__${request.avatar}` : "global",
+      operation: "st.regex.set_enabled",
+      state: { scope, ...(scope === "character" ? { avatar: request.avatar } : {}), scripts: structuredClone(scripts) },
+    });
 
     const targetId = String(scripts[idx].id || "");
     const targetName = String(scripts[idx].scriptName || "");
@@ -577,6 +746,7 @@ export class StPresetsRegexQrPlane {
       id: targetId,
       scriptName: targetName,
       enabled: !Boolean(verified.disabled),
+      preEditSnapshot,
     };
   }
 
@@ -601,6 +771,14 @@ export class StPresetsRegexQrPlane {
       throw new NoraRequestError("Target regex script was not found.", "NORA_REGEX_NOT_FOUND");
     }
 
+    const preEditSnapshot = await capturePreEditSnapshot({
+      stateRoot: resolveSnapshotStateRoot(this.config),
+      domain: "regex",
+      targetKey: scope === "character" ? `character__${request.avatar}` : "global",
+      operation: "st.regex.delete",
+      state: { scope, ...(scope === "character" ? { avatar: request.avatar } : {}), scripts: structuredClone(scripts) },
+    });
+
     const removed = scripts[idx];
     const nextScripts = scripts.filter((_, i) => i !== idx);
     await this.writeRegexList(scope, nextScripts, { avatar: request.avatar, settings });
@@ -619,6 +797,7 @@ export class StPresetsRegexQrPlane {
       ...(scope === "character" ? { avatar: request.avatar } : {}),
       id: String(removed.id || ""),
       scriptName: String(removed.scriptName || ""),
+      preEditSnapshot,
     };
   }
 
@@ -700,6 +879,14 @@ export class StPresetsRegexQrPlane {
       qrList,
     };
 
+    const preEditSnapshot = await capturePreEditSnapshot({
+      stateRoot: resolveSnapshotStateRoot(this.config),
+      domain: "quick-reply",
+      targetKey: safeName,
+      operation: "st.quick_reply.upsert_set",
+      state: { name: safeName, existed: Object.keys(existingSet).length > 0, set: Object.keys(existingSet).length > 0 ? existingSet : null },
+    });
+
     await this.http.post("/api/quick-replies/save", payload, { acceptTextOk: true });
 
     if (request.enableGlobal !== undefined) {
@@ -747,12 +934,34 @@ export class StPresetsRegexQrPlane {
       name: safeName,
       buttonCount: qrList.length,
       ...(request.enableGlobal !== undefined ? { enableGlobal: request.enableGlobal } : {}),
+      preEditSnapshot,
     };
   }
 
   async deleteQuickReplySet(request: { name: string; confirm?: boolean }): Promise<Record<string, unknown>> {
     assertConfirmed(request.confirm);
     const safeName = assertSafeRelativeSegment(request.name.trim(), "quick reply set name");
+
+    let existingSet: Record<string, unknown> | null = null;
+    const qrDir = path.join(this.config.userDataRoot, "QuickReplies");
+    try {
+      const existingPath = await resolveInsideRoot(qrDir, `${safeName}.json`, { rejectSymlinkLeaf: true });
+      const parsed = JSON.parse(await fs.readFile(existingPath, "utf8"));
+      if (isRecord(parsed)) existingSet = parsed;
+    } catch {
+      const { envelope: preEnvelope } = await readStSettings(this.http);
+      const existingPresets = Array.isArray(preEnvelope.quickReplyPresets) ? preEnvelope.quickReplyPresets.filter(isRecord) : [];
+      const foundExisting = existingPresets.find((p) => p.name === safeName);
+      if (foundExisting) existingSet = foundExisting;
+    }
+
+    const preEditSnapshot = await capturePreEditSnapshot({
+      stateRoot: resolveSnapshotStateRoot(this.config),
+      domain: "quick-reply",
+      targetKey: safeName,
+      operation: "st.quick_reply.delete_set",
+      state: { name: safeName, existed: existingSet !== null, set: existingSet },
+    });
 
     await this.http.post("/api/quick-replies/delete", { name: safeName }, { acceptTextOk: true });
 
@@ -791,6 +1000,7 @@ export class StPresetsRegexQrPlane {
       deleted: true,
       reloadRequired: true,
       name: safeName,
+      preEditSnapshot,
     };
   }
 }
