@@ -18,11 +18,11 @@
 
 ### `core-build.yml`
 
-手动触发后，在 **Ubuntu 24.04** 先通过同一源码门禁，再调用 `build-core-components.mjs` 构建核心组件、校验固定输入并复制存量客户端兼容资产，产出 `core-accepted-batch`（保留 30 天）。
+手动触发后，在 **Ubuntu 24.04** 先通过同一源码门禁，再拉取校验官方原版 SillyTavern 固定输入并调用 `build-core-components.mjs --require-vanilla-st` 构建云端核心组件，产出 `core-accepted-batch`（不含桌面启动器安装包，保留 30 天）。
 
 ### `core-publish.yml`
 
-仅消费已通过的 `core-build.yml` 产物 `core-accepted-batch`，发布前核验组件提交、版本、标签、文件摘要、Linux 核心更新选择、存量兼容资产以及 GitHub／极狐渠道身份。
+仅消费已通过的 `core-build.yml` 产物 `core-accepted-batch`，发布前核验组件提交、版本、标签、文件摘要、Linux 核心更新选择以及 GitHub／极狐渠道身份，并在受控并发上传与完整 SHA-256 校验通过后原子切换对应核心频道。
 
 ## 发布与失败重试
 

@@ -94,12 +94,18 @@ export function githubProvider({repository, execute=command, log=console.log, pa
         }
         return baseline.get(tag).find(item=>item.name===path.basename(object.key));
     };
-    const refresh=async p=>{
-        const selected=current||await release(p.plan.tag);assert.ok(selected,'Prepared GitHub release disappeared');
-        assert.ok(Number.isSafeInteger(selected.id)&&selected.id>0,'Invalid GitHub release id');
-        const item=await api(`releases/${selected.id}`);
-        assert.equal(item.id,selected.id,'Different GitHub release id');
-        assets=await inventory(item);validateRelease(item,p);current=item;
+    let refreshQueue=Promise.resolve();
+    const refresh=p=>{
+        const run=async()=>{
+            const selected=current||await release(p.plan.tag);assert.ok(selected,'Prepared GitHub release disappeared');
+            assert.ok(Number.isSafeInteger(selected.id)&&selected.id>0,'Invalid GitHub release id');
+            const item=await api(`releases/${selected.id}`);
+            assert.equal(item.id,selected.id,'Different GitHub release id');
+            assets=await inventory(item);validateRelease(item,p);current=item;
+        };
+        const next=refreshQueue.then(run,run);
+        refreshQueue=next.catch(()=>{});
+        return next;
     };
     const checkTag=async p=>{
         let object=(await api(`git/ref/tags/${encodeURIComponent(p.plan.tag)}`)).object;

@@ -580,3 +580,85 @@ test('a malformed core channel receipt cannot reflect credentials in the thrown 
   await assert.rejects(f.transport.channelPromotion.promote(p.pointer,p),error=>
     /Different JihuLab channel mutation receipt/.test(error.message)&&!JSON.stringify(error).includes('test-secret-token'));
 });
+
+test('transport caches project metadata and tag package inventory across uploads while preserving duplicate rejection and full SHA-256 readback',async t=>{
+  const stored=new Map();
+  let nextFileId=910;
+  const f=inventoryFixture(t,{files:[],packages:[],extraRoute:async(call,server)=>{
+    const url=new URL(call.url),method=call.method||'GET';
+    const match=/\/packages\/generic\/nora-tavern\/(v[^/]+)\/([^/]+)$/.exec(url.pathname);
+    if(!match)return undefined;
+    const [,tag,name]=match;
+    if(method==='PUT'){
+      assert.equal(new Headers(call.headers).get('PRIVATE-TOKEN'),'test-secret-token');
+      const chunks=[];for await(const bytes of call.body)chunks.push(bytes);
+      const body=Buffer.concat(chunks);
+      stored.set(`${tag}/${name}`,body);
+      server.writes++;
+      if(!server.packages.length)server.packages.push({...packageRecord,version:tag});
+      server.files.push(inventoryFile(body,name,nextFileId++));
+      return json({message:'201 Created'},201);
+    }
+    const existing=stored.get(`${tag}/${name}`);
+    if(!existing)return new Response(null,{status:404});
+    assert.equal(new Headers(call.headers).has('PRIVATE-TOKEN'),false,'public readback must remain anonymous');
+    return new Response(method==='HEAD'?null:existing,{headers:{'content-length':String(existing.length)}});
+  }});
+  const tag='v3.0.0-beta.1';
+  const assets=[1,2,3,4].map(index=>f.object(Buffer.from(`cloud-asset-${index}`),`releases/${tag}/asset-${index}.tar.gz`));
+
+  // First preflight + 4 uploads on the same transport instance.
+  await f.transport.preflight();
+  for(const asset of assets){
+    await f.transport.upload(asset,{immutable:true});
+  }
+  assert.equal(f.server.writes,4);
+  const projectGets=f.calls.filter(call=>call.url===api&&(call.method||'GET')==='GET');
+  const packageScans=f.calls.filter(call=>new URL(call.url).pathname===new URL(api).pathname+'/packages');
+  const fileLists=f.calls.filter(call=>new URL(call.url).pathname===new URL(api).pathname+'/packages/900/package_files');
+  const anonymousGets=f.calls.filter(call=>call.url.includes(`/packages/generic/nora-tavern/${tag}/`)&&(call.method||'GET')==='GET');
+
+  // Project metadata is fetched once (anonymous + authenticated = 2 GETs), NOT 2*(1+4)=10 GETs.
+  assert.equal(projectGets.length,2,'project metadata must be cached across uploads in the same transport instance');
+  // Package status scan runs before first upload (6) + once after first upload to discover packageId (6) = 12,
+  // NOT 6*(2*4)=48 scans across 4 files.
+  assert.equal(packageScans.length,12,'subsequent uploads must reuse cached packageId instead of rescanning all 6 package statuses');
+  // Each upload still verifies live package_files (1 per file = 4) and full anonymous SHA-256 GET (4).
+  assert.equal(fileLists.length,4,'each upload must refresh live package_files to enforce uniqueness');
+  assert.equal(anonymousGets.length,4,'each upload must continue full anonymous SHA-256 readback');
+
+  // Uploading an already-uploaded asset with different bytes must STILL be rejected without PUT.
+  const conflicting=f.object(Buffer.from('conflicting-bytes'),`releases/${tag}/asset-1.tar.gz`);
+  await assert.rejects(f.transport.upload(conflicting,{immutable:true}),/SHA|size|different|inventory/i);
+  assert.equal(f.server.writes,4,'conflicting overwrite must never issue a PUT');
+});
+
+test('concurrent uploads on a fresh transport deduplicate preflight and initial inventory reads',async t=>{
+  const stored=new Map();
+  let nextFileId=950;
+  const f=inventoryFixture(t,{files:[],packages:[],extraRoute:async(call,server)=>{
+    const url=new URL(call.url),method=call.method||'GET';
+    const match=/\/packages\/generic\/nora-tavern\/(v[^/]+)\/([^/]+)$/.exec(url.pathname);
+    if(!match)return undefined;
+    const [,tag,name]=match;
+    if(method==='PUT'){
+      const chunks=[];for await(const bytes of call.body)chunks.push(bytes);
+      const body=Buffer.concat(chunks);
+      await new Promise(resolve=>setTimeout(resolve,15));
+      stored.set(`${tag}/${name}`,body);
+      server.writes++;
+      if(!server.packages.length)server.packages.push({...packageRecord,version:tag});
+      server.files.push(inventoryFile(body,name,nextFileId++));
+      return json({message:'201 Created'},201);
+    }
+    const existing=stored.get(`${tag}/${name}`);
+    if(!existing)return new Response(null,{status:404});
+    return new Response(method==='HEAD'?null:existing,{headers:{'content-length':String(existing.length)}});
+  }});
+  const tag='v3.0.0-beta.1';
+  const assets=[1,2,3,4].map(index=>f.object(Buffer.from(`concurrent-asset-${index}`),`releases/${tag}/part-${index}.tar.gz`));
+  await Promise.all(assets.map(asset=>f.transport.upload(asset,{immutable:true})));
+  assert.equal(f.server.writes,4);
+  const projectGets=f.calls.filter(call=>call.url===api&&(call.method||'GET')==='GET');
+  assert.equal(projectGets.length,2,'concurrent uploads must share one in-flight preflight');
+});

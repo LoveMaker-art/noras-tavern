@@ -4,7 +4,6 @@ import path from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {files,json,qualificationChecks,verifyCoreDirectory} from './core-assets.mjs';
-import {copyLegacyDelivery,prepareLegacyInputs} from './legacy-app-delivery.mjs';
 import {verifyBatch} from './assemble-core.mjs';
 
 const root=fileURLToPath(new URL('../../',import.meta.url));
@@ -35,8 +34,6 @@ if(vanillaStArchive)packageArgs.push('--vanilla-st-archive',vanillaStArchive);
 execFileSync(process.execPath,packageArgs,{cwd:root,stdio:'inherit'});
 const created=fs.readdirSync(releaseRoot).filter(name=>!before.has(name));assert.equal(created.length,1);
 const release=path.join(releaseRoot,created[0]);
-const legacyCache=await prepareLegacyInputs();
-copyLegacyDelivery(release,json(path.join(release,'release-manifest.json')),legacyCache);
 const built=verifyCoreDirectory(release,{commit,componentsOnly:true,requireVanillaSt});
 assert.equal(built.product.sourceDigest,qualification.sourceDigest,'Constructed source differs from the tested snapshot');
 fs.mkdirSync(output,{recursive:true});
