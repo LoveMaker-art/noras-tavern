@@ -1,6 +1,6 @@
 # 世界资源的权威与隔离实现
 
-本页说明世界、库原件与运行资源的归属，以及后端如何维护隔离。世界操作入口见[World Core](../../app/engine/sillytavern/src/nora-world-core/README.md)；世界身份和独立角色快照的取舍见 [ADR 0010](../adr/0010-create-blank-worlds-through-world-core.md) 与 [ADR 0011](../adr/0011-world-owned-cast-for-python-data.md)。
+本页说明世界、库原件与运行资源的归属，以及后端如何维护隔离。v2.x 归档实现见标签 `archive/v2-modded-tavern-final` 下的 `app/engine/sillytavern/src/nora-world-core/README.md`（退役说明见 [ADR 0015](../adr/0015-retire-modded-tavern-and-streamline-v3-release.md)）；世界身份和独立角色快照的取舍见 [ADR 0010](../adr/0010-create-blank-worlds-through-world-core.md) 与 [ADR 0011](../adr/0011-world-owned-cast-for-python-data.md)。
 
 ## 资源归属
 
@@ -16,19 +16,19 @@
 
 ## 创建与物化
 
-[后端物化器](../../app/engine/sillytavern/src/nora-world-core/st-backend-materializer.js) 分配世界范围内的名称和运行资源，通过既有卡库保存导入原件。卡中只引用名称、未嵌入内容的世界书也需取得独立副本；找不到命名源时明确返回导入错误，不留下无法解析的绑定。
+后端物化器（归档路径 `app/engine/sillytavern/src/nora-world-core/st-backend-materializer.js`）分配世界范围内的名称和运行资源，通过既有卡库保存导入原件。卡中只引用名称、未嵌入内容的世界书也需取得独立副本；找不到命名源时明确返回导入错误，不留下无法解析的绑定。
 
 库原件是否重复，与新世界运行副本是否独立分别判断。同名、同源或相同导入字节不构成跨世界共用运行资源的依据。
 
 ## 设置写入与绑定替换
 
-设置修改继续经过既有操作日志、修订检查和文件锁。[条目编辑准备](../../app/engine/sillytavern/src/nora-world-core/worldbook-entry-edit.js) 在可以原位追加时返回当前资源；旧绑定需要私有副本时，返回被替换绑定的原资源 ID，供服务替换这一项绑定，而不是再增加一个主世界书。
+设置修改继续经过既有操作日志、修订检查和文件锁。条目编辑准备（归档路径 `app/engine/sillytavern/src/nora-world-core/worldbook-entry-edit.js`）在可以原位追加时返回当前资源；旧绑定需要私有副本时，返回被替换绑定的原资源 ID，供服务替换这一项绑定，而不是再增加一个主世界书。
 
-实时适配器和[激活快照](../../app/engine/sillytavern/src/nora-world-core/activation-snapshot.js) 保留其余已附加世界书。追加、编辑或删除一个条目不能丢弃其他条目或附加绑定。
+实时适配器和激活快照（归档路径 `app/engine/sillytavern/src/nora-world-core/activation-snapshot.js`）保留其余已附加世界书。追加、编辑或删除一个条目不能丢弃其他条目或附加绑定。
 
 ## 旧资源与独占性核验
 
-[引用核验](../../app/engine/sillytavern/src/nora-world-core/worldbook-references.js) 允许当前世界自己的运行卡引用，同时排除其他世界、其他卡及全局引用；历史所有权标签本身不足以证明独占。不能因为旧文件看起来属于当前世界，就绕过引用检查直接写入。
+引用核验（归档路径 `app/engine/sillytavern/src/nora-world-core/worldbook-references.js`）允许当前世界自己的运行卡引用，同时排除其他世界、其他卡及全局引用；历史所有权标签本身不足以证明独占。不能因为旧文件看起来属于当前世界，就绕过引用检查直接写入。
 
 既有世界保持原数据和绑定。只有用户请求的写入进入既有保护路径；本页不引入后台迁移、批量改名、自动整理或旧数据转换步骤。
 

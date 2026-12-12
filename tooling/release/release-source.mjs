@@ -20,8 +20,15 @@ export const NORA_SYSTEM_REQUIRED_FILES = [
     'ops/skills/system/nora-updater/scripts/update.py',
     'ops/skills/system/nora-updater/references/release-compatibility.md',
     'ops/skills/system/tavern-updater/scripts/update.py',
-    'app/engine/sillytavern/src/nora-world-core/builtin-welcome.js',
-    'app/engine/sillytavern/src/nora-world-core/builtin/welcome-zh.md',
+    'app/.tavern-release-version',
+    'app/actor_self.md',
+    'app/native-runtime.json',
+    'app/native_lifecycle.py',
+    'app/native_model_config.py',
+    'app/personality_service.py',
+    'app/story_profile_runtime/manifest.json',
+    'app/native-extensions/JS-Slash-Runner-vanilla/manifest.json',
+    'app/native-extensions/ST-Prompt-Template/manifest.json',
     'ops/installer/first_install.py', 'ops/installer/nora_system.py', 'ops/installer/nora_profile.py',
     'ops/installer/templates/SOUL.md', 'ops/installer/templates/greeting.md',
     'ops/hooks/tavern-liveware-register/HOOK.yaml', 'ops/hooks/tavern-liveware-register/handler.py',
@@ -58,12 +65,11 @@ export function assertSafeReleasePath(relative, { updaterDependencies = false } 
     if (!relative || path.isAbsolute(relative) || parts.some(part => !part || part === '..') || /[\r\n\0\\]/.test(relative)) {
         throw new Error(`Unsafe release path: ${relative}`);
     }
-    const defaultTemplate = ['app/engine/sillytavern/default/config.yaml', 'app/engine/sillytavern/default/content/settings.json'].includes(relative);
     if (relative.startsWith('outputs/')
         || parts.some(part => ['.git', 'local-state', 'tavern-state', 'data', 'logs', 'backups', '__pycache__', '_cache'].includes(part))
         || (parts.includes('node_modules') && !(updaterDependencies && relative.startsWith(`${UPDATER_DEPENDENCY_ROOT}/node_modules/`)))
         || parts.some(part => /^\.env(?:\.|$)/.test(part))
-        || (!defaultTemplate && /(?:^|\/)(?:secrets\.json|config\.yaml|settings\.json|cookie-secret\.txt|apps\.json)$/.test(relative))
+        || /(?:^|\/)(?:secrets\.json|config\.yaml|settings\.json|cookie-secret\.txt|apps\.json)$/.test(relative)
         || /(?:^|\/)(?:model_configs\.json|model-input\.json|secrets\.json)(?:\.[^/]*)?$/.test(relative)
         || /\.(?:log|pyc|pem|key)$/.test(relative)) {
         throw new Error(`Private/runtime file is forbidden in a release: ${relative}`);
@@ -73,25 +79,6 @@ export function assertSafeReleasePath(relative, { updaterDependencies = false } 
 export function assertSafeReleaseContent(relative, bytes) {
     if (!/\.(?:js|mjs|cjs|json|ya?ml|py|sh|env|md|txt)$/.test(relative)) return;
     const content = bytes.toString('utf8');
-    if (relative === 'app/engine/sillytavern/default/content/settings.json') {
-        // Inspect the template itself, not only key prefixes: private provider
-        // keys need not look like sk-*. Generation parameters and API support
-        // code are not saved account/model selections and remain available.
-        const modelField = /^(?:.*_model|model_.*|model|models|modelProfiles|hermesModel|activeModel|api_server(?:_.*)?|apiUrl|apiKey|api_key|custom_url|reverse_proxy|proxy_password|api_url_.*|secretId|connectionProfiles|selectedProfile)$/;
-        const empty = value => value == null || value === '' || value === false
-            || (typeof value === 'object' && Object.keys(value).length === 0);
-        const inspect = (value, location = '') => {
-            if (!value || typeof value !== 'object') return;
-            for (const [key, item] of Object.entries(value)) {
-                const field = location ? `${location}.${key}` : key;
-                if (modelField.test(key) && !empty(item)) {
-                    throw new Error(`Model configuration is forbidden in release defaults: ${field}`);
-                }
-                inspect(item, field);
-            }
-        };
-        inspect(JSON.parse(content));
-    }
     if (/-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/.test(content)
         || /\b(?:sk-[A-Za-z0-9_-]{32,}|ghp_[A-Za-z0-9]{30,})\b/.test(content)) {
         throw new Error(`Potential credential in release file: ${relative}`);
@@ -277,32 +264,12 @@ export function collectRuntimeFiles(stage, sourceFiles) {
         'ops/skills/system/tavern-updater/scripts/update.py',
     ]);
     const skillRoots = ['ops/skills/creative/tavern/', 'ops/skills/creative/tavern-ops/', 'ops/skills/system/nora-updater/', 'ops/skills/creative/nora-cardforge/', 'ops/skills/system/model-provider-config/', 'ops/skills/creative/nora-skill-library/'];
-    // Upstream sample content and text fonts remain in the source reference,
-    // not the installed product. Nora uses system fonts. Font Awesome is an
-    // icon dependency (including extension controls), not a text-font choice.
-    const engineRoot = 'app/engine/sillytavern/';
-    const omittedRoots = [
-        `${engineRoot}default/content/backgrounds/`,
-        `${engineRoot}default/content/Seraphina/`,
-        `${engineRoot}public/webfonts/NotoSans/`,
-        `${engineRoot}public/webfonts/NotoSansMono/`,
-        `${engineRoot}src/tokenizers/`,
-    ];
     const omittedFiles = new Set([
         'ops/installer/launcher-ui-prototype.html',
         'ops/installer/launcher-refinement-preview.html',
         'ops/installer/launcher-directory-preview.html',
         'ops/installer/launcher-directory-preview.js',
-        `${engineRoot}default/content/default_Seraphina.png`,
-        `${engineRoot}default/content/Eldoria.json`,
-        `${engineRoot}public/lib/pdf.min.mjs`,
-        `${engineRoot}public/lib/pdf.worker.min.mjs`,
-        `${engineRoot}public/lib/epub.min.js`,
-        `${engineRoot}public/lib/jszip.min.js`,
     ]);
-    const shippedLocales = new Set(['lang.json', 'en.json', 'zh-cn.json', 'zh-tw.json']);
-    const localeRoot = `${engineRoot}public/locales/`;
-    const isUnshippedLocale = file => file.startsWith(localeRoot) && !shippedLocales.has(file.slice(localeRoot.length));
     const selected = new Set(sourceFiles.filter(file => (
         file.startsWith('app/') || operationFiles.has(file)
         || file.startsWith('ops/installer/')
@@ -317,11 +284,8 @@ export function collectRuntimeFiles(stage, sourceFiles) {
             || (root.includes('nora-skill-library/') && file.startsWith(`${root}scripts/`))
         ))
     )
-        && !omittedRoots.some(root => file.startsWith(root)) && !omittedFiles.has(file) && !isUnshippedLocale(file)
-        && !file.startsWith('app/engine/sillytavern/tests/')
-        && !file.startsWith('app/tests/')
-        && !file.startsWith('app/engine/sillytavern/public/dist/nora/')
-        && !file.startsWith('app/engine/sillytavern/dist/')));
+        && !omittedFiles.has(file)
+        && !file.startsWith('app/tests/')));
     function visit(relative) {
         for (const entry of fs.readdirSync(path.join(stage, relative), { withFileTypes: true })) {
             const child = `${relative}/${entry.name}`;
@@ -330,24 +294,11 @@ export function collectRuntimeFiles(stage, sourceFiles) {
             else throw new Error(`Non-regular build artifact: ${child}`);
         }
     }
-    visit('app/engine/sillytavern/public/dist/nora');
-    visit('app/engine/sillytavern/dist/_webpack/output');
     visit('nora-mcp/dist');
     const dependencyRoot = path.join(stage, UPDATER_DEPENDENCY_ROOT);
     if (fs.existsSync(dependencyRoot)) {
         const receipt = verifyUpdaterDependencies(stage);
         for (const file of [...Object.keys(receipt.files), 'receipt.json']) selected.add(`${UPDATER_DEPENDENCY_ROOT}/${file}`);
-    }
-    // Never ship an index that asks first startup to copy absent resources.
-    const contentRoot = `${engineRoot}default/content/`;
-    if (selected.has(`${contentRoot}index.json`)) {
-        const index = JSON.parse(fs.readFileSync(path.join(stage, contentRoot, 'index.json'), 'utf8'));
-        for (const item of index) {
-            const target = contentRoot + item.filename;
-            if (!selected.has(target) && ![...selected].some(file => file.startsWith(`${target}/`))) {
-                throw new Error(`Default content index references an omitted release asset: ${item.filename}`);
-            }
-        }
     }
     for (const relative of selected) {
         assertSafeReleasePath(relative, { updaterDependencies: relative.startsWith(`${UPDATER_DEPENDENCY_ROOT}/`) });
@@ -355,22 +306,6 @@ export function collectRuntimeFiles(stage, sourceFiles) {
     }
     return [...selected].sort();
 }
-
-const NORA_ENGINE_PREFIXES = [
-    'app/engine/sillytavern/public/dist/nora/',
-    'app/engine/sillytavern/public/scripts/nora-',
-    'app/engine/sillytavern/src/nora-',
-    'app/engine/sillytavern/src/endpoints/nora-',
-];
-
-const NORA_ENGINE_FILES = new Set([
-    'app/engine/sillytavern/public/actor.html',
-    'app/engine/sillytavern/public/index.html',
-    'app/engine/sillytavern/public/manifest.json',
-    'app/engine/sillytavern/public/nora-entry.js',
-    'app/engine/sillytavern/public/story-profile-icon-v2.png',
-    'app/engine/sillytavern/public/tavern-icon-dbf4ecbd54ec.png',
-]);
 
 // Incremental bootstrap extracts only the updater module into its cold runner.
 // Keep both Python imports and delegated Node resources in that same archive.
@@ -406,11 +341,7 @@ export function releaseModuleFor(relative) {
         if (!extension) throw new Error(`Cannot classify extension artifact: ${relative}`);
         return `extension-${extension}`;
     }
-    if (!relative.startsWith('app/engine/sillytavern/')) return 'nora-runtime';
-    if (NORA_ENGINE_FILES.has(relative) || NORA_ENGINE_PREFIXES.some(prefix => relative.startsWith(prefix))) {
-        return relative.includes('/public/') ? 'nora-web' : 'nora-runtime';
-    }
-    return 'tavern-engine';
+    return 'nora-runtime';
 }
 
 export function groupRuntimeModules(files) {

@@ -356,7 +356,33 @@ class PartialUpdateTransactionTests(unittest.TestCase):
 
     def test_real_candidate_world_reader_is_read_only_and_rejects_unreadable_world(self):
         with tempfile.TemporaryDirectory(prefix='nora-partial-world-reader-') as temporary:
-            state = Path(temporary) / 'state'
+            base = Path(temporary)
+            fixture_app = base / 'app'
+            store_file = fixture_app / 'engine/sillytavern/src/nora-world-core/store.js'
+            store_file.parent.mkdir(parents=True)
+            store_file.write_text(
+                "import path from 'node:path';\n"
+                "export class WorldStore {\n"
+                "  constructor({ root, fileSystem }) { this.root = root; this.fs = fileSystem; this.worlds = []; }\n"
+                "  async load() {\n"
+                "    const dir = path.join(this.root, 'worlds');\n"
+                "    this.worlds = [];\n"
+                "    for (const name of (await this.fs.readdir(dir)).filter(n => n.endsWith('.json')).sort()) {\n"
+                "      const file = path.join(dir, name);\n"
+                "      try {\n"
+                "        const parsed = JSON.parse(await this.fs.readFile(file, 'utf8'));\n"
+                "        if (!parsed || typeof parsed.world_id !== 'string' || !Array.isArray(parsed.sessions?.items)) throw new Error('invalid');\n"
+                "        this.worlds.push(parsed);\n"
+                "      } catch {\n"
+                "        await this.fs.rename(file, path.join(this.root, 'quarantine/worlds', name));\n"
+                "      }\n"
+                "    }\n"
+                "  }\n"
+                "  async list() { return this.worlds; }\n"
+                "}\n",
+                encoding='utf-8',
+            )
+            state = base / 'state'
             directory = state / 'native/default-user/nora-world-core/worlds'
             directory.mkdir(parents=True)
             record = {
@@ -378,7 +404,7 @@ class PartialUpdateTransactionTests(unittest.TestCase):
             # Exercise the actual parser subprocess; operation capability itself
             # is covered at the launcher boundary, outside this read-only check.
             with patch.object(update._operation_control, 'managed_run', side_effect=subprocess.run):
-                loaded = update.verify_worlds(ROOT / 'app', state)
+                loaded = update.verify_worlds(fixture_app, state)
             self.assertEqual(loaded, {'default-user': [{'worldId': 'world:partial', 'sessions': ['session:partial']}]})
             self.assertEqual(file.read_bytes(), original)
             self.assertFalse((directory.parent / 'quarantine').exists())
@@ -386,7 +412,7 @@ class PartialUpdateTransactionTests(unittest.TestCase):
             damaged = file.read_bytes()
             with patch.object(update._operation_control, 'managed_run', side_effect=subprocess.run), \
                     self.assertRaisesRegex(RuntimeError, '世界读取验证失败'):
-                update.verify_worlds(ROOT / 'app', state)
+                update.verify_worlds(fixture_app, state)
             self.assertEqual(file.read_bytes(), damaged)
             self.assertFalse((directory.parent / 'quarantine').exists())
 

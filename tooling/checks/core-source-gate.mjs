@@ -15,7 +15,6 @@ const commands=[
  ['mcp-unit',['tooling/run.mjs','--report',path.join(root,'.cache','core-mcp-unit-'+Date.now()+'.json'),'npm','--prefix','nora-mcp','test']],
  ['mcp-integration',['tooling/run.mjs','--report',path.join(root,'.cache','core-mcp-integration-'+Date.now()+'.json'),'npm','--prefix','nora-mcp','run','test:integration']],
  ['story-profile',['tooling/run.mjs','--report',path.join(root,'.cache','core-story-profile-'+Date.now()+'.json'),'python','-B','-m','unittest','discover','-s','story-profile/tests']],
- ['tavern-workflows',['tooling/run.mjs','--report',path.join(root,'.cache','core-tavern-'+Date.now()+'.json'),'npm','--prefix','app/engine/sillytavern','run','test:nora']],
 ];
 const record={schema:'nora-core-qualification/1',commit:initial.commit,dirty:initial.dirty,sourceDigest:initial.sourceDigest,facts,checks:[]};
 for(const [name,args]of commands){const result=spawnSync(process.execPath,args,{cwd:root,env:environment,stdio:'inherit',timeout:1800000});record.checks.push({name,status:result.status,signal:result.signal,error:result.error?.code||null});if(result.status!==0||result.error||result.signal){process.exitCode=1;break;}}

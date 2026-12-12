@@ -1,9 +1,0 @@
-{
-  "schema": 1,
-  "engine": "SillyTavern",
-  "version": "1.19.0",
-  "repository": "https://github.com/SillyTavern/SillyTavern.git",
-  "tag": "1.19.0",
-  "commit": "7e8663cd9c184a550b37238218bdd32c6efc68e9",
-  "integration": "nora-source"
-}

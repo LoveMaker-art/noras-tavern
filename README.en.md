@@ -56,4 +56,4 @@ See [repository navigation](docs/REPOSITORY.md) and [CONTRIBUTING.md](CONTRIBUTI
 
 Include your OS, version, and reproduction steps when reporting issues, and redact API keys, pairing codes, or private content.
 
-Nora Tavern builds on SillyTavern and runs Nora in Hermes Agent. Respect all component licenses, including [SillyTavern's AGPL-3.0 license](app/engine/sillytavern/LICENSE).
+Nora Tavern builds on SillyTavern and runs Nora in Hermes Agent. Respect all component licenses, including [SillyTavern's AGPL-3.0 license](https://github.com/SillyTavern/SillyTavern/blob/release/LICENSE).
