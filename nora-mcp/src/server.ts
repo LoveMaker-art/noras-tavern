@@ -13,6 +13,7 @@ import { StCharacterWorldbookPlane } from "./st/character-worldbook-plane.js";
 import { StPresetsRegexQrPlane } from "./st/presets-regex-qr-plane.js";
 import { StExtensionPersonaPlane } from "./st/extension-persona-plane.js";
 import { StChatGroupBgConnPlane } from "./st/chat-group-bg-conn-plane.js";
+import { StAdvancedModulesPlane } from "./st/advanced-modules-plane.js";
 import { readRecentVanillaChat, searchVanillaChat } from "./st/chat-reader.js";
 import { readVanillaStLogs } from "./st/logs-reader.js";
 import { readSoulFile, updateSoulFile } from "./st/persona-soul.js";
@@ -28,6 +29,7 @@ const charWorldbook = new StCharacterWorldbookPlane(config, http);
 const presetsRegexQr = new StPresetsRegexQrPlane(config, http);
 const extPersona = new StExtensionPersonaPlane(config, http);
 const chatGroupBgConn = new StChatGroupBgConnPlane(config, http);
+const advancedModules = new StAdvancedModulesPlane(config, http);
 const nora = new NoraControlPlane(config, http);
 const mcp = new McpServer({
   name: "st-mcp",
@@ -1121,7 +1123,7 @@ server.tool(
   {
     action: z.enum(["list_st", "list_pre_edit", "make_st", "restore_st"]),
     name: z.string().min(1).max(260).optional(),
-    domain: z.enum(["preset", "worldbook", "regex", "quick-reply", "character", "appearance", "tag", "theme", "persona", "variables", "snapshot"]).optional(),
+    domain: z.enum(["preset", "worldbook", "regex", "quick-reply", "character", "appearance", "tag", "theme", "persona", "variables", "snapshot", "advanced"]).optional(),
     limit: z.number().int().min(1).max(200).optional(),
     confirm: z.boolean().optional(),
   },
@@ -1191,6 +1193,150 @@ server.tool(
     confirm: z.boolean().optional(),
   },
   async (request) => textResult(await chatGroupBgConn.manageConnectionProfile(request)),
+);
+
+server.tool(
+  "st.databank.manage",
+  "Manage SillyTavern Data Bank attachments: read-only list (bounded summary of global/character/disabled attachments), or confirmed upload (safe local file <=12 MiB via /api/files/upload), delete (/api/files/delete), and set_disabled (toggles disabled_attachments) with pre-edit snapshots.",
+  {
+    action: z.enum(["list", "upload", "delete", "set_disabled"]),
+    scope: z.enum(["global", "character", "all"]).optional(),
+    avatar: z.string().min(1).max(200).optional(),
+    filePath: z.string().min(1).optional(),
+    name: z.string().min(1).max(260).optional(),
+    url: z.string().min(1).max(500).optional(),
+    disabled: z.boolean().optional(),
+    limit: z.number().int().min(1).max(200).optional(),
+    maxChars: z.number().int().min(500).max(16000).optional(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await advancedModules.manageDatabank(request)),
+);
+
+server.tool(
+  "st.summarize.manage",
+  "Manage SillyTavern Summarize settings (extension_settings.memory) and chat header memory (chat_metadata.memory): read-only get_settings/get_chat_memory, or confirmed update_settings/set_chat_memory with pre-edit snapshots. Never modifies chat messages and never triggers background model calls.",
+  {
+    action: z.enum(["get_settings", "update_settings", "get_chat_memory", "set_chat_memory"]),
+    patch: z.record(z.unknown()).optional(),
+    avatar: z.string().min(1).max(200).optional(),
+    chatFile: z.string().min(1).max(260).optional(),
+    isGroup: z.boolean().optional(),
+    memory: z.union([z.string().max(100000), z.record(z.unknown()), z.null()]).optional(),
+    maxChars: z.number().int().min(500).max(16000).optional(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await advancedModules.manageSummarize(request)),
+);
+
+server.tool(
+  "st.vectors.manage",
+  "Manage SillyTavern Vector Storage settings and collections: read-only get_settings & list (/api/vectors/list), or confirmed update_settings (non-secret extension_settings.vectors), delete (/api/vectors/delete), purge (/api/vectors/purge), and purge_all (/api/vectors/purge-all).",
+  {
+    action: z.enum(["get_settings", "update_settings", "list", "delete", "purge", "purge_all"]),
+    patch: z.record(z.unknown()).optional(),
+    collectionId: z.string().min(1).max(260).optional(),
+    source: z.string().min(1).max(80).optional(),
+    hashes: z.array(z.union([z.number(), z.string()])).max(1000).optional(),
+    limit: z.number().int().min(1).max(1000).optional(),
+    maxChars: z.number().int().min(500).max(16000).optional(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await advancedModules.manageVectors(request)),
+);
+
+server.tool(
+  "st.translate.manage",
+  "Manage SillyTavern Translate non-secret configuration (extension_settings.translate): read-only get_settings (strips all credentials) or confirmed update_settings (rejects sensitive keys, captures pre-edit snapshot). Zero external calls.",
+  {
+    action: z.enum(["get_settings", "update_settings"]),
+    patch: z.record(z.unknown()).optional(),
+    maxChars: z.number().int().min(500).max(16000).optional(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await advancedModules.manageTranslate(request)),
+);
+
+server.tool(
+  "st.sprites.manage",
+  "Manage SillyTavern character expression sprites & settings: read-only list (GET /api/sprites/get + expressions/expressionOverrides), or confirmed upload (<=12 MiB image via /api/sprites/upload), delete (/api/sprites/delete), and update_settings with pre-edit snapshots.",
+  {
+    action: z.enum(["list", "upload", "delete", "update_settings"]),
+    name: z.string().min(1).max(260).optional(),
+    label: z.string().min(1).max(120).optional(),
+    spriteName: z.string().min(1).max(120).optional(),
+    filePath: z.string().min(1).optional(),
+    expressions: z.record(z.unknown()).optional(),
+    expressionOverrides: z.array(z.unknown()).max(500).optional(),
+    limit: z.number().int().min(1).max(200).optional(),
+    maxChars: z.number().int().min(500).max(16000).optional(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await advancedModules.manageSprites(request)),
+);
+
+server.tool(
+  "st.gallery.manage",
+  "Manage existing SillyTavern Gallery image files (never generates images): read-only list_folders (/api/images/folders) & list (/api/images/list/:folder), or confirmed upload (safe local image <=12 MiB via /api/images/upload) and delete (/api/images/delete).",
+  {
+    action: z.enum(["list_folders", "list", "upload", "delete"]),
+    folder: z.string().min(1).max(200).optional(),
+    sortField: z.enum(["date", "name"]).optional(),
+    sortOrder: z.enum(["asc", "desc"]).optional(),
+    filePath: z.string().min(1).optional(),
+    filename: z.string().min(1).max(200).optional(),
+    imagePath: z.string().min(1).max(500).optional(),
+    limit: z.number().int().min(1).max(200).optional(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await advancedModules.manageGallery(request)),
+);
+
+server.tool(
+  "st.assets.manage",
+  "Manage SillyTavern asset packs (bgm/ambient/blip/live2d/vrm/character): read-only list (/api/assets/get) & list_character (/api/assets/character), or confirmed delete (/api/assets/delete) with readback verification.",
+  {
+    action: z.enum(["list", "list_character", "delete"]),
+    name: z.string().min(1).max(200).optional(),
+    category: z.enum(["bgm", "ambient", "blip", "live2d", "vrm", "character"]).optional(),
+    filename: z.string().min(1).max(260).optional(),
+    limit: z.number().int().min(1).max(200).optional(),
+    maxChars: z.number().int().min(500).max(16000).optional(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await advancedModules.manageAssets(request)),
+);
+
+server.tool(
+  "st.advanced_ui.manage",
+  "Manage SillyTavern Logit Bias presets (oai_settings.bias_preset*), CFG Scale (extension_settings.cfg), and MovingUI layout (power_user.movingUI*): read-only get, or confirmed update_logit_bias/update_cfg/update_moving_ui with whitelist merge and pre-edit snapshots.",
+  {
+    action: z.enum(["get", "update_logit_bias", "update_cfg", "update_moving_ui"]),
+    biasPresetSelected: z.string().max(200).nullable().optional(),
+    biasPresets: z.record(z.array(z.object({
+      text: z.string().max(500),
+      value: z.number().min(-100).max(100),
+      id: z.string().max(120).optional(),
+    })).max(500)).optional(),
+    deletePresetName: z.string().min(1).max(200).optional(),
+    cfg: z.record(z.unknown()).optional(),
+    movingUI: z.boolean().optional(),
+    movingUIPreset: z.string().max(200).optional(),
+    movingUIState: z.record(z.unknown()).optional(),
+    resetMovingUIState: z.boolean().optional(),
+    maxChars: z.number().int().min(500).max(16000).optional(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await advancedModules.manageAdvancedUi(request)),
+);
+
+server.tool(
+  "st.config.inspect",
+  "Strictly read-only diagnostic inspection of SillyTavern runtime config.yaml. Recursively strips/redacts basicAuthUser, password, cookie, secret, token, key, whitelist, and URL credentials; never modifies config.yaml.",
+  {
+    maxChars: z.number().int().min(1000).max(24000).optional(),
+  },
+  async (request) => textResult(await advancedModules.inspectStConfig(request)),
 );
 
 server.tool(

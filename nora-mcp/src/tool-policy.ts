@@ -25,6 +25,7 @@ export const READ_TOOLS = new Set([
   "st.group.list", "st.background.list", "st.connection.get", "st.connection.secrets_list",
   "st.worldbook.settings_get", "st.tag.list",
   "st.chat.recent", "st.chat.group_read", "st.tokenizer.count",
+  "st.config.inspect",
 ]);
 export const WRITE_TOOLS = new Set([
   "nora.backup.download", "nora.backup.protect", "nora.backup.delete", "nora.backup.restore",
@@ -56,6 +57,14 @@ export const WRITE_TOOLS = new Set([
   "st.connection.update",
   "st.connection.configure",
   "st.connection.profile_manage",
+  "st.databank.manage",
+  "st.summarize.manage",
+  "st.vectors.manage",
+  "st.translate.manage",
+  "st.sprites.manage",
+  "st.gallery.manage",
+  "st.assets.manage",
+  "st.advanced_ui.manage",
 ]);
 
 const VANILLA_ST_CONFIRM_TOOLS = new Set([
@@ -107,6 +116,14 @@ const VANILLA_ST_CONFIRM_TOOLS = new Set([
   "st.connection.update",
   "st.connection.configure",
   "st.connection.profile_manage",
+  "st.databank.manage",
+  "st.summarize.manage",
+  "st.vectors.manage",
+  "st.translate.manage",
+  "st.sprites.manage",
+  "st.gallery.manage",
+  "st.assets.manage",
+  "st.advanced_ui.manage",
 ]);
 
 const VANILLA_NORA_TOOLS = new Set([
@@ -137,6 +154,14 @@ export const MIXED_READ_WRITE_TOOLS = new Set([
   "st.variables.manage",
   "st.extension.git",
   "st.snapshot.manage",
+  "st.databank.manage",
+  "st.summarize.manage",
+  "st.vectors.manage",
+  "st.translate.manage",
+  "st.sprites.manage",
+  "st.gallery.manage",
+  "st.assets.manage",
+  "st.advanced_ui.manage",
 ]);
 
 export function isVanillaStTool(name: string): boolean {
@@ -244,7 +269,15 @@ export function createToolRegistrar(server: McpServer, config: NoraMcpConfig, ht
           || (name === "st.chat.bookmarks" && args.action === "list")
           || (name === "st.variables.manage" && args.action === "get")
           || (name === "st.extension.git" && (args.action === "version" || args.action === "branches"))
-          || (name === "st.snapshot.manage" && (args.action === "list_st" || args.action === "list_pre_edit"));
+          || (name === "st.snapshot.manage" && (args.action === "list_st" || args.action === "list_pre_edit"))
+          || (name === "st.databank.manage" && args.action === "list")
+          || (name === "st.summarize.manage" && (args.action === "get_settings" || args.action === "get_chat_memory"))
+          || (name === "st.vectors.manage" && (args.action === "get_settings" || args.action === "list"))
+          || (name === "st.translate.manage" && args.action === "get_settings")
+          || (name === "st.sprites.manage" && args.action === "list")
+          || (name === "st.gallery.manage" && (args.action === "list_folders" || args.action === "list"))
+          || (name === "st.assets.manage" && (args.action === "list" || args.action === "list_character"))
+          || (name === "st.advanced_ui.manage" && args.action === "get");
         if (config.mode === "read-only" && !readOnly && !isReadOnlySubAction) {
           throw new NoraRequestError("Write actions are disabled in read-only mode.", "NORA_READ_ONLY_DENIED");
         }
