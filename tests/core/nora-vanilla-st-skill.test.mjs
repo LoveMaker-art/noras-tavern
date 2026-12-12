@@ -579,3 +579,38 @@ test('st-mcp-wave2c-advanced (Wave 2C): all 9 advanced ST 1.19.1 tools are regis
     assert.ok(kbConn.includes('st.advanced_ui.manage'));
     assert.ok(kbConn.includes('st.config.inspect'));
 });
+
+test('L2 live-audit prompt tightening (E-01, E-07, E-21, E-23) is enforced across AGENTS.md and vanilla-st.md within AGENTS budget', () => {
+    const agents = read('nora/AGENTS.md');
+    const vanillaRef = read('nora/skills/creative/tavern/references/vanilla-st.md');
+
+    // Keep nora/AGENTS.md compact so it stays safely under Hermes context & staged line limits
+    const agentsLines = agents.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n');
+    assert.ok(agentsLines.length <= 60, `nora/AGENTS.md has ${agentsLines.length} lines (>60)`);
+    assert.ok(agents.length <= 6000, `nora/AGENTS.md has ${agents.length} chars (>6000)`);
+
+    for (const [label, text] of [
+        ['nora/AGENTS.md', agents],
+        ['nora/skills/creative/tavern/references/vanilla-st.md', vanillaRef],
+    ]) {
+        // E-01: Zero-character API key (no prefix/suffix/masked snippets like sk-xxx…1234; only 「已接收（不回显）」)
+        assert.match(text, /已接收（不回显）/, `${label} must require「已接收（不回显）」for API keys`);
+        assert.match(text, /sk-xxx…1234|掩码片段|masked (?:snippet|fragment)/i, `${label} must forbid masked API key snippets`);
+        assert.match(text, /前几位.*后几位|prefix\/suffix/i, `${label} must forbid echoing prefix/suffix characters of API keys`);
+
+        // E-07: Strict 1st-line, 1st-character bold refresh reminder with no leading opener
+        assert.match(text, /绝对第\s*1\s*行第\s*1\s*个字符/, `${label} must require refresh notice at absolute 1st line, 1st character`);
+        assert.match(text, /已完成两件事/, `${label} must forbid prepending openers like "已完成两件事"`);
+        assert.match(text, /办好了/, `${label} must forbid prepending openers like "办好了"`);
+
+        // E-21: Explicit ban on meta-talk (preserves US-002's zero-literal "大白话" anti-priming contract)
+        assert.match(text, /元话术/, `${label} must explicitly forbid 元话术 (meta-talk)`);
+        assert.match(text, /我来给你拆解/, `${label} must forbid "我来给你拆解" meta-talk`);
+        assert.match(text, /用白话拆给你听|用白话讲/, `${label} must forbid plain-language self-declaration meta-talk`);
+
+        // E-23: Strict multi-card disambiguation — never auto-pick 1st card from st.chat.recent timestamp
+        assert.match(text, /ambiguous-character/, `${label} must reference ambiguous-character status`);
+        assert.match(text, /st\.chat\.recent/, `${label} must reference st.chat.recent`);
+        assert.match(text, /最新时间戳.*拍板.*第\s*1\s*张|latest timestamp.*1st/i, `${label} must forbid auto-picking 1st card by st.chat.recent latest timestamp`);
+    }
+});
