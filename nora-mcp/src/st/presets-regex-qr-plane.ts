@@ -4,6 +4,7 @@ import path from "node:path";
 import type { NoraMcpConfig } from "../config.js";
 import { NoraRequestError } from "../errors.js";
 import { assertSafeRelativeSegment, resolveInsideRoot } from "./path-guard.js";
+import { redactSecrets } from "./redact.js";
 import {
   assertConfirmed,
   assertNoSensitiveFields,
@@ -161,6 +162,166 @@ export interface UpsertQuickReplySetRequest {
   qrList: QuickReplyItemInput[];
   enableGlobal?: boolean;
   confirm?: boolean;
+}
+
+export interface ManageRegexRequest {
+  action: "reorder" | "preset_upsert" | "preset_delete" | "dry_run";
+  scope?: "global" | "character" | "preset";
+  avatar?: string;
+  presetName?: string;
+  apiId?: PresetApiId;
+  orderedIds?: string[];
+  id?: string;
+  scriptName?: string;
+  findRegex?: string;
+  replaceString?: string;
+  trimStrings?: string[];
+  placement?: number[];
+  disabled?: boolean;
+  markdownOnly?: boolean;
+  promptOnly?: boolean;
+  runOnEdit?: boolean;
+  substituteRegex?: 0 | 1 | 2;
+  minDepth?: number | null;
+  maxDepth?: number | null;
+  allowPresetRegex?: boolean;
+  sampleText?: string;
+  includeDisabled?: boolean;
+  confirm?: boolean;
+}
+
+export interface ManageQuickReplyRequest {
+  action: "bind_character" | "unbind_character" | "add_item" | "update_item" | "delete_item";
+  name: string;
+  avatar?: string;
+  isVisible?: boolean;
+  id?: number;
+  label?: string;
+  item?: Partial<QuickReplyItemInput>;
+  confirm?: boolean;
+}
+
+const MAX_DRY_RUN_INPUT_CHARS = 8000;
+const MAX_DRY_RUN_PATTERN_CHARS = 1000;
+const MAX_DRY_RUN_OUTPUT_CHARS = 12000;
+const MAX_DRY_RUN_MATCHES_PER_SCRIPT = 500;
+const SAFE_REGEX_FLAGS = new Set(["g", "i", "m", "s", "u"]);
+
+function hasUnsafeRegexPattern(pattern: string): boolean {
+  // Block nested quantifiers such as (a+)+, (a*)*, ([a-z]+){2,}, (.*)+ that cause catastrophic backtracking
+  if (/\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)\s*[+*?{]/.test(pattern)) return true;
+  if (/\((?:[^()\\]|\\.)*\{[0-9,]+\}(?:[^()\\]|\\.)*\)\s*[+*?{]/.test(pattern)) return true;
+  // Block huge repetition quantifiers like {1000,} or {0,9999}
+  if (/\{\s*\d{4,}\s*(?:,\s*\d*\s*)?\}/.test(pattern)) return true;
+  if (/\{\s*\d*\s*,\s*\d{4,}\s*\}/.test(pattern)) return true;
+  // Block backreferences followed by unbounded quantifiers
+  if (/\\[1-9]\s*[+*]/.test(pattern)) return true;
+  return false;
+}
+
+function compileSafeDryRunRegex(rawFindRegex: string): RegExp {
+  const raw = String(rawFindRegex || "");
+  if (!raw || raw.length > MAX_DRY_RUN_PATTERN_CHARS) {
+    throw new NoraRequestError(
+      `findRegex must be between 1 and ${MAX_DRY_RUN_PATTERN_CHARS} characters.`,
+      "NORA_REGEX_INVALID",
+    );
+  }
+  let pattern = raw;
+  let flags = "g";
+  const slashMatch = /^\/([\s\S]*)\/([a-zA-Z]*)$/.exec(raw);
+  if (slashMatch) {
+    pattern = slashMatch[1];
+    flags = slashMatch[2] || "";
+  }
+  if (!pattern) {
+    throw new NoraRequestError("findRegex pattern must not be empty.", "NORA_REGEX_INVALID");
+  }
+  for (const ch of flags) {
+    if (!SAFE_REGEX_FLAGS.has(ch)) {
+      throw new NoraRequestError(`Unsupported regex flag '${ch}' in dry_run.`, "NORA_REGEX_INVALID");
+    }
+  }
+  if (hasUnsafeRegexPattern(pattern)) {
+    throw new NoraRequestError(
+      "Regex pattern contains nested or unbounded quantifiers blocked by ReDoS safety guard.",
+      "NORA_REGEX_UNSAFE_PATTERN",
+    );
+  }
+  try {
+    return new RegExp(pattern, flags);
+  } catch (error) {
+    throw new NoraRequestError(
+      `Invalid regex syntax: ${error instanceof Error ? error.message : String(error)}`,
+      "NORA_REGEX_INVALID",
+    );
+  }
+}
+
+function applySafeRegexScript(
+  script: { findRegex: string; replaceString: string; trimStrings?: string[] },
+  input: string,
+): { output: string; matchCount: number; matchLimitHit: boolean } {
+  const regex = compileSafeDryRunRegex(script.findRegex);
+  const trimStrings = Array.isArray(script.trimStrings)
+    ? script.trimStrings.filter((t): t is string => typeof t === "string" && t.length > 0)
+    : [];
+  const rawReplace = typeof script.replaceString === "string" ? script.replaceString : "";
+  const template = rawReplace.replace(/\{\{match\}\}/gi, "$0");
+
+  const renderReplacement = (match: RegExpExecArray): string => {
+    return template.replace(/\$(\d+)|\$<([^>]+)>/g, (_, num: string | undefined, groupName: string | undefined) => {
+      let captured: string | undefined;
+      if (num !== undefined) {
+        captured = match[Number(num)];
+      } else if (groupName !== undefined) {
+        captured = match.groups ? match.groups[groupName] : undefined;
+      }
+      if (!captured) return "";
+      let cleaned = captured;
+      for (const trim of trimStrings) {
+        cleaned = cleaned.replaceAll(trim, "");
+      }
+      return cleaned;
+    });
+  };
+
+  if (!regex.global) {
+    const match = regex.exec(input);
+    if (!match) return { output: input, matchCount: 0, matchLimitHit: false };
+    const replaced = renderReplacement(match);
+    const out = input.slice(0, match.index) + replaced + input.slice(match.index + match[0].length);
+    return { output: out, matchCount: 1, matchLimitHit: false };
+  }
+
+  let output = "";
+  let lastIndex = 0;
+  let matchCount = 0;
+  let matchLimitHit = false;
+  regex.lastIndex = 0;
+
+  while (true) {
+    const match = regex.exec(input);
+    if (!match) break;
+    if (matchCount >= MAX_DRY_RUN_MATCHES_PER_SCRIPT) {
+      matchLimitHit = true;
+      break;
+    }
+    output += input.slice(lastIndex, match.index);
+    output += renderReplacement(match);
+    lastIndex = match.index + match[0].length;
+    matchCount += 1;
+    if (output.length > MAX_DRY_RUN_OUTPUT_CHARS * 2) {
+      matchLimitHit = true;
+      break;
+    }
+    if (match[0].length === 0) {
+      regex.lastIndex += 1;
+      if (regex.lastIndex > input.length) break;
+    }
+  }
+  output += input.slice(lastIndex);
+  return { output, matchCount, matchLimitHit };
 }
 
 export class StPresetsRegexQrPlane {
@@ -1111,6 +1272,579 @@ export class StPresetsRegexQrPlane {
       deleted: true,
       reloadRequired: true,
       name: safeName,
+      preEditSnapshot,
+    };
+  }
+
+  private async readPresetRegexScripts(apiId: PresetApiId, presetName: string): Promise<{
+    safePresetName: string;
+    preset: Record<string, unknown>;
+    scripts: Record<string, unknown>[];
+  }> {
+    const safePresetName = assertSafeRelativeSegment(presetName.trim(), "presetName");
+    const folder = this.presetFolder(apiId);
+    const filePath = await resolveInsideRoot(folder, `${safePresetName}.json`, { rejectSymlinkLeaf: true });
+    const parsed = JSON.parse(await fs.readFile(filePath, "utf8"));
+    if (!isRecord(parsed)) {
+      throw new NoraRequestError("Preset file is not a valid JSON object.", "NORA_PRESET_INVALID");
+    }
+    const extensions = isRecord(parsed.extensions) ? parsed.extensions : {};
+    const scripts = Array.isArray(extensions.regex_scripts)
+      ? extensions.regex_scripts.filter(isRecord).map((s) => ({ ...s }))
+      : [];
+    return { safePresetName, preset: parsed, scripts };
+  }
+
+  private async writePresetRegexScripts(
+    apiId: PresetApiId,
+    safePresetName: string,
+    preset: Record<string, unknown>,
+    scripts: Record<string, unknown>[],
+  ): Promise<Record<string, unknown>[]> {
+    const existingExt = isRecord(preset.extensions) ? { ...preset.extensions } : {};
+    const nextPreset: Record<string, unknown> = {
+      ...preset,
+      extensions: {
+        ...existingExt,
+        regex_scripts: scripts,
+      },
+    };
+    assertNoSensitiveFields(nextPreset, "preset");
+    await this.http.post("/api/presets/save", {
+      apiId,
+      name: safePresetName,
+      preset: nextPreset,
+    });
+    const verified = await this.readPresetRegexScripts(apiId, safePresetName);
+    return verified.scripts;
+  }
+
+  private async ensurePresetRegexAllowed(apiId: PresetApiId, safePresetName: string): Promise<boolean> {
+    const { settings } = await readStSettings(this.http);
+    const extSettings = isRecord(settings.extension_settings) ? { ...settings.extension_settings } : {};
+    const allowedMap = isRecord(extSettings.preset_allowed_regex) ? { ...extSettings.preset_allowed_regex } : {};
+    const currentList = Array.isArray(allowedMap[apiId])
+      ? (allowedMap[apiId] as unknown[]).filter((item): item is string => typeof item === "string")
+      : [];
+    if (currentList.includes(safePresetName)) {
+      return true;
+    }
+    allowedMap[apiId] = [...currentList, safePresetName];
+    extSettings.preset_allowed_regex = allowedMap;
+    await saveStSettings(this.http, {
+      ...settings,
+      extension_settings: extSettings,
+    });
+    const after = await readStSettings(this.http);
+    const afterExt = isRecord(after.settings.extension_settings) ? after.settings.extension_settings : {};
+    const afterMap = isRecord(afterExt.preset_allowed_regex) ? afterExt.preset_allowed_regex : {};
+    const afterList = Array.isArray(afterMap[apiId]) ? afterMap[apiId] : [];
+    if (!afterList.includes(safePresetName)) {
+      throw new NoraRequestError("Failed to verify preset_allowed_regex update.", "NORA_SETTINGS_VERIFY_FAILED");
+    }
+    return true;
+  }
+
+  async manageRegex(request: ManageRegexRequest): Promise<Record<string, unknown>> {
+    if (request.action === "dry_run") {
+      if (typeof request.sampleText !== "string") {
+        throw new NoraRequestError("sampleText is required for regex dry_run.", "NORA_REGEX_INVALID");
+      }
+      if (request.sampleText.length > MAX_DRY_RUN_INPUT_CHARS) {
+        throw new NoraRequestError(
+          `sampleText exceeds maximum length of ${MAX_DRY_RUN_INPUT_CHARS} characters.`,
+          "NORA_REGEX_INPUT_TOO_LARGE",
+        );
+      }
+
+      let candidateScripts: Array<{ id: string; scriptName: string; findRegex: string; replaceString: string; trimStrings: string[]; disabled: boolean }> = [];
+      if (request.findRegex !== undefined) {
+        candidateScripts = [{
+          id: request.id || "inline-dry-run",
+          scriptName: request.scriptName || "inline-dry-run",
+          findRegex: request.findRegex,
+          replaceString: request.replaceString ?? "",
+          trimStrings: Array.isArray(request.trimStrings) ? request.trimStrings : [],
+          disabled: false,
+        }];
+      } else {
+        const scope = request.scope || "global";
+        let rawScripts: Record<string, unknown>[] = [];
+        if (scope === "preset") {
+          if (!request.presetName) {
+            throw new NoraRequestError("presetName is required when scope is 'preset'.", "NORA_PRESET_INVALID");
+          }
+          const loaded = await this.readPresetRegexScripts(request.apiId || "openai", request.presetName);
+          rawScripts = loaded.scripts;
+        } else {
+          const loaded = await this.readRegexList(scope, request.avatar);
+          rawScripts = loaded.scripts;
+        }
+        candidateScripts = rawScripts
+          .filter((s) => {
+            if (request.id && String(s.id || "") !== request.id) return false;
+            if (request.scriptName && String(s.scriptName || "") !== request.scriptName) return false;
+            if (request.includeDisabled !== true && s.disabled === true) return false;
+            return typeof s.findRegex === "string" && s.findRegex.length > 0;
+          })
+          .map((s) => ({
+            id: String(s.id || ""),
+            scriptName: String(s.scriptName || ""),
+            findRegex: String(s.findRegex || ""),
+            replaceString: typeof s.replaceString === "string" ? s.replaceString : "",
+            trimStrings: Array.isArray(s.trimStrings) ? s.trimStrings.filter((t): t is string => typeof t === "string") : [],
+            disabled: Boolean(s.disabled),
+          }));
+      }
+
+      let currentText = request.sampleText;
+      let totalMatches = 0;
+      const scriptsEvaluated: Array<{ id: string; scriptName: string; matched: boolean; matchCount: number; matchLimitHit: boolean }> = [];
+
+      for (const script of candidateScripts) {
+        const step = applySafeRegexScript(script, currentText);
+        currentText = step.output;
+        totalMatches += step.matchCount;
+        scriptsEvaluated.push({
+          id: script.id,
+          scriptName: script.scriptName,
+          matched: step.matchCount > 0,
+          matchCount: step.matchCount,
+          matchLimitHit: step.matchLimitHit,
+        });
+      }
+
+      const redactedOutput = redactSecrets(currentText);
+      const boundedOutput = truncateText(redactedOutput, MAX_DRY_RUN_OUTPUT_CHARS);
+
+      return {
+        ok: true,
+        readOnly: true,
+        jsExecuted: false,
+        action: "dry_run",
+        inputLength: request.sampleText.length,
+        outputLength: boundedOutput.totalChars,
+        outputTruncated: boundedOutput.truncated,
+        outputText: boundedOutput.text,
+        totalMatches,
+        scriptsEvaluated,
+      };
+    }
+
+    assertConfirmed(request.confirm);
+
+    if (request.action === "reorder") {
+      if (!Array.isArray(request.orderedIds) || request.orderedIds.length === 0) {
+        throw new NoraRequestError("orderedIds must be a non-empty array of regex ids or scriptNames.", "NORA_REGEX_INVALID");
+      }
+      const scope = request.scope || "global";
+      let scripts: Record<string, unknown>[];
+      let settings: Record<string, unknown> | undefined;
+      let presetMeta: { apiId: PresetApiId; safePresetName: string; preset: Record<string, unknown> } | null = null;
+
+      if (scope === "preset") {
+        if (!request.presetName) {
+          throw new NoraRequestError("presetName is required when scope is 'preset'.", "NORA_PRESET_INVALID");
+        }
+        const apiId = request.apiId || "openai";
+        const loaded = await this.readPresetRegexScripts(apiId, request.presetName);
+        scripts = loaded.scripts;
+        presetMeta = { apiId, safePresetName: loaded.safePresetName, preset: loaded.preset };
+      } else {
+        const loaded = await this.readRegexList(scope, request.avatar);
+        scripts = loaded.scripts;
+        settings = loaded.settings;
+      }
+
+      const used = new Set<number>();
+      const reordered: Record<string, unknown>[] = [];
+      for (const token of request.orderedIds) {
+        const clean = String(token || "").trim();
+        let idx = scripts.findIndex((s, i) => !used.has(i) && String(s.id || "") === clean);
+        if (idx < 0) {
+          idx = scripts.findIndex((s, i) => !used.has(i) && String(s.scriptName || "") === clean);
+        }
+        if (idx < 0) {
+          throw new NoraRequestError(`Regex script '${clean}' was not found in scope '${scope}'.`, "NORA_REGEX_NOT_FOUND");
+        }
+        used.add(idx);
+        reordered.push(scripts[idx]);
+      }
+      for (let i = 0; i < scripts.length; i += 1) {
+        if (!used.has(i)) reordered.push(scripts[i]);
+      }
+
+      const targetKey = scope === "character"
+        ? `character__${request.avatar}`
+        : scope === "preset" && presetMeta
+          ? `preset__${presetMeta.apiId}__${presetMeta.safePresetName}`
+          : "global";
+      const preEditSnapshot = await capturePreEditSnapshot({
+        stateRoot: resolveSnapshotStateRoot(this.config),
+        domain: "regex",
+        targetKey,
+        operation: "st.regex.manage:reorder",
+        state: { scope, scripts: structuredClone(scripts) },
+      });
+
+      let verifiedScripts: Record<string, unknown>[];
+      if (scope === "preset" && presetMeta) {
+        verifiedScripts = await this.writePresetRegexScripts(presetMeta.apiId, presetMeta.safePresetName, presetMeta.preset, reordered);
+      } else {
+        await this.writeRegexList(scope as "global" | "character", reordered, { avatar: request.avatar, settings });
+        verifiedScripts = (await this.readRegexList(scope as "global" | "character", request.avatar)).scripts;
+      }
+
+      const expectedIds = reordered.map((s) => String(s.id || s.scriptName || ""));
+      const actualIds = verifiedScripts.map((s) => String(s.id || s.scriptName || ""));
+      if (expectedIds.length !== actualIds.length || expectedIds.some((val, i) => actualIds[i] !== val)) {
+        throw new NoraRequestError("Regex reorder failed readback verification.", "NORA_REGEX_VERIFY_FAILED");
+      }
+
+      return {
+        ok: true,
+        saved: true,
+        verified: true,
+        reloadRequired: true,
+        action: "reorder",
+        scope,
+        ...(scope === "character" ? { avatar: request.avatar } : {}),
+        ...(presetMeta ? { apiId: presetMeta.apiId, presetName: presetMeta.safePresetName } : {}),
+        order: actualIds,
+        count: verifiedScripts.length,
+        preEditSnapshot,
+      };
+    }
+
+    // preset_upsert & preset_delete
+    if (!request.presetName || !request.presetName.trim()) {
+      throw new NoraRequestError("presetName is required for preset regex operations.", "NORA_PRESET_INVALID");
+    }
+    const apiId = request.apiId || "openai";
+    const { safePresetName, preset, scripts } = await this.readPresetRegexScripts(apiId, request.presetName);
+
+    if (request.action === "preset_upsert") {
+      if (!request.scriptName || !request.scriptName.trim() || !request.findRegex || request.replaceString === undefined) {
+        throw new NoraRequestError("scriptName, findRegex, and replaceString are required for preset_upsert.", "NORA_REGEX_INVALID");
+      }
+      const existingIdx = request.id
+        ? scripts.findIndex((s) => String(s.id || "") === request.id)
+        : scripts.findIndex((s) => String(s.scriptName || "") === request.scriptName);
+      const id = existingIdx >= 0
+        ? String(scripts[existingIdx].id || request.id || crypto.randomUUID())
+        : (request.id || crypto.randomUUID());
+      const base = existingIdx >= 0 ? scripts[existingIdx] : {};
+      const nextScript: Record<string, unknown> = {
+        ...base,
+        id,
+        scriptName: request.scriptName,
+        findRegex: request.findRegex,
+        replaceString: request.replaceString,
+        trimStrings: request.trimStrings ?? (Array.isArray(base.trimStrings) ? base.trimStrings : []),
+        placement: request.placement ?? (Array.isArray(base.placement) ? base.placement : [2]),
+        disabled: request.disabled ?? (typeof base.disabled === "boolean" ? base.disabled : false),
+        markdownOnly: request.markdownOnly ?? (typeof base.markdownOnly === "boolean" ? base.markdownOnly : false),
+        promptOnly: request.promptOnly ?? (typeof base.promptOnly === "boolean" ? base.promptOnly : false),
+        runOnEdit: request.runOnEdit ?? (typeof base.runOnEdit === "boolean" ? base.runOnEdit : false),
+        substituteRegex: request.substituteRegex ?? (typeof base.substituteRegex === "number" ? base.substituteRegex : 0),
+        minDepth: request.minDepth !== undefined ? request.minDepth : (base.minDepth ?? null),
+        maxDepth: request.maxDepth !== undefined ? request.maxDepth : (base.maxDepth ?? null),
+      };
+
+      const preEditSnapshot = await capturePreEditSnapshot({
+        stateRoot: resolveSnapshotStateRoot(this.config),
+        domain: "regex",
+        targetKey: `preset__${apiId}__${safePresetName}`,
+        operation: "st.regex.manage:preset_upsert",
+        state: { apiId, presetName: safePresetName, scripts: structuredClone(scripts) },
+      });
+
+      const created = existingIdx < 0;
+      const nextScripts = [...scripts];
+      if (created) nextScripts.push(nextScript);
+      else nextScripts[existingIdx] = nextScript;
+
+      const verifiedScripts = await this.writePresetRegexScripts(apiId, safePresetName, preset, nextScripts);
+      const verified = verifiedScripts.find((s) => String(s.id || "") === id);
+      if (!verified) {
+        throw new NoraRequestError("Preset regex script failed readback verification.", "NORA_REGEX_VERIFY_FAILED");
+      }
+
+      let presetRegexAllowed: boolean | undefined;
+      if (request.allowPresetRegex !== false) {
+        presetRegexAllowed = await this.ensurePresetRegexAllowed(apiId, safePresetName);
+      }
+
+      return {
+        ok: true,
+        saved: true,
+        verified: true,
+        reloadRequired: true,
+        action: "preset_upsert",
+        apiId,
+        presetName: safePresetName,
+        id,
+        created,
+        ...(presetRegexAllowed !== undefined ? { presetRegexAllowed } : {}),
+        script: verified,
+        preEditSnapshot,
+      };
+    }
+
+    // preset_delete
+    if (!request.id && !request.scriptName) {
+      throw new NoraRequestError("Provide either id or scriptName for preset_delete.", "NORA_REGEX_NOT_FOUND");
+    }
+    const delIdx = scripts.findIndex((s) =>
+      (request.id && String(s.id || "") === request.id)
+      || (request.scriptName && String(s.scriptName || "") === request.scriptName),
+    );
+    if (delIdx < 0) {
+      throw new NoraRequestError("Target preset regex script was not found.", "NORA_REGEX_NOT_FOUND");
+    }
+
+    const preEditSnapshot = await capturePreEditSnapshot({
+      stateRoot: resolveSnapshotStateRoot(this.config),
+      domain: "regex",
+      targetKey: `preset__${apiId}__${safePresetName}`,
+      operation: "st.regex.manage:preset_delete",
+      state: { apiId, presetName: safePresetName, scripts: structuredClone(scripts) },
+    });
+
+    const removed = scripts[delIdx];
+    const remaining = scripts.filter((_, i) => i !== delIdx);
+    const verifiedScripts = await this.writePresetRegexScripts(apiId, safePresetName, preset, remaining);
+    if (verifiedScripts.length !== remaining.length) {
+      throw new NoraRequestError("Preset regex deletion failed readback verification.", "NORA_REGEX_VERIFY_FAILED");
+    }
+
+    return {
+      ok: true,
+      saved: true,
+      deleted: true,
+      verified: true,
+      reloadRequired: true,
+      action: "preset_delete",
+      apiId,
+      presetName: safePresetName,
+      id: String(removed.id || ""),
+      scriptName: String(removed.scriptName || ""),
+      preEditSnapshot,
+    };
+  }
+
+  private async loadExistingQuickReplySet(safeName: string): Promise<Record<string, unknown> | null> {
+    const qrDir = path.join(this.config.userDataRoot, "QuickReplies");
+    try {
+      const existingPath = await resolveInsideRoot(qrDir, `${safeName}.json`, { rejectSymlinkLeaf: true });
+      const parsed = JSON.parse(await fs.readFile(existingPath, "utf8"));
+      if (isRecord(parsed)) return parsed;
+    } catch {
+      // Fallback to settings envelope
+    }
+    const { envelope } = await readStSettings(this.http);
+    const presets = Array.isArray(envelope.quickReplyPresets) ? envelope.quickReplyPresets.filter(isRecord) : [];
+    const found = presets.find((p) => p.name === safeName);
+    return found ? structuredClone(found) : null;
+  }
+
+  async manageQuickReply(request: ManageQuickReplyRequest): Promise<Record<string, unknown>> {
+    assertConfirmed(request.confirm);
+    const safeName = assertSafeRelativeSegment(request.name.trim(), "quick reply set name");
+
+    if (request.action === "bind_character" || request.action === "unbind_character") {
+      if (!request.avatar || !request.avatar.trim()) {
+        throw new NoraRequestError("avatar is required for character Quick Reply binding.", "NORA_AVATAR_REQUIRED");
+      }
+      const safeAvatar = assertSafeRelativeSegment(request.avatar.trim(), "avatar");
+
+      if (request.action === "bind_character") {
+        const existsSet = await this.loadExistingQuickReplySet(safeName);
+        if (!existsSet) {
+          throw new NoraRequestError(`Quick Reply set '${safeName}' was not found.`, "NORA_QUICK_REPLY_NOT_FOUND");
+        }
+      }
+
+      const { settings } = await readStSettings(this.http);
+      const extSettings = isRecord(settings.extension_settings) ? { ...settings.extension_settings } : {};
+      const qrV2: Record<string, unknown> = isRecord(extSettings.quickReplyV2)
+        ? structuredClone(extSettings.quickReplyV2)
+        : { isEnabled: true, config: { setList: [] }, charConfig: {} };
+      const charConfig: Record<string, unknown> = isRecord(qrV2.charConfig) ? { ...qrV2.charConfig } : {};
+      const existingCharEntry = isRecord(charConfig[safeAvatar]) ? structuredClone(charConfig[safeAvatar] as Record<string, unknown>) : { setList: [] };
+      const rawSetList = Array.isArray(existingCharEntry.setList) ? existingCharEntry.setList.filter(isRecord) : [];
+
+      const preEditSnapshot = await capturePreEditSnapshot({
+        stateRoot: resolveSnapshotStateRoot(this.config),
+        domain: "quick-reply",
+        targetKey: `charConfig__${safeAvatar}`,
+        operation: `st.quick_reply.manage:${request.action}`,
+        state: { avatar: safeAvatar, charConfig: existingCharEntry },
+      });
+
+      let nextSetList: Record<string, unknown>[];
+      if (request.action === "bind_character") {
+        const isVisible = request.isVisible !== false;
+        const idx = rawSetList.findIndex((entry) => entry.set === safeName);
+        if (idx >= 0) {
+          nextSetList = rawSetList.map((entry, i) => (i === idx ? { ...entry, set: safeName, isVisible } : entry));
+        } else {
+          nextSetList = [...rawSetList, { set: safeName, isVisible }];
+        }
+      } else {
+        nextSetList = rawSetList.filter((entry) => entry.set !== safeName);
+      }
+
+      charConfig[safeAvatar] = { ...existingCharEntry, setList: nextSetList };
+      qrV2.charConfig = charConfig;
+      extSettings.quickReplyV2 = qrV2;
+
+      await saveStSettings(this.http, {
+        ...settings,
+        extension_settings: extSettings,
+      });
+
+      const after = await readStSettings(this.http);
+      const afterExt = isRecord(after.settings.extension_settings) ? after.settings.extension_settings : {};
+      const afterQrV2 = isRecord(afterExt.quickReplyV2) ? afterExt.quickReplyV2 : {};
+      const afterCharConfig = isRecord(afterQrV2.charConfig) ? afterQrV2.charConfig : {};
+      const afterEntry = isRecord(afterCharConfig[safeAvatar]) ? afterCharConfig[safeAvatar] as Record<string, unknown> : {};
+      const afterList = Array.isArray(afterEntry.setList) ? afterEntry.setList.filter(isRecord) : [];
+      const hasBinding = afterList.some((entry) => entry.set === safeName);
+      if ((request.action === "bind_character" && !hasBinding) || (request.action === "unbind_character" && hasBinding)) {
+        throw new NoraRequestError("Quick Reply character binding failed readback verification.", "NORA_QUICK_REPLY_VERIFY_FAILED");
+      }
+
+      return {
+        ok: true,
+        saved: true,
+        verified: true,
+        reloadRequired: true,
+        action: request.action,
+        name: safeName,
+        avatar: safeAvatar,
+        setList: afterList,
+        preEditSnapshot,
+      };
+    }
+
+    // Incremental item actions: add_item, update_item, delete_item
+    const existingSet = await this.loadExistingQuickReplySet(safeName);
+    if (!existingSet) {
+      throw new NoraRequestError(`Quick Reply set '${safeName}' was not found.`, "NORA_QUICK_REPLY_NOT_FOUND");
+    }
+    const existingItems = Array.isArray(existingSet.qrList) ? existingSet.qrList.filter(isRecord).map((entry) => structuredClone(entry)) : [];
+    const preEditSnapshot = await capturePreEditSnapshot({
+      stateRoot: resolveSnapshotStateRoot(this.config),
+      domain: "quick-reply",
+      targetKey: safeName,
+      operation: `st.quick_reply.manage:${request.action}`,
+      state: { name: safeName, set: existingSet },
+    });
+
+    let nextItems: Record<string, unknown>[];
+    let affectedItem: Record<string, unknown>;
+
+    if (request.action === "add_item") {
+      const input = request.item;
+      if (!input || !input.label || !input.label.trim() || typeof input.message !== "string") {
+        throw new NoraRequestError("item.label and item.message are required for add_item.", "NORA_QUICK_REPLY_INVALID");
+      }
+      const maxId = existingItems.reduce((acc, entry) => (typeof entry.id === "number" && entry.id > acc ? entry.id : acc), 0);
+      const nextId = input.id !== undefined ? input.id : maxId + 1;
+      if (existingItems.some((entry) => entry.id === nextId)) {
+        throw new NoraRequestError(`Quick Reply item id ${nextId} already exists in '${safeName}'.`, "NORA_QUICK_REPLY_CONFLICT");
+      }
+      affectedItem = {
+        icon: "",
+        showLabel: false,
+        title: input.title ?? "",
+        contextList: [],
+        preventAutoExecute: true,
+        isHidden: input.isHidden ?? false,
+        executeOnStartup: input.executeOnStartup ?? false,
+        executeOnUser: input.executeOnUser ?? false,
+        executeOnAi: input.executeOnAi ?? false,
+        executeOnChatChange: input.executeOnChatChange ?? false,
+        executeOnGroupMemberDraft: input.executeOnGroupMemberDraft ?? false,
+        executeOnNewChat: input.executeOnNewChat ?? false,
+        automationId: input.automationId ?? "",
+        id: nextId,
+        label: input.label,
+        message: input.message,
+      };
+      nextItems = [...existingItems, affectedItem];
+    } else if (request.action === "update_item") {
+      const targetId = request.id ?? request.item?.id;
+      const targetLabel = request.label ?? request.item?.label;
+      if (targetId === undefined && !targetLabel) {
+        throw new NoraRequestError("Provide id or label to identify the Quick Reply button to update.", "NORA_QUICK_REPLY_ITEM_NOT_FOUND");
+      }
+      const idx = targetId !== undefined
+        ? existingItems.findIndex((entry) => entry.id === targetId)
+        : existingItems.findIndex((entry) => String(entry.label || "") === targetLabel);
+      if (idx < 0) {
+        throw new NoraRequestError("Target Quick Reply button was not found.", "NORA_QUICK_REPLY_ITEM_NOT_FOUND");
+      }
+      const patch = request.item || {};
+      affectedItem = {
+        ...existingItems[idx],
+        ...(patch.label !== undefined ? { label: patch.label } : {}),
+        ...(patch.message !== undefined ? { message: patch.message } : {}),
+        ...(patch.title !== undefined ? { title: patch.title } : {}),
+        ...(patch.isHidden !== undefined ? { isHidden: patch.isHidden } : {}),
+        ...(patch.automationId !== undefined ? { automationId: patch.automationId } : {}),
+        ...(patch.executeOnStartup !== undefined ? { executeOnStartup: patch.executeOnStartup } : {}),
+        ...(patch.executeOnUser !== undefined ? { executeOnUser: patch.executeOnUser } : {}),
+        ...(patch.executeOnAi !== undefined ? { executeOnAi: patch.executeOnAi } : {}),
+        ...(patch.executeOnChatChange !== undefined ? { executeOnChatChange: patch.executeOnChatChange } : {}),
+        ...(patch.executeOnGroupMemberDraft !== undefined ? { executeOnGroupMemberDraft: patch.executeOnGroupMemberDraft } : {}),
+        ...(patch.executeOnNewChat !== undefined ? { executeOnNewChat: patch.executeOnNewChat } : {}),
+      };
+      nextItems = existingItems.map((entry, i) => (i === idx ? affectedItem : entry));
+    } else {
+      // delete_item
+      if (request.id === undefined && !request.label) {
+        throw new NoraRequestError("Provide id or label to delete a Quick Reply button.", "NORA_QUICK_REPLY_ITEM_NOT_FOUND");
+      }
+      const idx = request.id !== undefined
+        ? existingItems.findIndex((entry) => entry.id === request.id)
+        : existingItems.findIndex((entry) => String(entry.label || "") === request.label);
+      if (idx < 0) {
+        throw new NoraRequestError("Target Quick Reply button was not found.", "NORA_QUICK_REPLY_ITEM_NOT_FOUND");
+      }
+      affectedItem = existingItems[idx];
+      nextItems = existingItems.filter((_, i) => i !== idx);
+    }
+
+    const nextPayload: Record<string, unknown> = {
+      version: 2,
+      disableSend: false,
+      placeBeforeInput: false,
+      injectInput: false,
+      color: "rgba(0, 0, 0, 0)",
+      onlyBorderColor: false,
+      ...existingSet,
+      name: safeName,
+      qrList: nextItems,
+    };
+    await this.http.post("/api/quick-replies/save", nextPayload, { acceptTextOk: true });
+
+    const verifySet = await this.loadExistingQuickReplySet(safeName);
+    const verifiedList = verifySet && Array.isArray(verifySet.qrList) ? verifySet.qrList.filter(isRecord) : [];
+    if (verifiedList.length !== nextItems.length) {
+      throw new NoraRequestError("Quick Reply item update failed readback verification.", "NORA_QUICK_REPLY_VERIFY_FAILED");
+    }
+
+    return {
+      ok: true,
+      saved: true,
+      verified: true,
+      reloadRequired: true,
+      action: request.action,
+      name: safeName,
+      buttonCount: verifiedList.length,
+      item: affectedItem,
       preEditSnapshot,
     };
   }

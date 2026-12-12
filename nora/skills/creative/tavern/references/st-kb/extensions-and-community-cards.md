@@ -47,11 +47,12 @@
 ---
 
 ## 4. 对应 `st-mcp` 工具与硬护栏
-- 只读 / 仅暂存不写酒馆：`st.card.search_public`、`st.card.fetch_public`（仅暂存并自动预检，不静默导入）、`st.card.preflight`、`st.extension.registry`、`st.extension.settings_get`（递归剥离所有 `key`/`token`/`secret`/`password`/`auth` 凭据字段）、`st.mvu.settings.get`、`st.mvu.entries`、`st.plugin.registry`。
+- 只读 / 仅暂存不写酒馆：`st.card.search_public`、`st.card.fetch_public`（仅暂存并自动预检，不静默导入）、`st.card.preflight`、`st.extension.registry`、`st.extension.git`（`version`/`branches` 查看当前提交与可用分支，自动脱敏远端凭据）、`st.extension.settings_get`（递归剥离所有 `key`/`token`/`secret`/`password`/`auth` 凭据字段）、`st.mvu.settings.get`、`st.mvu.entries`、`st.plugin.registry`。
 - 写入（均需 `confirm: true`）：
   - `st.extension.install`（>10s 操作，先告知预计等待 15–60 秒；隔离暂存、默认禁用安装）；
   - `st.extension.set_enabled`（二次确认启停）；
   - `st.extension.update`（>10s 操作，60s 超时拉取更新）；
+  - `st.extension.git`（`switch_branch` 切换第三方扩展分支，硬禁止修改内置/保留扩展）；
   - `st.extension.uninstall`（硬禁止卸载内置/保留扩展并自动清理禁用列表）；
   - `st.extension.settings_update`（仅改非敏感配置，代码层硬拒一切密钥/令牌字段）。
 - **刷新提醒**：扩展安装、更新、启停、卸载或配置修改后，回复**首行必须加粗**：`**请先刷新 SillyTavern 页面再继续操作**`。

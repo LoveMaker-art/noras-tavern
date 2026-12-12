@@ -507,3 +507,42 @@ test('st-mcp-wave2b-core (Wave 2B-1): all 8 new ST 1.19.1 tools are registered a
     assert.ok(kbPreset.includes('st.preset.manage'));
     assert.ok(kbConn.includes('st.theme.manage'));
 });
+
+test('st-mcp-wave2b-runtime (Wave 2B-2): all 11 new ST 1.19.1 runtime/interaction tools are registered and documented in vanilla-st.md and st-kb', () => {
+    const registeredTools = extractRegisteredMcpTools();
+    const vanillaRef = read('nora/skills/creative/tavern/references/vanilla-st.md');
+    const kbRegex = read('nora/skills/creative/tavern/references/st-kb/regex-and-quick-replies.md');
+    const kbChar = read('nora/skills/creative/tavern/references/st-kb/characters-and-personas.md');
+    const kbExt = read('nora/skills/creative/tavern/references/st-kb/extensions-and-community-cards.md');
+    const kbConn = read('nora/skills/creative/tavern/references/st-kb/connections-mobile-and-troubleshooting.md');
+
+    const wave2b2Tools = [
+        'st.regex.manage',
+        'st.quick_reply.manage',
+        'st.user_persona.manage',
+        'st.extension.git',
+        'st.chat.recent',
+        'st.chat.group_read',
+        'st.chat.import',
+        'st.chat.bookmarks',
+        'st.variables.manage',
+        'st.tokenizer.count',
+        'st.snapshot.manage',
+    ];
+    for (const toolName of wave2b2Tools) {
+        assert.ok(registeredTools.has(toolName), `Missing Wave 2B-2 tool in server.ts: ${toolName}`);
+        assert.ok(vanillaRef.includes(toolName), `vanilla-st.md must document ${toolName}`);
+    }
+
+    assert.ok(kbRegex.includes('st.regex.manage'));
+    assert.ok(kbRegex.includes('st.quick_reply.manage'));
+    assert.ok(kbChar.includes('st.user_persona.manage'));
+    assert.ok(kbChar.includes('st.chat.group_read'));
+    assert.ok(kbExt.includes('st.extension.git'));
+    assert.ok(kbConn.includes('st.chat.recent'));
+    assert.ok(kbConn.includes('st.chat.import'));
+    assert.ok(kbConn.includes('st.chat.bookmarks'));
+    assert.ok(kbConn.includes('st.variables.manage'));
+    assert.ok(kbConn.includes('st.tokenizer.count'));
+    assert.ok(kbConn.includes('st.snapshot.manage'));
+});

@@ -5,19 +5,21 @@ import path from "node:path";
 import { promisify } from "node:util";
 import type { NoraMcpConfig } from "../config.js";
 import { NoraRequestError } from "../errors.js";
-import { assertSafeRelativeSegment, resolveInsideRoot } from "./path-guard.js";
+import { assertNotCredentialPath, assertSafeRelativeSegment, resolveInsideRoot } from "./path-guard.js";
 import { redactSecrets } from "./redact.js";
 import {
   asStringArray,
   assertConfirmed,
   assertNoSensitiveFields,
   boundJsonValue,
+  capturePreEditSnapshot,
   deepMergePlainObjects,
   type HttpSubset,
   isRecord,
   measureJsonChars,
   readStSettings,
   RESERVED_EXTENSION_NAMES,
+  resolveSnapshotStateRoot,
   saveStSettings,
   stripSensitiveFields,
   truncateText,
@@ -27,6 +29,9 @@ const execFileAsync = promisify(execFile);
 
 const RESERVED_SETTINGS_KEYS = new Set(["disabledExtensions", "disabled_extensions"]);
 const PROTECTED_USER_AVATARS = new Set(["user-default.png"]);
+const ALLOWED_AVATAR_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif"]);
+const MAX_AVATAR_BYTES = 12 * 1024 * 1024;
+const SAFE_GIT_BRANCH_RE = /^[A-Za-z0-9._/-]{1,120}$/;
 const MINIMAL_AVATAR_PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
   "base64",
@@ -38,7 +43,14 @@ export interface ExtensionPersonaPlaneOptions {
   gitPullFn?: GitPullFunction;
 }
 
-type ConfigSubset = Pick<NoraMcpConfig, "userDataRoot" | "stRoot" | "gitTimeoutMs">;
+type ConfigSubset = Pick<NoraMcpConfig, "userDataRoot" | "stRoot" | "gitTimeoutMs">
+  & Partial<Pick<NoraMcpConfig, "stateRoot" | "uploadRoot">>;
+
+function sanitizeRemoteUrl(raw: unknown): string {
+  if (typeof raw !== "string" || !raw.trim()) return "";
+  const strippedCreds = raw.trim().replace(/(\/\/)[^/@\s]+@/, "$1");
+  return redactSecrets(strippedCreds).slice(0, 300);
+}
 
 async function defaultGitPull(targetDir: string, options: { timeoutMs: number }): Promise<string> {
   const { stdout } = await execFileAsync(
@@ -565,6 +577,260 @@ export class StExtensionPersonaPlane {
       isolatedFromNoraSoul: true,
       avatarId,
       avatarFileDeleted,
+    };
+  }
+
+  async manageUserPersona(request: {
+    action: "list_avatars" | "upload_avatar" | "switch_active";
+    filePath?: string;
+    overwriteName?: string;
+    avatarId?: string;
+    setDefault?: boolean;
+    confirm?: boolean;
+  }): Promise<Record<string, unknown>> {
+    if (request.action === "list_avatars") {
+      const raw = await this.http.post("/api/avatars/get", {});
+      let avatars: string[] = [];
+      if (Array.isArray(raw)) {
+        avatars = raw.filter((item): item is string => typeof item === "string").sort();
+      } else if (isRecord(raw) && Array.isArray(raw.avatars)) {
+        avatars = raw.avatars.filter((item): item is string => typeof item === "string").sort();
+      } else {
+        throw new NoraRequestError("Avatars endpoint returned an invalid response.", "NORA_INVALID_RESPONSE");
+      }
+      return {
+        ok: true,
+        readOnly: true,
+        isolatedFromNoraSoul: true,
+        action: "list_avatars",
+        count: avatars.length,
+        avatars,
+      };
+    }
+
+    assertConfirmed(request.confirm);
+
+    if (request.action === "upload_avatar") {
+      if (!request.filePath || !request.filePath.trim()) {
+        throw new NoraRequestError("filePath is required for upload_avatar.", "NORA_PERSONA_INVALID");
+      }
+      if (!this.config.uploadRoot) {
+        throw new NoraRequestError("uploadRoot is not configured for avatar upload.", "NORA_IMPORT_PATH_DENIED");
+      }
+      assertNotCredentialPath(request.filePath);
+      const resolved = await resolveInsideRoot(this.config.uploadRoot, request.filePath, {
+        rejectSymlinkLeaf: true,
+        code: "NORA_IMPORT_PATH_DENIED",
+      });
+      const ext = path.extname(resolved).toLowerCase();
+      if (!ALLOWED_AVATAR_EXTENSIONS.has(ext)) {
+        throw new NoraRequestError("User avatar image must be PNG, JPEG, WebP, or GIF.", "NORA_PERSONA_INVALID");
+      }
+      const stat = await fs.stat(resolved);
+      if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_AVATAR_BYTES) {
+        throw new NoraRequestError("User avatar image must be a regular file up to 12 MiB.", "NORA_PERSONA_INVALID");
+      }
+      const bytes = await fs.readFile(resolved);
+      const safeFileName = assertSafeRelativeSegment(path.basename(resolved), "avatar filename");
+      const safeOverwrite = request.overwriteName
+        ? assertSafeRelativeSegment(request.overwriteName.trim(), "overwriteName")
+        : undefined;
+
+      const form = new FormData();
+      form.set("avatar", new Blob([new Uint8Array(bytes)]), safeFileName);
+      if (safeOverwrite) {
+        form.set("overwrite_name", safeOverwrite);
+      }
+
+      const uploaded = await this.http.post("/api/avatars/upload", form);
+      const returnedAvatar = isRecord(uploaded) && typeof uploaded.path === "string" && uploaded.path.trim()
+        ? assertSafeRelativeSegment(uploaded.path.trim(), "uploaded avatar path")
+        : (safeOverwrite || safeFileName);
+
+      const listAfter = await this.manageUserPersona({ action: "list_avatars" });
+      const avatarsAfter = Array.isArray(listAfter.avatars) ? listAfter.avatars : [];
+      if (!avatarsAfter.includes(returnedAvatar)) {
+        throw new NoraRequestError("Uploaded user avatar was not found on readback.", "NORA_PERSONA_VERIFY_FAILED");
+      }
+
+      return {
+        ok: true,
+        saved: true,
+        verified: true,
+        reloadRequired: true,
+        isolatedFromNoraSoul: true,
+        action: "upload_avatar",
+        avatarId: returnedAvatar,
+        bytes: bytes.length,
+      };
+    }
+
+    // switch_active
+    if (!request.avatarId || !request.avatarId.trim()) {
+      throw new NoraRequestError("avatarId is required for switch_active.", "NORA_PERSONA_INVALID");
+    }
+    const avatarId = assertSafeRelativeSegment(request.avatarId.trim(), "avatarId");
+    const { settings } = await readStSettings(this.http);
+    const powerUser = isRecord(settings.power_user) ? { ...settings.power_user } : {};
+    const personas = isRecord(powerUser.personas) ? powerUser.personas : {};
+    const descriptions = isRecord(powerUser.persona_descriptions) ? powerUser.persona_descriptions : {};
+
+    if (!Object.prototype.hasOwnProperty.call(personas, avatarId) && !Object.prototype.hasOwnProperty.call(descriptions, avatarId)) {
+      throw new NoraRequestError(`User Persona '${avatarId}' not found.`, "NORA_PERSONA_NOT_FOUND");
+    }
+
+    const personaName = typeof personas[avatarId] === "string" && personas[avatarId].trim()
+      ? personas[avatarId].trim()
+      : path.parse(avatarId).name;
+    const descObj = isRecord(descriptions[avatarId]) ? descriptions[avatarId] as Record<string, unknown> : {};
+    const nextDescription = typeof descObj.description === "string" ? descObj.description : "";
+    const nextPosition = typeof descObj.position === "number" ? descObj.position : 0;
+    const nextDepth = typeof descObj.depth === "number" ? descObj.depth : 2;
+    const nextRole = typeof descObj.role === "number" ? descObj.role : 0;
+    const nextLorebook = typeof descObj.lorebook === "string" ? descObj.lorebook : "";
+
+    const preEditSnapshot = await capturePreEditSnapshot({
+      stateRoot: resolveSnapshotStateRoot(this.config),
+      domain: "persona",
+      targetKey: "active_user_persona",
+      operation: "st.user_persona.manage:switch_active",
+      state: {
+        user_avatar: settings.user_avatar,
+        username: settings.username,
+        default_persona: powerUser.default_persona,
+        persona_description: powerUser.persona_description,
+      },
+    });
+
+    powerUser.persona_description = nextDescription;
+    powerUser.persona_description_position = nextPosition;
+    powerUser.persona_description_depth = nextDepth;
+    powerUser.persona_description_role = nextRole;
+    powerUser.persona_description_lorebook = nextLorebook;
+    if (request.setDefault === true) {
+      powerUser.default_persona = avatarId;
+    }
+
+    await saveStSettings(this.http, {
+      ...settings,
+      user_avatar: avatarId,
+      username: personaName,
+      power_user: powerUser,
+    });
+
+    const after = await readStSettings(this.http);
+    const afterPu = isRecord(after.settings.power_user) ? after.settings.power_user : {};
+    if (after.settings.user_avatar !== avatarId || after.settings.username !== personaName) {
+      throw new NoraRequestError("Active User Persona switch failed readback verification.", "NORA_SETTINGS_VERIFY_FAILED");
+    }
+
+    return {
+      ok: true,
+      saved: true,
+      verified: true,
+      reloadRequired: true,
+      isolatedFromNoraSoul: true,
+      action: "switch_active",
+      avatarId,
+      name: personaName,
+      isDefault: afterPu.default_persona === avatarId,
+      preEditSnapshot,
+    };
+  }
+
+  async manageExtensionGit(request: {
+    action: "version" | "branches" | "switch_branch";
+    extensionName: string;
+    branch?: string;
+    global?: boolean;
+    confirm?: boolean;
+  }): Promise<Record<string, unknown>> {
+    const folderName = normalizeExtensionFolder(request.extensionName);
+    const canonicalRef = `third-party/${folderName}`;
+    const baseBody = {
+      extensionName: folderName,
+      ...(request.global === true ? { global: true } : {}),
+    };
+
+    if (request.action === "version") {
+      const resp = await this.http.post("/api/extensions/version", baseBody);
+      if (!isRecord(resp)) {
+        throw new NoraRequestError("Extension version endpoint returned an invalid response.", "NORA_INVALID_RESPONSE");
+      }
+      return {
+        ok: true,
+        readOnly: true,
+        action: "version",
+        extensionName: canonicalRef,
+        folderName,
+        currentBranchName: typeof resp.currentBranchName === "string" ? resp.currentBranchName : "",
+        currentCommitHash: typeof resp.currentCommitHash === "string" ? resp.currentCommitHash : "",
+        isUpToDate: Boolean(resp.isUpToDate),
+        remoteUrl: sanitizeRemoteUrl(resp.remoteUrl),
+      };
+    }
+
+    if (request.action === "branches") {
+      const resp = await this.http.post("/api/extensions/branches", baseBody);
+      if (!Array.isArray(resp)) {
+        throw new NoraRequestError("Extension branches endpoint returned an invalid response.", "NORA_INVALID_RESPONSE");
+      }
+      const branches = resp.filter(isRecord).map((b) => ({
+        current: Boolean(b.current),
+        commit: typeof b.commit === "string" ? b.commit : "",
+        name: typeof b.name === "string" ? b.name : "",
+        label: typeof b.label === "string" ? b.label : "",
+      }));
+      return {
+        ok: true,
+        readOnly: true,
+        action: "branches",
+        extensionName: canonicalRef,
+        folderName,
+        count: branches.length,
+        branches,
+      };
+    }
+
+    // switch_branch
+    assertConfirmed(request.confirm);
+    if (RESERVED_EXTENSION_NAMES.has(folderName.toLowerCase())) {
+      throw new NoraRequestError(
+        `Built-in or reserved extension '${folderName}' branch cannot be switched.`,
+        "NORA_EXTENSION_RESERVED_NAME",
+      );
+    }
+    const rawBranch = typeof request.branch === "string" ? request.branch.trim() : "";
+    if (!rawBranch || rawBranch.startsWith("-") || rawBranch.includes("..") || !SAFE_GIT_BRANCH_RE.test(rawBranch)) {
+      throw new NoraRequestError("Invalid git branch name.", "NORA_EXTENSION_BRANCH_INVALID");
+    }
+
+    await this.http.post("/api/extensions/switch", { ...baseBody, branch: rawBranch }, { acceptTextOk: true });
+
+    const expectedLocalBranch = rawBranch.replace(/^origin\//, "");
+    const verify = await this.manageExtensionGit({
+      action: "version",
+      extensionName: folderName,
+      global: request.global,
+    });
+    if (verify.currentBranchName !== expectedLocalBranch) {
+      throw new NoraRequestError(
+        `Extension branch switch failed readback verification (expected '${expectedLocalBranch}', got '${String(verify.currentBranchName)}').`,
+        "NORA_EXTENSION_VERIFY_FAILED",
+      );
+    }
+
+    return {
+      ok: true,
+      saved: true,
+      verified: true,
+      reloadRequired: true,
+      action: "switch_branch",
+      extensionName: canonicalRef,
+      folderName,
+      branch: expectedLocalBranch,
+      currentCommitHash: verify.currentCommitHash,
+      isUpToDate: verify.isUpToDate,
     };
   }
 }

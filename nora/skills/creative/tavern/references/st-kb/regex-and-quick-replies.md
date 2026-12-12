@@ -27,8 +27,8 @@ SillyTavern 内置的 Regex 扩展用于在**显示给玩家**或**发送给模�
 2. **标签原样露在外面**：检查对应正则是否被关掉（`disabled: true`），或全局正则先一步改掉了标签名导致局部正则匹配不到，或受 ST 1.19.1 `<style>` 安全策略限制（详见 [extensions-and-community-cards.md](extensions-and-community-cards.md)）。
 
 ### 对应 `st-mcp` 工具
-- 只读：`st.regex.registry`（全局正则）、`st.character.inspect`（查看角色卡 `extensions.regex_scripts`）。
-- 写入（均需 `confirm: true`）：`st.regex.upsert`（支持 `scope: "global" | "character"`）、`st.regex.set_enabled`、`st.regex.delete`。
+- 只读：`st.regex.registry`（全局正则）、`st.character.inspect`（查看角色卡 `extensions.regex_scripts`）、`st.regex.manage`（`action: "dry_run"`，输入样例文本 ≤8,000 字做受限安全试跑预览，绝不执行任意 JS）。
+- 写入（均需 `confirm: true`）：`st.regex.upsert`（支持 `scope: "global" | "character"`）、`st.regex.set_enabled`、`st.regex.delete`、`st.regex.manage`（`reorder` 调整执行顺序、`preset_upsert`/`preset_delete` 管理预设局部正则 `preset.extensions.regex_scripts`）。
 
 ---
 
@@ -49,4 +49,4 @@ Quick Replies 可在输入框上方生成一排自定义快捷按钮，点一下
 
 ### 对应 `st-mcp` 工具
 - 只读：`st.quick_reply.registry`。
-- 写入（均需 `confirm: true`）：`st.quick_reply.upsert_set`（创建/更新集合与按钮并可选全局启用）、`st.quick_reply.delete_set`。
+- 写入（均需 `confirm: true`）：`st.quick_reply.upsert_set`（创建/更新集合与按钮并可选全局启用）、`st.quick_reply.delete_set`、`st.quick_reply.manage`（`bind_character`/`unbind_character` 管理角色级 `charConfig` 绑定；`add_item`/`update_item`/`delete_item` 按 id 或 label 增量增删改单个按钮，无需整套重写）。
