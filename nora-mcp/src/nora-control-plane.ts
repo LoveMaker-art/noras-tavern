@@ -179,7 +179,7 @@ export class NoraControlPlane {
       stTools: {
         prefix: "st.*",
         owns: [
-          "SillyTavern characters, card dependency preflight (st.card.preflight), and official card import (st.character.import)",
+          "SillyTavern characters, public card search & staged fetch (st.card.search_public, st.card.fetch_public), card dependency preflight (st.card.preflight), and official card import (st.character.import)",
           "SillyTavern worldbooks",
           "Vanilla SillyTavern light read-only recent chat & keyword search (st.chat.read_recent, st.chat.search)",
           "Vanilla SillyTavern safe isolated extension install & toggle (st.extension.install, st.extension.set_enabled)",
@@ -228,7 +228,7 @@ export class NoraControlPlane {
           {
             domain: "characters",
             location: path.join(this.config.userDataRoot, "characters"),
-            readTools: ["st.card.preflight", "st.character.list", "st.character.inspect", "st.character.chats"],
+            readTools: ["st.card.preflight", "st.card.search_public", "st.card.fetch_public", "st.character.list", "st.character.inspect", "st.character.chats"],
             writeTools: ["st.character.import", "st.character.update", "st.character.delete", "st.character.export"],
           },
           {

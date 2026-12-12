@@ -394,7 +394,7 @@ export function validateSafeEndpointUrl(
   return trimmed;
 }
 
-async function assertSafeProbeTarget(
+export async function assertSafeProbeTarget(
   rawUrl: string,
   options?: ConnectionProbeOptions,
 ): Promise<{ parsed: URL; endpointHost: string }> {

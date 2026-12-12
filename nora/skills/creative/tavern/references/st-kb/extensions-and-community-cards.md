@@ -15,11 +15,14 @@
 
 ---
 
-## 2. 中文社区卡常见三大件协同关系（酒馆助手 + 提示词模板 + MVU）
+## 2. 外部公开找卡、直拉暂存与社区卡三大件协同（酒馆助手 + 提示词模板 + MVU）
 
-当玩家导入复杂中文社区卡（如带属性面板、好感度、背包、任务栏的 RPG/恋爱卡）时：
+当玩家想按口味外部找卡、贴来公开卡站链接，或自带复杂中文社区卡（如带属性面板、好感度、背包、任务栏的 RPG/恋爱卡）时：
 
-1. **先做只读依赖预检**：调用 `st.card.preflight` 检查卡片声明依赖（是否用到 `JS-Slash-Runner`、`ST-Prompt-Template`、`MVU`、局部正则与绑卡世界书），再用 `st.extension.registry` 对照当前启用状态。
+0. **公开免登录找卡与直拉暂存预检**：
+   - 按题材/关键词/标签找卡：调用只读 `st.card.search_public` 对接免登录公开源（Chub，≤8 秒超时、默认过滤 NSFW、最多返回 10 条精简摘要，不写入酒馆或磁盘），向玩家展示候选供挑选；绝不绕过需登录或带验证码的站点。
+   - 拉取选定卡或公开链接：调用 `st.card.fetch_public({ urlOrPath })`（支持 Chub 链接/`fullPath` 与公开 HTTPS `.png`/`.json` 卡直链，严格校验 HTTPS/SSRF），仅落盘至受控暂存目录并自动串联依赖预检，**绝不静默导入酒馆或静默安装插件**；向玩家如实说明卡内世界书、局部正则与缺失/未启用插件，经玩家确认后再按需补齐插件并调用 `st.character.import({ filePath: stagedFilePath, confirm: true })` 导入。
+1. **先做只读依赖预检**：对本地自带的 PNG/JSON 角色卡调用 `st.card.preflight` 检查卡片声明依赖（是否用到 `JS-Slash-Runner`、`ST-Prompt-Template`、`MVU`、局部正则与绑卡世界书），再用 `st.extension.registry` 对照当前启用状态。
 2. **各司其职**：
    - `ST-Prompt-Template` 负责把提示词/世界书里的条件模板渲染成最终发给模型的文本；
    - `JS-Slash-Runner`（酒馆助手）负责前端渲染卡片自带的交互面板、变量操作命令与局部前端逻辑；
@@ -44,7 +47,7 @@
 ---
 
 ## 4. 对应 `st-mcp` 工具与硬护栏
-- 只读：`st.card.preflight`、`st.extension.registry`、`st.extension.settings_get`（递归剥离所有 `key`/`token`/`secret`/`password`/`auth` 凭据字段）、`st.mvu.settings.get`、`st.mvu.entries`、`st.plugin.registry`。
+- 只读 / 仅暂存不写酒馆：`st.card.search_public`、`st.card.fetch_public`（仅暂存并自动预检，不静默导入）、`st.card.preflight`、`st.extension.registry`、`st.extension.settings_get`（递归剥离所有 `key`/`token`/`secret`/`password`/`auth` 凭据字段）、`st.mvu.settings.get`、`st.mvu.entries`、`st.plugin.registry`。
 - 写入（均需 `confirm: true`）：
   - `st.extension.install`（>10s 操作，先告知预计等待 15–60 秒；隔离暂存、默认禁用安装）；
   - `st.extension.set_enabled`（二次确认启停）；
