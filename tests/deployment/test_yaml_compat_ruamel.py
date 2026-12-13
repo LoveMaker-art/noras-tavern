@@ -1,6 +1,5 @@
 import ast
-import io
-import os
+import importlib.util
 import sys
 import tempfile
 import types
@@ -10,29 +9,45 @@ from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
+# Map each source-layout path to its projected delivery-layout path so the test
+# runs identically both in the author tree and inside tooling/run.mjs.
 MANAGED_YAML_FILES = [
-    "deployment/shared/liveware_notice.py",
-    "deployment/shared/services.py",
-    "deployment/shared/model_config.py",
-    "deployment/shared/hermes_model_state.py",
-    "deployment/shared/hermes_model_config.py",
-    "deployment/shared/nora_system.py",
-    "deployment/shared/nora_profile.py",
-    "deployment/runtime/nora-instance.py",
-    "deployment/runtime/nora-tavern-update-check.py",
-    "deployment/runtime/nora-tavern-card-send.py",
-    "deployment/install/vanilla_st_template.py",
-    "deployment/install/first_install.py",
-    "deployment/update/update.py",
-    "deployment/update/bootstrap.py",
-    "deployment/update/task.py",
-    "deployment/update/python_model.py",
-    "deployment/update/vanilla_st_migration.py",
-    "nora/skills/system/nora-updater/scripts/update.py",
-    "app/native_model_config.py",
-    "story-profile/core/story_profile.py",
-    "tooling/runtime/clawchat-bundle-audit.py",
+    ("deployment/shared/liveware_notice.py", "ops/updater/liveware_notice.py"),
+    ("deployment/shared/services.py", "ops/installer/launcher_services.py"),
+    ("deployment/shared/model_config.py", "ops/installer/model_config.py"),
+    ("deployment/shared/hermes_model_state.py", "ops/installer/hermes_model_state.py"),
+    ("deployment/shared/hermes_model_config.py", "ops/installer/hermes_model_config.py"),
+    ("deployment/shared/nora_system.py", "ops/installer/nora_system.py"),
+    ("deployment/shared/nora_profile.py", "ops/installer/nora_profile.py"),
+    ("deployment/runtime/nora-instance.py", "ops/scripts/nora-instance.py"),
+    ("deployment/runtime/nora-tavern-update-check.py", "ops/scripts/nora-tavern-update-check.py"),
+    ("deployment/runtime/nora-tavern-card-send.py", "ops/scripts/nora-tavern-card-send.py"),
+    ("deployment/install/vanilla_st_template.py", "ops/installer/vanilla_st_template.py"),
+    ("deployment/install/first_install.py", "ops/installer/first_install.py"),
+    ("deployment/update/update.py", "ops/updater/update.py"),
+    ("deployment/update/bootstrap.py", "ops/updater/bootstrap.py"),
+    ("deployment/update/task.py", "ops/updater/task.py"),
+    ("deployment/update/python_model.py", "ops/updater/python_model.py"),
+    ("deployment/update/vanilla_st_migration.py", "ops/updater/vanilla_st_migration.py"),
+    ("nora/skills/system/nora-updater/scripts/update.py", "ops/skills/system/nora-updater/scripts/update.py"),
+    ("app/native_model_config.py", "app/native_model_config.py"),
+    ("story-profile/core/story_profile.py", "app/story_profile_runtime/core/story_profile.py"),
+    ("tooling/runtime/clawchat-bundle-audit.py", "ops/installer/clawchat-bundle-audit.py"),
 ]
+
+
+def _resolve_file(source_rel: str, projected_rel: str) -> Path:
+    src = REPO_ROOT / source_rel
+    if src.is_file():
+        return src
+    return REPO_ROOT / projected_rel
+
+
+def _resolve_dir(source_rel: str, projected_rel: str) -> str:
+    src = REPO_ROOT / source_rel
+    if src.is_dir():
+        return str(src)
+    return str(REPO_ROOT / projected_rel)
 
 
 def _make_fake_ruamel_modules():
@@ -112,15 +127,27 @@ def _has_unguarded_yaml_import(source: str) -> list[int]:
     return sorted(unguarded)
 
 
+def _load_module_from(name: str, path: Path, extra_sys_path: Path | None = None):
+    if extra_sys_path is not None and str(extra_sys_path) not in sys.path:
+        sys.path.insert(0, str(extra_sys_path))
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
 class YamlCompatRuamelTests(unittest.TestCase):
     def test_no_unguarded_pyyaml_imports_in_runtime_and_deployment(self):
         offenders: dict[str, list[int]] = {}
-        for rel in MANAGED_YAML_FILES:
-            path = REPO_ROOT / rel
+        for source_rel, projected_rel in MANAGED_YAML_FILES:
+            path = _resolve_file(source_rel, projected_rel)
+            self.assertTrue(path.is_file(), f"Missing managed YAML file: {source_rel} / {projected_rel}")
             source = path.read_text(encoding="utf-8")
             bad = _has_unguarded_yaml_import(source)
             if bad or "ruamel.yaml" not in source:
-                offenders[rel] = bad
+                offenders[source_rel] = bad
         self.assertEqual(
             offenders,
             {},
@@ -136,13 +163,10 @@ class YamlCompatRuamelTests(unittest.TestCase):
                 encoding="utf-8",
             )
             with mock.patch.dict(sys.modules, {"yaml": None, **fake_ruamel}):
-                shared_dir = str(REPO_ROOT / "deployment/shared")
-                if shared_dir not in sys.path:
-                    sys.path.insert(0, shared_dir)
-                import importlib
-                import liveware_notice
-
-                importlib.reload(liveware_notice)
+                notice_path = _resolve_file("deployment/shared/liveware_notice.py", "ops/updater/liveware_notice.py")
+                liveware_notice = _load_module_from(
+                    "_test_ruamel_liveware_notice", notice_path, notice_path.parent
+                )
                 data = liveware_notice._load_yaml_file(home / "config.yaml")
                 self.assertEqual(
                     data["platforms"]["clawchat"]["extra"]["user_id"],
@@ -158,15 +182,11 @@ class YamlCompatRuamelTests(unittest.TestCase):
                 encoding="utf-8",
             )
             with mock.patch.dict(sys.modules, {"yaml": None, **fake_ruamel}):
-                shared_dir = str(REPO_ROOT / "deployment/shared")
-                if shared_dir not in sys.path:
-                    sys.path.insert(0, shared_dir)
-                import importlib
-                import nora_profile
-
-                importlib.reload(nora_profile)
-                # Ensure config reading does not fail with ModuleNotFoundError
-                result = nora_profile.load_hermes_config(home) if hasattr(nora_profile, "load_hermes_config") else nora_profile._import_yaml().safe_load((home / "config.yaml").read_text(encoding="utf-8"))
+                profile_path = _resolve_file("deployment/shared/nora_profile.py", "ops/installer/nora_profile.py")
+                nora_profile = _load_module_from(
+                    "_test_ruamel_nora_profile", profile_path, profile_path.parent
+                )
+                result = nora_profile._import_yaml().safe_load((home / "config.yaml").read_text(encoding="utf-8"))
                 self.assertEqual(result["model"]["default"], "test-model")
 
 
