@@ -64,9 +64,10 @@ const COMPRESSIBLE_EXTS = new Set([".js", ".mjs", ".css", ".html", ".json", ".sv
 // so users never see two overlapping loading animations.
 const INSTANT_PRELOADER_STYLE = `<style id="nora-edge-preloader">
 @keyframes noraEdgeSpin{to{transform:rotate(360deg)}}
-body>#preloader{position:fixed;inset:0;z-index:999999;background-color:#242425;display:flex;align-items:center;justify-content:center}
+body>#preloader{position:fixed;inset:0;z-index:999999;background-color:#242425;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px}
 body>#preloader::before{content:"";width:28px;height:28px;border-radius:50%;border:2.5px solid rgba(255,255,255,0.14);border-top-color:rgba(255,255,255,0.72);animation:noraEdgeSpin .85s linear infinite}
-body:has(#loader)>#preloader::before,body>#preloader.nora-st-loader-active::before{display:none!important;animation:none!important}
+body>#preloader::after{content:var(--nora-loading-label,"正在连接 SillyTavern…");color:rgba(255,255,255,0.68);font:400 13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;letter-spacing:0.02em}
+body:has(#loader)>#preloader::before,body>#preloader.nora-st-loader-active::before,body:has(#loader)>#preloader::after,body>#preloader.nora-st-loader-active::after{display:none!important;animation:none!important}
 </style>`;
 
 // Fix jQuery UI Tabs _isLocal() under <base href="/"> when the page URL has query parameters
@@ -157,6 +158,16 @@ try{
     var discP=prefetchEntry("GET","/api/extensions/discover",null,{},false);
     if(discP){discP.then(function(info){if(dclFired||document.readyState==="complete")prewarmThirdPartyExtensions(info);else document.addEventListener("DOMContentLoaded",function(){prewarmThirdPartyExtensions(info);},{once:true});});}
     try{
+      var sp=new URLSearchParams(location.search);
+      var qLang=(sp.get("lang")||"").trim().toLowerCase().replace("_","-");
+      var savedLang=localStorage.getItem("language");
+      if(!savedLang&&qLang){
+        var mappedLang=qLang==="zh"||qLang==="zh-cn"||qLang==="zh-hans"||qLang==="zh-sg"?"zh-cn":(qLang==="zh-tw"||qLang==="zh-hk"||qLang==="zh-mo"||qLang==="zh-hant"?"zh-tw":(qLang==="en"||qLang.indexOf("en-")===0?"en":""));
+        if(mappedLang){localStorage.setItem("language",mappedLang);}
+      }
+      var effLang=(localStorage.getItem("language")||qLang||navigator.language||"").toLowerCase().replace("_","-");
+      var loadLbl=effLang.indexOf("zh-tw")===0||effLang.indexOf("zh-hk")===0||effLang.indexOf("zh-mo")===0||effLang.indexOf("zh-hant")===0?'"正在連接 SillyTavern…"':(effLang.indexOf("zh")===0?'"正在连接 SillyTavern…"':'"Connecting to SillyTavern…"');
+      document.documentElement.style.setProperty("--nora-loading-label",loadLbl);
       var rawLang=(localStorage.getItem("language")||navigator.language||"").toLowerCase().replace("_","-");
       if(rawLang&&rawLang!=="en"&&/^[a-z]{2}(?:-[a-z]{2,4})?$/.test(rawLang)){prefetchEntry("GET","/locales/"+rawLang+".json",null,{},true);}
     }catch(e){}

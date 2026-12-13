@@ -4,7 +4,7 @@
 
 | 路径 | 本仓维护职责 |
 | --- | --- |
-| `app/` | Tavern 后端、前端、原生模型／生命周期接口及生成的 Story Profile 运行快照 |
+| `app/` | 原版 SillyTavern 预装扩展（`JS-Slash-Runner-vanilla`、`ST-Prompt-Template`）及生成的 Story Profile 运行快照（旧 `v2.x` 魔改酒馆前后端已按 [ADR 0015](adr/0015-retire-modded-tavern-and-streamline-v3-release.md) 归档于 `archive/v2-modded-tavern-final`） |
 | `nora/` | 诺拉人格、运行指引、技能、Hook 与内置内容 |
 | `nora-mcp/` | 复用 Tavern 后端的 MCP 工具接口 |
 | `story-profile/` | Story Profile 唯一手写源码与测试 |

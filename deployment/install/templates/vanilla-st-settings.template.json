@@ -9,10 +9,16 @@
   "power_user": {
     "theme": "Nora Mobile Comfort",
     "font_scale": 1.05,
-    "chat_width": 96,
+    "chat_width": 72,
     "fast_ui_mode": true,
     "blur_strength": 6,
     "shadow_width": 1,
+    "noShadows": true,
+    "timer_enabled": true,
+    "timestamps_enabled": false,
+    "hotswap_enabled": true,
+    "auto_scroll_chat_to_bottom": true,
+    "send_on_enter": -1,
     "main_text_color": "rgba(232, 234, 240, 1)",
     "italics_text_color": "rgba(176, 184, 198, 1)",
     "underline_text_color": "rgba(182, 224, 206, 1)",
@@ -24,7 +30,7 @@
     "border_color": "rgba(255, 255, 255, 0.12)",
     "avatar_style": 0,
     "chat_display": 0,
-    "custom_css": "/* Nora Mobile Comfort: readable spacing and safe status-bar overflow on mobile */\n#chat .mes_text {\n  line-height: 1.72;\n  letter-spacing: 0.01em;\n  word-break: break-word;\n  overflow-wrap: anywhere;\n}\n#chat .mes_text table, #chat .mes_text pre {\n  max-width: 100%;\n  overflow-x: auto;\n  display: block;\n}\n@media screen and (max-width: 768px) {\n  #sheld { width: 100vw !important; max-width: 100vw !important; }\n  #chat .mes { padding: 10px 10px 12px 10px; }\n  #send_textarea { font-size: 16px; }\n}\n"
+    "custom_css": "/* Nora Mobile Comfort: readable spacing and safe status-bar overflow on mobile */\n#chat .mes_text {\n  line-height: 1.72;\n  letter-spacing: 0.01em;\n  word-break: break-word;\n  overflow-wrap: anywhere;\n}\n#chat .mes_text pre {\n  max-width: 100%;\n  overflow-x: auto;\n}\n#chat .mes_text table {\n  max-width: 100%;\n}\n@media screen and (max-width: 768px) {\n  #sheld { width: 100vw !important; max-width: 100vw !important; }\n  #chat .mes { padding: 10px 10px 12px 10px; }\n  #send_textarea { font-size: 16px; }\n}\n"
   },
   "extension_settings": {
     "autoConnect": false,

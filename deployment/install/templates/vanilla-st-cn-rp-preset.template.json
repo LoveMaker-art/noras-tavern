@@ -30,6 +30,12 @@
       "marker": true
     },
     {
+      "identifier": "personaDescription",
+      "name": "Persona Description",
+      "system_prompt": true,
+      "marker": true
+    },
+    {
       "identifier": "charDescription",
       "name": "Char Description",
       "system_prompt": true,
@@ -79,6 +85,7 @@
       "order": [
         { "identifier": "main", "enabled": true },
         { "identifier": "worldInfoBefore", "enabled": true },
+        { "identifier": "personaDescription", "enabled": true },
         { "identifier": "charDescription", "enabled": true },
         { "identifier": "charPersonality", "enabled": true },
         { "identifier": "scenario", "enabled": true },

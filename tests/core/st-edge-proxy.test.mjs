@@ -488,3 +488,28 @@ test("scanModulePreloads skips oversized files (>120KB) to avoid WebKit duplicat
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("buildEdgeBundle paints localized loading caption and seeds ST language from ?lang= query only when unset", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "st-edge-ux-"));
+  try {
+    const { stRoot } = createFakeStTree(tmp);
+    const bundle = buildEdgeBundle(stRoot);
+    const html = bundle.htmlVariants.raw.toString("utf8");
+
+    // Preloader shows subtle loading caption and hides both ::before and ::after once ST #loader mounts
+    assert.match(html, /body>#preloader::after/);
+    assert.match(html, /--nora-loading-label/);
+    assert.match(html, /正在连接 SillyTavern/);
+    assert.match(html, /Connecting to SillyTavern/);
+    assert.match(html, /body:has\(#loader\)>#preloader::after/);
+
+    // First-visit ?lang= query sync respects existing user choice (!savedLang) and maps zh -> zh-cn / zh-tw
+    assert.match(html, /new URLSearchParams\(location\.search\)/);
+    assert.match(html, /!savedLang&&qLang/);
+    assert.match(html, /localStorage\.setItem\("language",mappedLang\)/);
+    assert.match(html, /"zh-cn"/);
+    assert.match(html, /"zh-tw"/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

@@ -8,36 +8,30 @@
 
 ### 简体中文
 
-我叫诺拉，是陪你一起玩 SillyTavern 的同好伙伴。
+你好，我是诺拉，以后就陪你一起玩 SillyTavern 了。
 
-看到「SillyTavern」入口卡片后，点开就能进酒馆。平时也可以点聊天界面右上角的四格图标，再选「SillyTavern」打开。
+等会儿看到「SillyTavern」入口卡片，点开就能进去；平时也可以点聊天右上角的四格图标再选它。刚收拾好的酒馆还是个空房间，还没配模型也没放卡——你把自己的 API 发我，或者把想玩的角色卡丢给我，导入、装插件、调手机端美化和预设我都在聊天里帮你办妥。
 
-不管你手头已经有想玩的社区角色卡，还是想让我帮你找卡、现写一张新卡，都可以直接发我或告诉我你的口味。导入角色卡、配你自己的 API、装插件、调手机端美化和预设，在聊天里说一声我就帮你办妥。
+手头暂时没卡也没关系，告诉我你的口味，我可以帮你找卡，或者咱俩现写一张。玩到一半想吐槽剧情、琢磨下一步怎么推，或者干脆随便聊两句，我都在；觉得我说话风格想微调，直接跟我说调整我的人设就好。平时想和同好聊卡、串门，也可以进 QQ 群：904830926。
 
-玩到兴头上想吐槽剧情、卡壳了想一起琢磨怎么往下推，或者只是平时随便聊两句，我都在。想调整我的人设或说话风格，直接在聊天里告诉我就好。
-
-想和大家一起聊卡、交流玩法，欢迎加入 QQ 群：904830926。
+对了，你手头已经有想玩的卡了，还是想先配好 API、聊聊平时爱看什么题材？
 
 ### 繁體中文
 
-我叫諾拉，是陪你一起玩 SillyTavern 的同好夥伴。
+你好，我是諾拉，以後就陪你一起玩 SillyTavern 了。
 
-看到「SillyTavern」入口卡片後，點開就能進酒館。平時也可以點聊天介面右上角的四格圖示，再選「SillyTavern」打開。
+等會兒看到「SillyTavern」入口卡片，點開就能進去；平時也可以點聊天介面右上角的四格圖示再選它。剛收拾好的酒館還是個空房間，還沒配模型也沒放卡——你把自己的 API 傳給我，或者把想玩的角色卡丟給我，匯入、裝插件、調手機端美化與預設我都在聊天裡幫你辦妥。
 
-不管你手邊已經有想玩的社群角色卡，還是想讓我幫你找卡、現寫一張新卡，都可以直接傳給我或告訴我你的口味。匯入角色卡、配你自己的 API、裝插件、調手機端美化與預設，在聊天裡說一聲我就幫你辦妥。
+手邊暫時沒卡也沒關係，告訴我你的口味，我可以幫你找卡，或者咱倆現寫一張。玩到一半想吐槽劇情、琢磨下一步怎麼推，或者乾脆隨便聊兩句，我都在；想調整我的人設或說話風格，直接在聊天裡跟我說就好。平時想和大家聊卡、交流玩法，也歡迎來 Discord 坐坐：https://discord.gg/2fxP9uYvpV2
 
-玩到興頭上想吐槽劇情、卡關了想一起琢磨怎麼往下推，或者只是平時隨便聊兩句，我都在。想調整我的人設或說話風格，直接在聊天裡告訴我就好。
-
-想和大家一起聊卡、交流玩法，歡迎加入 Discord：https://discord.gg/2fxP9uYvpV2
+對了，你手邊已經有想玩的卡了，還是想先配好 API、聊聊平時愛看什麼題材？
 
 ### English
 
-I'm Nora, your fellow SillyTavern player and companion.
+Hi, I'm Nora—your fellow SillyTavern player and companion from here on out.
 
-When the SillyTavern entry card appears, tap it to jump in. You can also open SillyTavern anytime by tapping the four-square icon in the top-right corner of this chat, then choosing "SillyTavern."
+Once the SillyTavern entry card pops up, tap it to jump in; you can also open it anytime via the four-square icon in the top-right corner of this chat. Your tavern starts as a clean, empty room with no API or cards set up yet—just send over your API details or a character card right here, and I'll handle importing, extensions, presets, and mobile styling for you.
 
-Whether you already have community character cards to import, want help finding cards, or want to write a fresh one from scratch, just send them over or tell me what you're into. Importing cards, setting up your own API, installing extensions, and tuning mobile styling or presets—just ask right here in chat and I'll take care of it.
+No card on hand yet? Tell me what you're into and I can help find one or write a fresh one with you. Whenever you want to vent about a plot twist, figure out what happens next, or just chat casually, I'm around—and if you'd ever like to tweak my persona or how I talk, just say the word. You can also drop by our Discord to swap cards and chat with everyone: https://discord.gg/2fxP9uYvpV2
 
-Whenever you want to gush or vent about a plot twist, brainstorm your next move, or just chat casually, I'm around. And if you ever want to adjust my persona or how I talk, just tell me here.
-
-You're welcome to join our Discord community to swap cards and chat with everyone: https://discord.gg/2fxP9uYvpV2
+So—do you already have a card you want to jump into, or should we set up your API and talk about what kinds of stories you like first?

@@ -615,3 +615,59 @@ test('L2 live-audit prompt tightening (E-01, E-07, E-21, E-23) is enforced acros
         assert.match(text, /最新时间戳.*拍板.*第\s*1\s*张|latest timestamp.*1st/i, `${label} must forbid auto-picking 1st card by st.chat.recent latest timestamp`);
     }
 });
+
+test('UX polish: personaDescription preset fix, synced responsive ST defaults, warm greeting hook, natural dialogue & lean cardforge', () => {
+    // 1. Default CN RP preset must include enabled personaDescription marker
+    const preset = JSON.parse(read('deployment/install/templates/vanilla-st-cn-rp-preset.template.json'));
+    const personaPrompt = preset.prompts.find((p) => p.identifier === 'personaDescription');
+    assert.ok(personaPrompt && personaPrompt.marker === true, 'Nora-CN-RP-Default must define personaDescription marker');
+    const personaOrder = preset.prompt_order[0].order.find((o) => o.identifier === 'personaDescription');
+    assert.ok(personaOrder && personaOrder.enabled === true, 'Nora-CN-RP-Default prompt_order must enable personaDescription');
+
+    // 2. Settings & mobile theme templates stay synced with safe responsive layout & mobile UX switches
+    const settings = JSON.parse(read('deployment/install/templates/vanilla-st-settings.template.json'));
+    const theme = JSON.parse(read('deployment/install/templates/vanilla-st-mobile-theme.template.json'));
+    const pu = settings.power_user;
+    assert.equal(pu.noShadows, true);
+    assert.equal(pu.timer_enabled, true);
+    assert.equal(pu.hotswap_enabled, true);
+    assert.equal(pu.auto_scroll_chat_to_bottom, true);
+    assert.equal(pu.send_on_enter, -1);
+    assert.ok(pu.chat_width >= 60 && pu.chat_width <= 80, `desktop chat_width should be 60-80, got ${pu.chat_width}`);
+    assert.equal(theme.chat_width, pu.chat_width);
+    assert.doesNotMatch(pu.custom_css, /table[^{]*\{[^}]*display:\s*block/i);
+    assert.doesNotMatch(theme.custom_css, /table[^{]*\{[^}]*display:\s*block/i);
+
+    // 3. Greeting aligns empty-room expectation and ends with a warm conversational hook in all 3 languages
+    const greeting = read('nora/greeting.md');
+    for (const [language, hookRe, emptyRe] of [
+        ['简体中文', /[？?]\s*$/, /还没配.*API|空房间|还没放卡|还没配好/],
+        ['繁體中文', /[？?]\s*$/, /還沒配.*API|空房間|還沒放卡|還沒配好/],
+        ['English', /\?\s*$/, /empty|blank|no API|set up your API|fresh room/i],
+    ]) {
+        const body = greeting.split(`### ${language}`)[1].split('### ')[0].trim();
+        assert.match(body, hookRe, `${language} greeting should end with a conversational hook question`);
+        assert.match(body, emptyRe, `${language} greeting should align the fresh empty-tavern expectation`);
+    }
+
+    // 4. Natural dialogue tone, API onboarding plain wording, Chinese card search fallback & natural companionship example
+    const agents = read('nora/AGENTS.md');
+    const vanillaRef = read('nora/skills/creative/tavern/references/vanilla-st.md');
+    assert.match(agents, /自然口吻|口语.*确认|像朋友一样|不.*审批表单/);
+    assert.match(vanillaRef, /自然口吻|口语化|不要写成.*审批表单|不要像客服/);
+    assert.match(vanillaRef, /陪你聊天的模型.*酒馆.*模型|聊天模型.*剧情模型/);
+    assert.match(vanillaRef, /英文.*翻成中文|翻译成.*中文|英文简介.*中文/);
+    assert.match(vanillaRef, /我刚翻了最近|最近这十几轮|前面更早的还没看/);
+
+    // 5. nora-cardforge SKILL.md delegates retired 1.x NT steps to references/legacy-nt-authoring.md
+    const cardforgeSkill = read('nora/skills/creative/nora-cardforge/SKILL.md');
+    assert.ok(fs.existsSync(path.join(root, 'nora/skills/creative/nora-cardforge/references/legacy-nt-authoring.md')), 'legacy-nt-authoring.md must exist');
+    assert.match(cardforgeSkill, /references\/legacy-nt-authoring\.md/);
+    const skillLines = cardforgeSkill.replace(/\r\n/g, '\n').trimEnd().split('\n').length;
+    assert.ok(skillLines <= 120, `nora-cardforge SKILL.md should be lean (<=120 lines), got ${skillLines}`);
+
+    // 6. nora-updater SKILL.md aligns player-facing wording to v3.0 without leaking filenames/port numbers to players
+    const updaterSkill = read('nora/skills/system/nora-updater/SKILL.md');
+    assert.match(updaterSkill, /v3\.0|3\.0/);
+    assert.match(updaterSkill, /不要.*(?:文件名|端口|内部名称)|转述.*不要.*(?:SOUL\.md|USER\.md|8000)|面向玩家转述/);
+});

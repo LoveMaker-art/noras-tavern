@@ -41,7 +41,7 @@ Before executing `--apply --confirm` on a legacy 1.x cloud instance (where
 `runtimeMode != "vanilla-st"`), Nora **must** explain all 4 items below in
 plain, player-friendly language (avoid internal terms such as `dataRoot`,
 `manifest.json`, `JSONL`, `CSRF`, `MCP`, `supervisord`) and wait for the
-owner's explicit confirmation in this conversation:
+owner's explicit confirmation in this conversation. 面向玩家转述时，请将版本统一表述为「新版原版 SillyTavern（v3.0）」，并用自然日常的说法替代下方参考条款里的文件名、端口号和内部名称（例如说“你原来给诺拉设的性格、偏好和开场白都会保留”，不要直接念出 `SOUL.md`、`USER.md`、`greeting.md`、`8000` 端口或技能包名）：
 
 1. **底座统一切换为官方原版 SillyTavern**：酒馆底座将切换为官方零魔改原版
    SillyTavern（端口 `8000`）；旧版魔改 NoraTavern 彻底退役，不会放进技能库

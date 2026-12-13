@@ -5,6 +5,8 @@
     "AGENTS.md",
     "CONTEXT.md",
     ".sdd.json",
+    "pm/",
+    "ops/",
     "specs/",
     "product/"
   ],
