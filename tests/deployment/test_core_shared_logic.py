@@ -227,6 +227,28 @@ class CoreSharedLogicTests(unittest.TestCase):
         result = yaml.safe_load(first_install.render_mcp(self.home, self.tavern))
         self.assertEqual(result['approvals'], {'destructive_slash_confirm': True, 'mode': 'manual'})
 
+    def test_first_install_disables_clawchat_liveware_sample_by_default_and_preserves_explicit(self):
+        import yaml
+        # When platforms.clawchat is present without liveware_sample, default to False so Liveware Sample never occupies a slot.
+        (self.home / 'config.yaml').write_text(
+            'platforms:\n  clawchat:\n    enabled: true\n    extra:\n      output_visibility: normal\n',
+            encoding='utf-8',
+        )
+        result = yaml.safe_load(first_install.render_mcp(self.home, self.tavern, 8000, runtime_mode='vanilla-st'))
+        self.assertIs(result['platforms']['clawchat']['extra']['liveware_sample'], False)
+        self.assertEqual(result['platforms']['clawchat']['extra']['output_visibility'], 'normal')
+        # Explicit user opt-in survives untouched.
+        (self.home / 'config.yaml').write_text(
+            'platforms:\n  clawchat:\n    enabled: true\n    extra:\n      liveware_sample: true\n',
+            encoding='utf-8',
+        )
+        explicit = yaml.safe_load(first_install.render_mcp(self.home, self.tavern, 8000, runtime_mode='vanilla-st'))
+        self.assertIs(explicit['platforms']['clawchat']['extra']['liveware_sample'], True)
+        # Do not synthesize platforms.clawchat when absent.
+        (self.home / 'config.yaml').write_text('user_setting: keep\n', encoding='utf-8')
+        no_cc = yaml.safe_load(first_install.render_mcp(self.home, self.tavern, 8000, runtime_mode='vanilla-st'))
+        self.assertNotIn('platforms', no_cc)
+
     def test_user_memory_default_increases_once_and_preserves_custom_settings(self):
         import yaml
         target = self.home / 'config.yaml'

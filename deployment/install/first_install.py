@@ -1201,6 +1201,11 @@ def render_mcp(hermes_home: Path, install_root: Path, port: int = 8799, *, runti
     config = yaml.safe_load(updater.render_mcp(hermes_home, install_root, port, runtime_mode=runtime_mode))
     # Installation default only; updates and explicit user preferences survive.
     config.setdefault("approvals", {}).setdefault("destructive_slash_confirm", False)
+    platforms = config.get("platforms")
+    if isinstance(platforms, dict) and isinstance(platforms.get("clawchat"), dict):
+        extra = platforms["clawchat"].setdefault("extra", {})
+        if isinstance(extra, dict):
+            extra.setdefault("liveware_sample", False)
     return yaml.safe_dump(config, allow_unicode=True, sort_keys=False).encode()
 
 
