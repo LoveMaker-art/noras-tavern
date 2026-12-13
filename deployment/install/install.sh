@@ -34,7 +34,15 @@ elif [ -z "${NORA_TAVERN_HOME:-}" ]; then
   esac
 fi
 HERMES_HOME="${REQUESTED_HERMES_HOME:-${HERMES_HOME:-$NORA_TAVERN_HOME/hermes}}"
-HERMES_INSTALL_DIR="${HERMES_INSTALL_DIR:-$HERMES_HOME/hermes-agent}"
+if [ -z "${HERMES_INSTALL_DIR:-}" ]; then
+  if [ -d "$HERMES_HOME/hermes-agent" ]; then
+    HERMES_INSTALL_DIR="$HERMES_HOME/hermes-agent"
+  elif [ -d /opt/hermes/hermes_cli ] || [ -x /opt/hermes/.venv/bin/python3 ]; then
+    HERMES_INSTALL_DIR=/opt/hermes
+  else
+    HERMES_INSTALL_DIR="$HERMES_HOME/hermes-agent"
+  fi
+fi
 TAVERN_DATA_ROOT="${REQUESTED_INSTALL_ROOT:-${TAVERN_DATA_ROOT:-$NORA_TAVERN_HOME/tavern}}"
 XDG_CACHE_HOME="${XDG_CACHE_HOME:-$NORA_TAVERN_HOME/cache}"
 XDG_DATA_HOME="${XDG_DATA_HOME:-$NORA_TAVERN_HOME/data}"

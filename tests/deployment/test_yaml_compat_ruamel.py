@@ -253,6 +253,38 @@ class YamlCompatRuamelTests(unittest.TestCase):
                 self.assertFalse((mcp_dir / "package-lock.json").exists())
                 self.assertTrue((mcp_dir / "npm-shrinkwrap.json").is_file())
 
+    def test_hermes_install_dir_prefers_actual_cloud_opt_hermes_over_nonexistent_default(self):
+        # 1. install.sh must prefer /opt/hermes when $HERMES_HOME/hermes-agent does not exist
+        install_sh = _resolve_file("deployment/install/install.sh", "ops/installer/install.sh")
+        sh_text = install_sh.read_text(encoding="utf-8")
+        self.assertIn("/opt/hermes", sh_text)
+        self.assertIn("HERMES_INSTALL_DIR=/opt/hermes", sh_text)
+
+        # 2. first_install.py _resolve_hermes_install_dir resolves actual loaded hermes_cli dir
+        fi_path = _resolve_file("deployment/install/first_install.py", "ops/installer/first_install.py")
+        fi_text = fi_path.read_text(encoding="utf-8")
+        tree = ast.parse(fi_text)
+        fn_node = next(
+            (n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_resolve_hermes_install_dir"),
+            None,
+        )
+        self.assertIsNotNone(fn_node, f"missing _resolve_hermes_install_dir in {fi_path}")
+        import os as _os
+        ns = {"Path": Path, "os": _os}
+        exec(compile(ast.Module(body=[fn_node], type_ignores=[]), str(fi_path), "exec"), ns)
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            hermes_home = base / "opt-data"
+            hermes_home.mkdir()
+            real_hermes = base / "opt-hermes"
+            (real_hermes / "hermes_cli").mkdir(parents=True)
+            fake_cli = types.ModuleType("hermes_cli")
+            fake_cli.__file__ = str(real_hermes / "hermes_cli" / "__init__.py")
+            with mock.patch.dict(sys.modules, {"hermes_cli": fake_cli}), \
+                 mock.patch.dict(_os.environ, {"HERMES_INSTALL_DIR": str(hermes_home / "hermes-agent")}, clear=False):
+                resolved = ns["_resolve_hermes_install_dir"](hermes_home)
+                self.assertEqual(resolved, real_hermes.resolve())
+
 
 if __name__ == "__main__":
     unittest.main()

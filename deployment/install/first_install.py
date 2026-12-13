@@ -1658,8 +1658,9 @@ def _install(args, operation_id, context_ref) -> dict:
                         'vanillaDataRoot': str(state_root(install_root) / 'vanilla-st'),
                         'vanillaConfigPath': str(state_root(install_root) / 'vanilla-st-runtime/config.yaml'),
                     })
-                if os.environ.get('HERMES_INSTALL_DIR'):
-                    binding['hermesInstallDir'] = str(Path(os.environ['HERMES_INSTALL_DIR']).resolve())
+                resolved_hermes_dir = _resolve_hermes_install_dir(hermes_home)
+                if resolved_hermes_dir is not None:
+                    binding['hermesInstallDir'] = str(resolved_hermes_dir)
                 journal.apply_bytes(hermes_home / 'nora-instance.json',
                     (json.dumps(binding, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
             update_check = install_update_check(hermes_home, source / "ops", journal, work)
@@ -1815,6 +1816,30 @@ def _install(args, operation_id, context_ref) -> dict:
     }
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return result
+
+
+def _resolve_hermes_install_dir(hermes_home: Path) -> Path | None:
+    """Resolve the real Hermes program root, preferring the loaded hermes_cli module over stale defaults."""
+    try:
+        import hermes_cli  # type: ignore
+        cli_file = getattr(hermes_cli, "__file__", None)
+        if cli_file:
+            actual = Path(cli_file).resolve().parent.parent
+            if actual.is_dir():
+                return actual
+    except Exception:
+        pass
+    env_val = os.environ.get("HERMES_INSTALL_DIR")
+    if env_val:
+        candidate = Path(env_val).expanduser().resolve()
+        if candidate.is_dir():
+            return candidate
+    for candidate in (Path(hermes_home) / "hermes-agent", Path("/opt/hermes")):
+        if (candidate / "hermes_cli").is_dir() or (candidate / ".venv").is_dir():
+            return candidate.resolve()
+    if env_val:
+        return Path(env_val).expanduser().resolve()
+    return None
 
 
 def _ensure_linux_ofd_lock_constants() -> None:
