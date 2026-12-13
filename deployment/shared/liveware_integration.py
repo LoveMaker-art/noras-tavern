@@ -714,7 +714,6 @@ def start_vanilla_runtime(home, *, port=8000, hermes_home=None):
         spec.loader.exec_module(module)
         return module
 
-    tpl = _load("nora_lw_vanilla_template", ops_root / "installer/vanilla_st_template.py")
     updater = _load("nora_lw_vanilla_updater", ops_root / "updater/update.py")
     sm_path = ops_root / "updater/service_manager.py"
     sm_mod = _load("nora_lw_vanilla_sm", sm_path) if sm_path.is_file() else None
@@ -726,14 +725,24 @@ def start_vanilla_runtime(home, *, port=8000, hermes_home=None):
     vanilla_cfg = vanilla_runtime / "config.yaml"
     vanilla_runtime.mkdir(parents=True, exist_ok=True)
     node_bin = os.environ.get("TAVERN_NODE_EXECUTABLE") or shutil.which("node") or "/usr/local/bin/node"
-    vanilla_cmd = tpl.build_vanilla_st_launch_command(
-        install_root,
-        vanilla_st_root,
-        vanilla_cfg,
-        vanilla_data,
-        int(port),
-        node_bin=node_bin,
-    )
+    proxy = install_root / "apps/tavern-ops/scripts/st-edge-proxy.mjs"
+    if proxy.is_file():
+        vanilla_cmd = [
+            node_bin,
+            str(proxy),
+            "--st-entry", str(vanilla_st_root / "server.js"),
+            "--config-path", str(vanilla_cfg),
+            "--data-root", str(vanilla_data),
+            "--port", str(int(port)),
+        ]
+    else:
+        vanilla_cmd = [
+            node_bin,
+            str(vanilla_st_root / "server.js"),
+            "--configPath", str(vanilla_cfg),
+            "--dataRoot", str(vanilla_data),
+            "--port", str(int(port)),
+        ]
     service = (
         updater.discover_vanilla_st_service(install_root, vanilla_st_root, sm_mod, hermes_home=hh)
         if sm_mod is not None
