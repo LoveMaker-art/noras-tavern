@@ -698,20 +698,69 @@ def start_vanilla_runtime(home, *, port=8000, hermes_home=None):
     import importlib.util
     install_root = Path(home).expanduser().resolve()
     hh = hermes_home_for(home, hermes_home)
-    candidates = (
-        Path(__file__).resolve().parent.parent / "installer/first_install.py",
-        install_root / "apps/tavern-ops/installer/first_install.py",
+    here = Path(__file__).resolve().parent
+    ops_root = here.parent
+    if not (ops_root / "installer/vanilla_st_template.py").is_file():
+        ops_root = install_root / "apps/tavern-ops"
+
+    def _load(mod_name, path):
+        if not path.is_file():
+            raise RuntimeError(f"未找到原版 SillyTavern 启动模块：{path.name}")
+        spec = importlib.util.spec_from_file_location(mod_name, path)
+        if not spec or not spec.loader:
+            raise RuntimeError(f"无法加载原版 SillyTavern 启动模块：{path.name}")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[mod_name] = module
+        spec.loader.exec_module(module)
+        return module
+
+    tpl = _load("nora_lw_vanilla_template", ops_root / "installer/vanilla_st_template.py")
+    updater = _load("nora_lw_vanilla_updater", ops_root / "updater/update.py")
+    sm_path = ops_root / "updater/service_manager.py"
+    sm_mod = _load("nora_lw_vanilla_sm", sm_path) if sm_path.is_file() else None
+
+    vanilla_st_root = install_root / "apps/sillytavern-vanilla"
+    active_state = state_root(install_root, hermes_home=hh)
+    vanilla_data = active_state / "vanilla-st"
+    vanilla_runtime = active_state / "vanilla-st-runtime"
+    vanilla_cfg = vanilla_runtime / "config.yaml"
+    vanilla_runtime.mkdir(parents=True, exist_ok=True)
+    node_bin = os.environ.get("TAVERN_NODE_EXECUTABLE") or shutil.which("node") or "/usr/local/bin/node"
+    vanilla_cmd = tpl.build_vanilla_st_launch_command(
+        install_root,
+        vanilla_st_root,
+        vanilla_cfg,
+        vanilla_data,
+        int(port),
+        node_bin=node_bin,
     )
-    installer_path = next((p for p in candidates if p.is_file()), None)
-    if installer_path is None:
-        raise RuntimeError("未找到原版 SillyTavern 启动模块（first_install.py）")
-    spec = importlib.util.spec_from_file_location("nora_liveware_vanilla_starter", installer_path)
-    if not spec or not spec.loader:
-        raise RuntimeError("无法加载原版 SillyTavern 启动模块")
-    installer = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = installer
-    spec.loader.exec_module(installer)
-    return installer.start_vanilla_st(hh, install_root, int(port))
+    service = (
+        updater.discover_vanilla_st_service(install_root, vanilla_st_root, sm_mod, hermes_home=hh)
+        if sm_mod is not None
+        else None
+    )
+    if service is not None:
+        snap = service.snapshot()
+        new_text = service.node_text(vanilla_cmd, str(vanilla_st_root))
+        service.install_text(new_text, mode=snap.get("mode", 0o644) if isinstance(snap, dict) else 0o644)
+        pid = service.start()
+    else:
+        log_file = vanilla_runtime / "logs/server.log"
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        with log_file.open("ab") as stream:
+            proc = subprocess.Popen(
+                vanilla_cmd,
+                cwd=vanilla_st_root,
+                env={**os.environ, "NODE_ENV": "production"},
+                stdout=stream,
+                stderr=subprocess.STDOUT,
+                start_new_session=(os.name != "nt"),
+            )
+            pid = proc.pid
+    health = updater.verify_vanilla_st_health(port, timeout_seconds=60.0)
+    if not (isinstance(health, dict) and health.get("ok") is True):
+        raise RuntimeError("原版 SillyTavern 启动后未通过健康与 CSRF 检查：" + str((health or {}).get("error") or "unknown"))
+    return {"pid": pid, "port": int(port), "health": health}
 
 
 def ensure(home, port=8799, *, hermes_home=None, start_local=True, mode="legacy"):
