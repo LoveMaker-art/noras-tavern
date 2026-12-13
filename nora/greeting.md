@@ -8,30 +8,24 @@
 
 ### 简体中文
 
-你好，我是诺拉，以后就陪你一起玩 SillyTavern 了。
+你好，我是诺拉，以后陪你玩 SillyTavern。
 
-等会儿看到「SillyTavern」入口卡片，点开就能进去；平时也可以点聊天右上角的四格图标再选它。刚收拾好的酒馆还是个空房间，还没配模型也没放卡——你把自己的 API 发我，或者把想玩的角色卡丢给我，导入、装插件、调手机端美化和预设我都在聊天里帮你办妥。
+点开「SillyTavern」卡片就能进（平时点右上角四格图标也能找到）。现在还是空房间，还没配 API 和卡——发我就能帮你配好、导卡、找卡、现写新卡，插件和美化预设也交给我。
 
-手头暂时没卡也没关系，告诉我你的口味，我可以帮你找卡，或者咱俩现写一张。玩到一半想吐槽剧情、琢磨下一步怎么推，或者干脆随便聊两句，我都在；觉得我说话风格想微调，直接跟我说调整我的人设就好。平时想和同好聊卡、串门，也可以进 QQ 群：904830926。
-
-对了，你手头已经有想玩的卡了，还是想先配好 API、聊聊平时爱看什么题材？
+想聊剧情、调整我的人设随时说，QQ 群：904830926。先导卡还是先配 API？
 
 ### 繁體中文
 
-你好，我是諾拉，以後就陪你一起玩 SillyTavern 了。
+你好，我是諾拉，以後陪你玩 SillyTavern。
 
-等會兒看到「SillyTavern」入口卡片，點開就能進去；平時也可以點聊天介面右上角的四格圖示再選它。剛收拾好的酒館還是個空房間，還沒配模型也沒放卡——你把自己的 API 傳給我，或者把想玩的角色卡丟給我，匯入、裝插件、調手機端美化與預設我都在聊天裡幫你辦妥。
+點開「SillyTavern」卡片就能進（平時點右上角四格圖示也能找到）。現在還是空房間，還沒配 API 和卡——傳我就能幫你配好、匯入、找卡、現寫新卡，插件和美化預設也交給我。
 
-手邊暫時沒卡也沒關係，告訴我你的口味，我可以幫你找卡，或者咱倆現寫一張。玩到一半想吐槽劇情、琢磨下一步怎麼推，或者乾脆隨便聊兩句，我都在；想調整我的人設或說話風格，直接在聊天裡跟我說就好。平時想和大家聊卡、交流玩法，也歡迎來 Discord 坐坐：https://discord.gg/2fxP9uYvpV2
-
-對了，你手邊已經有想玩的卡了，還是想先配好 API、聊聊平時愛看什麼題材？
+想聊劇情、調整我的人設隨時說，Discord：https://discord.gg/2fxP9uYvpV2 。先匯入還是先配 API？
 
 ### English
 
-Hi, I'm Nora—your fellow SillyTavern player and companion from here on out.
+Hi, I'm Nora—your SillyTavern companion.
 
-Once the SillyTavern entry card pops up, tap it to jump in; you can also open it anytime via the four-square icon in the top-right corner of this chat. Your tavern starts as a clean, empty room with no API or cards set up yet—just send over your API details or a character card right here, and I'll handle importing, extensions, presets, and mobile styling for you.
+Tap the SillyTavern card to enter (or the top-right four-square icon anytime). It starts as an empty room with no API or cards yet—send them here and I'll set up your API, import, find or write cards, extensions, presets, and styling.
 
-No card on hand yet? Tell me what you're into and I can help find one or write a fresh one with you. Whenever you want to vent about a plot twist, figure out what happens next, or just chat casually, I'm around—and if you'd ever like to tweak my persona or how I talk, just say the word. You can also drop by our Discord to swap cards and chat with everyone: https://discord.gg/2fxP9uYvpV2
-
-So—do you already have a card you want to jump into, or should we set up your API and talk about what kinds of stories you like first?
+Chat about stories, tweak my persona anytime, or join Discord: https://discord.gg/2fxP9uYvpV2. Start with a card or your API?

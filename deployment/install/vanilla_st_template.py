@@ -517,7 +517,7 @@ def provision_vanilla_st_data(
         if entry.get("enabledByDefault") is False:
             disabled_by_manifest.append(f"third-party/{target_name}")
 
-    # 3. Install mobile theme and Chinese RP preset (non-destructive)
+    # 3. Install mobile theme and optional bundled preset (non-destructive)
     theme_spec = manifest["mobileTheme"]
     theme_src = _template_path(theme_spec["templateFile"], manifest_path)
     theme_dst = user_dir / "themes" / theme_spec["filename"]
@@ -526,13 +526,14 @@ def provision_vanilla_st_data(
         _atomic_write_bytes(theme_dst, theme_src.read_bytes(), mode=0o644)
         installed_theme = True
 
-    preset_spec = manifest["defaultPreset"]
-    preset_src = _template_path(preset_spec["templateFile"], manifest_path)
-    preset_dst = user_dir / "OpenAI Settings" / preset_spec["filename"]
     installed_preset = False
-    if not preset_dst.exists():
-        _atomic_write_bytes(preset_dst, preset_src.read_bytes(), mode=0o644)
-        installed_preset = True
+    preset_spec = manifest.get("defaultPreset")
+    if isinstance(preset_spec, dict) and preset_spec.get("templateFile") and preset_spec.get("filename"):
+        preset_src = _template_path(preset_spec["templateFile"], manifest_path)
+        preset_dst = user_dir / "OpenAI Settings" / preset_spec["filename"]
+        if not preset_dst.exists():
+            _atomic_write_bytes(preset_dst, preset_src.read_bytes(), mode=0o644)
+            installed_preset = True
 
     # 4. Seed or incrementally supplement settings.json without overwriting existing user values
     settings_template_path = _template_path(manifest["settingsTemplateFile"], manifest_path)

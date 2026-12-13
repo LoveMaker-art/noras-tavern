@@ -285,6 +285,15 @@ class YamlCompatRuamelTests(unittest.TestCase):
                 resolved = ns["_resolve_hermes_install_dir"](hermes_home)
                 self.assertEqual(resolved, real_hermes.resolve())
 
+    def test_nora_updater_skill_probe_accepts_ruamel_without_pyyaml(self):
+        skill_updater = _resolve_file(
+            "nora/skills/system/nora-updater/scripts/update.py",
+            "ops/skills/system/nora-updater/scripts/update.py",
+        )
+        text = skill_updater.read_text(encoding="utf-8")
+        self.assertNotIn("import hermes_cli, yaml,", text)
+        self.assertIn("import ruamel.yaml", text)
+
 
 if __name__ == "__main__":
     unittest.main()

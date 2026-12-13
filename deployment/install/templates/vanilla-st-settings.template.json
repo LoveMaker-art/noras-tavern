@@ -37,7 +37,7 @@
     "disabledExtensions": []
   },
   "oai_settings": {
-    "preset_settings_openai": "Nora-CN-RP-Default",
+    "preset_settings_openai": "Default",
     "chat_completion_source": "custom",
     "stream_openai": true,
     "openai_max_context": 32768,

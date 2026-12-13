@@ -80,10 +80,5 @@
     "filename": "Nora Mobile Comfort.json",
     "templateFile": "vanilla-st-mobile-theme.template.json"
   },
-  "defaultPreset": {
-    "id": "Nora-CN-RP-Default",
-    "filename": "Nora-CN-RP-Default.json",
-    "templateFile": "vanilla-st-cn-rp-preset.template.json"
-  },
   "settingsTemplateFile": "vanilla-st-settings.template.json"
 }

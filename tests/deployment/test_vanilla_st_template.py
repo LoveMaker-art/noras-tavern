@@ -88,11 +88,12 @@ class VanillaStTemplateTests(unittest.TestCase):
             self.assertNotIn("third-party/JS-Slash-Runner", settings["extension_settings"]["disabledExtensions"])
             self.assertNotIn("third-party/ST-Prompt-Template", settings["extension_settings"]["disabledExtensions"])
 
-            # Mobile theme and Chinese RP preset installed
+            # Mobile theme installed; no leftover Nora preset bundled by default
             theme_file = data_root / "default-user/themes" / manifest["mobileTheme"]["filename"]
-            preset_file = data_root / "default-user/OpenAI Settings" / manifest["defaultPreset"]["filename"]
             self.assertTrue(theme_file.is_file())
-            self.assertTrue(preset_file.is_file())
+            self.assertNotIn("defaultPreset", manifest)
+            self.assertEqual(settings["oai_settings"]["preset_settings_openai"], "Default")
+            self.assertFalse((data_root / "default-user/OpenAI Settings/Nora-CN-RP-Default.json").exists())
 
     def test_generated_config_yaml_enforces_resource_guards(self):
         mod = load_template_module()

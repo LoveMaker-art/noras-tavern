@@ -204,7 +204,7 @@ class VanillaStFirstInstallTests(unittest.TestCase):
             self.assertTrue((user_dir / "extensions/JS-Slash-Runner/manifest.json").is_file())
             self.assertTrue((user_dir / "extensions/ST-Prompt-Template/manifest.json").is_file())
             self.assertTrue((user_dir / "themes/Nora Mobile Comfort.json").is_file())
-            self.assertTrue((user_dir / "OpenAI Settings/Nora-CN-RP-Default.json").is_file())
+            self.assertFalse((user_dir / "OpenAI Settings/Nora-CN-RP-Default.json").exists())
             st_cfg = yaml.safe_load((home / "tavern-state/vanilla-st-runtime/config.yaml").read_text(encoding="utf-8"))
             self.assertEqual(st_cfg["port"], 8000)
             self.assertFalse(st_cfg["extensions"]["autoUpdate"])

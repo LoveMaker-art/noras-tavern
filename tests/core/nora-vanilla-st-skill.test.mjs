@@ -649,15 +649,17 @@ test('L2 live-audit prompt tightening (E-01, E-07, E-21, E-23) is enforced acros
 });
 
 test('UX polish: personaDescription preset fix, synced responsive ST defaults, warm greeting hook, natural dialogue & lean cardforge', () => {
-    // 1. Default CN RP preset must include enabled personaDescription marker
-    const preset = JSON.parse(read('deployment/install/templates/vanilla-st-cn-rp-preset.template.json'));
-    const personaPrompt = preset.prompts.find((p) => p.identifier === 'personaDescription');
-    assert.ok(personaPrompt && personaPrompt.marker === true, 'Nora-CN-RP-Default must define personaDescription marker');
-    const personaOrder = preset.prompt_order[0].order.find((o) => o.identifier === 'personaDescription');
-    assert.ok(personaOrder && personaOrder.enabled === true, 'Nora-CN-RP-Default prompt_order must enable personaDescription');
+    // 1. No bundled Nora test preset ships by default; ST uses its built-in Default preset
+    assert.ok(
+        !fs.existsSync(path.join(root, 'deployment/install/templates/vanilla-st-cn-rp-preset.template.json')),
+        'leftover vanilla-st-cn-rp-preset.template.json must be removed',
+    );
+    const manifest = JSON.parse(read('deployment/install/templates/vanilla-st-manifest.json'));
+    assert.equal(manifest.defaultPreset, undefined, 'vanilla-st-manifest.json must not bundle defaultPreset');
+    const settings = JSON.parse(read('deployment/install/templates/vanilla-st-settings.template.json'));
+    assert.equal(settings.oai_settings.preset_settings_openai, 'Default');
 
     // 2. Settings & mobile theme templates stay synced with safe responsive layout & mobile UX switches
-    const settings = JSON.parse(read('deployment/install/templates/vanilla-st-settings.template.json'));
     const theme = JSON.parse(read('deployment/install/templates/vanilla-st-mobile-theme.template.json'));
     const pu = settings.power_user;
     assert.equal(pu.noShadows, true);
@@ -670,16 +672,17 @@ test('UX polish: personaDescription preset fix, synced responsive ST defaults, w
     assert.doesNotMatch(pu.custom_css, /table[^{]*\{[^}]*display:\s*block/i);
     assert.doesNotMatch(theme.custom_css, /table[^{]*\{[^}]*display:\s*block/i);
 
-    // 3. Greeting aligns empty-room expectation and ends with a warm conversational hook in all 3 languages
+    // 3. Greeting aligns empty-room expectation, stays concise on mobile, and ends with a warm conversational hook in all 3 languages
     const greeting = read('nora/greeting.md');
-    for (const [language, hookRe, emptyRe] of [
-        ['简体中文', /[？?]\s*$/, /还没配.*API|空房间|还没放卡|还没配好/],
-        ['繁體中文', /[？?]\s*$/, /還沒配.*API|空房間|還沒放卡|還沒配好/],
-        ['English', /\?\s*$/, /empty|blank|no API|set up your API|fresh room/i],
+    for (const [language, hookRe, emptyRe, maxChars] of [
+        ['简体中文', /[？?]\s*$/, /还没配.*API|空房间|还没放卡|还没配好/, 200],
+        ['繁體中文', /[？?]\s*$/, /還沒配.*API|空房間|還沒放卡|還沒配好/, 210],
+        ['English', /\?\s*$/, /empty|blank|no API|set up your API|fresh room/i, 460],
     ]) {
         const body = greeting.split(`### ${language}`)[1].split('### ')[0].trim();
         assert.match(body, hookRe, `${language} greeting should end with a conversational hook question`);
         assert.match(body, emptyRe, `${language} greeting should align the fresh empty-tavern expectation`);
+        assert.ok(body.length <= maxChars, `${language} greeting too long for mobile (${body.length} > ${maxChars})`);
     }
 
     // 4. Natural dialogue tone, API onboarding plain wording, Chinese card search fallback & natural companionship example

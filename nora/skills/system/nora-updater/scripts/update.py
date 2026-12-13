@@ -86,8 +86,12 @@ def select_python(home):
     failures = []
     seen = set()
     resolver = Path(__file__).resolve().parents[4] / 'scripts/nora-instance.py'
-    probe = ('import hermes_cli, yaml, runpy, pathlib, sys; '
-             'f=runpy.run_path(sys.argv[1]); h=pathlib.Path(sys.argv[2]); '
+    probe = ('import hermes_cli, runpy, pathlib, sys\n'
+             'try:\n'
+             '    import yaml\n'
+             'except ModuleNotFoundError:\n'
+             '    import ruamel.yaml\n'
+             'f=runpy.run_path(sys.argv[1]); h=pathlib.Path(sys.argv[2])\n'
              'f["verify_hermes_python"](h, f["existing_configuration"](h) or {})')
     for candidate in candidates(home):
         # Do not resolve venv symlinks: their location selects site-packages.
