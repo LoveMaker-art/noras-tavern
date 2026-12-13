@@ -218,6 +218,41 @@ class YamlCompatRuamelTests(unittest.TestCase):
                 self.assertEqual(getattr(fake_fcntl, "F_OFD_SETLK", None), 37)
                 self.assertEqual(getattr(fake_fcntl, "F_OFD_SETLKW", None), 38)
 
+    def test_npm12_shrinkwrap_compat_for_nora_mcp_ci(self):
+        for source_rel, projected_rel in (
+            ("deployment/install/first_install.py", "ops/installer/first_install.py"),
+            ("deployment/update/update.py", "ops/updater/update.py"),
+        ):
+            target = _resolve_file(source_rel, projected_rel)
+            text = target.read_text(encoding="utf-8")
+            self.assertIn(
+                "_npm_ci_lockfile_compat",
+                text,
+                f"missing npm 12 npm-shrinkwrap.json -> package-lock.json compat helper in {target}",
+            )
+            tree = ast.parse(text)
+            fn_node = next(
+                (n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_npm_ci_lockfile_compat"),
+                None,
+            )
+            self.assertIsNotNone(fn_node, f"missing _npm_ci_lockfile_compat function in {target}")
+            from contextlib import contextmanager
+            import shutil as _shutil
+            ns = {"Path": Path, "contextmanager": contextmanager, "shutil": _shutil}
+            exec(compile(ast.Module(body=[fn_node], type_ignores=[]), str(target), "exec"), ns)
+            with tempfile.TemporaryDirectory() as tmp:
+                mcp_dir = Path(tmp)
+                (mcp_dir / "npm-shrinkwrap.json").write_text('{"lockfileVersion":3}\n', encoding="utf-8")
+                with ns["_npm_ci_lockfile_compat"](mcp_dir):
+                    self.assertTrue((mcp_dir / "package-lock.json").is_file())
+                    self.assertEqual(
+                        (mcp_dir / "package-lock.json").read_text(encoding="utf-8"),
+                        '{"lockfileVersion":3}\n',
+                    )
+                # Temporary package-lock.json must be cleaned up after npm ci finishes
+                self.assertFalse((mcp_dir / "package-lock.json").exists())
+                self.assertTrue((mcp_dir / "npm-shrinkwrap.json").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

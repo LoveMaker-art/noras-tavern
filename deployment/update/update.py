@@ -977,6 +977,23 @@ def standalone_npm_command():
     raise resource_incomplete('当前 Node 缺少对应的 npm 入口，尚未停止服务或修改安装。')
 
 
+@contextmanager
+def _npm_ci_lockfile_compat(target_dir):
+    """Ensure npm 12+ `npm ci` finds package-lock.json when only npm-shrinkwrap.json is shipped."""
+    target = Path(target_dir)
+    shrinkwrap = target / "npm-shrinkwrap.json"
+    pkg_lock = target / "package-lock.json"
+    created = False
+    if shrinkwrap.is_file() and not pkg_lock.exists():
+        shutil.copy2(shrinkwrap, pkg_lock)
+        created = True
+    try:
+        yield
+    finally:
+        if created:
+            pkg_lock.unlink(missing_ok=True)
+
+
 def standalone_dependencies(source, target, lock_name, required):
     """Prepare a verified Linux component in private staging, before stopping.
 
@@ -1003,9 +1020,10 @@ def standalone_dependencies(source, target, lock_name, required):
         raise resource_incomplete('独立更新依赖清单需要额外安装脚本，尚未停止服务；请保留当前安装并反馈日志。')
     command = standalone_npm_command()
     log('在临时目录准备当前系统的锁定依赖，原服务继续运行')
-    standalone_run([*command, 'ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund',
-        '--userconfig', os.devnull, '--cache', str(source.parent / 'npm-cache')],
-        cwd=target, timeout=300, check=True, text=True)
+    with _npm_ci_lockfile_compat(target):
+        standalone_run([*command, 'ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund',
+            '--userconfig', os.devnull, '--cache', str(source.parent / 'npm-cache')],
+            cwd=target, timeout=300, check=True, text=True)
     if (any(file_sha(target / name) != digest for name, digest in before.items())
             or any(not (target / 'node_modules' / name).is_file() for name in required)):
         raise resource_incomplete('新版依赖准备或清单校验未通过，尚未停止服务或替换安装。')

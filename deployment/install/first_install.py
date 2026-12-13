@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import copy
 import hashlib
 import importlib.util
@@ -1327,6 +1328,23 @@ def prepare_vanilla_st_source(release_dir: Path, work: Path, manifest: dict) -> 
     return candidate
 
 
+@contextmanager
+def _npm_ci_lockfile_compat(target_dir: Path):
+    """Ensure npm 12+ `npm ci` finds package-lock.json when only npm-shrinkwrap.json is shipped."""
+    target = Path(target_dir)
+    shrinkwrap = target / "npm-shrinkwrap.json"
+    pkg_lock = target / "package-lock.json"
+    created = False
+    if shrinkwrap.is_file() and not pkg_lock.exists():
+        shutil.copy2(shrinkwrap, pkg_lock)
+        created = True
+    try:
+        yield
+    finally:
+        if created:
+            pkg_lock.unlink(missing_ok=True)
+
+
 def prepare_nora_mcp_dependencies(source_mcp: Path, work: Path) -> None:
     """Ensure nora-mcp production dependencies are present in staging before copying."""
     pkg_path = source_mcp / "package.json"
@@ -1342,15 +1360,16 @@ def prepare_nora_mcp_dependencies(source_mcp: Path, work: Path) -> None:
     npm_bin = shutil.which("npm")
     if not npm_bin:
         raise RuntimeError("缺少 npm 且发布包未预置 nora-mcp 依赖，无法完成 2.0 首装。")
-    subprocess.run(
-        [npm_bin, "ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund",
-         "--userconfig", os.devnull, "--cache", str(work / "npm-cache-mcp")],
-        cwd=source_mcp,
-        timeout=300,
-        check=True,
-        text=True,
-        capture_output=True,
-    )
+    with _npm_ci_lockfile_compat(source_mcp):
+        subprocess.run(
+            [npm_bin, "ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund",
+             "--userconfig", os.devnull, "--cache", str(work / "npm-cache-mcp")],
+            cwd=source_mcp,
+            timeout=300,
+            check=True,
+            text=True,
+            capture_output=True,
+        )
 
 
 def start_vanilla_st(hermes_home: Path, install_root: Path, port: int) -> dict:
