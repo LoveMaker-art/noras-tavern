@@ -1788,6 +1788,28 @@ class VanillaStMigrationTests(unittest.TestCase):
             self.assertEqual(started, [(root, 8000, home)])
             mock_repair.assert_called_once_with(root, 8000, hermes_home=home, mode="vanilla-st")
 
+    def test_liveware_startup_vanilla_st_bootstraps_runtime_on_clone_boot(self):
+        lw = load_module("nora_liveware_startup_clone_boot", UPDATER / "liveware_integration.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "tavern-core"
+            home = Path(tmp) / "opt-data"
+            root.mkdir(parents=True)
+            home.mkdir(parents=True)
+            started = []
+
+            def fake_start(install_root, *, port=8000, hermes_home=None):
+                started.append((Path(install_root), int(port), Path(hermes_home) if hermes_home else None))
+                return {"pid": 4321, "port": int(port), "health": {"ok": True, "version": "1.19.1"}}
+
+            with patch.object(lw, "RETRY_DELAYS", (0,)), \
+                 patch.object(lw, "start_vanilla_runtime", side_effect=fake_start), \
+                 patch.object(lw, "ensure", return_value={"status": "updated", "mode": "vanilla-st"}), \
+                 patch.object(lw, "verified_entry", return_value={"status": "ready", "url": "https://app-x.apps.clawling.io/"}), \
+                 patch.dict(sys.modules, {"liveware_notice": SimpleNamespace(notify_ready=lambda *_a, **_kw: {"status": "sent"})}):
+                res = lw.startup(root, port=8000, hermes_home=home, start_local=True, mode="vanilla-st")
+            self.assertEqual(res["status"], "updated")
+            self.assertEqual(started, [(root, 8000, home)])
+
 
 if __name__ == "__main__":
     unittest.main()

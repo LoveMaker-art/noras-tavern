@@ -860,7 +860,10 @@ def startup(home, port=8799, *, hermes_home=None, start_local=True, mode="legacy
                 if delay:
                     time.sleep(delay)
                 try:
-                    verify_vanilla_st_health(port)
+                    if start_local:
+                        start_vanilla_runtime(home, port=port, hermes_home=hermes_home)
+                    else:
+                        verify_vanilla_st_health(port)
                     break
                 except Exception as error:
                     print(safe_error(error), file=sys.stderr, flush=True)
