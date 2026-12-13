@@ -689,6 +689,31 @@ def start_runtime(home, *, port=8799, hermes_home=None):
     return result.returncode
 
 
+def start_vanilla_runtime(home, *, port=8000, hermes_home=None):
+    try:
+        health = verify_vanilla_st_health(port)
+        return {"status": "already-running", "port": int(port), "health": health}
+    except Exception:
+        pass
+    import importlib.util
+    install_root = Path(home).expanduser().resolve()
+    hh = hermes_home_for(home, hermes_home)
+    candidates = (
+        Path(__file__).resolve().parent.parent / "installer/first_install.py",
+        install_root / "apps/tavern-ops/installer/first_install.py",
+    )
+    installer_path = next((p for p in candidates if p.is_file()), None)
+    if installer_path is None:
+        raise RuntimeError("未找到原版 SillyTavern 启动模块（first_install.py）")
+    spec = importlib.util.spec_from_file_location("nora_liveware_vanilla_starter", installer_path)
+    if not spec or not spec.loader:
+        raise RuntimeError("无法加载原版 SillyTavern 启动模块")
+    installer = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = installer
+    spec.loader.exec_module(installer)
+    return installer.start_vanilla_st(hh, install_root, int(port))
+
+
 def ensure(home, port=8799, *, hermes_home=None, start_local=True, mode="legacy"):
     home = Path(home)
     for delay in RETRY_DELAYS:
@@ -696,7 +721,10 @@ def ensure(home, port=8799, *, hermes_home=None, start_local=True, mode="legacy"
             time.sleep(delay)
         try:
             if mode == "vanilla-st":
-                verify_vanilla_st_health(port)
+                if start_local:
+                    start_vanilla_runtime(home, port=port, hermes_home=hermes_home)
+                else:
+                    verify_vanilla_st_health(port)
                 result = repair(home, port, hermes_home=hermes_home, mode="vanilla-st")
             else:
                 if start_local:
