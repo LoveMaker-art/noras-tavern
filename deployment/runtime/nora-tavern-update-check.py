@@ -156,7 +156,17 @@ def installed_data_root():
     config_path = HERMES_HOME / "config.yaml"
     bound = INSTANCE.is_file()
     if config_path.is_file() and not bound:
-        import yaml
+        try:
+            import yaml
+        except ModuleNotFoundError:
+            from ruamel.yaml import YAML as _RuamelYAML
+
+            class _RuamelYamlCompat:
+                @staticmethod
+                def safe_load(stream):
+                    return _RuamelYAML(typ="safe").load(stream)
+
+            yaml = _RuamelYamlCompat
         config = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
         bound = "nora" in config.get("mcp_servers", {})
     if bound:

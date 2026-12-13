@@ -1,12 +1,12 @@
 {
   "schema": "nora-story-profile-runtime/v1",
   "source": "repository-project",
-  "sourceRevision": "sha256:61dd8d0cf8be01c568d7789e6fb6e60f21104f03959dad6e0e014ac621b20dd7",
+  "sourceRevision": "sha256:9fdad4e74c72c85f25f0516812abf54cdbf1f738f779d1f87a06406283be6a8f",
   "files": {
     "story_profile_runtime/core/story_profile.py": {
       "source": "story-profile/core/story_profile.py",
-      "sourceSha256": "1d42899040c70e633e7c5a75d8b17540aa9f3eb146318464dfc188b7fbc757d8",
-      "sha256": "1d42899040c70e633e7c5a75d8b17540aa9f3eb146318464dfc188b7fbc757d8"
+      "sourceSha256": "1bdafd3bea94ca57e91d658baf2067e247c4764a0c53d1a8c276f914c294c1c3",
+      "sha256": "1bdafd3bea94ca57e91d658baf2067e247c4764a0c53d1a8c276f914c294c1c3"
     },
     "story_profile_runtime/core/reflection.py": {
       "source": "story-profile/core/reflection.py",

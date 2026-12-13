@@ -1197,7 +1197,32 @@ def install_agents(home: Path, document: str, journal=None) -> str:
 
 def render_mcp(hermes_home: Path, install_root: Path, port: int = 8799, *, runtime_mode: str | None = None) -> bytes:
     updater = module_at("first_install_mcp", HERE.parent / "updater/update.py")
-    import yaml
+    try:
+        import yaml
+    except ModuleNotFoundError:
+        import io
+        from ruamel.yaml import YAML as _RuamelYAML
+
+        class _RuamelYamlCompat:
+            @staticmethod
+            def safe_load(stream):
+                return _RuamelYAML(typ="safe").load(stream)
+
+            @staticmethod
+            def safe_dump(data, stream=None, *, allow_unicode=True, sort_keys=True, **_kwargs):
+                y = _RuamelYAML(typ="safe")
+                y.default_flow_style = False
+                y.allow_unicode = allow_unicode
+                y.sort_base_mapping_type_on_output = sort_keys
+                buf = io.StringIO()
+                y.dump(data, buf)
+                out = buf.getvalue()
+                if stream is not None:
+                    stream.write(out)
+                    return None
+                return out
+
+        yaml = _RuamelYamlCompat
     config = yaml.safe_load(updater.render_mcp(hermes_home, install_root, port, runtime_mode=runtime_mode))
     # Installation default only; updates and explicit user preferences survive.
     config.setdefault("approvals", {}).setdefault("destructive_slash_confirm", False)

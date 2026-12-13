@@ -19,7 +19,40 @@ import shutil
 import socket
 import tempfile
 
-import yaml
+
+def _import_yaml():
+    try:
+        import yaml
+        return yaml
+    except ModuleNotFoundError:
+        import io
+        from ruamel.yaml import YAML as _RuamelYAML, YAMLError as _RuamelYAMLError
+
+        class _RuamelYamlCompat:
+            YAMLError = _RuamelYAMLError
+
+            @staticmethod
+            def safe_load(stream):
+                return _RuamelYAML(typ="safe").load(stream)
+
+            @staticmethod
+            def safe_dump(data, stream=None, *, allow_unicode=True, sort_keys=True, **_kwargs):
+                y = _RuamelYAML(typ="safe")
+                y.default_flow_style = False
+                y.allow_unicode = allow_unicode
+                y.sort_base_mapping_type_on_output = sort_keys
+                buf = io.StringIO()
+                y.dump(data, buf)
+                out = buf.getvalue()
+                if stream is not None:
+                    stream.write(out)
+                    return None
+                return out
+
+        return _RuamelYamlCompat
+
+
+yaml = _import_yaml()
 
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"

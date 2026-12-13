@@ -11,6 +11,43 @@ from types import SimpleNamespace
 from liveware_integration import atomic_json, hermes_home_for, registration_lock, state_root
 
 
+def _import_yaml():
+    try:
+        import yaml
+        return yaml
+    except ModuleNotFoundError:
+        import io
+        from ruamel.yaml import YAML as _RuamelYAML, YAMLError as _RuamelYAMLError
+
+        class _RuamelYamlCompat:
+            YAMLError = _RuamelYAMLError
+
+            @staticmethod
+            def safe_load(stream):
+                return _RuamelYAML(typ="safe").load(stream)
+
+            @staticmethod
+            def safe_dump(data, stream=None, *, allow_unicode=True, sort_keys=True, **_kwargs):
+                y = _RuamelYAML(typ="safe")
+                y.default_flow_style = False
+                y.allow_unicode = allow_unicode
+                y.sort_base_mapping_type_on_output = sort_keys
+                buf = io.StringIO()
+                y.dump(data, buf)
+                out = buf.getvalue()
+                if stream is not None:
+                    stream.write(out)
+                    return None
+                return out
+
+        return _RuamelYamlCompat
+
+
+def _load_yaml_file(path):
+    yaml = _import_yaml()
+    return yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+
+
 def owner_conversation(home, user_id):
     path = Path(home) / "clawchat/clawchat.sqlite"
     with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as db:
@@ -25,14 +62,13 @@ def owner_conversation(home, user_id):
 
 
 async def send_notice(home, owner, conversation, message_id, url):
-    import yaml
     from clawchat_gateway.config import ClawChatConfig
     from clawchat_gateway.connection import ClawChatConnection
     from clawchat_gateway.protocol import build_message_send_event
     from clawchat_gateway.standalone_send import _drop_inbound, READY_TIMEOUT_SECONDS
     from clawchat_gateway.profile import load_profile_config
 
-    raw = yaml.safe_load((Path(home) / "config.yaml").read_text(encoding="utf-8")) or {}
+    raw = _load_yaml_file(Path(home) / "config.yaml")
     extra = raw.get("platforms", {}).get("clawchat", {}).get("extra", {})
     config = ClawChatConfig.from_platform_config(SimpleNamespace(extra=extra))
     connection = ClawChatConnection(config, on_message=_drop_inbound)

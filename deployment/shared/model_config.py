@@ -26,6 +26,38 @@ PROVIDER_KEYS = {
 LAUNCHER_CUSTOM_PROVIDER = "custom:nora-launcher"
 
 
+def _import_yaml():
+    try:
+        import yaml
+        return yaml
+    except ModuleNotFoundError:
+        import io
+        from ruamel.yaml import YAML as _RuamelYAML, YAMLError as _RuamelYAMLError
+
+        class _RuamelYamlCompat:
+            YAMLError = _RuamelYAMLError
+
+            @staticmethod
+            def safe_load(stream):
+                return _RuamelYAML(typ="safe").load(stream)
+
+            @staticmethod
+            def safe_dump(data, stream=None, *, allow_unicode=True, sort_keys=True, **_kwargs):
+                y = _RuamelYAML(typ="safe")
+                y.default_flow_style = False
+                y.allow_unicode = allow_unicode
+                y.sort_base_mapping_type_on_output = sort_keys
+                buf = io.StringIO()
+                y.dump(data, buf)
+                out = buf.getvalue()
+                if stream is not None:
+                    stream.write(out)
+                    return None
+                return out
+
+        return _RuamelYamlCompat
+
+
 def assign_custom_model(model: str, base_url: str, secret: str) -> dict:
     from hermes_cli.config import load_config, save_config
     from hermes_cli.web_server_config import _apply_model_assignment_sync
@@ -78,7 +110,7 @@ def local_selection_record(home: Path) -> Path:
             raise ValueError("模型配置路径越过当前安装目录。")
     # Validate before Hermes loads config: malformed input must not trigger its
     # automatic corrupt-config backup or overwrite a user's broken file.
-    import yaml
+    yaml = _import_yaml()
     config = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))
     if not isinstance(config, dict):
         raise ValueError("现有模型配置格式无效，未修改配置。")
@@ -152,7 +184,7 @@ def main() -> None:
         if action == "verify-runtime":
             home = Path(os.environ["HERMES_HOME"]).resolve()
             sys.path.insert(0, str(home / "hermes-agent"))
-            import yaml
+            yaml = _import_yaml()
             model_config = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))["model"]
             provider = str(model_config.get("provider") or "")
             if provider == "custom" or provider.startswith("custom:"):
@@ -164,7 +196,7 @@ def main() -> None:
             # Read credentials only in the local helper, never return them to the
             # renderer or logs. Verify the saved selection before resuming it.
             from launcher_bridge import read_verified_model
-            import yaml
+            yaml = _import_yaml()
             from dotenv import dotenv_values
             home = Path(os.environ["HERMES_HOME"]).resolve()
             problems = []
@@ -279,7 +311,7 @@ def main() -> None:
                 result = _apply_model_assignment_sync(scope="main", provider=normalized_provider,
                                                       model=normalized_model, task="", base_url="", api_key="")
             if marker:
-                import yaml
+                yaml = _import_yaml()
                 config = yaml.safe_load((hermes_home / "config.yaml").read_text(encoding="utf-8"))
                 saved = config.get("model", {})
                 if (saved.get("provider") != result.get("provider")

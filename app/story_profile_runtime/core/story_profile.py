@@ -799,7 +799,17 @@ def _memory_limit(root: Path, key: str, fallback: int) -> int:
     if config_path.exists():
         invalid = False
         try:
-            import yaml
+            try:
+                import yaml
+            except ModuleNotFoundError:
+                from ruamel.yaml import YAML as _RuamelYAML
+
+                class _RuamelYamlCompat:
+                    @staticmethod
+                    def safe_load(stream):
+                        return _RuamelYAML(typ="safe").load(stream)
+
+                yaml = _RuamelYamlCompat
             config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
             config = {} if config is None else config
             if not isinstance(config, dict) or not isinstance(config.get("memory", {}), dict):

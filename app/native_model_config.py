@@ -11,7 +11,19 @@ from pathlib import Path
 import urllib.request
 from urllib.parse import urlparse
 
-import yaml
+try:
+    import yaml
+except ModuleNotFoundError:
+    from ruamel.yaml import YAML as _RuamelYAML, YAMLError as _RuamelYAMLError
+
+    class _RuamelYamlCompat:
+        YAMLError = _RuamelYAMLError
+
+        @staticmethod
+        def safe_load(stream):
+            return _RuamelYAML(typ="safe").load(stream)
+
+    yaml = _RuamelYamlCompat
 
 
 class NativeModelConfigError(RuntimeError):

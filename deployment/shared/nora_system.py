@@ -21,6 +21,38 @@ CLAWCHAT_SKILLS = ("clawchat-core", "clawchat-liveware", "clawchat-liveware-dev"
 PROOFS = ("hermesContext", "mcpInstanceRead", "managedConfiguration", "clawchatRegistration")
 
 
+def _import_yaml():
+    try:
+        import yaml
+        return yaml
+    except ModuleNotFoundError:
+        import io
+        from ruamel.yaml import YAML as _RuamelYAML, YAMLError as _RuamelYAMLError
+
+        class _RuamelYamlCompat:
+            YAMLError = _RuamelYAMLError
+
+            @staticmethod
+            def safe_load(stream):
+                return _RuamelYAML(typ="safe").load(stream)
+
+            @staticmethod
+            def safe_dump(data, stream=None, *, allow_unicode=True, sort_keys=True, **_kwargs):
+                y = _RuamelYAML(typ="safe")
+                y.default_flow_style = False
+                y.allow_unicode = allow_unicode
+                y.sort_base_mapping_type_on_output = sort_keys
+                buf = io.StringIO()
+                y.dump(data, buf)
+                out = buf.getvalue()
+                if stream is not None:
+                    stream.write(out)
+                    return None
+                return out
+
+        return _RuamelYamlCompat
+
+
 def maintenance_run(command, **options):
     delegate = getattr(sys, '_nora_operation_delegate', None)
     if delegate is not None:
@@ -123,7 +155,7 @@ skills.ensure_external_skills_dir()
 
 
 def managed_problems(home, root, port):
-    import yaml
+    yaml = _import_yaml()
     problems = []
     instance = read_json(home / "nora-instance.json")
     if (instance.get("schema") != 1 or instance.get("port") != port
@@ -325,7 +357,7 @@ def installation_state(home, root):
 
 def inspect(home, root, port):
     """Strict delivery acceptance for explicit installation/update, not polling."""
-    import yaml
+    yaml = _import_yaml()
     record, receipt, problems = acceptance_records(root)
     problems.extend(managed_problems(home, root, port))
     managed = record.get("managed") if isinstance(record.get("managed"), dict) else {}
@@ -390,7 +422,7 @@ def inspect(home, root, port):
 
 def verify_runtime(home, root, port, python, env):
     """Exercise Hermes loaders, the MCP handshake and its live instance binding."""
-    import yaml
+    yaml = _import_yaml()
 
     def reject_probe(message, result):
         detail = getattr(result, 'stderr', None)

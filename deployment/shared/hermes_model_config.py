@@ -25,6 +25,38 @@ FILES = ("config.yaml", ".env", "auth.json")
 _secrets = set()
 
 
+def _import_yaml():
+    try:
+        import yaml
+        return yaml
+    except ModuleNotFoundError:
+        import io
+        from ruamel.yaml import YAML as _RuamelYAML, YAMLError as _RuamelYAMLError
+
+        class _RuamelYamlCompat:
+            YAMLError = _RuamelYAMLError
+
+            @staticmethod
+            def safe_load(stream):
+                return _RuamelYAML(typ="safe").load(stream)
+
+            @staticmethod
+            def safe_dump(data, stream=None, *, allow_unicode=True, sort_keys=True, **_kwargs):
+                y = _RuamelYAML(typ="safe")
+                y.default_flow_style = False
+                y.allow_unicode = allow_unicode
+                y.sort_base_mapping_type_on_output = sort_keys
+                buf = io.StringIO()
+                y.dump(data, buf)
+                out = buf.getvalue()
+                if stream is not None:
+                    stream.write(out)
+                    return None
+                return out
+
+        return _RuamelYamlCompat
+
+
 class ModelConfigurationFailure(ValueError):
     """Bounded native failure facts; never retain the SDK response body."""
     def __init__(self, message, *, code='MODEL_CANDIDATE_FAILED', http_status=None):
@@ -62,7 +94,7 @@ def remember_credentials(home):
                 walk(item)
     for name in ("config.yaml", "auth.json"):
         try:
-            import yaml
+            yaml = _import_yaml()
             walk(yaml.safe_load((Path(home) / name).read_text(encoding="utf-8")))
         except (OSError, ValueError, yaml.YAMLError):
             pass
@@ -98,7 +130,7 @@ def _regular(root, file):
 
 
 def _validate_config(home):
-    import yaml
+    yaml = _import_yaml()
     home = Path(home).resolve()
     for name in FILES:
         _regular(home, home / name)
@@ -823,7 +855,7 @@ def _configure(home, instance, body, *, wizard, region, tavern_sync_pending, pha
     paths = [home / name for name in FILES] + [marker]
     with _writer(instance) as directory:
         before = _snapshot((root, home), paths)
-        import yaml
+        yaml = _import_yaml()
         original = yaml.safe_load(before[home / "config.yaml"][0])
         with _candidate_directory(prefix=".model-candidate-", dir=directory) as temporary:
             candidate = Path(temporary).resolve()
@@ -855,7 +887,7 @@ def _configure(home, instance, body, *, wizard, region, tavern_sync_pending, pha
                 previous_id = ""
             if _snapshot((root, home), paths) != before:
                 raise ValueError("配置在验证期间发生变化，未覆盖其他操作的结果。")
-            import yaml
+            yaml = _import_yaml()
             contents = {home / "config.yaml": yaml.safe_dump(selected, allow_unicode=True, sort_keys=False).encode("utf-8")}
             for name in (".env", "auth.json"):
                 target = candidate / name
@@ -1046,7 +1078,7 @@ def _delete_plan(config, profile_id, sessions=()):
 
 def _delete_candidate(home, profile_id, sessions=()):
     """Clean only the disposable home; native credential lifecycle owns cleanup."""
-    import yaml
+    yaml = _import_yaml()
     from hermes_model_state import _env_values, _declared_route, saved_model_profiles
     original = _validate_config(home)
     selected, target, exclusive = _delete_plan(original, profile_id, sessions)
@@ -1128,7 +1160,7 @@ def _delete(home, instance, profile_id):
     paths = [home / name for name in names] + [marker]
     with _writer(instance) as directory:
         before = _snapshot((root, home), paths)
-        import yaml
+        yaml = _import_yaml()
         original = yaml.safe_load(before[home / "config.yaml"][0])
         sessions = _session_bindings(home)
         _delete_plan(original, profile_id, sessions)

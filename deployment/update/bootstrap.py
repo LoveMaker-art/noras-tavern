@@ -29,6 +29,38 @@ FULL_ARCHIVES = (
 )
 
 
+def _import_yaml():
+    try:
+        import yaml
+        return yaml
+    except ModuleNotFoundError:
+        import io
+        from ruamel.yaml import YAML as _RuamelYAML, YAMLError as _RuamelYAMLError
+
+        class _RuamelYamlCompat:
+            YAMLError = _RuamelYAMLError
+
+            @staticmethod
+            def safe_load(stream):
+                return _RuamelYAML(typ="safe").load(stream)
+
+            @staticmethod
+            def safe_dump(data, stream=None, *, allow_unicode=True, sort_keys=True, **_kwargs):
+                y = _RuamelYAML(typ="safe")
+                y.default_flow_style = False
+                y.allow_unicode = allow_unicode
+                y.sort_base_mapping_type_on_output = sort_keys
+                buf = io.StringIO()
+                y.dump(data, buf)
+                out = buf.getvalue()
+                if stream is not None:
+                    stream.write(out)
+                    return None
+                return out
+
+        return _RuamelYamlCompat
+
+
 def filesystem_path(path):
     """Use extended Windows paths for I/O, never for saved instance bindings."""
     value = os.fspath(path)
@@ -73,7 +105,7 @@ def instance_paths(home, *, config_path=None):
         raise RuntimeError('恢复缺少已验证的实例定位组件，未修改文件。')
     # A separately downloaded loader can precede installation of the resolver.
     # Discover paths only; the hash-verified actor owns complete admission.
-    import yaml
+    yaml = _import_yaml()
     try:
         config = yaml.safe_load((home / 'config.yaml').read_text(encoding='utf-8')) if (home / 'config.yaml').is_file() else {}
     except (yaml.YAMLError, UnicodeError):
@@ -301,7 +333,7 @@ def validate_partial_repair(home, root, instance, lifecycle=None):
     if (type(saved_instance.get('schema')) is not int or saved_instance['schema'] != 1
             or any(saved_instance.get(name) != value for name, value in expected.items())):
         raise RuntimeError('部分安装修复的实例记录与启动器绑定不一致。')
-    import yaml
+    yaml = _import_yaml()
     try:
         config = yaml.safe_load((home / 'config.yaml').read_text(encoding='utf-8'))
         mcp = config['mcp_servers']['nora']
@@ -465,7 +497,7 @@ def resolve_update_target(hermes_home=None, install_root=None, *, managed_home=N
     config_path = home / "config.yaml"
     if config_path.exists():
         try:
-            import yaml
+            yaml = _import_yaml()
             config = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
             server = config.get("mcp_servers", {}).get("nora", {})
             env = server.get("env", {})

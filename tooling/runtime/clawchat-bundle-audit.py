@@ -10,7 +10,17 @@ def audit(source, lock):
     from tools.plugin_guard import PLUGIN_SCANNER_VERSION, scan_plugin
     import importlib.metadata
     import tomllib
-    import yaml
+    try:
+        import yaml
+    except ModuleNotFoundError:
+        from ruamel.yaml import YAML as _RuamelYAML
+
+        class _RuamelYamlCompat:
+            @staticmethod
+            def safe_load(stream):
+                return _RuamelYAML(typ="safe").load(stream)
+
+        yaml = _RuamelYamlCompat
     from packaging.requirements import Requirement
 
     manifest = yaml.safe_load((source / 'plugin.yaml').read_text())

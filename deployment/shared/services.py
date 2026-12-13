@@ -362,7 +362,19 @@ def stop_gateway(nora_home, *, hermes_home=None, preserve_liveware_home=None):
 def clawchat_paired(hermes_home):
     try:
         from dotenv import dotenv_values
-        import yaml
+        try:
+            import yaml
+        except ModuleNotFoundError:
+            from ruamel.yaml import YAML as _RuamelYAML, YAMLError as _RuamelYAMLError
+
+            class _RuamelYamlCompat:
+                YAMLError = _RuamelYAMLError
+
+                @staticmethod
+                def safe_load(stream):
+                    return _RuamelYAML(typ="safe").load(stream)
+
+            yaml = _RuamelYamlCompat
     except ImportError:
         return False
     try:

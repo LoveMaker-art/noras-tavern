@@ -282,7 +282,17 @@ def standalone_entry(home):
     # Importing the verified bootstrap must not add undeclared .pyc files to
     # its authenticated program tree, including when this skill ran without -B.
     sys.dont_write_bytecode = True
-    import yaml
+    try:
+        import yaml
+    except ModuleNotFoundError:
+        from ruamel.yaml import YAML as _RuamelYAML
+
+        class _RuamelYamlCompat:
+            @staticmethod
+            def safe_load(stream):
+                return _RuamelYAML(typ="safe").load(stream)
+
+        yaml = _RuamelYamlCompat
     binding = instance_paths(home)
     roots = [Path(binding['installRoot'])]
     managed = Path(binding['noraHome']) if binding['desktopManaged'] else None

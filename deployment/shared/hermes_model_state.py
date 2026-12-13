@@ -284,7 +284,19 @@ def _expand(value, values: dict) -> str:
 def _snapshot(nora_home: Path, hermes_home: Path) -> dict:
     result = {"config": {}, "model": {}, "env": {}, "marker": {}, "problem": ""}
     try:
-        import yaml
+        try:
+            import yaml
+        except ModuleNotFoundError:
+            from ruamel.yaml import YAML as _RuamelYAML, YAMLError as _RuamelYAMLError
+
+            class _RuamelYamlCompat:
+                YAMLError = _RuamelYAMLError
+
+                @staticmethod
+                def safe_load(stream):
+                    return _RuamelYAML(typ="safe").load(stream)
+
+            yaml = _RuamelYamlCompat
         if not (hermes_home / "config.yaml").is_file():
             result["problem"] = "未找到模型配置"
             return result

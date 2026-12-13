@@ -97,7 +97,17 @@ def main():
     binding = path_module().instance_paths(home)
     port = binding['port'] if binding else args.port
     if port is None:
-        import yaml
+        try:
+            import yaml
+        except ModuleNotFoundError:
+            from ruamel.yaml import YAML as _RuamelYAML
+
+            class _RuamelYamlCompat:
+                @staticmethod
+                def safe_load(stream):
+                    return _RuamelYAML(typ="safe").load(stream)
+
+            yaml = _RuamelYamlCompat
         config = yaml.safe_load((home / 'config.yaml').read_text(encoding='utf-8')) or {}
         from urllib.parse import urlparse
         base = config.get('mcp_servers', {}).get('nora', {}).get('env', {}).get('NORA_MCP_BASE_URL', '')

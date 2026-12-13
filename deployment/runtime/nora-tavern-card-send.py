@@ -71,7 +71,17 @@ def _owner_locale() -> str:
 
 
 def _load_extra_config() -> dict[str, Any]:
-    import yaml
+    try:
+        import yaml
+    except ModuleNotFoundError:
+        from ruamel.yaml import YAML as _RuamelYAML
+
+        class _RuamelYamlCompat:
+            @staticmethod
+            def safe_load(stream):
+                return _RuamelYAML(typ="safe").load(stream)
+
+        yaml = _RuamelYamlCompat
 
     path = HERMES_HOME / "config.yaml"
     if not path.is_file():

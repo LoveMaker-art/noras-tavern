@@ -16,9 +16,41 @@ except ImportError:
 AVATAR_URL = "https://media.clawling.chat/uploads/2026/07/10/3812c67dca81ffcdcd6d1e29.png"
 
 
+def _import_yaml():
+    try:
+        import yaml
+        return yaml
+    except ModuleNotFoundError:
+        import io
+        from ruamel.yaml import YAML as _RuamelYAML, YAMLError as _RuamelYAMLError
+
+        class _RuamelYamlCompat:
+            YAMLError = _RuamelYAMLError
+
+            @staticmethod
+            def safe_load(stream):
+                return _RuamelYAML(typ="safe").load(stream)
+
+            @staticmethod
+            def safe_dump(data, stream=None, *, allow_unicode=True, sort_keys=True, **_kwargs):
+                y = _RuamelYAML(typ="safe")
+                y.default_flow_style = False
+                y.allow_unicode = allow_unicode
+                y.sort_base_mapping_type_on_output = sort_keys
+                buf = io.StringIO()
+                y.dump(data, buf)
+                out = buf.getvalue()
+                if stream is not None:
+                    stream.write(out)
+                    return None
+                return out
+
+        return _RuamelYamlCompat
+
+
 def account_id(home):
     from dotenv import dotenv_values
-    import yaml
+    yaml = _import_yaml()
     try:
         values = dotenv_values(Path(home) / ".env")
         config = yaml.safe_load((Path(home) / "config.yaml").read_text(encoding="utf-8")) or {}

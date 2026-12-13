@@ -5,7 +5,18 @@ Hermes home, start a process, validate a key over the network or print secrets.
 """
 import json
 from pathlib import Path
-import yaml
+
+try:
+    import yaml
+except ModuleNotFoundError:
+    from ruamel.yaml import YAML as _RuamelYAML
+
+    class _RuamelYamlCompat:
+        @staticmethod
+        def safe_load(stream):
+            return _RuamelYAML(typ="safe").load(stream)
+
+    yaml = _RuamelYamlCompat
 
 
 def load_python_model(home):

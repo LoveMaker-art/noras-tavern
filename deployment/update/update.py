@@ -28,6 +28,38 @@ from bootstrap import default_hermes_home, default_install_root, resolve_update_
 
 UPDATE_CHECK_JOB_NAME = "Nora Tavern daily update check (09:00 Hermes timezone)"
 UPDATE_CHECK_SCRIPT = "nora-tavern-update-check.py"
+
+
+def _import_yaml():
+    try:
+        import yaml
+        return yaml
+    except ModuleNotFoundError:
+        import io
+        from ruamel.yaml import YAML as _RuamelYAML, YAMLError as _RuamelYAMLError
+
+        class _RuamelYamlCompat:
+            YAMLError = _RuamelYAMLError
+
+            @staticmethod
+            def safe_load(stream):
+                return _RuamelYAML(typ="safe").load(stream)
+
+            @staticmethod
+            def safe_dump(data, stream=None, *, allow_unicode=True, sort_keys=True, **_kwargs):
+                y = _RuamelYAML(typ="safe")
+                y.default_flow_style = False
+                y.allow_unicode = allow_unicode
+                y.sort_base_mapping_type_on_output = sort_keys
+                buf = io.StringIO()
+                y.dump(data, buf)
+                out = buf.getvalue()
+                if stream is not None:
+                    stream.write(out)
+                    return None
+                return out
+
+        return _RuamelYamlCompat
 UPDATE_CHECK_SCHEDULE = "0 9 * * *"
 UPDATE_CHECK_FILES = (UPDATE_CHECK_SCRIPT, "nora-tavern-card-send.py", "nora-instance.py")
 UPDATE_CHECK_PATHS = (*(f'scripts/{name}' for name in UPDATE_CHECK_FILES), 'cron/jobs.json')
@@ -1297,7 +1329,7 @@ def run_vanilla_st_migration(*, ops_root=None, **kwargs):
 
 def render_mcp(hermes_home, install_root, port=None, *, config_source=..., runtime_mode=None):
     try:
-        import yaml
+        yaml = _import_yaml()
     except ImportError as error:
         raise RuntimeError("Hermes Python 缺少 PyYAML，无法写入 MCP 配置") from error
     if config_source is ...:
@@ -1583,7 +1615,7 @@ def standalone_port(home, root):
             raise RuntimeError('酒馆端口所属实例与当前程序不一致。')
         return binding['port']
     import urllib.parse
-    import yaml
+    yaml = _import_yaml()
     config = Path(home) / 'config.yaml'
     if not config.is_file():
         return 8799
@@ -1883,7 +1915,7 @@ def reconcile_probe_configuration(journal, home):
     The bundled offline probe enables the already enabled plugin via Hermes'
     supported API, which can reserialize YAML. Never bless changed settings.
     """
-    import yaml
+    yaml = _import_yaml()
     helper = recovery_module()
     target = helper.safe_path(home, 'config.yaml')
 
