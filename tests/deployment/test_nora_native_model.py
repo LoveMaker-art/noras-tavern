@@ -34,7 +34,7 @@ else:
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SKILL = ROOT / "ops/skills/system/model-provider-config"
+SKILL = ROOT / "ops/skills/system/nora-model-config"
 SYNTHETIC_KEY = "nora-fixture-only-not-a-real-credential"
 
 # Both transport-level and logical HTTP guards are necessary: a machine-wide
@@ -192,7 +192,7 @@ class NativeModelIntegrationTests(unittest.TestCase):
         self.home.mkdir()
         self.source = Path(os.environ["NORA_TEST_HERMES"]).resolve()
         (self.home / "hermes-agent").symlink_to(self.source, target_is_directory=True)
-        self.entry = self.home / "skills/system/model-provider-config/scripts/configure_provider.py"
+        self.entry = self.home / "skills/system/nora-model-config/scripts/configure_provider.py"
         shutil.copytree(SKILL, self.entry.parent.parent)
         (self.home / 'scripts').mkdir()
         shutil.copy2(ROOT / 'ops/scripts/nora-instance.py', self.home / 'scripts/nora-instance.py')

@@ -9,7 +9,7 @@ A full core release directly replaces these shared official directories:
 | system/nora-updater | skills/system/nora-updater |
 | creative/nora-cardforge | skills/creative/nora-cardforge |
 | creative/nora-skill-library | skills/creative/nora-skill-library |
-| system/model-provider-config | skills/system/model-provider-config |
+| system/nora-model-config | skills/system/nora-model-config |
 
 These skills are delivered to cloud and local installations. Their availability
 depends on the current instance and actual tools; they do not filter hosts by OS.

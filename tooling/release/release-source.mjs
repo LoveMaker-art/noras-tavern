@@ -14,7 +14,7 @@ export const UPDATER_CAPABILITIES=Object.freeze({operationSchema:'nora-operation
 export const UPDATER_DEPENDENCY_ROOT = 'ops/updater/actor-dependencies';
 const ACTOR_DEPENDENCIES = Object.freeze({ 'fs-native-extensions': '1.5.1', semver: '7.8.5' });
 const MODEL_SKILL_SCRIPTS = ['configure_provider.py']
-    .map(name => `ops/skills/system/model-provider-config/scripts/${name}`);
+    .map(name => `ops/skills/system/nora-model-config/scripts/${name}`);
 
 export const NORA_SYSTEM_REQUIRED_FILES = [
     'ops/skills/system/nora-updater/scripts/update.py',
@@ -50,7 +50,7 @@ export const NORA_SYSTEM_REQUIRED_FILES = [
     ...['references/starter-stories.md', 'scripts/starter-story.py',
         'resources/starter-stories/manifest.json', 'resources/starter-stories/suzhou-rain.json',
         'resources/starter-stories/xiamen-breeze.json'].map(name => `ops/skills/creative/nora-cardforge/${name}`),
-    ...['creative/tavern', 'creative/tavern-ops', 'creative/nora-cardforge', 'system/nora-updater', 'system/model-provider-config', 'creative/nora-skill-library']
+    ...['creative/tavern', 'creative/tavern-ops', 'creative/nora-cardforge', 'system/nora-updater', 'system/nora-model-config', 'creative/nora-skill-library']
         .map(name => `ops/skills/${name}/SKILL.md`),
 ];
 
@@ -263,7 +263,7 @@ export function collectRuntimeFiles(stage, sourceFiles) {
         'ops/skills/agents-tavern.md',
         'ops/skills/system/tavern-updater/scripts/update.py',
     ]);
-    const skillRoots = ['ops/skills/creative/tavern/', 'ops/skills/creative/tavern-ops/', 'ops/skills/system/nora-updater/', 'ops/skills/creative/nora-cardforge/', 'ops/skills/system/model-provider-config/', 'ops/skills/creative/nora-skill-library/'];
+    const skillRoots = ['ops/skills/creative/tavern/', 'ops/skills/creative/tavern-ops/', 'ops/skills/system/nora-updater/', 'ops/skills/creative/nora-cardforge/', 'ops/skills/system/nora-model-config/', 'ops/skills/creative/nora-skill-library/'];
     const omittedFiles = new Set([
         'ops/installer/launcher-ui-prototype.html',
         'ops/installer/launcher-refinement-preview.html',

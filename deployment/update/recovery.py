@@ -20,9 +20,10 @@ RECOVERABLE_STATES = ('prepared', 'recovery-failed')
 LEGACY_MANAGED_EXTENSIONS = ('JS-Slash-Runner', 'ST-Prompt-Template', 'nora-mvu', 'nora-ui', 'nora-ledger',
                              'nora-shell', 'nora-character-status')
 SKILLS = {'creative/tavern','creative/tavern-ops','creative/nora-cardforge',
-          'system/tavern-updater','system/nora-updater','system/model-provider-config','creative/nora-skill-library'}
+          'system/tavern-updater','system/nora-updater','system/nora-model-config','creative/nora-skill-library'}
 RETIRED = {'tavern-world','tavern-runtime-plugins','tavern-continuity',
-           'tavern-story-profile','tavern-frontend','tavern-world-visuals'}
+           'tavern-story-profile','tavern-frontend','tavern-world-visuals',
+           'system/model-provider-config'}
 MANAGED = {'SOUL.md','SOUL.nora-tavern.example.md','nora-installation.json',
            'cron/jobs.json','clawchat-skills','scripts/nora-instance.py',
            'scripts/nora-tavern-update-check.py','scripts/nora-tavern-card-send.py'}
@@ -497,7 +498,11 @@ def allowed_target(name, namespace, relative):
     if name.startswith('skill-'):
         return any(name=='skill-'+s.replace('/','-') and relative=='skills/'+s for s in SKILLS)
     if name.startswith('retired-'):
-        return any(name=='retired-'+s and relative=='skills/creative/'+s for s in RETIRED)
+        return any(
+            name == 'retired-' + s.replace('/', '-')
+            and relative == (('skills/' + s) if '/' in s else ('skills/creative/' + s))
+            for s in RETIRED
+        )
     if name=='host-hook-tavern-liveware-register':return relative=='hooks/tavern-liveware-register'
     if name.startswith('clawchat-greeting-'):
         stem=name[len('clawchat-greeting-'):]

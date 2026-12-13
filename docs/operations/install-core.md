@@ -131,16 +131,16 @@ nora_tavern:
 macOS／Linux：
 
 ```sh
-"$TAVERN_PYTHON" -B "$HERMES_HOME/skills/system/model-provider-config/scripts/configure_provider.py" --wizard
+"$TAVERN_PYTHON" -B "$HERMES_HOME/skills/system/nora-model-config/scripts/configure_provider.py" --wizard
 ```
 
 Windows PowerShell：
 
 ```powershell
-& $env:TAVERN_PYTHON -B (Join-Path $env:HERMES_HOME 'skills\system\model-provider-config\scripts\configure_provider.py') --wizard
+& $env:TAVERN_PYTHON -B (Join-Path $env:HERMES_HOME 'skills\system\nora-model-config\scripts\configure_provider.py') --wizard
 ```
 
-按提示选择服务商、认证方式与模型，并同意执行一次 API 连通性验证（会产生极少量测试调用）。看到 `ok: true`、`verified: true` 与 `validation: api-response` 即表示保存成功；酒馆内写故事用的文本模型可在打开酒馆后再按需配置。更多说明见 [模型配置技能](../../nora/skills/system/model-provider-config/SKILL.md)。
+按提示选择服务商、认证方式与模型，并同意执行一次 API 连通性验证（会产生极少量测试调用）。看到 `ok: true`、`verified: true` 与 `validation: api-response` 即表示保存成功；酒馆内写故事用的文本模型可在打开酒馆后再按需配置。更多说明见 [模型配置技能](../../nora/skills/system/nora-model-config/SKILL.md)。
 
 <a id="connection"></a>
 ## 连接 ClawChat 与应用入口

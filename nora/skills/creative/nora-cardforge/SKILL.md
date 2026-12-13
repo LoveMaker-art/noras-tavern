@@ -1,12 +1,12 @@
 ---
 name: nora-cardforge
-description: Create ST and Nora Tavern cards and frontend styles.
+description: "Create new SillyTavern (ST) character cards, status bars, and frontend styles from scratch, or inspect and polish existing card prose/structure. Do NOT use for plain importing or community card searching/preflight without authoring (use tavern instead)."
 metadata:
   hermes:
     category: creative
-    tags: [世界卡, 制卡, 世界书, MVU, Regex, TavernHelper]
+    tags: [SillyTavern, 角色卡, 制卡, 世界书, 正则, 状态栏, MVU]
     related_skills: [tavern]
-    revision: complex-card-delivery-20261126
+    revision: st-first-cardforge-20261213
 ---
 
 # Nora CardForge

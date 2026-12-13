@@ -1,0 +1,16 @@
+# Mobile Appearance, Themes & Preset Whitelist Merge
+
+仅处理手机端/桌面端视觉美化、字号、主题管理、高频界面开关与 Chat Completion 预设/采样参数合并。
+
+## 操作流程
+
+1. **先读现状**：调用 `st.appearance.get` 读取当前字号、宽度、主题与常用开关（查已存主题列表时用 `st.theme.manage({ action: "list" })`；查预设时用 `st.preset.list` / `st.preset.inspect`）。
+2. **自然口吻确认**：只概括用户要改的具体项（例如字号从 `1.05` 调到 `1.15`、主题切换/保存/删除、聊天宽度、时间戳/计时器/字数统计/自动滚底/紧凑输入/减少动效/立绘模式/快捷切卡/回车发送、安全自定义 CSS，或预设与采样/推理参数 `reasoningEffort` / `showThoughts` / `customPromptPostProcessing`），说清其余设置（模型连接、密钥、插件开关）不动，获明确同意后再写入。
+3. **白名单安全写入**：
+   - 美化与界面开关：`st.appearance.update`（白名单字段 + `confirm: true`）；
+   - 主题管理：`st.theme.manage`（`save` / `delete` / `apply` + `confirm: true`）；
+   - 预设应用与恢复：`st.preset.apply`（`presetName`、可选 `importFilePath` 与白名单参数 + `confirm: true`）或 `st.preset.manage`（`restore` 恢复内置默认 / `export` 导出脱敏 JSON）。
+   所有工具内部均严格执行“先读 → 白名单合并 → 写盘 → 回读”，100% 保留既有模型地址、API 密钥和无关插件开关。
+4. **首行绝对加粗刷新提醒**：回执确认 `saved: true`、`reloadRequired: true` 后，整条回复**绝对第 1 行第 1 个字符**必须是：
+   `**请先刷新 SillyTavern 页面再继续操作**`
+   前面严禁加“调好了”“已完成两件事”“办好了”等任何开场词；顺手用人话提醒刷新前别在旧页面点保存，以免旧页面把刚改好的设置盖回去（用“我看了一眼确实存进去了”替代“回读确认”这类工程词）。

@@ -7,6 +7,18 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
 
+const TAVERN_MODULAR_REFS = [
+    'nora/skills/creative/tavern/references/card-finder-and-import.md',
+    'nora/skills/creative/tavern/references/api-config.md',
+    'nora/skills/creative/tavern/references/companionship-and-troubleshoot.md',
+    'nora/skills/creative/tavern/references/appearance-and-presets.md',
+    'nora/skills/creative/tavern/references/tool-map.md',
+];
+
+function readAllTavernModularRefs() {
+    return TAVERN_MODULAR_REFS.map((rel) => read(rel)).join('\n\n');
+}
+
 function extractRegisteredMcpTools() {
     const src = read('nora-mcp/src/server.ts');
     const names = new Set();
@@ -24,8 +36,8 @@ test('nora/AGENTS.md promotes vanilla SillyTavern as default flow and enforces 2
     assert.doesNotMatch(agents, /TAVERN SKILLS/);
     const routes = [...agents.matchAll(/^- `([^`]+)`：/gm)].map((m) => m[1]).sort();
     assert.deepEqual(routes, [
-        'model-provider-config',
         'nora-cardforge',
+        'nora-model-config',
         'nora-skill-library',
         'nora-updater',
         'tavern',
@@ -52,16 +64,20 @@ test('nora/AGENTS.md promotes vanilla SillyTavern as default flow and enforces 2
     assert.match(agents, /confirm/);
 });
 
-test('tavern main skill promotes vanilla ST 2.0 and links references/vanilla-st.md with real MCP tools', () => {
+test('tavern main skill promotes vanilla ST 2.0 and routes to lean modular references with real MCP tools', () => {
     const skill = read('nora/skills/creative/tavern/SKILL.md');
-    const refPath = 'nora/skills/creative/tavern/references/vanilla-st.md';
 
-    assert.match(skill, /references\/vanilla-st\.md/);
+    for (const rel of TAVERN_MODULAR_REFS) {
+        assert.ok(fs.existsSync(path.join(root, rel)), `${rel} must exist`);
+        const baseRef = rel.replace('nora/skills/creative/tavern/', '');
+        assert.ok(skill.includes(baseRef), `tavern/SKILL.md must route to ${baseRef}`);
+        const bytes = Buffer.byteLength(read(rel), 'utf8');
+        assert.ok(bytes <= 8192, `${rel} should stay lean (<=8192 bytes), got ${bytes}`);
+    }
     assert.match(skill, /原版 SillyTavern|vanilla SillyTavern/i);
     assert.match(skill, /\*\*请先刷新 SillyTavern 页面再继续操作\*\*/);
-    assert.ok(fs.existsSync(path.join(root, refPath)), 'references/vanilla-st.md must exist');
 
-    const vanillaRef = read(refPath);
+    const vanillaRef = readAllTavernModularRefs();
     const registeredTools = extractRegisteredMcpTools();
 
     const requiredTools = [
@@ -87,13 +103,13 @@ test('tavern main skill promotes vanilla ST 2.0 and links references/vanilla-st.
 
     for (const toolName of requiredTools) {
         assert.ok(registeredTools.has(toolName), `Expected ${toolName} to be registered in nora-mcp/src/server.ts`);
-        assert.ok(vanillaRef.includes(toolName), `references/vanilla-st.md must document ${toolName}`);
+        assert.ok(vanillaRef.includes(toolName), `modular tavern references must document ${toolName}`);
     }
 
-    // Every st.* or nora.* tool referenced in vanilla-st.md must be a real registered MCP tool
+    // Every st.* or nora.* tool referenced in modular references must be a real registered MCP tool
     const citedTools = new Set([...vanillaRef.matchAll(/`((?:st|nora)\.[a-z0-9_.]+)`/g)].map((m) => m[1]));
     for (const toolName of citedTools) {
-        assert.ok(registeredTools.has(toolName), `Unknown MCP tool cited in references/vanilla-st.md: ${toolName}`);
+        assert.ok(registeredTools.has(toolName), `Unknown MCP tool cited in modular tavern references: ${toolName}`);
     }
 
     // Must cover all 4 key US-003~US-006 dialogue rules
@@ -180,7 +196,7 @@ test('ST 1.19.1 structured knowledge base (7 st-kb docs), st-mcp alignment, and 
 
     const registeredTools = extractRegisteredMcpTools();
     const skill = read('nora/skills/creative/tavern/SKILL.md');
-    const vanillaRef = read('nora/skills/creative/tavern/references/vanilla-st.md');
+    const vanillaRef = readAllTavernModularRefs();
     const opsSkill = read('nora/skills/creative/tavern-ops/SKILL.md');
     const agents = read('nora/AGENTS.md');
 
@@ -188,7 +204,7 @@ test('ST 1.19.1 structured knowledge base (7 st-kb docs), st-mcp alignment, and 
     for (const [label, content] of [
         ['nora/AGENTS.md', agents],
         ['tavern/SKILL.md', skill],
-        ['tavern/references/vanilla-st.md', vanillaRef],
+        ['tavern modular references', vanillaRef],
         ['tavern-ops/SKILL.md', opsSkill],
     ]) {
         assert.match(content, /st-mcp/, `${label} must reference st-mcp`);
@@ -259,8 +275,21 @@ test('2.0 sunset surface cleanup: greeting, nora-cardforge, starter stories, tav
     assert.match(importInstall, /st\.character\.import/);
 
     const tavernSkill = read('nora/skills/creative/tavern/SKILL.md');
-    assert.match(tavernSkill, /2\.0 实例硬边界/);
-    assert.match(tavernSkill, /请勿在 2\.0 实例读取或执行下方 Legacy 1\.x 参考/);
+    assert.match(tavernSkill, /官方原版 SillyTavern/);
+    for (const retiredRef of [
+        'worlds.md',
+        'chat-ledger.md',
+        'world-visuals.md',
+        'plugins.md',
+        'presets.md',
+        'story-profile.md',
+        'vanilla-st.md',
+    ]) {
+        assert.ok(
+            !fs.existsSync(path.join(root, 'nora/skills/creative/tavern/references', retiredRef)),
+            `Retired/monolithic tavern reference must be removed: ${retiredRef}`,
+        );
+    }
 
     const opsDiag = read('nora/skills/creative/tavern-ops/references/diagnostics.md');
     assert.match(opsDiag, /nora-instance\.py status/);
@@ -271,7 +300,7 @@ test('chat-api-config stage 2: AGENTS.md, tavern skill, vanilla-st.md, and st-kb
     const registeredTools = extractRegisteredMcpTools();
     const agents = read('nora/AGENTS.md');
     const skill = read('nora/skills/creative/tavern/SKILL.md');
-    const vanillaRef = read('nora/skills/creative/tavern/references/vanilla-st.md');
+    const vanillaRef = read('nora/skills/creative/tavern/references/api-config.md');
     const kbReadme = read('nora/skills/creative/tavern/references/st-kb/README.md');
     const kbConn = read('nora/skills/creative/tavern/references/st-kb/connections-mobile-and-troubleshooting.md');
 
@@ -283,7 +312,7 @@ test('chat-api-config stage 2: AGENTS.md, tavern skill, vanilla-st.md, and st-kb
     ];
     for (const toolName of apiConfigTools) {
         assert.ok(registeredTools.has(toolName), `Missing tool in server.ts: ${toolName}`);
-        assert.ok(vanillaRef.includes(toolName), `vanilla-st.md must document ${toolName}`);
+        assert.ok(vanillaRef.includes(toolName), `api-config.md must document ${toolName}`);
         assert.ok(kbReadme.includes(toolName), `st-kb/README.md must reference ${toolName}`);
         assert.ok(kbConn.includes(toolName), `st-kb/connections-mobile-and-troubleshooting.md must document ${toolName}`);
     }
@@ -298,18 +327,19 @@ test('chat-api-config stage 2: AGENTS.md, tavern skill, vanilla-st.md, and st-kb
     // 3. tavern/SKILL.md: reflects safe write-only API config & profile management
     assert.match(skill, /st\.connection\.configure|write-only|只写/);
 
-    // 4. references/vanilla-st.md: complete US-001 ~ US-004 & multi-turn dialogue contract
+    // 4. references/api-config.md: complete US-001 ~ US-004 & multi-turn dialogue contract
     assert.match(vanillaRef, /8\s*秒|8s/);
     assert.match(vanillaRef, /1\s*秒|1s/);
     assert.match(vanillaRef, /forceSave/);
-    assert.match(vanillaRef, /model-provider-config/);
+    assert.match(vanillaRef, /nora-model-config/);
     assert.match(vanillaRef, /两边同时|双配/);
     assert.match(vanillaRef, /独立算账|部分失败|一边成功/);
     assert.match(vanillaRef, /删除后酒馆将无可用密钥/);
-    assert.match(vanillaRef, /拒答|只支持新增.*切换.*删除|不支持读取.*明文/);
+    assert.match(vanillaRef, /拒答|只支持.*新增.*切换.*删除|不支持读取.*明文/);
     assert.match(vanillaRef, /Kobold|Oobabooga|Text Completion/);
     assert.match(vanillaRef, /生图|TTS/);
     assert.match(vanillaRef, /169\.254\.169\.254|SSRF|高危内网/);
+    assert.match(vanillaRef, /自带模型.*新手.*只.*配给酒馆/);
 
     // 5. st-kb must remove obsolete "never write API key" contradictions while keeping zero plaintext read/echo
     assert.doesNotMatch(kbReadme, /密钥仅在酒馆网页中由玩家本人填写，Nora 永不触碰/);
@@ -319,11 +349,11 @@ test('chat-api-config stage 2: AGENTS.md, tavern skill, vanilla-st.md, and st-kb
     assert.match(kbConn, /只写/);
     assert.match(kbConn, /永不读取|严禁读取|不支持读取.*明文/);
 
-    // 6. Explicitly ban terminal/curl/script API key pre-probing across AGENTS.md, SKILL.md, and vanilla-st.md
+    // 6. Explicitly ban terminal/curl/script API key pre-probing across AGENTS.md, SKILL.md, and api-config.md
     assert.match(agents, /terminal.*curl|curl.*探测|严禁.*(?:terminal|终端|curl).*?(?:探测|API\s*Key|密钥)/i);
     assert.match(skill, /terminal|curl/i);
     assert.match(vanillaRef, /terminal|curl/i);
-    assert.match(vanillaRef, /st\.connection\.configure.*内置探测|only.*st\.connection\.configure.*probe|never.*(?:terminal|curl).*probe/i);
+    assert.match(vanillaRef, /st\.connection\.configure.*内置执行|only.*st\.connection\.configure.*probe|never.*(?:terminal|curl).*probe/i);
 });
 
 function walkFiles(dir) {
@@ -340,7 +370,7 @@ test('nora-greeting-taste-v2: trilingual greeting, starter-story removal, zero "
     const greeting = read('nora/greeting.md');
     const agents = read('nora/AGENTS.md');
     const cardforgeSkill = read('nora/skills/creative/nora-cardforge/SKILL.md');
-    const vanillaRef = read('nora/skills/creative/tavern/references/vanilla-st.md');
+    const vanillaRef = read('nora/skills/creative/tavern/references/companionship-and-troubleshoot.md');
 
     // US-001: Greeting routing contract preserved
     const [routing] = greeting.split('## 完整正文');
@@ -436,7 +466,7 @@ test('nora-greeting-taste-v2: trilingual greeting, starter-story removal, zero "
     // US-003: Lightweight play-card taste memory rules (Hermes USER.md 2000-char dedicated section)
     for (const [label, text] of [
         ['nora/AGENTS.md', agents],
-        ['nora/skills/creative/tavern/references/vanilla-st.md', vanillaRef],
+        ['nora/skills/creative/tavern/references/companionship-and-troubleshoot.md', vanillaRef],
     ]) {
         assert.match(text, /玩卡口味/, `${label} must define the dedicated "玩卡口味" section`);
         assert.match(text, /2,?000/, `${label} must enforce the 2,000-char USER.md quota`);
@@ -453,13 +483,13 @@ test('nora-greeting-taste-v2: trilingual greeting, starter-story removal, zero "
 test('external-card-finder (item 11): tavern skill, vanilla-st.md, and ST KB align on public card search, staged preflight, and zero-silent-import contract', () => {
     const registeredTools = extractRegisteredMcpTools();
     const skill = read('nora/skills/creative/tavern/SKILL.md');
-    const vanillaRef = read('nora/skills/creative/tavern/references/vanilla-st.md');
+    const vanillaRef = read('nora/skills/creative/tavern/references/card-finder-and-import.md');
     const kbExt = read('nora/skills/creative/tavern/references/st-kb/extensions-and-community-cards.md');
     const kbReadme = read('nora/skills/creative/tavern/references/st-kb/README.md');
 
     for (const toolName of ['st.card.search_public', 'st.card.fetch_public']) {
         assert.ok(registeredTools.has(toolName), `Missing tool in server.ts: ${toolName}`);
-        assert.ok(vanillaRef.includes(toolName), `vanilla-st.md must document ${toolName}`);
+        assert.ok(vanillaRef.includes(toolName), `card-finder-and-import.md must document ${toolName}`);
         assert.ok(kbExt.includes(toolName), `st-kb/extensions-and-community-cards.md must document ${toolName}`);
         assert.ok(kbReadme.includes(toolName), `st-kb/README.md must reference ${toolName}`);
     }
@@ -470,6 +500,8 @@ test('external-card-finder (item 11): tavern skill, vanilla-st.md, and ST KB ali
     assert.match(vanillaRef, /st\.character\.import/);
     assert.match(vanillaRef, /st\.extension\.install/);
     assert.match(vanillaRef, /不绕过.*登录|不绕过.*验证码|免登录/);
+    assert.match(vanillaRef, /最多.*2–3.*次|最多.*2-3/);
+    assert.match(vanillaRef, /最多.*2–3.*张|不超过.*3.*张/);
     assert.match(kbExt, /st\.card\.search_public/);
     assert.match(kbExt, /st\.card\.fetch_public/);
     assert.match(kbExt, /不静默导入|暂存|预检/);
@@ -477,7 +509,7 @@ test('external-card-finder (item 11): tavern skill, vanilla-st.md, and ST KB ali
 
 test('st-mcp-wave2b-core (Wave 2B-1): all 8 new ST 1.19.1 tools are registered and documented in vanilla-st.md and st-kb', () => {
     const registeredTools = extractRegisteredMcpTools();
-    const vanillaRef = read('nora/skills/creative/tavern/references/vanilla-st.md');
+    const vanillaRef = readAllTavernModularRefs();
     const kbChar = read('nora/skills/creative/tavern/references/st-kb/characters-and-personas.md');
     const kbWi = read('nora/skills/creative/tavern/references/st-kb/world-info.md');
     const kbPreset = read('nora/skills/creative/tavern/references/st-kb/presets-and-macros.md');
@@ -510,7 +542,7 @@ test('st-mcp-wave2b-core (Wave 2B-1): all 8 new ST 1.19.1 tools are registered a
 
 test('st-mcp-wave2b-runtime (Wave 2B-2): all 11 new ST 1.19.1 runtime/interaction tools are registered and documented in vanilla-st.md and st-kb', () => {
     const registeredTools = extractRegisteredMcpTools();
-    const vanillaRef = read('nora/skills/creative/tavern/references/vanilla-st.md');
+    const vanillaRef = readAllTavernModularRefs();
     const kbRegex = read('nora/skills/creative/tavern/references/st-kb/regex-and-quick-replies.md');
     const kbChar = read('nora/skills/creative/tavern/references/st-kb/characters-and-personas.md');
     const kbExt = read('nora/skills/creative/tavern/references/st-kb/extensions-and-community-cards.md');
@@ -549,7 +581,7 @@ test('st-mcp-wave2b-runtime (Wave 2B-2): all 11 new ST 1.19.1 runtime/interactio
 
 test('st-mcp-wave2c-advanced (Wave 2C): all 9 advanced ST 1.19.1 tools are registered and documented in vanilla-st.md and st-kb', () => {
     const registeredTools = extractRegisteredMcpTools();
-    const vanillaRef = read('nora/skills/creative/tavern/references/vanilla-st.md');
+    const vanillaRef = readAllTavernModularRefs();
     const kbExt = read('nora/skills/creative/tavern/references/st-kb/extensions-and-community-cards.md');
     const kbConn = read('nora/skills/creative/tavern/references/st-kb/connections-mobile-and-troubleshooting.md');
 
@@ -582,7 +614,7 @@ test('st-mcp-wave2c-advanced (Wave 2C): all 9 advanced ST 1.19.1 tools are regis
 
 test('L2 live-audit prompt tightening (E-01, E-07, E-21, E-23) is enforced across AGENTS.md and vanilla-st.md within AGENTS budget', () => {
     const agents = read('nora/AGENTS.md');
-    const vanillaRef = read('nora/skills/creative/tavern/references/vanilla-st.md');
+    const skillBundle = read('nora/skills/creative/tavern/SKILL.md') + '\n' + readAllTavernModularRefs();
 
     // Keep nora/AGENTS.md compact so it stays safely under Hermes context & staged line limits
     const agentsLines = agents.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n');
@@ -591,7 +623,7 @@ test('L2 live-audit prompt tightening (E-01, E-07, E-21, E-23) is enforced acros
 
     for (const [label, text] of [
         ['nora/AGENTS.md', agents],
-        ['nora/skills/creative/tavern/references/vanilla-st.md', vanillaRef],
+        ['tavern skill + modular references', skillBundle],
     ]) {
         // E-01: Zero-character API key (no prefix/suffix/masked snippets like sk-xxx…1234; only 「已接收（不回显）」)
         assert.match(text, /已接收（不回显）/, `${label} must require「已接收（不回显）」for API keys`);
@@ -652,12 +684,39 @@ test('UX polish: personaDescription preset fix, synced responsive ST defaults, w
 
     // 4. Natural dialogue tone, API onboarding plain wording, Chinese card search fallback & natural companionship example
     const agents = read('nora/AGENTS.md');
-    const vanillaRef = read('nora/skills/creative/tavern/references/vanilla-st.md');
+    const vanillaRef = readAllTavernModularRefs();
     assert.match(agents, /自然口吻|口语.*确认|像朋友一样|不.*审批表单/);
     assert.match(vanillaRef, /自然口吻|口语化|不要写成.*审批表单|不要像客服/);
     assert.match(vanillaRef, /陪你聊天的模型.*酒馆.*模型|聊天模型.*剧情模型/);
     assert.match(vanillaRef, /英文.*翻成中文|翻译成.*中文|英文简介.*中文/);
     assert.match(vanillaRef, /我刚翻了最近|最近这十几轮|前面更早的还没看/);
+
+    // 7. Standard Agent Skills hygiene: quoted YAML description, unique skill names (no collision with ClawNest model-provider-config),
+    // lean SKILL.md, and explicit early-stop / anti-trigger rules for troubleshooting
+    const allSkillFiles = [
+        ['nora/skills/creative/tavern/SKILL.md', 'tavern'],
+        ['nora/skills/creative/tavern-ops/SKILL.md', 'tavern-ops'],
+        ['nora/skills/creative/nora-cardforge/SKILL.md', 'nora-cardforge'],
+        ['nora/skills/creative/nora-skill-library/SKILL.md', 'nora-skill-library'],
+        ['nora/skills/system/nora-model-config/SKILL.md', 'nora-model-config'],
+        ['nora/skills/system/nora-updater/SKILL.md', 'nora-updater'],
+    ];
+    for (const [rel, expectedName] of allSkillFiles) {
+        const text = read(rel);
+        const fmMatch = text.match(/^---\n([\s\S]*?)\n---/);
+        assert.ok(fmMatch, `${rel} must have YAML frontmatter`);
+        assert.match(fmMatch[1], new RegExp(`^name:\\s*${expectedName}$`, 'm'), `${rel} name mismatch`);
+        assert.match(fmMatch[1], /^description:\s*"[^"\n]+"$/m, `${rel} description must be a quoted single-line YAML string`);
+    }
+    assert.ok(
+        !fs.existsSync(path.join(root, 'nora/skills/system/model-provider-config')),
+        'legacy colliding system/model-provider-config directory must be renamed to system/nora-model-config',
+    );
+    const opsSkill = read('nora/skills/creative/tavern-ops/SKILL.md');
+    assert.match(opsSkill, /Do NOT use|不要使用本技能/);
+    const troubleshootRef = read('nora/skills/creative/tavern/references/companionship-and-troubleshoot.md');
+    assert.match(troubleshootRef, /早停|立刻停手/);
+    assert.match(troubleshootRef, /先安抚情绪|接住情绪/);
 
     // 5. nora-cardforge SKILL.md delegates retired 1.x NT steps to references/legacy-nt-authoring.md
     const cardforgeSkill = read('nora/skills/creative/nora-cardforge/SKILL.md');

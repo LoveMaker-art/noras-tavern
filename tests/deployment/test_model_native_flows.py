@@ -18,7 +18,7 @@ import yaml
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SKILL = ROOT / "ops/skills/system/model-provider-config"
+SKILL = ROOT / "ops/skills/system/nora-model-config"
 SYNTHETIC_KEY = "native-flow-fixture-key-not-a-credential"
 NETWORK_GUARD = r'''
 import os, socket, traceback
@@ -419,7 +419,7 @@ class NativeHermesFlowTests(unittest.TestCase):
         # native dispatcher. Only account interaction and the paid model reply
         # are synthetic; both remain inside the actual PTY candidate child.
         (self.home / "hermes-agent").symlink_to(self.source, target_is_directory=True)
-        skill = self.home / "skills/system/model-provider-config"
+        skill = self.home / "skills/system/nora-model-config"
         shutil.copytree(SKILL, skill)
         (self.home / "scripts").mkdir()
         shutil.copy2(ROOT / "ops/scripts/nora-instance.py", self.home / "scripts/nora-instance.py")

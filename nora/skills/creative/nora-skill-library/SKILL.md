@@ -1,7 +1,7 @@
 ---
 name: nora-skill-library
-description: 搜索诺拉技能库，查看用途与依赖，下载并安装启用技能后按用户要求使用。
-version: 0.3.0
+description: "Search the Nora skill library, inspect skill purpose and dependencies, and download, install, and enable skills upon explicit user confirmation. Do NOT use for SillyTavern third-party extensions (use tavern instead)."
+version: 0.3.1
 author: Nora Tavern
 license: AGPL-3.0-only
 metadata:

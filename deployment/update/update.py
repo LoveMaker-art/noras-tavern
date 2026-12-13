@@ -2257,9 +2257,9 @@ def _install_vanilla_st(
         if not trees_equal(prepared, target):
             swaps.append(("skill-" + relative.replace("/", "-"), prepared, target))
     for retired in getattr(module_at("simple_skill_names", source / "ops/scripts/install-hermes-skills.py"), "RETIRED"):
-        target = hermes_home / "skills/creative" / retired
+        target = (hermes_home / "skills" / retired) if "/" in retired else (hermes_home / "skills/creative" / retired)
         if target.exists():
-            swaps.append(("retired-" + retired, None, target))
+            swaps.append(("retired-" + retired.replace("/", "-"), None, target))
 
     host_changed = agents_changed or config_changed
     if not is_sunset_migration and not swaps and not host_changed:
@@ -2734,9 +2734,9 @@ def install(args):
                 if not trees_equal(prepared, target):
                     swaps.append(("skill-" + relative.replace("/", "-"), prepared, target))
             for retired in getattr(module_at("simple_skill_names", source / "ops/scripts/install-hermes-skills.py"), "RETIRED"):
-                target = hermes_home / "skills/creative" / retired
+                target = (hermes_home / "skills" / retired) if "/" in retired else (hermes_home / "skills/creative" / retired)
                 if target.exists():
-                    swaps.append(("retired-" + retired, None, target))
+                    swaps.append(("retired-" + retired.replace("/", "-"), None, target))
             host_changed = agents_changed or config_changed
             runtime_changed = app_changed or layout is not None or bool(managed)
             if layout and not managed and not service:

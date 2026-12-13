@@ -1,7 +1,7 @@
 ---
 name: nora-updater
-description: Check or update the unified 2.0 Nora core (official vanilla SillyTavern runtime + Nora companion/MCP/skills), deliver pre-upgrade sunset disclosures, read maintenance results, and run owner-confirmed legacy archive/cleanup commands.
-version: 4.0.0
+description: "Check or update the unified Nora + official SillyTavern core, deliver mandatory pre-upgrade sunset disclosures for legacy 1.x instances, read maintenance status, and run owner-confirmed legacy archive/cleanup commands. Do NOT use for SillyTavern extensions, presets, or ordinary troubleshooting (use tavern or tavern-ops)."
+version: 4.0.1
 author: Tavern Project
 license: AGPL-3.0-only
 metadata:

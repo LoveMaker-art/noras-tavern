@@ -27,7 +27,7 @@ else:
     from core_fixture_lifecycle import owned_fixture_directory, require_fixture_closure
     from test_nora_native_model import NETWORK_GUARD, LOOPBACK_NETWORK_GUARD
 ROOT = Path(__file__).resolve().parents[2]
-SKILL = ROOT / 'ops/skills/system/model-provider-config'
+SKILL = ROOT / 'ops/skills/system/nora-model-config'
 LEGACY_IPC_GUARD = r'''
 import socket
 _original_ipc_connect = socket.socket.connect
@@ -63,7 +63,7 @@ class SkillDistributionTests(unittest.TestCase):
     def test_frontmatter_and_shared_distribution(self):
         text = (SKILL / 'SKILL.md').read_text(encoding='utf-8')
         meta = yaml.safe_load(text.split('---', 2)[1])
-        self.assertEqual(meta['name'], 'model-provider-config')
+        self.assertEqual(meta['name'], 'nora-model-config')
         self.assertNotIn('platforms', meta, 'shared skill must not filter by host OS')
         self.assertIn('hermes', meta['metadata'])
         with tempfile.TemporaryDirectory() as temporary:
@@ -71,9 +71,9 @@ class SkillDistributionTests(unittest.TestCase):
             fresh = first_install.prepare_skills(ROOT, root / 'fresh')
             cloud = update.prepare_skills(ROOT, root / 'cloud')
             local = update.prepare_skills(ROOT, root / 'local', local=True)
-            self.assertIn('system/model-provider-config', fresh)
-            self.assertIn('system/model-provider-config', local)
-            self.assertIn('system/model-provider-config', cloud)
+            self.assertIn('system/nora-model-config', fresh)
+            self.assertIn('system/nora-model-config', local)
+            self.assertIn('system/nora-model-config', cloud)
 
     def test_entrypoint_refuses_missing_home_without_writes(self):
         env = {**os.environ, 'HERMES_HOME': '', 'PYTHONDONTWRITEBYTECODE': '1'}
@@ -95,7 +95,7 @@ class LocalModelSkillTests(unittest.TestCase):
         self.home.mkdir()
         agent = Path(os.environ['NORA_TEST_HERMES']).resolve()
         (self.home / 'hermes-agent').symlink_to(agent, target_is_directory=True)
-        self.entry = self.home / 'skills/system/model-provider-config/scripts/configure_provider.py'
+        self.entry = self.home / 'skills/system/nora-model-config/scripts/configure_provider.py'
         shutil.copytree(SKILL, self.entry.parent.parent)
         (self.home / 'scripts').mkdir()
         shutil.copy2(ROOT / 'ops/scripts/nora-instance.py', self.home / 'scripts/nora-instance.py')
@@ -334,8 +334,8 @@ class LocalModelSkillTests(unittest.TestCase):
     def test_real_hermes_can_discover_and_load_skill(self):
         code = (
             'import json; from tools.skills_tool import skills_list, skill_view; '
-            'listing=skills_list(); assert "model-provider-config" in listing, listing; '
-            'view=json.loads(skill_view("model-provider-config")); '
+            'listing=skills_list(); assert "nora-model-config" in listing, listing; '
+            'view=json.loads(skill_view("nora-model-config")); '
             'assert view.get("success"), view; '
             'assert "scripts/configure_provider.py" in str(view), view; '
             'print("skill discovered and loaded")'

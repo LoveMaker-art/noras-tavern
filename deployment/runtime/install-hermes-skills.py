@@ -12,7 +12,7 @@ SKILLS = (
     "system/nora-updater",
     "creative/nora-cardforge",
     "creative/nora-skill-library",
-    "system/model-provider-config",
+    "system/nora-model-config",
 )
 # Script-only compatibility tree: Hermes discovers only the new SKILL.md.
 COMPATIBILITY_SKILLS = ("system/tavern-updater",)
@@ -25,6 +25,7 @@ RETIRED = (
     "tavern-story-profile",
     "tavern-frontend",
     "tavern-world-visuals",
+    "system/model-provider-config",
 )
 TAVERN_SCRIPTS = (
     "runtime.sh",

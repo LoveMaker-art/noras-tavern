@@ -1,13 +1,13 @@
 ---
-name: model-provider-config
-description: 用户通过聊天要求配置、登录或切换当前诺拉的模型服务时使用。复用当前 Hermes 原生服务、认证与高级配置，先验证候选再切换；包括 OpenCode Go、订阅登录、云凭据和本地服务，无需打开或升级启动器。
-version: 4.2.0
+name: nora-model-config
+description: "Configure, log in to, or switch Nora's own Hermes main conversation model/provider (native services, OpenCode Go, subscriptions, cloud credentials, or custom relays) with candidate verification before saving. Do NOT trigger automatically on an ambiguous API key meant for SillyTavern—confirm whether the user wants Tavern, Nora, or both first."
+version: 4.3.0
 author: Nora Tavern
 metadata:
   hermes:
-    tags: [模型配置, 诺拉, 供应商登录, OpenCode Go]
+    tags: [诺拉模型, 模型配置, 诺拉, 供应商登录, OpenCode Go]
     category: system
-    related_skills: [tavern-ops]
+    related_skills: [tavern, tavern-ops]
 ---
 
 # 配置诺拉模型
