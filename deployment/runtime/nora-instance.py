@@ -47,13 +47,30 @@ def query_configuration(home):
     return {**record, 'desktopManaged': record.get('deployment', 'desktop') == 'desktop'}
 
 
+def _load_yaml_safe(text):
+    try:
+        import yaml
+    except ModuleNotFoundError:
+        try:
+            from ruamel.yaml import YAML, YAMLError
+        except ModuleNotFoundError as error:
+            raise ModuleNotFoundError("No module named 'yaml'", name='yaml') from error
+        try:
+            return YAML(typ='safe').load(text)
+        except YAMLError:
+            raise RuntimeError('Hermes 配置格式无效，未修改实例。') from None
+    try:
+        return yaml.safe_load(text)
+    except yaml.YAMLError:
+        raise RuntimeError('Hermes 配置格式无效，未修改实例。') from None
+
+
 def _configuration_inputs(home, config_path=None):
-    import yaml
     home = Path(home).resolve()
     file = Path(config_path) if config_path is not None else home / 'config.yaml'
     try:
-        config = yaml.safe_load(file.read_text(encoding='utf-8')) if file.is_file() else {}
-    except (yaml.YAMLError, UnicodeError):
+        config = _load_yaml_safe(file.read_text(encoding='utf-8')) if file.is_file() else {}
+    except UnicodeError:
         # Parser excerpts may contain credentials. Preserve refusal without
         # leaking raw config lines or treating malformed content as missing.
         raise RuntimeError('Hermes 配置格式无效，未修改实例。') from None
