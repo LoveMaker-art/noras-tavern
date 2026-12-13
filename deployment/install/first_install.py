@@ -1798,6 +1798,17 @@ def _install(args, operation_id, context_ref) -> dict:
     return result
 
 
+def _ensure_linux_ofd_lock_constants() -> None:
+    """Polyfill Linux F_OFD_SETLK/F_OFD_SETLKW on standalone Python builds lacking glibc >=2.20 headers."""
+    if not sys.platform.startswith('linux'):
+        return
+    import fcntl
+    if not hasattr(fcntl, 'F_OFD_SETLK'):
+        fcntl.F_OFD_SETLK = 37
+    if not hasattr(fcntl, 'F_OFD_SETLKW'):
+        fcntl.F_OFD_SETLKW = 38
+
+
 def install(args) -> dict:
     global _installation_state
     context = {}
@@ -1810,6 +1821,7 @@ def install(args) -> dict:
         # A headless installer owns the same local writer lease; absence of an
         # Electron receipt is not permission for concurrent installation.
         owner, _, _, _ = installation_paths(args)
+        _ensure_linux_ofd_lock_constants()
         locks = module_at('nora_first_install_lock', ROOT / 'ops/updater/runtime_lock.py')
         with locks.installation_lock(owner / 'installer/operations', '.writer.lock', blocking=False, descriptor=True) as lock:
             if not lock:

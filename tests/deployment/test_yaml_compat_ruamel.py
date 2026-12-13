@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import ast
 import importlib.util
 import sys
@@ -188,6 +190,33 @@ class YamlCompatRuamelTests(unittest.TestCase):
                 )
                 result = nora_profile._import_yaml().safe_load((home / "config.yaml").read_text(encoding="utf-8"))
                 self.assertEqual(result["model"]["default"], "test-model")
+
+    def test_linux_ofd_lock_polyfill_for_python_314_standalone(self):
+        for source_rel, projected_rel in (
+            ("deployment/install/first_install.py", "ops/installer/first_install.py"),
+            ("deployment/shared/hermes_model_config.py", "ops/installer/hermes_model_config.py"),
+        ):
+            target = _resolve_file(source_rel, projected_rel)
+            text = target.read_text(encoding="utf-8")
+            tree = ast.parse(text)
+            fn_node = next(
+                (n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_ensure_linux_ofd_lock_constants"),
+                None,
+            )
+            self.assertIsNotNone(fn_node, f"missing _ensure_linux_ofd_lock_constants in {target}")
+            # Verify the polyfill is actually invoked in the file before installation_lock
+            calls = [
+                n for n in ast.walk(tree)
+                if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "_ensure_linux_ofd_lock_constants"
+            ]
+            self.assertGreaterEqual(len(calls), 1, f"_ensure_linux_ofd_lock_constants is never called in {target}")
+            ns = {"sys": sys}
+            exec(compile(ast.Module(body=[fn_node], type_ignores=[]), str(target), "exec"), ns)
+            fake_fcntl = types.ModuleType("fcntl")
+            with mock.patch.object(sys, "platform", "linux"), mock.patch.dict(sys.modules, {"fcntl": fake_fcntl}):
+                ns["_ensure_linux_ofd_lock_constants"]()
+                self.assertEqual(getattr(fake_fcntl, "F_OFD_SETLK", None), 37)
+                self.assertEqual(getattr(fake_fcntl, "F_OFD_SETLKW", None), 38)
 
 
 if __name__ == "__main__":

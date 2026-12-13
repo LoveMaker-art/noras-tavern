@@ -158,6 +158,17 @@ def _config(home):
     return load_config()
 
 
+def _ensure_linux_ofd_lock_constants() -> None:
+    """Polyfill Linux F_OFD_SETLK/F_OFD_SETLKW on standalone Python builds lacking glibc >=2.20 headers."""
+    if not sys.platform.startswith("linux"):
+        return
+    import fcntl
+    if not hasattr(fcntl, "F_OFD_SETLK"):
+        fcntl.F_OFD_SETLK = 37
+    if not hasattr(fcntl, "F_OFD_SETLKW"):
+        fcntl.F_OFD_SETLKW = 38
+
+
 @contextmanager
 def _writer(instance):
     root = Path(instance["noraHome"]).resolve()
@@ -177,6 +188,7 @@ def _writer(instance):
     _regular(Path(instance['installRoot']), library)
     if not library.is_file():
         raise ValueError("未找到当前实例的配置互斥组件，未修改配置。")
+    _ensure_linux_ofd_lock_constants()
     spec = importlib.util.spec_from_file_location("nora_model_lock", library)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
