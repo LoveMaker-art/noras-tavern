@@ -34,7 +34,32 @@ import urllib.request
 import uuid
 import zlib
 
-import yaml
+try:
+    import yaml
+except ModuleNotFoundError:
+    from io import StringIO as _StringIO
+    from ruamel.yaml import YAML as _RuamelYAML, YAMLError as _RuamelYAMLError
+
+    class _RuamelYamlShim:
+        YAMLError = _RuamelYAMLError
+
+        @staticmethod
+        def safe_load(stream):
+            return _RuamelYAML(typ="safe").load(stream)
+
+        @staticmethod
+        def safe_dump(data, stream=None, **kwargs):
+            y = _RuamelYAML(typ="safe")
+            y.allow_unicode = bool(kwargs.get("allow_unicode", True))
+            y.default_flow_style = False
+            if stream is not None:
+                y.dump(data, stream)
+                return None
+            buf = _StringIO()
+            y.dump(data, buf)
+            return buf.getvalue()
+
+    yaml = _RuamelYamlShim()
 
 
 HERE = Path(__file__).resolve().parent
