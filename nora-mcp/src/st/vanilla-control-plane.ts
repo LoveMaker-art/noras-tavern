@@ -6,7 +6,7 @@ import type { NoraMcpConfig } from "../config.js";
 import { NoraRequestError } from "../errors.js";
 import type { NoraHttpClient } from "../http.js";
 import { parseCardForPreflight } from "./card-preflight.js";
-import { assertNotCredentialPath, assertSafeRelativeSegment, resolveInsideRoot } from "./path-guard.js";
+import { assertNotCredentialPath, assertSafeRelativeSegment, buildAllowedImportRoots, resolveInsideAllowedRoots, resolveInsideRoot } from "./path-guard.js";
 import { redactSecrets } from "./redact.js";
 import {
   assertNoSensitiveFields,
@@ -99,7 +99,8 @@ export interface VanillaControlOptions {
 }
 
 type HttpSubset = Pick<NoraHttpClient, "get" | "post">;
-type ConfigSubset = Pick<NoraMcpConfig, "stateRoot" | "stRoot" | "userDataRoot" | "uploadRoot" | "gitTimeoutMs">;
+type ConfigSubset = Pick<NoraMcpConfig, "stateRoot" | "stRoot" | "userDataRoot" | "uploadRoot" | "gitTimeoutMs">
+  & Partial<Pick<NoraMcpConfig, "inboundMediaRoots">>;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -208,12 +209,11 @@ export class VanillaStControlPlane {
    */
   async preflightCard(filePath: string): Promise<Record<string, unknown>> {
     assertNotCredentialPath(filePath);
-    let resolved: string;
-    try {
-      resolved = await resolveInsideRoot(this.config.uploadRoot, filePath, { rejectSymlinkLeaf: true });
-    } catch {
-      resolved = await resolveInsideRoot(path.join(this.config.userDataRoot, "characters"), filePath, { rejectSymlinkLeaf: true });
-    }
+    const resolved = await resolveInsideAllowedRoots(
+      [...buildAllowedImportRoots(this.config), path.join(this.config.userDataRoot, "characters")],
+      filePath,
+      { rejectSymlinkLeaf: true },
+    );
 
     const parsed = await parseCardForPreflight(resolved);
     const discovered = await this.http.get("/api/extensions/discover");
@@ -450,7 +450,7 @@ export class VanillaStControlPlane {
     assertConfirmed(request.confirm);
     assertNotCredentialPath(request.filePath);
 
-    const resolved = await resolveInsideRoot(this.config.uploadRoot, request.filePath, {
+    const resolved = await resolveInsideAllowedRoots(buildAllowedImportRoots(this.config), request.filePath, {
       rejectSymlinkLeaf: true,
       code: "NORA_IMPORT_PATH_DENIED",
     });
@@ -795,7 +795,7 @@ export class VanillaStControlPlane {
     let rawTheme: Record<string, unknown> | null = null;
     if (request.importFilePath) {
       assertNotCredentialPath(request.importFilePath);
-      const resolved = await resolveInsideRoot(this.config.uploadRoot, request.importFilePath, {
+      const resolved = await resolveInsideAllowedRoots(buildAllowedImportRoots(this.config), request.importFilePath, {
         rejectSymlinkLeaf: true,
         code: "NORA_IMPORT_PATH_DENIED",
       });
@@ -911,7 +911,7 @@ export class VanillaStControlPlane {
 
     if (request.importFilePath) {
       assertNotCredentialPath(request.importFilePath);
-      const resolved = await resolveInsideRoot(this.config.uploadRoot, request.importFilePath, {
+      const resolved = await resolveInsideAllowedRoots(buildAllowedImportRoots(this.config), request.importFilePath, {
         rejectSymlinkLeaf: true,
         code: "NORA_IMPORT_PATH_DENIED",
       });
