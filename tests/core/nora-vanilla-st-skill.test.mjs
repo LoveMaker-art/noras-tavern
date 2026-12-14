@@ -732,4 +732,10 @@ test('UX polish: personaDescription preset fix, synced responsive ST defaults, w
     const updaterSkill = read('nora/skills/system/nora-updater/SKILL.md');
     assert.match(updaterSkill, /v3\.0|3\.0/);
     assert.match(updaterSkill, /不要.*(?:文件名|端口|内部名称)|转述.*不要.*(?:SOUL\.md|USER\.md|8000)|面向玩家转述/);
+    assert.match(updaterSkill, /gatewayReload|自动重启/);
+
+    // 8. appearance-and-presets.md keeps preset listings focused on Chat Completion presets unless asked
+    const presetsRef = read('nora/skills/creative/tavern/references/appearance-and-presets.md');
+    assert.match(presetsRef, /Chat Completion/);
+    assert.match(presetsRef, /NovelAI.*KoboldAI|KoboldAI.*NovelAI/);
 });

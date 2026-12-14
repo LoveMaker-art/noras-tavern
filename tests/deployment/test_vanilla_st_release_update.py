@@ -135,6 +135,7 @@ def build_release_bundle(
     *,
     version: str = "2.6.0",
     commit: str = "b" * 40,
+    candidate: bool = True,
     include_vanilla_st: bool = True,
     vanilla_st_kwargs: dict | None = None,
     ops_marker: bytes = b"# ops-v2\n",
@@ -200,7 +201,7 @@ def build_release_bundle(
         "schema": "tavern-release/v2",
         "versions": {"tavern": version},
         "commit": commit,
-        "candidate": True,
+        "candidate": bool(candidate),
         "archives": archives,
         "modules": modules,
         "artifacts": artifacts,
@@ -1363,6 +1364,206 @@ class UpdateVanillaStLifecycleTests(unittest.TestCase):
             self.assertIn(f'sh "{installer_sh}" --apply --confirm', str(ctx.exception))
             self.assertFalse((home / "apps/sillytavern-vanilla").exists())
             self.assertEqual((home / "config.yaml").read_text(encoding="utf-8"), orig_config)
+
+    def test_legacy_1x_updater_auto_fetches_missing_vanilla_archive_for_published_release(self):
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            base = Path(tmp).resolve()
+            fx = self._seed_legacy_1x_instance(base)
+            home = fx["home"]
+            legacy_before = tree_hashes(fx["legacy_native"])
+            release = base / "release"
+            manifest, manifest_sha = build_release_bundle(
+                release,
+                version="3.0.0-beta.13",
+                candidate=False,
+                include_vanilla_st=True,
+                vanilla_st_kwargs={"bundle_node_modules": True},
+            )
+            archive_name = manifest["vanillaSt"]["archive"]
+            saved_archive = base / "mirror" / archive_name
+            saved_archive.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(release / archive_name), str(saved_archive))
+            self.assertFalse((release / archive_name).exists())
+
+            download_calls = []
+
+            class FakeBootstrap:
+                REPO = "LoveMaker-art/noras-tavern"
+
+                @staticmethod
+                def publication_tag(m):
+                    return "v" + m["versions"]["tavern"]
+
+                @staticmethod
+                def download(url, target, *, expected_sha256=None, expected_size=None):
+                    download_calls.append((url, Path(target), expected_sha256, expected_size))
+                    shutil.copy2(saved_archive, target)
+
+                @staticmethod
+                def select_release(_tag):
+                    raise AssertionError("direct canonical download should succeed without hitting GitHub API")
+
+            fake_service = FakeService()
+
+            def fake_liveware(*, action: str, **_kw):
+                if action == "unregister_legacy":
+                    return {"ok": True, "unregistered": ["Tavern", "Story Profile"], "snapshot": []}
+                if action == "register_vanilla":
+                    return {"ok": True, "status": "updated", "mode": "vanilla-st", "entry": {"name": "SillyTavern"}}
+                return {"ok": True, "status": "updated"}
+
+            mig_mod = load_module("test_real_vanilla_mig_autofetch", "ops/updater/vanilla_st_migration.py")
+            orig_migrate = mig_mod.migrate_to_vanilla_st
+
+            def run_migration(**kwargs):
+                kwargs.pop("ops_root", None)
+                kwargs.setdefault("service_manager", fake_service)
+                kwargs.setdefault("port_check_fn", lambda _p: True)
+                kwargs.setdefault("health_check_fn", lambda _p, **_k: {"ok": True, "version": "1.19.1", "csrf": True})
+                kwargs.setdefault("liveware_fn", fake_liveware)
+                return orig_migrate(**kwargs)
+
+            stdout = io.StringIO()
+            stack.enter_context(mock.patch.dict(os.environ, {}, clear=False))
+            stack.enter_context(mock.patch.object(UPDATER, "_load_bootstrap_module", return_value=FakeBootstrap))
+            stack.enter_context(mock.patch.object(UPDATER, "run_vanilla_st_migration", side_effect=run_migration))
+            stack.enter_context(mock.patch.object(UPDATER, "install_update_check", return_value={"status": "installed"}))
+            stack.enter_context(mock.patch.object(UPDATER, "restart_hermes_gateway_if_safe", return_value={"status": "restarted", "previousPid": 4242}))
+            stack.enter_context(mock.patch.object(UPDATER, "log"))
+            stack.enter_context(mock.patch("sys.stdout", stdout))
+
+            UPDATER.install(SimpleNamespace(
+                home=home,
+                install_root=home,
+                managed_home=None,
+                release_dir=release,
+                manifest_sha256=manifest_sha,
+                allow_candidate=False,
+            ))
+
+            self.assertEqual(len(download_calls), 1)
+            dl_url, _dl_target, dl_sha, dl_size = download_calls[0]
+            self.assertEqual(dl_url, f"https://github.com/LoveMaker-art/noras-tavern/releases/download/v3.0.0-beta.13/{archive_name}")
+            self.assertEqual(dl_sha, manifest["vanillaSt"]["sha256"])
+            self.assertEqual(dl_size, manifest["vanillaSt"]["size"])
+            # Must not mutate caller-owned release_dir
+            self.assertFalse((release / archive_name).exists())
+            output = json.loads(stdout.getvalue())
+            self.assertEqual(output["status"], "installed")
+            self.assertEqual(output["runtimeMode"], "vanilla-st")
+            self.assertEqual(output["gatewayReload"], {"status": "restarted", "previousPid": 4242})
+            self.assertIn("已自动重启", output["next"])
+            self.assertEqual(tree_hashes(fx["legacy_native"]), legacy_before)
+            self.assertTrue(BUNDLE.vanilla_st_matches(home, manifest))
+
+    def test_legacy_1x_updater_auto_fetch_network_failure_falls_back_to_bootstrap_required(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            fx = self._seed_legacy_1x_instance(base)
+            home = fx["home"]
+            orig_config = (home / "config.yaml").read_text(encoding="utf-8")
+            release = base / "release"
+            manifest, manifest_sha = build_release_bundle(
+                release,
+                version="3.0.0-beta.13",
+                candidate=False,
+                include_vanilla_st=True,
+                vanilla_st_kwargs={"bundle_node_modules": True},
+            )
+            (release / manifest["vanillaSt"]["archive"]).unlink()
+
+            class BrokenBootstrap:
+                REPO = "LoveMaker-art/noras-tavern"
+
+                @staticmethod
+                def publication_tag(m):
+                    return "v" + m["versions"]["tavern"]
+
+                @staticmethod
+                def download(*_a, **_kw):
+                    raise OSError("network offline")
+
+                @staticmethod
+                def select_release(_tag):
+                    raise OSError("api offline")
+
+            with (
+                mock.patch.dict(os.environ, {}, clear=False),
+                mock.patch.object(UPDATER, "_load_bootstrap_module", return_value=BrokenBootstrap),
+                mock.patch.object(UPDATER, "log"),
+            ):
+                with self.assertRaises(RuntimeError) as ctx:
+                    UPDATER.install(SimpleNamespace(
+                        home=home,
+                        install_root=home,
+                        managed_home=None,
+                        release_dir=release,
+                        manifest_sha256=manifest_sha,
+                        allow_candidate=False,
+                    ))
+            self.assertEqual(getattr(ctx.exception, "code", None), "LEGACY_UPDATER_BOOTSTRAP_REQUIRED")
+            self.assertFalse((home / "apps/sillytavern-vanilla").exists())
+            self.assertEqual((home / "config.yaml").read_text(encoding="utf-8"), orig_config)
+
+    def test_restart_hermes_gateway_if_safe_restarts_detached_and_skips_same_pgrp(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            sup_bin = base / "supervisord"
+            sup_conf = base / "supervisord.conf"
+            sup_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+            sup_conf.write_text("[supervisord]\n", encoding="utf-8")
+
+            calls = []
+
+            def fake_run(cmd, **_kw):
+                calls.append(cmd)
+                if "status" in cmd:
+                    return SimpleNamespace(returncode=0, stdout="hermes-agent  Running  pid 99999, uptime 1:00:00\n", stderr="")
+                return SimpleNamespace(returncode=0, stdout="hermes-agent: restarted\n", stderr="")
+
+            # Detached worker (different process group) -> restarts cleanly
+            with (
+                mock.patch.object(UPDATER.subprocess, "run", side_effect=fake_run),
+                mock.patch.object(UPDATER.os, "getpgrp", return_value=11111),
+                mock.patch.object(UPDATER.os, "getpgid", return_value=99999),
+            ):
+                res = UPDATER.restart_hermes_gateway_if_safe(
+                    base, supervisord_bin=sup_bin, supervisord_conf=sup_conf
+                )
+            self.assertEqual(res, {"status": "restarted", "previousPid": 99999})
+            self.assertEqual(len(calls), 2)
+            self.assertIn("restart", calls[1])
+
+            # Same process group -> MUST NOT self-kill
+            calls.clear()
+            with (
+                mock.patch.object(UPDATER.subprocess, "run", side_effect=fake_run),
+                mock.patch.object(UPDATER.os, "getpgrp", return_value=99999),
+                mock.patch.object(UPDATER.os, "getpgid", return_value=99999),
+            ):
+                res_same = UPDATER.restart_hermes_gateway_if_safe(
+                    base, supervisord_bin=sup_bin, supervisord_conf=sup_conf
+                )
+            self.assertEqual(res_same["status"], "skipped")
+            self.assertEqual(res_same["reason"], "same-process-group")
+            self.assertEqual(len(calls), 1)
+
+            # Non-zero restart exit -> non-fatal failed status (never raises)
+            def fake_run_fail(cmd, **_kw):
+                if "status" in cmd:
+                    return SimpleNamespace(returncode=0, stdout="hermes-agent Running pid 99999, uptime 0:10:00\n", stderr="")
+                return SimpleNamespace(returncode=1, stdout="", stderr="permission denied")
+
+            with (
+                mock.patch.object(UPDATER.subprocess, "run", side_effect=fake_run_fail),
+                mock.patch.object(UPDATER.os, "getpgrp", return_value=11111),
+                mock.patch.object(UPDATER.os, "getpgid", return_value=99999),
+            ):
+                res_fail = UPDATER.restart_hermes_gateway_if_safe(
+                    base, supervisord_bin=sup_bin, supervisord_conf=sup_conf
+                )
+            self.assertEqual(res_fail["status"], "failed")
+            self.assertIn("permission denied", res_fail["error"])
 
 
 if __name__ == "__main__":
