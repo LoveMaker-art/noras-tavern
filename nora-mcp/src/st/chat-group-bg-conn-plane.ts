@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { NoraMcpConfig } from "../config.js";
 import { NoraRequestError } from "../errors.js";
-import { assertNotCredentialPath, assertSafeRelativeSegment, resolveInsideRoot } from "./path-guard.js";
+import { assertNotCredentialPath, assertSafeRelativeSegment, buildAllowedImportRoots, resolveInsideAllowedRoots, resolveInsideRoot } from "./path-guard.js";
 import { redactSecrets } from "./redact.js";
 import {
   assertConfirmed,
@@ -180,7 +180,8 @@ function formatJsonlAsPlainText(raw: string): string {
   return buffer;
 }
 
-type ConfigSubset = Pick<NoraMcpConfig, "stateRoot" | "userDataRoot" | "uploadRoot">;
+type ConfigSubset = Pick<NoraMcpConfig, "stateRoot" | "userDataRoot" | "uploadRoot">
+  & Partial<Pick<NoraMcpConfig, "inboundMediaRoots">>;
 
 function ensureJsonlName(raw: string, label: string): string {
   const safe = assertSafeRelativeSegment(raw.trim(), label);
@@ -816,7 +817,7 @@ export class StChatGroupBgConnPlane {
         throw new NoraRequestError("filePath is required for background import.", "NORA_BACKGROUND_INVALID");
       }
       assertNotCredentialPath(request.filePath);
-      const resolved = await resolveInsideRoot(this.config.uploadRoot, request.filePath, {
+      const resolved = await resolveInsideAllowedRoots(buildAllowedImportRoots(this.config), request.filePath, {
         rejectSymlinkLeaf: true,
         code: "NORA_IMPORT_PATH_DENIED",
       });
@@ -1522,7 +1523,7 @@ export class StChatGroupBgConnPlane {
       throw new NoraRequestError("filePath is required for chat import.", "NORA_CHAT_IMPORT_INVALID");
     }
     assertNotCredentialPath(request.filePath);
-    const resolved = await resolveInsideRoot(this.config.uploadRoot, request.filePath, {
+    const resolved = await resolveInsideAllowedRoots(buildAllowedImportRoots(this.config), request.filePath, {
       rejectSymlinkLeaf: true,
       code: "NORA_IMPORT_PATH_DENIED",
     });

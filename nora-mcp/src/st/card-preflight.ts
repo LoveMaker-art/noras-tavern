@@ -102,7 +102,10 @@ function decodeCardTextChunk(type: string, data: Buffer): { keyword: string; val
 
 function parsePngCard(buffer: Buffer): Record<string, unknown> {
   if (buffer.length < 8 || !buffer.subarray(0, 8).equals(PNG_SIGNATURE)) {
-    throw new NoraRequestError("File is not a valid PNG character card.", "NORA_CARD_INVALID");
+    throw new NoraRequestError(
+      "File is not a valid PNG character card (its bytes are not PNG — if sent from a phone photo picker, chat compression may have converted it; resend the original file via 'Send File').",
+      "NORA_CARD_INVALID",
+    );
   }
   const chunks: Array<{ type: string; data: Buffer }> = [];
   let offset = 8;
@@ -145,7 +148,10 @@ function parsePngCard(buffer: Buffer): Record<string, unknown> {
       if (isRecord(parsed)) return parsed;
     }
   }
-  throw new NoraRequestError("PNG does not contain chara or ccv3 character card metadata.", "NORA_CARD_INVALID");
+  throw new NoraRequestError(
+    "PNG does not contain chara or ccv3 character card metadata (it may be a normal image or was compressed/stripped by mobile photo upload; resend the original file via 'Send File').",
+    "NORA_CARD_INVALID",
+  );
 }
 
 interface ZipEntryMeta {
@@ -468,7 +474,13 @@ function collectTextCorpus(rawCard: Record<string, unknown>, data: Record<string
 export async function parseCardForPreflight(resolvedFilePath: string): Promise<ParsedCardSummary> {
   const ext = path.extname(resolvedFilePath).toLowerCase();
   if (![".png", ".json", ".charx", ".yaml", ".yml", ".byaf"].includes(ext)) {
-    throw new NoraRequestError("Card preflight only supports .png, .json, .charx, .yaml/.yml, or .byaf character cards.", "NORA_CARD_UNSUPPORTED_FORMAT");
+    const compressedHint = [".jpg", ".jpeg", ".webp", ".heic", ".heif"].includes(ext)
+      ? " Mobile photo uploads often convert PNG cards to JPG/WebP and strip embedded card data — resend the original file via 'Send File'."
+      : "";
+    throw new NoraRequestError(
+      `Card preflight only supports .png, .json, .charx, .yaml/.yml, or .byaf character cards.${compressedHint}`,
+      "NORA_CARD_UNSUPPORTED_FORMAT",
+    );
   }
   const stat = await fs.stat(resolvedFilePath);
   if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_CARD_BYTES) {

@@ -3,7 +3,7 @@ import path from "node:path";
 import { parse as parseYaml } from "yaml";
 import type { NoraMcpConfig } from "../config.js";
 import { NoraRequestError } from "../errors.js";
-import { assertNotCredentialPath, assertSafeRelativeSegment, resolveInsideRoot } from "./path-guard.js";
+import { assertNotCredentialPath, assertSafeRelativeSegment, buildAllowedImportRoots, resolveInsideAllowedRoots, resolveInsideRoot } from "./path-guard.js";
 import { deepRedact, redactSecrets } from "./redact.js";
 import {
   asStringArray,
@@ -33,7 +33,8 @@ const UNSAFE_FILE_EXTENSIONS = new Set([
 const VALID_ASSET_CATEGORIES = new Set(["bgm", "ambient", "blip", "live2d", "vrm", "character"]);
 const VALID_ASSET_FILENAME_RE = /^[a-zA-Z0-9_\-.]+$/;
 
-type ConfigSubset = Pick<NoraMcpConfig, "stateRoot" | "userDataRoot" | "uploadRoot" | "configPath">;
+type ConfigSubset = Pick<NoraMcpConfig, "stateRoot" | "userDataRoot" | "uploadRoot" | "configPath">
+  & Partial<Pick<NoraMcpConfig, "inboundMediaRoots">>;
 
 function ensureJsonlName(raw: string, label: string): string {
   const safe = assertSafeRelativeSegment(raw.trim(), label);
@@ -246,7 +247,7 @@ export class StAdvancedModulesPlane {
       throw new NoraRequestError("filePath is required for upload.", options.errorCode);
     }
     assertNotCredentialPath(filePath);
-    const resolved = await resolveInsideRoot(this.config.uploadRoot, filePath, {
+    const resolved = await resolveInsideAllowedRoots(buildAllowedImportRoots(this.config), filePath, {
       rejectSymlinkLeaf: true,
       code: "NORA_IMPORT_PATH_DENIED",
     });

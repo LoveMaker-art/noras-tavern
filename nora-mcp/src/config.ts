@@ -28,6 +28,7 @@ export interface NoraMcpConfig {
   mode: "read-only" | "operator";
   runtimeMode: NoraMcpRuntimeMode;
   uploadRoot: string;
+  inboundMediaRoots: string[];
   hermesHome: string | null;
   logDirs: string[];
 }
@@ -81,6 +82,13 @@ export function loadConfig(): NoraMcpConfig {
       path.join(userDataRoot, "logs"),
     ];
 
+  const rawMediaRoots = readMcpEnv("MEDIA_ROOTS");
+  const inboundMediaRoots = rawMediaRoots !== undefined
+    ? (["none", "off", "-"].includes(rawMediaRoots.trim().toLowerCase())
+      ? []
+      : rawMediaRoots.split(path.delimiter).map((item) => item.trim()).filter(Boolean).map((item) => path.resolve(item)))
+    : (process.platform === "win32" ? [] : ["/tmp/clawchat-media"]);
+
   return {
     mcpRoot: packageRoot,
     projectRoot,
@@ -96,6 +104,7 @@ export function loadConfig(): NoraMcpConfig {
     mode,
     runtimeMode,
     uploadRoot: path.resolve(readMcpEnv("UPLOAD_ROOT") || path.join(stateRoot, "imports")),
+    inboundMediaRoots,
     hermesHome,
     logDirs,
   };

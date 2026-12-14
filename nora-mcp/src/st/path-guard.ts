@@ -115,6 +115,7 @@ export async function resolveInsideRoot(
     throw new NoraRequestError("Path is invalid.", code);
   }
 
+  const rootResolved = path.resolve(rootDir);
   let rootReal: string;
   try {
     rootReal = await fs.realpath(rootDir);
@@ -122,19 +123,27 @@ export async function resolveInsideRoot(
     throw new NoraRequestError("Configured root directory does not exist.", code);
   }
 
-  const candidate = path.isAbsolute(targetPath)
+  let candidate = path.isAbsolute(targetPath)
     ? path.resolve(targetPath)
     : path.resolve(rootReal, targetPath);
 
-  // Reject syntactic '..' escape before touching filesystem
-  const rawRelative = path.relative(rootReal, candidate);
-  if (
-    path.isAbsolute(rawRelative)
-    || rawRelative === ".."
-    || rawRelative.startsWith(`..${path.sep}`)
-    || (!allowEqual && !rawRelative)
-  ) {
-    throw new NoraRequestError("Path escapes allowed directory boundary.", code);
+  // Reject syntactic '..' escape before touching filesystem.
+  // Also allow absolute paths prefixed with an unresolved rootDir alias (e.g. /tmp -> /private/tmp on macOS)
+  // while still enforcing realpath & rejectSymlinkLeaf on every segment inside rootReal.
+  const isInsideRel = (rel: string): boolean => !(
+    path.isAbsolute(rel)
+    || rel === ".."
+    || rel.startsWith(`..${path.sep}`)
+    || (!allowEqual && !rel)
+  );
+  const rawRelativeToReal = path.relative(rootReal, candidate);
+  if (!isInsideRel(rawRelativeToReal)) {
+    const rawRelativeToResolved = path.relative(rootResolved, candidate);
+    if (path.isAbsolute(targetPath) && rootResolved !== rootReal && isInsideRel(rawRelativeToResolved)) {
+      candidate = rawRelativeToResolved ? path.join(rootReal, rawRelativeToResolved) : rootReal;
+    } else {
+      throw new NoraRequestError("Path escapes allowed directory boundary.", code);
+    }
   }
 
   let targetReal: string;
@@ -168,4 +177,76 @@ export async function resolveInsideRoot(
     throw new NoraRequestError("Resolved real path escapes allowed directory boundary.", code);
   }
   return targetReal;
+}
+
+export function buildAllowedImportRoots(config: {
+  uploadRoot?: string;
+  inboundMediaRoots?: readonly string[];
+}): string[] {
+  const roots: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of [config.uploadRoot, ...(config.inboundMediaRoots || [])]) {
+    const trimmed = typeof raw === "string" ? raw.trim() : "";
+    if (!trimmed) continue;
+    const resolved = path.resolve(trimmed);
+    if (!seen.has(resolved)) {
+      seen.add(resolved);
+      roots.push(resolved);
+    }
+  }
+  return roots;
+}
+
+/**
+ * Guardrail #1 + #6: Resolve read-only import input strictly inside any configured
+ * allowed root (e.g. uploadRoot or read-only inbound media roots such as /tmp/clawchat-media).
+ * Enforces credential-file blocking, syntactic '..' rejection, symlink-leaf rejection, and fs.realpath containment.
+ */
+export async function resolveInsideAllowedRoots(
+  roots: readonly string[],
+  targetPath: string,
+  options: ResolveInsideOptions = {},
+): Promise<string> {
+  const code = options.code || "NORA_PATH_TRAVERSAL_DENIED";
+  assertNotCredentialPath(targetPath);
+
+  const normalizedRoots: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of roots) {
+    const trimmed = typeof raw === "string" ? raw.trim() : "";
+    if (!trimmed) continue;
+    const resolved = path.resolve(trimmed);
+    if (!seen.has(resolved)) {
+      seen.add(resolved);
+      normalizedRoots.push(resolved);
+    }
+  }
+  if (normalizedRoots.length === 0) {
+    throw new NoraRequestError("No allowed import root directory is configured.", code);
+  }
+
+  let specificError: NoraRequestError | null = null;
+  for (const rootDir of normalizedRoots) {
+    try {
+      const resolved = await resolveInsideRoot(rootDir, targetPath, options);
+      assertNotCredentialPath(resolved);
+      return resolved;
+    } catch (error) {
+      if (error instanceof NoraRequestError && error.code === "NORA_CREDENTIAL_ACCESS_DENIED") {
+        throw error;
+      }
+      if (
+        error instanceof NoraRequestError
+        && !specificError
+        && /Symbolic link|does not exist or cannot be verified|Resolved real path escapes/i.test(error.message)
+      ) {
+        specificError = error;
+      }
+    }
+  }
+
+  if (specificError) {
+    throw specificError;
+  }
+  throw new NoraRequestError("Path escapes allowed directory boundary.", code);
 }

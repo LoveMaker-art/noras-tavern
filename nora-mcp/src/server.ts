@@ -205,7 +205,7 @@ server.tool(
 
 server.tool(
   "st.character.import",
-  "Import a character card (PNG/JSON/CHARX/YAML/YML/BYAF) from uploadRoot via official SillyTavern /api/characters/import and verify presence on readback. Requires confirm: true.",
+  "Import a character card (PNG/JSON/CHARX/YAML/YML/BYAF) from uploadRoot or configured inbound media roots via official SillyTavern /api/characters/import and verify presence on readback. Requires confirm: true.",
   {
     filePath: z.string().min(1),
     preservedName: z.string().min(1).max(120).optional(),
@@ -269,7 +269,7 @@ const postProcessingEnum = z.enum(["", "claude", "merge", "merge_tools", "semi",
 
 server.tool(
   "st.preset.apply",
-  "Select a Chat Completion preset and whitelisted sampling/reasoning parameters via read-merge-save without modifying model endpoints or extension switches. Optionally imports a preset JSON file from uploadRoot first. Requires confirm: true.",
+  "Select a Chat Completion preset and whitelisted sampling/reasoning parameters via read-merge-save without modifying model endpoints or extension switches. Optionally imports a preset JSON file from uploadRoot or configured inbound media roots first. Requires confirm: true.",
   {
     presetName: z.string().min(1).max(160),
     importFilePath: z.string().min(1).optional(),
@@ -394,7 +394,7 @@ server.tool(
 
 server.tool(
   "st.character.manage",
-  "Manage SillyTavern character lifecycle: create (/api/characters/create), rename (/api/characters/rename), duplicate (/api/characters/duplicate), edit_avatar (/api/characters/edit-avatar, validated image <=12 MiB in uploadRoot), or toggle favorite. Captures pre-edit snapshots and verifies readback. Requires confirm: true.",
+  "Manage SillyTavern character lifecycle: create (/api/characters/create), rename (/api/characters/rename), duplicate (/api/characters/duplicate), edit_avatar (/api/characters/edit-avatar, validated image <=12 MiB in uploadRoot or inbound media roots), or toggle favorite. Captures pre-edit snapshots and verifies readback. Requires confirm: true.",
   {
     action: z.enum(["create", "rename", "duplicate", "edit_avatar", "favorite"]),
     avatar: z.string().min(1).max(200).optional(),
@@ -924,7 +924,7 @@ server.tool(
 
 server.tool(
   "st.user_persona.manage",
-  "Manage SillyTavern player User Persona avatars & active runtime persona (strictly isolated from Nora SOUL.md): read-only list_avatars (/api/avatars/get), or confirmed upload_avatar (<=12 MiB from uploadRoot via /api/avatars/upload) and switch_active (syncs user_avatar, username, power_user.persona_description*).",
+  "Manage SillyTavern player User Persona avatars & active runtime persona (strictly isolated from Nora SOUL.md): read-only list_avatars (/api/avatars/get), or confirmed upload_avatar (<=12 MiB from uploadRoot or inbound media roots via /api/avatars/upload) and switch_active (syncs user_avatar, username, power_user.persona_description*).",
   {
     action: z.enum(["list_avatars", "upload_avatar", "switch_active"]),
     filePath: z.string().min(1).optional(),
@@ -964,7 +964,7 @@ server.tool(
 
 server.tool(
   "st.chat.import",
-  "Import a validated chat file (.jsonl/.json/.txt <=32 MiB from uploadRoot) into a character or group chat via official /api/chats/import or /api/chats/group/import with disk readback verification. Requires confirm: true.",
+  "Import a validated chat file (.jsonl/.json/.txt <=32 MiB from uploadRoot or inbound media roots) into a character or group chat via official /api/chats/import or /api/chats/group/import with disk readback verification. Requires confirm: true.",
   {
     filePath: z.string().min(1),
     avatar: z.string().min(1).max(200).optional(),
@@ -1087,7 +1087,7 @@ server.tool(
 
 server.tool(
   "st.background.manage",
-  "Manage SillyTavern backgrounds: read-only list_folders (/api/backgrounds/folders), or confirmed import (<=12 MiB from uploadRoot), set_default, delete, rename (/api/backgrounds/rename), set_fitting (classic/cover/contain/stretch/center), lock_chat / unlock_chat (chat_metadata.custom_background).",
+  "Manage SillyTavern backgrounds: read-only list_folders (/api/backgrounds/folders), or confirmed import (<=12 MiB from uploadRoot or inbound media roots), set_default, delete, rename (/api/backgrounds/rename), set_fitting (classic/cover/contain/stretch/center), lock_chat / unlock_chat (chat_metadata.custom_background).",
   {
     action: z.enum(["import", "set_default", "delete", "rename", "set_fitting", "lock_chat", "unlock_chat", "list_folders"]),
     filePath: z.string().min(1).optional(),

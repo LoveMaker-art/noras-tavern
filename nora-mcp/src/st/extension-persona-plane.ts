@@ -5,7 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import type { NoraMcpConfig } from "../config.js";
 import { NoraRequestError } from "../errors.js";
-import { assertNotCredentialPath, assertSafeRelativeSegment, resolveInsideRoot } from "./path-guard.js";
+import { assertNotCredentialPath, assertSafeRelativeSegment, buildAllowedImportRoots, resolveInsideAllowedRoots, resolveInsideRoot } from "./path-guard.js";
 import { redactSecrets } from "./redact.js";
 import {
   asStringArray,
@@ -44,7 +44,7 @@ export interface ExtensionPersonaPlaneOptions {
 }
 
 type ConfigSubset = Pick<NoraMcpConfig, "userDataRoot" | "stRoot" | "gitTimeoutMs">
-  & Partial<Pick<NoraMcpConfig, "stateRoot" | "uploadRoot">>;
+  & Partial<Pick<NoraMcpConfig, "stateRoot" | "uploadRoot" | "inboundMediaRoots">>;
 
 function sanitizeRemoteUrl(raw: unknown): string {
   if (typeof raw !== "string" || !raw.trim()) return "";
@@ -614,11 +614,12 @@ export class StExtensionPersonaPlane {
       if (!request.filePath || !request.filePath.trim()) {
         throw new NoraRequestError("filePath is required for upload_avatar.", "NORA_PERSONA_INVALID");
       }
-      if (!this.config.uploadRoot) {
+      const allowedRoots = buildAllowedImportRoots(this.config);
+      if (allowedRoots.length === 0) {
         throw new NoraRequestError("uploadRoot is not configured for avatar upload.", "NORA_IMPORT_PATH_DENIED");
       }
       assertNotCredentialPath(request.filePath);
-      const resolved = await resolveInsideRoot(this.config.uploadRoot, request.filePath, {
+      const resolved = await resolveInsideAllowedRoots(allowedRoots, request.filePath, {
         rejectSymlinkLeaf: true,
         code: "NORA_IMPORT_PATH_DENIED",
       });

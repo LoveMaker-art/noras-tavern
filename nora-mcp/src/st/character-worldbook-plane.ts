@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { NoraMcpConfig } from "../config.js";
 import { NoraRequestError } from "../errors.js";
-import { assertNotCredentialPath, assertSafeRelativeSegment, resolveInsideRoot } from "./path-guard.js";
+import { assertNotCredentialPath, assertSafeRelativeSegment, buildAllowedImportRoots, resolveInsideAllowedRoots, resolveInsideRoot } from "./path-guard.js";
 import {
   asStringArray,
   assertConfirmed,
@@ -101,7 +101,8 @@ function extractWorldInfoEngineSettings(wiSettings: Record<string, unknown>, top
   return out;
 }
 
-type ConfigSubset = Pick<NoraMcpConfig, "stateRoot" | "userDataRoot" | "uploadRoot">;
+type ConfigSubset = Pick<NoraMcpConfig, "stateRoot" | "userDataRoot" | "uploadRoot">
+  & Partial<Pick<NoraMcpConfig, "inboundMediaRoots">>;
 
 export interface CharacterUpdateRequest {
   avatar: string;
@@ -471,7 +472,7 @@ export class StCharacterWorldbookPlane {
     let entries: Record<string, Record<string, unknown>> = {};
     if (request.importFilePath) {
       assertNotCredentialPath(request.importFilePath);
-      const resolved = await resolveInsideRoot(this.config.uploadRoot, request.importFilePath, {
+      const resolved = await resolveInsideAllowedRoots(buildAllowedImportRoots(this.config), request.importFilePath, {
         rejectSymlinkLeaf: true,
         code: "NORA_IMPORT_PATH_DENIED",
       });
@@ -782,7 +783,7 @@ export class StCharacterWorldbookPlane {
 
   private async readValidatedAvatarImage(filePath: string): Promise<{ resolved: string; bytes: Buffer; fileName: string }> {
     assertNotCredentialPath(filePath);
-    const resolved = await resolveInsideRoot(this.config.uploadRoot, filePath, {
+    const resolved = await resolveInsideAllowedRoots(buildAllowedImportRoots(this.config), filePath, {
       rejectSymlinkLeaf: true,
       code: "NORA_IMPORT_PATH_DENIED",
     });
