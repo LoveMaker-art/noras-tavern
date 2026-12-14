@@ -2276,8 +2276,15 @@ def _install_vanilla_st(
     vanilla_archive_dir = Path(args.release_dir)
     if (vanilla_st_changed and isinstance(vanilla_archive_name, str)
             and vanilla_archive_name and not (vanilla_archive_dir / vanilla_archive_name).is_file()):
+        # A frozen 1.x/2.7.x operation-cli omits vanillaSt during plan-update and its post-update
+        # verifying step rejects apps/sillytavern-vanilla, leaving effectState=unknown and blocking
+        # future updates. Only non-guarded legacy updaters (e.g. v2.2.8) auto-fetch here.
+        in_legacy_operation_cli = is_sunset_migration and (
+            getattr(sys, "_nora_operation_delegate", None) is not None
+            or any(name.startswith("NORA_OPERATION_") for name in os.environ)
+        )
         fetch_error = None
-        if not manifest.get("candidate"):
+        if not manifest.get("candidate") and not in_legacy_operation_cli:
             try:
                 vanilla_archive_dir = fetch_missing_vanilla_st_archive(args.release_dir, work, manifest)
             except Exception as error:
