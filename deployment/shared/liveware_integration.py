@@ -373,13 +373,25 @@ def resolve_identity(home, document, role, title, available, *, create_missing, 
     raise RuntimeError("Liveware App 创建后未能确认：" + title)
 
 
-def sync_launcher(home, desired, rows, owned_ids, *, hermes_home=None):
+def sync_launcher(home, desired, rows, owned_ids, *, hermes_home=None, prune_stale_same_name=False):
     title = desired["name"]
-    role_rows = [
-        item for item in rows
-        if item.get("app_id") == desired["app_id"]
-        or (item.get("app_id") in owned_ids and normalized_name(item.get("name")) == normalized_name(title))
-    ]
+
+    def _matches_role(item):
+        app_id = item.get("app_id")
+        if app_id == desired["app_id"]:
+            return True
+        if normalized_name(item.get("name")) != normalized_name(title):
+            return False
+        if app_id in owned_ids:
+            return True
+        return bool(
+            prune_stale_same_name
+            and isinstance(app_id, str)
+            and LIVEWARE_APP_ID_PATTERN.fullmatch(app_id)
+            and app_id not in owned_ids
+        )
+
+    role_rows = [item for item in rows if _matches_role(item)]
     current = {key: role_rows[0].get(key) for key in desired} if len(role_rows) == 1 else None
     if current == desired:
         return rows
@@ -401,11 +413,7 @@ def sync_launcher(home, desired, rows, owned_ids, *, hermes_home=None):
         raise
 
     rows = listed_apps(home, hermes_home=hermes_home)
-    role_rows = [
-        item for item in rows
-        if item.get("app_id") == desired["app_id"]
-        or (item.get("app_id") in owned_ids and normalized_name(item.get("name")) == normalized_name(title))
-    ]
+    role_rows = [item for item in rows if _matches_role(item)]
     verified = {key: role_rows[0].get(key) for key in desired} if len(role_rows) == 1 else None
     if verified != desired:
         raise RuntimeError(title + " 启动器入口未收敛为唯一记录")
@@ -544,6 +552,11 @@ def _reconcile_vanilla(home, port=8000, *, create_missing=False, owner, version,
             identity, available = resolve_identity(
                 home, document, role, title, available, create_missing=True, hermes_home=hermes_home, policy="private",
             )
+        elif identity is not None and create_missing:
+            try:
+                available = delete_legacy_platform_apps(home, document, available, hermes_home=hermes_home)
+            except Exception as cleanup_err:
+                warnings.append(f"清理旧版平台应用失败：{safe_error(cleanup_err)}")
     except Exception as error:
         warnings.append(f"{title} 身份恢复失败：{error}")
 
@@ -566,7 +579,14 @@ def _reconcile_vanilla(home, port=8000, *, create_missing=False, owner, version,
         unregister_legacy_entries(home, hermes_home=hermes_home)
         desired = {"app_id": app_id, "name": title, "url": vanilla_launcher_url(domain)}
         launcher_rows = listed_apps(home, hermes_home=hermes_home)
-        sync_launcher(home, desired, launcher_rows, {item.get("appId") for item in available}, hermes_home=hermes_home)
+        sync_launcher(
+            home,
+            desired,
+            launcher_rows,
+            {item.get("appId") for item in available},
+            hermes_home=hermes_home,
+            prune_stale_same_name=True,
+        )
     except Exception as error:
         warnings.append(f"{title} 刷新失败：{error}")
 

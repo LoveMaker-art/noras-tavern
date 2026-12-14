@@ -509,10 +509,14 @@ class VanillaStMigrationTests(unittest.TestCase):
                 {"appId": "app-st", "name": "SillyTavern", "domain": "app-st.apps.clawling.io", "status": "active"},
             ]
             bound = []
+            deleted_platform = []
 
             def fake_cli(_home, *args, hermes_home=None):
                 if args == ("app", "list", "--json"):
                     return json.dumps(liveware_apps)
+                if args[:2] == ("app", "delete"):
+                    deleted_platform.append(args[2])
+                    return "deleted"
                 if args[:2] == ("tunnel", "bind"):
                     bound.append((args[2], args[3]))
                     return ""
@@ -538,6 +542,7 @@ class VanillaStMigrationTests(unittest.TestCase):
 
             self.assertEqual(res["status"], "updated")
             self.assertEqual(bound, [("app-st", "http://127.0.0.1:8000")])
+            self.assertEqual(set(deleted_platform), {"app-old-tavern", "app-old-profile"})
             self.assertEqual(len(registrations), 1)
             self.assertEqual(registrations[0]["name"], "SillyTavern")
             self.assertEqual(registrations[0]["url"], "https://app-st.apps.clawling.io/")
@@ -1809,6 +1814,124 @@ class VanillaStMigrationTests(unittest.TestCase):
                 res = lw.startup(root, port=8000, hermes_home=home, start_local=True, mode="vanilla-st")
             self.assertEqual(res["status"], "updated")
             self.assertEqual(started, [(root, 8000, home)])
+
+    def test_reconcile_vanilla_prunes_stale_deleted_sillytavern_launcher_zombies_only(self):
+        lw = load_module("nora_liveware_zombie_prune", UPDATER / "liveware_integration.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "opt-data"
+            state = root / "tavern-state"
+            state.mkdir(parents=True)
+            (state / "apps.json").write_text(json.dumps({
+                "_owner": {"user_id": "u1", "instance_id": "i1"},
+                "_mode": "vanilla-st",
+                "sillytavern": {
+                    "app_id": "app-live123456",
+                    "domain": "app-live123456.apps.clawling.io",
+                    "name": "SillyTavern",
+                    "liveware_name": "SillyTavern",
+                },
+            }), encoding="utf-8")
+            active = [
+                {"appId": "app-live123456", "name": "SillyTavern", "domain": "app-live123456.apps.clawling.io", "status": "active"},
+                {"appId": "app-sample999", "name": "Liveware Sample", "domain": "app-sample999.apps.clawling.io", "status": "active"},
+            ]
+            registrations = [
+                {"app_id": "app-27234c1cf10b6dec", "name": "SillyTavern", "url": "https://app-27234c1cf10b6dec.apps.clawling.io/"},
+                {"app_id": "app-9aaf4ba59fc109c5", "name": "SillyTavern", "url": "https://app-9aaf4ba59fc109c5.apps.clawling.io/"},
+                {"app_id": "app-live123456", "name": "SillyTavern", "url": "https://app-live123456.apps.clawling.io/"},
+                {"app_id": "app-sample999", "name": "Liveware Sample", "url": "https://app-sample999.apps.clawling.io/"},
+            ]
+
+            def fake_cli(_home, *args, **_kw):
+                if args[:2] == ("tunnel", "bind"):
+                    return "bound"
+                raise AssertionError(args)
+
+            def fake_launcher(_home, operation, *, hermes_home=None, **params):
+                if operation == "list_apps":
+                    return {"apps": [r.copy() for r in registrations]}
+                if operation == "unregister_app":
+                    registrations[:] = [r for r in registrations if r["app_id"] != params["app_id"]]
+                    return {"ok": True}
+                if operation == "register_app":
+                    registrations.append(params.copy())
+                    return {"ok": True}
+                raise AssertionError(operation)
+
+            with patch.object(lw, "active_apps", return_value=list(active)), \
+                 patch.object(lw, "cli", side_effect=fake_cli), \
+                 patch.object(lw, "launcher", side_effect=fake_launcher):
+                res = lw._reconcile_vanilla(
+                    root,
+                    port=8000,
+                    create_missing=False,
+                    owner={"user_id": "u1", "instance_id": "i1"},
+                    version="1.19.1",
+                    hermes_home=root,
+                )
+
+            self.assertEqual(res["status"], "updated", res)
+            self.assertEqual(
+                {r["app_id"] for r in registrations},
+                {"app-live123456", "app-sample999"},
+            )
+
+    def test_reconcile_vanilla_deletes_legacy_platform_apps_even_when_reusing_existing_sillytavern(self):
+        lw = load_module("nora_liveware_reuse_cleanup", UPDATER / "liveware_integration.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "opt-data"
+            state = root / "tavern-state"
+            state.mkdir(parents=True)
+            (state / "apps.json").write_text(json.dumps({
+                "_owner": {"user_id": "u1", "instance_id": "i1"},
+                "_mode": "vanilla-st",
+                "sillytavern": {
+                    "app_id": "app-live123456",
+                    "domain": "app-live123456.apps.clawling.io",
+                    "name": "SillyTavern",
+                    "liveware_name": "SillyTavern",
+                },
+                "console": {"app_id": "app-old-tavern", "name": "Tavern", "domain": "app-old-tavern.apps.clawling.io"},
+                "actor": {"app_id": "app-old-profile", "name": "Story Profile", "domain": "app-old-profile.apps.clawling.io"},
+            }), encoding="utf-8")
+            active = [
+                {"appId": "app-live123456", "name": "SillyTavern", "domain": "app-live123456.apps.clawling.io", "status": "active"},
+                {"appId": "app-old-tavern", "name": "Tavern", "domain": "app-old-tavern.apps.clawling.io", "status": "active"},
+                {"appId": "app-old-profile", "name": "Story Profile", "domain": "app-old-profile.apps.clawling.io", "status": "active"},
+                {"appId": "app-sample999", "name": "Liveware Sample", "domain": "app-sample999.apps.clawling.io", "status": "active"},
+            ]
+            deleted = []
+
+            def fake_cli(_home, *args, **_kw):
+                if args[:2] == ("app", "delete"):
+                    deleted.append(args[2])
+                    nonlocal active
+                    active = [a for a in active if a["appId"] != args[2]]
+                    return "deleted"
+                if args[:2] == ("tunnel", "bind"):
+                    return "bound"
+                raise AssertionError(args)
+
+            with patch.object(lw, "active_apps", side_effect=lambda *_a, **_kw: list(active)), \
+                 patch.object(lw, "cli", side_effect=fake_cli), \
+                 patch.object(lw, "unregister_legacy_entries", return_value={"ok": True, "unregistered": []}), \
+                 patch.object(lw, "listed_apps", return_value=[]), \
+                 patch.object(lw, "sync_launcher", return_value=[]):
+                res = lw._reconcile_vanilla(
+                    root,
+                    port=8000,
+                    create_missing=True,
+                    owner={"user_id": "u1", "instance_id": "i1"},
+                    version="1.19.1",
+                    hermes_home=root,
+                )
+
+            self.assertEqual(res["status"], "updated", res)
+            self.assertEqual(set(deleted), {"app-old-tavern", "app-old-profile"})
+            saved = json.loads((state / "apps.json").read_text(encoding="utf-8"))
+            self.assertNotIn("console", saved)
+            self.assertNotIn("actor", saved)
+            self.assertEqual(saved["sillytavern"]["app_id"], "app-live123456")
 
 
 if __name__ == "__main__":
