@@ -4,7 +4,7 @@
 
 ## 操作流程
 
-1. **先读现状**：调用 `st.appearance.get` 读取当前字号、宽度、主题与常用开关（查已存主题列表时用 `st.theme.manage({ action: "list" })`；查预设时用 `st.preset.list` / `st.preset.inspect`）。
+1. **先读现状**：调用 `st.appearance.get` 读取当前字号、宽度、主题与常用开关（查已存主题列表时用 `st.theme.manage({ action: "list" })`；查预设时用 `st.preset.list` / `st.preset.inspect`）。汇报预设列表时，默认只告诉玩家常用的 Chat Completion（OpenAI 兼容）预设与当前启用项；除非玩家明确追问，不要把 NovelAI、KoboldAI、TextGen 等其余底层预设桶数量挨个念出来。
 2. **自然口吻确认**：只概括用户要改的具体项（例如字号从 `1.05` 调到 `1.15`、主题切换/保存/删除、聊天宽度、时间戳/计时器/字数统计/自动滚底/紧凑输入/减少动效/立绘模式/快捷切卡/回车发送、安全自定义 CSS，或预设与采样/推理参数 `reasoningEffort` / `showThoughts` / `customPromptPostProcessing`），说清其余设置（模型连接、密钥、插件开关）不动，获明确同意后再写入。
 3. **白名单安全写入**：
    - 美化与界面开关：`st.appearance.update`（白名单字段 + `confirm: true`）；

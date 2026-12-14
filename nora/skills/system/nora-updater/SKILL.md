@@ -92,6 +92,8 @@ Use the verified interpreter to run this skill's `scripts/update.py`:
 - `--apply --confirm`: submit a core update only after presenting the required disclosures and receiving explicit owner authorization in this Nora conversation.
 - `--status`: read the last independent task and its canonical operation result.
 
+After a cloud core update commits MCP, skill, or 1.x → v3.0 changes, the detached updater automatically restarts the managed gateway (`gatewayReload.status == "restarted"`) so the updated tools and skills take effect without manual container reboot. Only if `gatewayReload.status` is not `"restarted"` (e.g., non-supervisord environments), remind the owner in plain language to restart once so new capabilities load cleanly.
+
 ## Post-upgrade legacy asset operations
 
 After a 1.x → 2.0 upgrade, legacy user data (`tavern-state/native`) remains

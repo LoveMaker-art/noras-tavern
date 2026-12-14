@@ -1270,6 +1270,116 @@ def _run_vanilla_npm_ci(candidate, work):
         raise last_error
 
 
+def _load_bootstrap_module(release_dir, manifest):
+    """Load the verified bootstrap module shipped with this release for trusted downloads."""
+    sibling = HERE / "bootstrap.py"
+    if sibling.is_file() and not sibling.is_symlink():
+        return module_at("update_release_bootstrap_fetcher", sibling)
+    bundled = Path(release_dir) / "tavern-updater-bootstrap.py"
+    expected = ((manifest.get("bootstrap") or {}).get("sha256") if isinstance(manifest, dict) else None)
+    if (bundled.is_file() and not bundled.is_symlink()
+            and isinstance(expected, str) and re.fullmatch(r"[a-f0-9]{64}", expected)
+            and file_sha(bundled) == expected):
+        return module_at("update_release_bootstrap_fetcher", bundled)
+    raise RuntimeError("缺少受信任的发布下载器组件")
+
+
+def fetch_missing_vanilla_st_archive(release_dir, work, manifest):
+    """Fetch a missing verified vanillaSt archive when invoked from a legacy 1.x updater."""
+    from bundle import validate_vanilla_st_descriptor
+    descriptor = validate_vanilla_st_descriptor(manifest.get("vanillaSt") if isinstance(manifest, dict) else None)
+    archive_name = descriptor["archive"]
+    expected_sha = descriptor["sha256"]
+    expected_size = descriptor["size"]
+
+    sums_path = Path(release_dir) / "SHA256SUMS"
+    if sums_path.is_file() and not sums_path.is_symlink():
+        sums = {}
+        for line in sums_path.read_text(encoding="utf-8").splitlines():
+            parts = line.split(None, 1)
+            if len(parts) == 2:
+                sums[parts[1].strip()] = parts[0].strip()
+        if archive_name in sums and sums[archive_name] != expected_sha:
+            raise RuntimeError("原版 SillyTavern 离线包校验信息与 SHA256SUMS 不一致")
+
+    bootstrap_mod = _load_bootstrap_module(release_dir, manifest)
+    tag = bootstrap_mod.publication_tag(manifest)
+    fetch_dir = Path(work) / "vanilla-st-fetch"
+    fetch_dir.mkdir(parents=True, exist_ok=True)
+    target = fetch_dir / archive_name
+    canonical_url = f"https://github.com/{bootstrap_mod.REPO}/releases/download/{tag}/{archive_name}"
+    log(f"检测到旧版更新器未携带原版 SillyTavern 离线包，正在从受信来源自动补拉 {archive_name}")
+    try:
+        bootstrap_mod.download(
+            canonical_url,
+            target,
+            expected_sha256=expected_sha,
+            expected_size=expected_size,
+        )
+    except Exception as direct_error:
+        log(f"直连镜像拉取 {archive_name} 未命中，尝试按发布清单索引补拉：{direct_error}")
+        release = bootstrap_mod.select_release(tag)
+        bootstrap_mod.download_asset(release, archive_name, target, expected_sha256=expected_sha)
+    if (not target.is_file() or target.is_symlink()
+            or target.stat().st_size != expected_size
+            or file_sha(target) != expected_sha):
+        raise RuntimeError(f"补拉的 {archive_name} 校验未通过")
+    return fetch_dir
+
+
+def restart_hermes_gateway_if_safe(
+    hermes_home,
+    *,
+    supervisord_bin=None,
+    supervisord_conf=None,
+    desktop_managed=False,
+):
+    """Best-effort restart of cloud supervisord hermes-agent after committed MCP/skill updates."""
+    if desktop_managed or os.name != "posix":
+        return {"status": "skipped", "reason": "unsupported-platform"}
+    sup_bin = Path(supervisord_bin) if supervisord_bin is not None else Path("/opt/clawnest/bin/supervisord")
+    sup_conf = Path(supervisord_conf) if supervisord_conf is not None else Path("/etc/supervisor/supervisord.conf")
+    if not sup_bin.is_file() or not sup_conf.is_file():
+        return {"status": "skipped", "reason": "no-supervisord"}
+    try:
+        status_proc = subprocess.run(
+            [str(sup_bin), "ctl", "-c", str(sup_conf), "status", "hermes-agent"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except Exception as error:
+        return {"status": "failed", "error": str(error)}
+    status_out = (status_proc.stdout or "") + "\n" + (status_proc.stderr or "")
+    pid_match = re.search(r"running\s+pid\s+(\d+)", status_out, re.IGNORECASE)
+    if status_proc.returncode != 0 or not pid_match:
+        return {"status": "skipped", "reason": "not-running"}
+    gateway_pid = int(pid_match.group(1))
+    try:
+        my_pgrp = os.getpgrp()
+        gateway_pgrp = os.getpgid(gateway_pid)
+    except OSError:
+        gateway_pgrp = None
+        my_pgrp = None
+    if gateway_pid in (os.getpid(), os.getppid()) or (gateway_pgrp is not None and gateway_pgrp == my_pgrp):
+        return {"status": "skipped", "reason": "same-process-group", "pid": gateway_pid}
+    try:
+        restart_proc = subprocess.run(
+            [str(sup_bin), "ctl", "-c", str(sup_conf), "restart", "hermes-agent"],
+            capture_output=True,
+            text=True,
+            timeout=25,
+            check=False,
+        )
+    except Exception as error:
+        return {"status": "failed", "error": str(error)}
+    if restart_proc.returncode != 0:
+        detail = (restart_proc.stderr or restart_proc.stdout or f"exit {restart_proc.returncode}").strip()
+        return {"status": "failed", "error": detail}
+    return {"status": "restarted", "previousPid": gateway_pid}
+
+
 def prepare_vanilla_st_candidate(release_dir, work, install_root, manifest):
     """Extract vanillaSt to work/vanilla-st-candidate and prepare dependencies before stopping services."""
     from bundle import extract_vanilla_st, write_vanilla_st_receipt
@@ -2163,20 +2273,30 @@ def _install_vanilla_st(
     is_sunset_migration = current_runtime_mode != "vanilla-st"
     vanilla_st_changed = not vanilla_st_matches(install_root, manifest)
     vanilla_archive_name = (manifest.get("vanillaSt") or {}).get("archive")
-    if (is_sunset_migration and vanilla_st_changed and isinstance(vanilla_archive_name, str)
-            and vanilla_archive_name and not (Path(args.release_dir) / vanilla_archive_name).is_file()):
-        installer_sh = install_root / "apps/tavern-ops/updater/install.sh"
-        hint = (
-            f'sh "{installer_sh}" --apply --confirm'
-            if installer_sh.is_file()
-            else "curl -fsSL https://github.com/LoveMaker-art/noras-tavern/releases/latest/download/install-tavern-updater.sh | sh -s -- --apply --confirm"
-        )
-        err = RuntimeError(
-            "当前实例仍使用 1.x 旧版更新器，无法在对话内直接跨代升级到 2.0（原程序、服务与用户数据均未修改）。"
-            f"请改用官方引导脚本一步升级到 2.0：{hint}"
-        )
-        err.code = "LEGACY_UPDATER_BOOTSTRAP_REQUIRED"
-        raise err
+    vanilla_archive_dir = Path(args.release_dir)
+    if (vanilla_st_changed and isinstance(vanilla_archive_name, str)
+            and vanilla_archive_name and not (vanilla_archive_dir / vanilla_archive_name).is_file()):
+        fetch_error = None
+        if not manifest.get("candidate"):
+            try:
+                vanilla_archive_dir = fetch_missing_vanilla_st_archive(args.release_dir, work, manifest)
+            except Exception as error:
+                fetch_error = error
+                log(f"自动补拉原版 SillyTavern 离线包失败：{error}")
+        if not (vanilla_archive_dir / vanilla_archive_name).is_file():
+            installer_sh = install_root / "apps/tavern-ops/updater/install.sh"
+            hint = (
+                f'sh "{installer_sh}" --apply --confirm'
+                if installer_sh.is_file()
+                else "curl -fsSL https://github.com/LoveMaker-art/noras-tavern/releases/latest/download/install-tavern-updater.sh | sh -s -- --apply --confirm"
+            )
+            detail = f"（自动补拉失败：{fetch_error}）" if fetch_error is not None else ""
+            err = RuntimeError(
+                f"当前实例仍使用 1.x 旧版更新器，无法在对话内直接跨代升级到 2.0{detail}（原程序、服务与用户数据均未修改）。"
+                f"请改用官方引导脚本一步升级到 2.0：{hint}"
+            )
+            err.code = "LEGACY_UPDATER_BOOTSTRAP_REQUIRED"
+            raise err
     legacy_port = port
     target_port = 8000 if is_sunset_migration else (port or 8000)
     roots = installed_roots(install_root)
@@ -2199,7 +2319,7 @@ def _install_vanilla_st(
     )
     vanilla_candidate = None
     if vanilla_st_changed:
-        vanilla_candidate, vanilla_dep_mode = prepare_vanilla_st_candidate(args.release_dir, work, install_root, manifest)
+        vanilla_candidate, vanilla_dep_mode = prepare_vanilla_st_candidate(vanilla_archive_dir, work, install_root, manifest)
         dependencies["vanillaSt"] = vanilla_dep_mode
     else:
         dependencies["vanillaSt"] = "unchanged"
@@ -2501,6 +2621,24 @@ def _install_vanilla_st(
             or bool(gateway_swaps) or bool(context_swaps)
             or any(name.startswith(("skill-", "host-hook-")) for name, _, _ in swaps)
         )
+        if reload_required:
+            try:
+                gateway_reload = restart_hermes_gateway_if_safe(
+                    hermes_home,
+                    desktop_managed=bool(getattr(args, "managed_home", None)),
+                )
+            except Exception as reload_error:
+                gateway_reload = {"status": "failed", "error": str(reload_error)}
+            if gateway_reload.get("status") == "restarted":
+                log("已自动重启云端 Hermes 网关以加载新版 MCP 和技能。")
+        else:
+            gateway_reload = {"status": "not-required"}
+        gateway_restarted = gateway_reload.get("status") == "restarted"
+        next_step = (
+            "更新已生效，网关已自动重启并加载新版 MCP 和技能。"
+            if gateway_restarted
+            else ("请在 ClawChat 输入 /restart 重新加载网关、MCP 和技能。" if reload_required else "更新已生效。")
+        )
         result = {
             "status": "installed",
             "runtimeMode": "vanilla-st",
@@ -2512,14 +2650,15 @@ def _install_vanilla_st(
             "updateCheck": update_check,
             "backupRetention": backup_retention,
             "clawchatGreeting": gateway_report,
+            "gatewayReload": gateway_reload,
             "delivery": bundle_report,
             "dependencies": dependencies,
             "greeting": greeting_report,
             "worldVerification": {"status": "not-required"},
-            "next": "请在 ClawChat 输入 /restart 重新加载网关、MCP 和技能。" if reload_required else "更新已生效。",
+            "next": next_step,
         }
         print(json.dumps(result, ensure_ascii=False, indent=2))
-        log("2.0 更新完成。" + ("请在 ClawChat 输入 /restart。" if reload_required else ""))
+        log("2.0 更新完成。" + ("" if not reload_required or gateway_restarted else "请在 ClawChat 输入 /restart。"))
         try:
             shutil.rmtree(agents_backup)
         except OSError as cleanup_error:
