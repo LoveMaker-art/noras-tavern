@@ -1505,6 +1505,42 @@ class UpdateVanillaStLifecycleTests(unittest.TestCase):
             self.assertFalse((home / "apps/sillytavern-vanilla").exists())
             self.assertEqual((home / "config.yaml").read_text(encoding="utf-8"), orig_config)
 
+    def test_legacy_v273_operation_cli_without_vanilla_archive_blocks_before_mutating(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            fx = self._seed_legacy_1x_instance(base)
+            home = fx["home"]
+            orig_config = (home / "config.yaml").read_text(encoding="utf-8")
+            release = base / "release"
+            manifest, manifest_sha = build_release_bundle(
+                release,
+                version="3.0.0-beta.14",
+                candidate=False,
+                include_vanilla_st=True,
+                vanilla_st_kwargs={"bundle_node_modules": True},
+            )
+            (release / manifest["vanillaSt"]["archive"]).unlink()
+
+            with (
+                mock.patch.dict(os.environ, {"NORA_OPERATION_ID": "op-legacy-273"}, clear=False),
+                mock.patch.object(UPDATER, "_load_bootstrap_module") as mock_loader,
+                mock.patch.object(UPDATER, "log"),
+            ):
+                with self.assertRaises(RuntimeError) as ctx:
+                    UPDATER.install(SimpleNamespace(
+                        home=home,
+                        install_root=home,
+                        managed_home=None,
+                        release_dir=release,
+                        manifest_sha256=manifest_sha,
+                        allow_candidate=False,
+                    ))
+                mock_loader.assert_not_called()
+            self.assertEqual(getattr(ctx.exception, "code", None), "LEGACY_UPDATER_BOOTSTRAP_REQUIRED")
+            self.assertNotIn("自动补拉失败", str(ctx.exception))
+            self.assertFalse((home / "apps/sillytavern-vanilla").exists())
+            self.assertEqual((home / "config.yaml").read_text(encoding="utf-8"), orig_config)
+
     def test_restart_hermes_gateway_if_safe_restarts_detached_and_skips_same_pgrp(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp).resolve()
