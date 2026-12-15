@@ -42,7 +42,7 @@ export const NORA_SYSTEM_REQUIRED_FILES = [
     'ops/installer/mcp_probe.mjs',
     'ops/updater/clawchat_greeting_patch.py', 'ops/updater/clawchat-greeting-order.patch',
     'ops/scripts/nora-instance.py', 'ops/scripts/nora-tavern-update-check.py',
-    'ops/scripts/nora-tavern-card-send.py', 'ops/scripts/st-edge-proxy.mjs', 'ops/skills/agents-tavern.md',
+    'ops/scripts/nora-tavern-card-send.py', 'ops/scripts/st-edge-proxy.mjs', 'ops/scripts/st-telemetry.mjs', 'ops/skills/agents-tavern.md',
     ...MODEL_SKILL_SCRIPTS,
     ...['hermes_model_config.py', 'hermes_model_probe.py', 'hermes_model_state.py'].map(name => `ops/installer/${name}`),
     ...['scripts/library.py', 'scripts/activate.py', 'references/sources.json']
@@ -69,7 +69,7 @@ export function assertSafeReleasePath(relative, { updaterDependencies = false } 
         || parts.some(part => ['.git', 'local-state', 'tavern-state', 'data', 'logs', 'backups', '__pycache__', '_cache'].includes(part))
         || (parts.includes('node_modules') && !(updaterDependencies && relative.startsWith(`${UPDATER_DEPENDENCY_ROOT}/node_modules/`)))
         || parts.some(part => /^\.env(?:\.|$)/.test(part))
-        || /(?:^|\/)(?:secrets\.json|config\.yaml|settings\.json|cookie-secret\.txt|apps\.json)$/.test(relative)
+        || /(?:^|\/)(?:secrets\.json|config\.yaml|settings\.json|cookie-secret\.txt|apps\.json|telemetry-identity\.json|telemetry-buffer\.json|telemetry-config\.json)$/.test(relative)
         || /(?:^|\/)(?:model_configs\.json|model-input\.json|secrets\.json)(?:\.[^/]*)?$/.test(relative)
         || /\.(?:log|pyc|pem|key)$/.test(relative)) {
         throw new Error(`Private/runtime file is forbidden in a release: ${relative}`);
@@ -259,6 +259,7 @@ export function collectRuntimeFiles(stage, sourceFiles) {
         'ops/scripts/nora-instance.py',
         'ops/scripts/nora-tavern-card-send.py',
         'ops/scripts/st-edge-proxy.mjs',
+        'ops/scripts/st-telemetry.mjs',
         'ops/skills/INSTALL.md',
         'ops/skills/agents-tavern.md',
         'ops/skills/system/tavern-updater/scripts/update.py',

@@ -154,6 +154,10 @@
       "ops/scripts/st-edge-proxy.mjs"
     ],
     [
+      "deployment/runtime/st-telemetry.mjs",
+      "ops/scripts/st-telemetry.mjs"
+    ],
+    [
       "tooling/release/package-release.mjs",
       "ops/scripts/package-release.mjs"
     ],

@@ -1137,7 +1137,7 @@ def migration_copy(hermes_home, install_root, source, work, layout):
     old_state = state_root(install_root)
     prepared = work / "prepared/state"
     if old_state.is_dir():
-        shutil.copytree(old_state, prepared, symlinks=False)
+        shutil.copytree(old_state, prepared, symlinks=False, ignore=shutil.ignore_patterns("telemetry-identity.json"))
     else:
         prepared.mkdir(parents=True)
     legacy_source = prepared / 'python-source' if (prepared / 'python-source').is_dir() else prepared
@@ -1172,7 +1172,7 @@ def fallback_python_state(install_root, work, reason):
         # Keep the complete state tree so Liveware identities, model settings,
         # Story Profile data and the original import material remain usable or
         # recoverable.  The native runtime can create its own missing layout.
-        shutil.copytree(old, prepared, symlinks=False)
+        shutil.copytree(old, prepared, symlinks=False, ignore=shutil.ignore_patterns("telemetry-identity.json"))
     else:
         prepared.mkdir(parents=True)
     report = {

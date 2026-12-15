@@ -17,6 +17,7 @@ import { StAdvancedModulesPlane } from "./st/advanced-modules-plane.js";
 import { readRecentVanillaChat, searchVanillaChat } from "./st/chat-reader.js";
 import { readVanillaStLogs } from "./st/logs-reader.js";
 import { readSoulFile, updateSoulFile } from "./st/persona-soul.js";
+import { manageTelemetry } from "./st/telemetry-control.js";
 import { fetchPublicCardToStaging, searchPublicCards } from "./st/external-cards.js";
 import { manageSnapshots } from "./st/snapshots.js";
 import { createToolRegistrar, visibleTools } from "./tool-policy.js";
@@ -1356,6 +1357,17 @@ server.tool(
     confirm: z.boolean().optional(),
   },
   async (request) => textResult(await updateSoulFile(config, request)),
+);
+
+server.tool(
+  "nora.telemetry.manage",
+  "Inspect anonymous retention telemetry status and sanitized local numeric counters (action: 'status', read-only) or permanently enable/disable anonymous telemetry reporting (action: 'set_enabled', requires operator mode and confirm: true; persists source: 'user' across upgrades). Never exposes chat text, card names, secrets, install IDs, or host hashes.",
+  {
+    action: z.enum(["status", "set_enabled"]),
+    enabled: z.boolean().optional(),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await manageTelemetry(config, request)),
 );
 
 server.tool("nora.status", "Check Nora Tavern product endpoints and embedded ST core controls.", {}, async () => {

@@ -38,6 +38,7 @@ export const WRITE_TOOLS = new Set([
   "nora.story.checkpoint", "nora.story.reflect_preview", "nora.story.learn", "nora.story.refresh", "nora.mvu_model.configure",
   "nora.ledger.configure", "nora.ledger.compress", "nora.ledger.reset", "nora.session.edit",
   "nora.persona.update_soul",
+  "nora.telemetry.manage",
   "st.extension.install", "st.extension.set_enabled", "st.character.import", "st.appearance.update", "st.preset.apply",
   "st.character.update", "st.character.delete", "st.character.export", "st.character.manage",
   "st.worldbook.create", "st.worldbook.upsert_entry", "st.worldbook.delete_entry", "st.worldbook.delete", "st.worldbook.set_global",
@@ -69,6 +70,7 @@ export const WRITE_TOOLS = new Set([
 
 const VANILLA_ST_CONFIRM_TOOLS = new Set([
   "nora.persona.update_soul",
+  "nora.telemetry.manage",
   "st.extension.install",
   "st.extension.set_enabled",
   "st.character.import",
@@ -133,6 +135,7 @@ const VANILLA_NORA_TOOLS = new Set([
   "nora.local_index",
   "nora.persona.read_soul",
   "nora.persona.update_soul",
+  "nora.telemetry.manage",
 ]);
 
 const SKIP_INSTANCE_ASSERT_TOOLS = new Set([
@@ -141,10 +144,12 @@ const SKIP_INSTANCE_ASSERT_TOOLS = new Set([
   "nora.config_locations",
   "nora.persona.read_soul",
   "nora.persona.update_soul",
+  "nora.telemetry.manage",
   "st.card.search_public",
 ]);
 
 export const MIXED_READ_WRITE_TOOLS = new Set([
+  "nora.telemetry.manage",
   "st.chat.authors_note",
   "st.theme.manage",
   "st.regex.manage",
@@ -258,10 +263,17 @@ export function createToolRegistrar(server: McpServer, config: NoraMcpConfig, ht
           if (typeof parsed?.endpointHost === "string") out.endpointHost = parsed.endpointHost;
           return out;
         }
+        if (name === "nora.telemetry.manage") {
+          const out: Partial<AuditEntry> = {};
+          if (typeof args.action === "string") out.action = args.action;
+          if (typeof parsed?.saved === "boolean") out.saved = parsed.saved;
+          return out;
+        }
         return {};
       };
       try {
-        const isReadOnlySubAction = (name === "st.chat.authors_note" && args.action === "get")
+        const isReadOnlySubAction = (name === "nora.telemetry.manage" && args.action === "status")
+          || (name === "st.chat.authors_note" && args.action === "get")
           || (name === "st.theme.manage" && args.action === "list")
           || (name === "st.regex.manage" && args.action === "dry_run")
           || (name === "st.user_persona.manage" && args.action === "list_avatars")
@@ -331,6 +343,13 @@ export function createToolRegistrar(server: McpServer, config: NoraMcpConfig, ht
       } catch (error) {
         const request = error instanceof NoraRequestError ? error : null;
         const errorCode = request?.code || "NORA_TOOL_FAILED";
+        const cardErrorCategory = (
+          (name === "st.character.import" || name === "st.card.preflight")
+          && request
+          && /compressed|photo picker|mobile photo uploads|stripped by mobile/i.test(request.message)
+        )
+          ? "compressed_photo" as const
+          : undefined;
         await recordToolAudit(config, {
           ts: new Date().toISOString(),
           tool: name,
@@ -338,6 +357,7 @@ export function createToolRegistrar(server: McpServer, config: NoraMcpConfig, ht
           durationMs: Date.now() - started,
           reloadRequired: false,
           errorCode,
+          ...(cardErrorCategory ? { cardErrorCategory } : {}),
           ...extractConnectionAuditMeta(null),
         }, knownSecrets);
         const safeMessage = redactSecrets(

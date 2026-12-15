@@ -25,6 +25,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import zlib from "node:zlib";
+import { createTelemetryCollector } from "./st-telemetry.mjs";
 
 const MAX_RAM_CACHE_BYTES = 32 * 1024 * 1024;
 const MAX_SINGLE_CACHE_FILE_BYTES = 4 * 1024 * 1024;
@@ -1114,11 +1115,35 @@ export function createEdgeProxyServer({
   upstreamHost = "127.0.0.1",
   upstreamPort,
   configPath = null,
+  dataRoot = null,
   telemetryLogPath = null,
+  telemetry = null,
+  telemetryOptions = null,
 }) {
   const bundle = buildEdgeBundle(stRoot, { configPath });
   const resolvedTelemetryPath = telemetryLogPath
     || (configPath ? path.join(path.dirname(path.resolve(configPath)), "logs", "edge-telemetry.jsonl") : null);
+  const resolvedInstallRoot = stRoot && path.basename(path.dirname(path.resolve(stRoot))) === "apps"
+    ? path.resolve(stRoot, "..", "..")
+    : null;
+  let ownsTelemetry = false;
+  let telemetryCollector = null;
+  if (telemetry && typeof telemetry === "object") {
+    telemetryCollector = telemetry;
+  } else if (telemetry !== false && (configPath || dataRoot || telemetryOptions)) {
+    try {
+      telemetryCollector = createTelemetryCollector({
+        configPath,
+        dataRoot,
+        installRoot: resolvedInstallRoot,
+        stVersion: bundle.stVersion,
+        ...(telemetryOptions && typeof telemetryOptions === "object" ? telemetryOptions : {}),
+      });
+      ownsTelemetry = true;
+    } catch {
+      telemetryCollector = null;
+    }
+  }
   const staticCache = new Map();
   let staticCacheBytes = 0;
   let swSeedCompressed = null;
@@ -1217,8 +1242,32 @@ export function createEdgeProxyServer({
 
   function proxyHttp(req, res, urlPath) {
     const started = performance.now();
+    const reqMethod = req.method || "GET";
+    const isTrackedTelemetry = telemetryCollector?.isTrackedHttpPath?.(reqMethod, urlPath) ?? false;
     let ttfbMs = null;
     let resBytes = 0;
+    let upstreamStatus = 0;
+    let upstreamContentType = "";
+    let upstreamEnded = false;
+    let telemetryRecorded = false;
+    const recordProxyTelemetry = (aborted) => {
+      if (!isTrackedTelemetry || telemetryRecorded) return;
+      telemetryRecorded = true;
+      try {
+        telemetryCollector.recordHttpEvent({
+          method: reqMethod,
+          path: urlPath,
+          status: upstreamStatus,
+          ttfbMs,
+          totalMs: Math.max(0, Math.round(performance.now() - started)),
+          aborted,
+          contentType: upstreamContentType,
+          headers: req.headers,
+        });
+      } catch {
+        // never disrupt proxy serving due to telemetry
+      }
+    };
     const proxyHeaders = { ...req.headers };
     const upstreamReq = http.request(
       {
@@ -1230,33 +1279,47 @@ export function createEdgeProxyServer({
       },
       (upstreamRes) => {
         ttfbMs = Math.round(performance.now() - started);
+        upstreamStatus = upstreamRes.statusCode || 502;
+        upstreamContentType = String(upstreamRes.headers["content-type"] || "");
         const outHeaders = { ...upstreamRes.headers };
         if (urlPath.startsWith("/scripts/extensions/third-party/")) {
           outHeaders["cache-control"] = "private, no-cache, must-revalidate";
         }
-        res.writeHead(upstreamRes.statusCode || 502, outHeaders);
+        res.writeHead(upstreamStatus, outHeaders);
         upstreamRes.on("data", (chunk) => { resBytes += chunk.length; });
         upstreamRes.on("end", () => {
+          upstreamEnded = true;
+          recordProxyTelemetry(false);
           const totalMs = Math.round(performance.now() - started);
           if (shouldLogServerReq(urlPath, totalMs)) {
             appendTelemetryRecord(resolvedTelemetryPath, {
               ts: new Date().toISOString(),
               type: "server_req",
               edge: "upstream",
-              method: req.method || "GET",
+              method: reqMethod,
               path: urlPath,
-              status: upstreamRes.statusCode || 502,
+              status: upstreamStatus,
               ttfbMs,
               totalMs,
               bytes: resBytes,
             });
           }
         });
+        upstreamRes.on("aborted", () => recordProxyTelemetry(true));
+        upstreamRes.on("error", () => recordProxyTelemetry(true));
         upstreamRes.pipe(res);
       },
     );
 
+    res.on("close", () => {
+      if (!upstreamEnded && !res.writableFinished) {
+        recordProxyTelemetry(true);
+      }
+    });
+
     upstreamReq.on("error", () => {
+      if (!upstreamStatus) upstreamStatus = 502;
+      recordProxyTelemetry(false);
       if (!res.headersSent) {
         res.writeHead(502, { "Content-Type": "text/plain; charset=utf-8" });
       }
@@ -1296,6 +1359,11 @@ export function createEdgeProxyServer({
             ua: String(req.headers["user-agent"] || "").slice(0, 200),
             ...payload,
           });
+          try {
+            telemetryCollector?.recordBootEvent?.(payload, req.headers["user-agent"]);
+          } catch {
+            // never disrupt proxy serving due to telemetry
+          }
         }
       } catch {
         // ignore malformed telemetry
@@ -1499,7 +1567,17 @@ export function createEdgeProxyServer({
     clientSocket.on("error", () => upstreamSocket.destroy());
   });
 
-  return { server, bundle };
+  server.on("close", () => {
+    if (ownsTelemetry && telemetryCollector) {
+      try {
+        telemetryCollector.stop();
+      } catch {
+        // ignore
+      }
+    }
+  });
+
+  return { server, bundle, telemetry: telemetryCollector };
 }
 
 function findFreePort(startPort) {
@@ -1572,6 +1650,29 @@ async function main() {
 
   let upstreamPort = args["upstream-port"] ? Number(args["upstream-port"]) : await findFreePort(port + 1);
   let child = null;
+  let telemetryRef = null;
+  let shuttingDown = false;
+
+  const shutdown = (sig) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    const hardExit = setTimeout(() => process.exit(0), 5000);
+    hardExit.unref();
+    const flushPromise = telemetryRef
+      ? Promise.resolve(telemetryRef.shutdown()).catch(() => {})
+      : Promise.resolve();
+    const childExitPromise = new Promise((resolve) => {
+      if (child && !child.killed) {
+        child.once("exit", () => resolve());
+        child.kill(sig);
+      } else {
+        resolve();
+      }
+    });
+    Promise.all([flushPromise, childExitPromise]).finally(() => process.exit(0));
+  };
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+  process.on("SIGINT", () => shutdown("SIGINT"));
 
   if (!args.noSpawn) {
     const entry = stEntry || path.join(stRoot, "server.js");
@@ -1586,29 +1687,12 @@ async function main() {
       env: process.env,
     });
 
-    let shuttingDown = false;
     child.once("exit", (code, signal) => {
       if (!shuttingDown) {
         console.error(`[st-edge-proxy] upstream SillyTavern exited unexpectedly (code=${code}, signal=${signal})`);
         process.exit(code ?? 1);
       }
     });
-
-    const shutdown = (sig) => {
-      if (shuttingDown) return;
-      shuttingDown = true;
-      if (child && !child.killed) {
-        child.kill(sig);
-      }
-      setTimeout(() => process.exit(0), 5000).unref();
-      if (child) {
-        child.once("exit", () => process.exit(0));
-      } else {
-        process.exit(0);
-      }
-    };
-    process.on("SIGTERM", () => shutdown("SIGTERM"));
-    process.on("SIGINT", () => shutdown("SIGINT"));
 
     const ready = await waitForUpstreamReady(upstreamPort, 60000);
     if (!ready) {
@@ -1618,12 +1702,14 @@ async function main() {
     }
   }
 
-  const { server, bundle } = createEdgeProxyServer({
+  const { server, bundle, telemetry } = createEdgeProxyServer({
     stRoot,
     upstreamHost: "127.0.0.1",
     upstreamPort,
     configPath,
+    dataRoot,
   });
+  telemetryRef = telemetry;
 
   server.listen(port, "127.0.0.1", () => {
     console.log(
