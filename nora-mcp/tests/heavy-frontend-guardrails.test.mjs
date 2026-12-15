@@ -1148,3 +1148,255 @@ test('Stage 2 (9): MCP stdio server.ts wires enable_card_runtime and allowDisabl
     assert.equal(allowed.isError, false, JSON.stringify(allowed.data));
     assert.equal(allowed.data.enabled, false);
 });
+
+test('Bugfix (1): st.character.import handles ST 1.19.1 lazyLoadCharacters shallow:true cards and preserves user-disabled global switches', async t => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'lazy-shallow-import-')));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const uploadRoot = path.join(root, 'imports');
+    await fs.mkdir(uploadRoot, { recursive: true });
+
+    const heavyCard = buildHeavyFrontendCard({ avatar: 'Heavy.png', name: 'Heavy', helperFormat: 'object' });
+    const heavyPath = path.join(uploadRoot, 'Heavy.json');
+    await fs.writeFile(heavyPath, JSON.stringify(heavyCard), 'utf8');
+
+    const shallowEntry = {
+        shallow: true,
+        avatar: 'Heavy.png',
+        name: 'Heavy',
+        data: {
+            name: 'Heavy',
+            extensions: { fav: false, world: 'HeavyBook' },
+        },
+    };
+
+    // Subcase A: shallow:true with /api/characters/get returning full card
+    {
+        let saveCalls = 0;
+        let getCardCalls = 0;
+        let settings = {
+            extension_settings: {
+                disabledExtensions: [],
+                character_allowed_regex: ['Existing.png'],
+                tavern_helper: {
+                    render: { enabled: false, depth: 4 },
+                    script: {
+                        enabled: { global: false, characters: ['Other.png'] },
+                        popuped: { characters: ['Other.png'] },
+                        scripts: [{ id: 'g-preserve' }],
+                    },
+                },
+            },
+        };
+        const mockHttp = {
+            async get(route) {
+                if (route === '/api/extensions/discover') return [{ name: 'third-party/JS-Slash-Runner' }];
+                throw new Error(`Unexpected GET ${route}`);
+            },
+            async post(route, body) {
+                if (route === '/api/characters/import') return { file_name: 'Heavy' };
+                if (route === '/api/characters/all') return [structuredClone(shallowEntry)];
+                if (route === '/api/characters/get') {
+                    getCardCalls += 1;
+                    assert.equal(body.avatar_url, 'Heavy.png');
+                    return structuredClone(heavyCard);
+                }
+                if (route === '/api/settings/get') return { settings: JSON.stringify(settings) };
+                if (route === '/api/settings/save') {
+                    saveCalls += 1;
+                    settings = structuredClone(body);
+                    return { result: 'ok' };
+                }
+                throw new Error(`Unexpected POST ${route}`);
+            },
+        };
+
+        const vanilla = new VanillaStControlPlane(
+            { stateRoot: root, stRoot: root, userDataRoot: root, uploadRoot, gitTimeoutMs: 60000 },
+            mockHttp,
+        );
+        const res = await vanilla.importCharacter({ filePath: heavyPath, confirm: true });
+        assert.equal(res.ok, true);
+        assert.equal(res.avatar, 'Heavy.png');
+        assert.equal(res.cardProfile, 'heavy-frontend');
+        assert.equal(res.regexAllowed, true);
+        assert.equal(res.tavernHelperScriptAllowed, true);
+        assert.equal(res.tavernHelperRenderEnabled, false, 'Must preserve user-disabled render.enabled');
+        assert.equal(res.tavernHelperGlobalScriptsEnabled, false, 'Must preserve user-disabled script.enabled.global');
+        assert.equal(saveCalls, 1, 'Must perform single atomic settings save');
+        assert.equal(getCardCalls, 1, 'Must fetch full character card when shallow:true');
+        assert.deepEqual(settings.extension_settings.character_allowed_regex, ['Existing.png', 'Heavy.png']);
+        assert.deepEqual(settings.extension_settings.tavern_helper.script.enabled.characters, ['Other.png', 'Heavy.png']);
+        assert.deepEqual(settings.extension_settings.tavern_helper.script.popuped.characters, ['Other.png', 'Heavy.png']);
+        assert.equal(settings.extension_settings.tavern_helper.render.enabled, false);
+        assert.equal(settings.extension_settings.tavern_helper.script.enabled.global, false);
+    }
+
+    // Subcase B: shallow:true when /api/characters/get endpoint is missing (graceful fallback to local parseCardForPreflight)
+    {
+        let saveCalls = 0;
+        let settings = {
+            extension_settings: {
+                character_allowed_regex: [],
+                tavern_helper: {
+                    script: { enabled: { characters: [] }, popuped: { characters: [] } },
+                },
+            },
+        };
+        const mockHttp = {
+            async get() { return []; },
+            async post(route, body) {
+                if (route === '/api/characters/import') return { file_name: 'Heavy' };
+                if (route === '/api/characters/all') return [structuredClone(shallowEntry)];
+                if (route === '/api/settings/get') return { settings: JSON.stringify(settings) };
+                if (route === '/api/settings/save') {
+                    saveCalls += 1;
+                    settings = structuredClone(body);
+                    return { result: 'ok' };
+                }
+                throw new Error(`Endpoint unavailable: ${route}`);
+            },
+        };
+
+        const vanilla = new VanillaStControlPlane(
+            { stateRoot: root, stRoot: root, userDataRoot: root, uploadRoot, gitTimeoutMs: 60000 },
+            mockHttp,
+        );
+        const res = await vanilla.importCharacter({ filePath: heavyPath, confirm: true });
+        assert.equal(res.cardProfile, 'heavy-frontend');
+        assert.equal(res.regexAllowed, true);
+        assert.equal(res.tavernHelperScriptAllowed, true);
+        assert.equal(saveCalls, 1);
+    }
+
+    // Subcase C: stripped card without shallow:true flag (no /api/characters/get call, resolved via local preflight)
+    {
+        let getCardCalls = 0;
+        let settings = {
+            extension_settings: {
+                character_allowed_regex: [],
+                tavern_helper: {
+                    script: { enabled: { characters: [] }, popuped: { characters: [] } },
+                },
+            },
+        };
+        const mockHttp = {
+            async get() { return []; },
+            async post(route, body) {
+                if (route === '/api/characters/import') return { file_name: 'Heavy' };
+                if (route === '/api/characters/all') {
+                    return [{
+                        avatar: 'Heavy.png',
+                        name: 'Heavy',
+                        data: { name: 'Heavy', extensions: { fav: false, world: 'HeavyBook' } },
+                    }];
+                }
+                if (route === '/api/characters/get') {
+                    getCardCalls += 1;
+                    return structuredClone(heavyCard);
+                }
+                if (route === '/api/settings/get') return { settings: JSON.stringify(settings) };
+                if (route === '/api/settings/save') {
+                    settings = structuredClone(body);
+                    return { result: 'ok' };
+                }
+                throw new Error(`Unexpected POST ${route}`);
+            },
+        };
+        const vanilla = new VanillaStControlPlane(
+            { stateRoot: root, stRoot: root, userDataRoot: root, uploadRoot, gitTimeoutMs: 60000 },
+            mockHttp,
+        );
+        const res = await vanilla.importCharacter({ filePath: heavyPath, confirm: true });
+        assert.equal(res.cardProfile, 'heavy-frontend');
+        assert.equal(res.regexAllowed, true);
+        assert.equal(res.tavernHelperScriptAllowed, true);
+        assert.equal(getCardCalls, 0, 'Non-shallow card with valid local preflight should make zero extra /api/characters/get calls');
+    }
+});
+
+test('Bugfix (2): inspectCardRuntimeReadiness emits deterministic CHARACTER_IN_GROUP_CHAT for both heavy-frontend and plain character-regex cards', async () => {
+    const heavyCard = buildHeavyFrontendCard({ avatar: 'HeavyGroup.png', name: 'HeavyGroup' });
+    const simpleRegexCard = {
+        avatar: 'SimpleRegex.png',
+        name: 'SimpleRegex',
+        data: {
+            name: 'SimpleRegex',
+            extensions: {
+                regex_scripts: [
+                    {
+                        id: 'rx-simple',
+                        scriptName: 'Dialogue Quote',
+                        findRegex: '/「(.*?)」/g',
+                        replaceString: '<em>$1</em>',
+                        placement: [2],
+                        disabled: false,
+                    },
+                ],
+            },
+        },
+    };
+    const standardCard = {
+        avatar: 'PlainCard.png',
+        name: 'PlainCard',
+        data: { name: 'PlainCard', extensions: {} },
+    };
+
+    const settings = {
+        extension_settings: {
+            disabledExtensions: [],
+            character_allowed_regex: ['HeavyGroup.png', 'SimpleRegex.png'],
+            tavern_helper: {
+                script: {
+                    enabled: { characters: ['HeavyGroup.png'] },
+                    popuped: { characters: ['HeavyGroup.png'] },
+                },
+            },
+        },
+    };
+
+    const mockHttp = {
+        async get(route) {
+            if (route === '/api/extensions/discover') return [{ name: 'third-party/JS-Slash-Runner' }];
+            throw new Error(`Unexpected GET ${route}`);
+        },
+        async post(route) {
+            if (route === '/api/settings/get') return { settings: JSON.stringify(settings) };
+            if (route === '/api/groups/all') {
+                return [
+                    {
+                        id: 'grp-1',
+                        name: '冒险小队',
+                        members: ['HeavyGroup.png', 'SimpleRegex.png', 'PlainCard.png'],
+                    },
+                ];
+            }
+            throw new Error(`Unexpected POST ${route}`);
+        },
+    };
+
+    // Heavy-frontend card in group chat
+    const heavyReadiness = await inspectCardRuntimeReadiness(mockHttp, 'HeavyGroup.png', heavyCard);
+    const heavyGroupIssue = heavyReadiness.blockingIssues.find((i) => i.code === 'CHARACTER_IN_GROUP_CHAT');
+    assert.ok(heavyGroupIssue, 'Heavy-frontend card in group chat must emit CHARACTER_IN_GROUP_CHAT');
+    assert.equal(heavyGroupIssue.message.includes('can interfere'), false, 'Must replace vague "can interfere" wording');
+    assert.match(heavyGroupIssue.message, /do not execute/i);
+    assert.match(heavyGroupIssue.message, /1-on-1|single/i);
+    assert.match(heavyGroupIssue.message, /do not inspect .*source code|source code/i);
+
+    // Plain character-regex card (non-heavy-frontend) in group chat
+    const simpleReadiness = await inspectCardRuntimeReadiness(mockHttp, 'SimpleRegex.png', simpleRegexCard);
+    assert.equal(simpleReadiness.cardProfile, 'regex');
+    assert.equal(simpleReadiness.hasCharacterRegex, true);
+    assert.equal(simpleReadiness.hasHeavyFrontendRegex, false);
+    assert.equal(simpleReadiness.hasTavernHelperScripts, false);
+    const simpleGroupIssue = simpleReadiness.blockingIssues.find((i) => i.code === 'CHARACTER_IN_GROUP_CHAT');
+    assert.ok(simpleGroupIssue, 'Plain character-regex card in group chat must also emit CHARACTER_IN_GROUP_CHAT');
+    assert.match(simpleGroupIssue.message, /冒险小队/);
+    assert.match(simpleGroupIssue.message, /do not execute/i);
+    assert.match(simpleGroupIssue.message, /1-on-1|single/i);
+
+    // Standard card (no character regex or tavern_helper) in group chat should NOT emit CHARACTER_IN_GROUP_CHAT
+    const plainReadiness = await inspectCardRuntimeReadiness(mockHttp, 'PlainCard.png', standardCard);
+    assert.equal(plainReadiness.cardProfile, 'standard');
+    assert.equal(plainReadiness.blockingIssues.some((i) => i.code === 'CHARACTER_IN_GROUP_CHAT'), false);
+});

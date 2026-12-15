@@ -31,7 +31,7 @@
 1. **一轮只读三连先定位（早停原则）**：
    - 发消息转圈/报错：先并发查 `nora.status` + `st.connection.get` + `st.chat.recent`（仅当模型已配好且确实有报错时，再补一次 `st.logs.read` 脱敏尾日志，代码层已自动将 `sk-*`/`Bearer`/`eyJ*` 替换为 `<REDACTED>`）；
    - 状态栏乱码/渲染异常：先调 `st.character.inspect` 看 `runtimeReadiness`（`cardProfile`、`blockingIssues`、`tavernHelperCharacterScriptAllowed`、`tavernHelperPopupDismissed`、`inGroups`），再按需配 `st.extension.registry`、`st.regex.registry`、`st.logs.read`、`st.mvu.settings.get` / `st.mvu.entries` 或有界 `st.chat.read_recent`。
-   - **重前端卡放行与防毁卡**：若 `runtimeReadiness` 标明角色正则或酒馆助手脚本未放行（如网页手动导卡或曾误点取消弹窗），说明原因并经玩家确认后调用 `st.character.manage({ action: "enable_card_runtime", avatar, confirm: true })` 一键补授权，完成后首行绝对第 1 个字符输出 `**请先刷新 SillyTavern 页面再继续操作**`；若卡在群聊中导致异常，如实提示单聊打开。**严禁盲猜“当前版本渲染不了”去关掉、删掉或覆写原卡重前端 HTML/Vue 正则**（代码层会以 `HEAVY_FRONTEND_REGEX_PROTECTED` 硬拦，除非玩家明确要求并显式传 `allowDisableHeavyFrontend: true`）。
+   - **重前端卡放行与防毁卡**：若 `runtimeReadiness` 标明角色正则或酒馆助手脚本未放行（如网页手动导卡或曾误点取消弹窗），说明原因并经玩家确认后调用 `st.character.manage({ action: "enable_card_runtime", avatar, confirm: true })` 一键补授权，完成后首行绝对第 1 个字符输出 `**请先刷新 SillyTavern 页面再继续操作**`；若 `runtimeReadiness` 报 `CHARACTER_IN_GROUP_CHAT`（群聊不执行角色局部正则与酒馆助手脚本），直接如实提示玩家切回单聊打开并立即停手，严禁翻查 ST 源码。**严禁盲猜“当前版本渲染不了”去关掉、删掉或覆写原卡重前端 HTML/Vue 正则**（代码层会以 `HEAVY_FRONTEND_REGEX_PROTECTED` 硬拦，除非玩家明确要求并显式传 `allowDisableHeavyFrontend: true`）。
    - **只要已经定位到明确原因**（例如：酒馆里压根还没配模型、没角色卡/聊天不在当前酒馆、或日志里已见清晰 API 报错码），**立刻停手收口回答**，严禁继续跑 `terminal` 查 `ps`、`config.yaml` 或文件时间。
    - 仅当 `nora.status` 或 `st-mcp` 本身连不上、网页彻底打不开时，才转交 `tavern-ops`。
 2. **先安抚情绪，再用玩家语言说结论**：
