@@ -499,22 +499,34 @@ export class VanillaStControlPlane {
 
     const importedAvatar = String(found.avatar);
     let cardForClassification: Record<string, unknown> = found;
+    const isShallowCard = found.shallow === true;
     const foundHasData = isRecord(found.data);
+    const initialProfile = classifyCardProfile(found);
+    const needsFullCardCheck = isShallowCard
+      || !foundHasData
+      || (!initialProfile.hasCharacterRegex && !initialProfile.hasTavernHelperScripts);
+
     let preflight: Awaited<ReturnType<typeof parseCardForPreflight>> | null = null;
-    if (!foundHasData) {
+    if (needsFullCardCheck) {
       preflight = await parseCardForPreflight(resolved).catch(() => null);
-      if (!preflight) {
+      if (isShallowCard || !preflight) {
         const fetched = await fetchCharacterCard(this.http, importedAvatar).catch(() => null);
         if (fetched) cardForClassification = fetched.card;
       }
     }
 
-    const profile = classifyCardProfile(cardForClassification);
+    const profile = cardForClassification === found
+      ? initialProfile
+      : classifyCardProfile(cardForClassification);
     const hasRegexScripts = profile.hasCharacterRegex || Boolean(preflight && preflight.regexScriptCount > 0);
     const hasTavernHelperScripts = profile.hasTavernHelperScripts || Boolean(preflight && preflight.tavernHelperScriptCount > 0);
-    const cardProfile = profile.cardProfile !== "standard"
-      ? profile.cardProfile
-      : (preflight?.cardProfile ?? (hasTavernHelperScripts ? "heavy-frontend" : hasRegexScripts ? "regex" : "standard"));
+    const hasHeavyFrontend = profile.hasHeavyFrontendRegex
+      || Boolean(preflight && preflight.heavyFrontendRegexCount > 0)
+      || profile.cardProfile === "heavy-frontend"
+      || preflight?.cardProfile === "heavy-frontend";
+    const cardProfile = (hasHeavyFrontend || hasTavernHelperScripts)
+      ? "heavy-frontend"
+      : (hasRegexScripts ? "regex" : "standard");
 
     let regexAllowed = false;
     let tavernHelperScriptAllowed = false;

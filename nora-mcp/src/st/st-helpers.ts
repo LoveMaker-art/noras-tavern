@@ -1010,10 +1010,10 @@ export async function inspectCardRuntimeReadiness(
       message: "JS-Slash-Runner frontend HTML rendering (tavern_helper.render.enabled) is explicitly disabled by user.",
     });
   }
-  if ((profile.hasHeavyFrontendRegex || profile.hasTavernHelperScripts) && inGroups.length > 0) {
+  if ((profile.hasCharacterRegex || profile.hasTavernHelperScripts) && inGroups.length > 0) {
     blockingIssues.push({
       code: "CHARACTER_IN_GROUP_CHAT",
-      message: `Heavy-frontend character is a member of group chat(s) (${inGroups.join(", ")}); group chats can interfere with character-scoped frontend rendering/scripts.`,
+      message: `Character is a member of group chat(s) (${inGroups.join(", ")}). By design in SillyTavern 1.19.1, group chats do not execute character-scoped regex scripts or character tavern_helper scripts (they only run in 1-on-1 single character chats). Tell the user directly to switch to a 1-on-1 chat with this character—do not inspect SillyTavern source code.`,
     });
   }
 
