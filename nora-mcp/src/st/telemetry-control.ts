@@ -116,21 +116,35 @@ async function detectInstanceMeta(
 
   let versionText = "";
   if (installRoot) {
-    for (const rel of [
-      path.join("apps", "tavern-runtime", ".tavern-release-version"),
-      path.join("app", ".tavern-release-version"),
-      ".tavern-release-version",
-    ]) {
-      const txt = await readTextTrimSafe(path.join(installRoot, rel));
-      if (txt) {
-        versionText = txt;
-        break;
+    // Authoritative v3+ install/update receipt takes precedence over legacy 2.x .tavern-release-version
+    const receipt = await readJsonSafe(path.join(installRoot, "tavern-updates", "installed.json"));
+    if (receipt && typeof receipt.version === "string" && receipt.version.trim()) {
+      versionText = receipt.version.trim();
+    }
+    if (!versionText) {
+      const manifest = await readJsonSafe(path.join(installRoot, "tavern-updates", "installed-manifest.json"));
+      const versions = manifest?.versions && typeof manifest.versions === "object"
+        ? manifest.versions as Record<string, unknown>
+        : null;
+      const compat = manifest?.updateCompatibility && typeof manifest.updateCompatibility === "object"
+        ? manifest.updateCompatibility as Record<string, unknown>
+        : null;
+      const manifestVer = versions?.tavern || compat?.coreVersion;
+      if (typeof manifestVer === "string" && manifestVer.trim()) {
+        versionText = manifestVer.trim();
       }
     }
     if (!versionText) {
-      const receipt = await readJsonSafe(path.join(installRoot, "tavern-updates", "installed.json"));
-      if (receipt && typeof receipt.version === "string" && receipt.version.trim()) {
-        versionText = receipt.version.trim();
+      for (const rel of [
+        path.join("apps", "tavern-runtime", ".tavern-release-version"),
+        path.join("app", ".tavern-release-version"),
+        ".tavern-release-version",
+      ]) {
+        const txt = await readTextTrimSafe(path.join(installRoot, rel));
+        if (txt) {
+          versionText = txt;
+          break;
+        }
       }
     }
   }

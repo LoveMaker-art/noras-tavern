@@ -256,7 +256,7 @@ function detectPlatform({ platform = null, env = process.env } = {}) {
   }
   if (process.platform === "linux") {
     try {
-      if (fs.existsSync("/opt/liveware") || fs.existsSync("/opt/data/skills")) {
+      if (fs.existsSync("/opt/clawnest") || fs.existsSync("/opt/liveware") || fs.existsSync("/opt/data/skills")) {
         return "clawnest";
       }
     } catch {
@@ -299,21 +299,29 @@ function readInstanceMeta({ stateRoot = null, installRoot = null, hermesHome = n
 
   let versionFileText = "";
   if (resolvedInstallRoot) {
-    for (const rel of [
-      path.join("apps", "tavern-runtime", ".tavern-release-version"),
-      path.join("app", ".tavern-release-version"),
-      ".tavern-release-version",
-    ]) {
-      const text = readTextTrimSync(path.join(resolvedInstallRoot, rel), 64);
-      if (text) {
-        versionFileText = text;
-        break;
+    // Authoritative v3+ install/update receipt takes precedence over legacy 2.x .tavern-release-version
+    const receipt = readJsonFileSync(path.join(resolvedInstallRoot, "tavern-updates", "installed.json"));
+    if (receipt && typeof receipt.version === "string" && receipt.version.trim()) {
+      versionFileText = receipt.version.trim();
+    }
+    if (!versionFileText) {
+      const manifest = readJsonFileSync(path.join(resolvedInstallRoot, "tavern-updates", "installed-manifest.json"));
+      const manifestVer = manifest?.versions?.tavern || manifest?.updateCompatibility?.coreVersion;
+      if (typeof manifestVer === "string" && manifestVer.trim()) {
+        versionFileText = manifestVer.trim();
       }
     }
     if (!versionFileText) {
-      const receipt = readJsonFileSync(path.join(resolvedInstallRoot, "tavern-updates", "installed.json"));
-      if (receipt && typeof receipt.version === "string" && receipt.version.trim()) {
-        versionFileText = receipt.version.trim();
+      for (const rel of [
+        path.join("apps", "tavern-runtime", ".tavern-release-version"),
+        path.join("app", ".tavern-release-version"),
+        ".tavern-release-version",
+      ]) {
+        const text = readTextTrimSync(path.join(resolvedInstallRoot, rel), 64);
+        if (text) {
+          versionFileText = text;
+          break;
+        }
       }
     }
   }

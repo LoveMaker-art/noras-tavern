@@ -327,3 +327,22 @@ test('Stdio MCP enforces read-only status vs set_enabled, operator confirm gate,
     assert.equal(envStatus.data.source, 'env_disabled');
     assert.equal(envStatus.data.envLocked, true);
 });
+
+test('telemetry-control: installed.json overrides stale 2.x .tavern-release-version on upgraded beta instances', async (t) => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'nora-telemetry-upgrade-'));
+    t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+
+    const stateRoot = path.join(tmp, 'tavern-state');
+    await fs.mkdir(path.join(tmp, 'apps', 'tavern-runtime'), { recursive: true });
+    await fs.mkdir(path.join(tmp, 'tavern-updates'), { recursive: true });
+    await fs.mkdir(stateRoot, { recursive: true });
+
+    await fs.writeFile(path.join(tmp, 'apps', 'tavern-runtime', '.tavern-release-version'), '2.7.3\n');
+    await fs.writeFile(path.join(tmp, 'tavern-updates', 'installed.json'), JSON.stringify({ schema: 2, version: '3.0.0-beta.14' }));
+
+    const policy = await resolveTelemetryPolicy({ stateRoot, hermesHome: tmp }, { env: {} });
+    assert.equal(policy.version, '3.0.0-beta.14');
+    assert.equal(policy.channel, 'beta');
+    assert.equal(policy.enabled, true);
+    assert.equal(policy.source, 'channel_default_beta');
+});

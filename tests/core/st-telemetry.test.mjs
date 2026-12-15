@@ -956,3 +956,26 @@ test("US-001 edge cases: text-completions duration buckets and incremental nora-
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("US-002 regression: v3 installed.json takes precedence over stale 2.x .tavern-release-version", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "st-tel-upgrade-"));
+  try {
+    const installRoot = tmp;
+    const stateRoot = path.join(installRoot, "tavern-state");
+    fs.mkdirSync(path.join(installRoot, "apps", "tavern-runtime"), { recursive: true });
+    fs.mkdirSync(path.join(installRoot, "tavern-updates"), { recursive: true });
+    fs.mkdirSync(stateRoot, { recursive: true });
+
+    // Stale 2.x file left behind after upgrading to 3.0.0-beta.14
+    fs.writeFileSync(path.join(installRoot, "apps", "tavern-runtime", ".tavern-release-version"), "2.7.3\n");
+    fs.writeFileSync(path.join(installRoot, "tavern-updates", "installed.json"), JSON.stringify({ schema: 2, version: "3.0.0-beta.14" }));
+
+    const policy = resolveTelemetryPolicy({ stateRoot, installRoot, env: {} });
+    assert.equal(policy.version, "3.0.0-beta.14");
+    assert.equal(policy.channel, "beta");
+    assert.equal(policy.enabled, true);
+    assert.equal(policy.source, "channel_default_beta");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
