@@ -12,7 +12,9 @@ import {
   assertNoSensitiveFields,
   buildOpenAiPresetOaiPatch,
   capturePreEditSnapshot,
-  ensureCharacterRegexAllowed,
+  classifyCardProfile,
+  ensureCardRuntimeAllowed,
+  fetchCharacterCard,
   measureJsonChars,
   resolveSnapshotStateRoot,
   truncateText,
@@ -262,9 +264,12 @@ export class VanillaStControlPlane {
       cardName: parsed.cardName,
       spec: parsed.spec,
       format: parsed.format,
+      cardProfile: parsed.cardProfile,
       hasWorldbook: parsed.hasWorldbook,
       worldbookEntryCount: parsed.worldbookEntryCount,
       regexScriptCount: parsed.regexScriptCount,
+      heavyFrontendRegexCount: parsed.heavyFrontendRegexCount,
+      tavernHelperScriptCount: parsed.tavernHelperScriptCount,
       dependencies: parsed.dependencies,
       installedAndEnabled,
       installedButDisabled,
@@ -493,20 +498,38 @@ export class VanillaStControlPlane {
     }
 
     const importedAvatar = String(found.avatar);
-    const foundData = isRecord(found.data) ? found.data : {};
-    const foundExts = isRecord(foundData.extensions) ? foundData.extensions : {};
-    let hasRegexScripts = Array.isArray(foundExts.regex_scripts) && foundExts.regex_scripts.length > 0;
-    if (!hasRegexScripts) {
-      const preflight = await parseCardForPreflight(resolved).catch(() => null);
-      if (preflight && preflight.regexScriptCount > 0) {
-        hasRegexScripts = true;
+    let cardForClassification: Record<string, unknown> = found;
+    const foundHasData = isRecord(found.data);
+    let preflight: Awaited<ReturnType<typeof parseCardForPreflight>> | null = null;
+    if (!foundHasData) {
+      preflight = await parseCardForPreflight(resolved).catch(() => null);
+      if (!preflight) {
+        const fetched = await fetchCharacterCard(this.http, importedAvatar).catch(() => null);
+        if (fetched) cardForClassification = fetched.card;
       }
     }
 
+    const profile = classifyCardProfile(cardForClassification);
+    const hasRegexScripts = profile.hasCharacterRegex || Boolean(preflight && preflight.regexScriptCount > 0);
+    const hasTavernHelperScripts = profile.hasTavernHelperScripts || Boolean(preflight && preflight.tavernHelperScriptCount > 0);
+    const cardProfile = profile.cardProfile !== "standard"
+      ? profile.cardProfile
+      : (preflight?.cardProfile ?? (hasTavernHelperScripts ? "heavy-frontend" : hasRegexScripts ? "regex" : "standard"));
+
     let regexAllowed = false;
-    if (hasRegexScripts) {
-      const allowRes = await ensureCharacterRegexAllowed(this.http, importedAvatar);
-      regexAllowed = allowRes.allowed;
+    let tavernHelperScriptAllowed = false;
+    let tavernHelperRenderEnabled: boolean | null = null;
+    let tavernHelperGlobalScriptsEnabled: boolean | null = null;
+
+    if (hasRegexScripts || hasTavernHelperScripts) {
+      const allowRes = await ensureCardRuntimeAllowed(this.http, importedAvatar, {
+        allowRegex: hasRegexScripts,
+        allowTavernHelperScripts: hasTavernHelperScripts,
+      });
+      regexAllowed = allowRes.regexAllowed;
+      tavernHelperScriptAllowed = allowRes.tavernHelperScriptAllowed;
+      tavernHelperRenderEnabled = allowRes.tavernHelperRenderEnabled;
+      tavernHelperGlobalScriptsEnabled = allowRes.tavernHelperGlobalScriptsEnabled;
     }
 
     return {
@@ -517,7 +540,11 @@ export class VanillaStControlPlane {
       fileName,
       avatar: importedAvatar,
       characterName: typeof found.name === "string" ? found.name : path.parse(importedAvatar).name,
+      cardProfile,
       regexAllowed,
+      tavernHelperScriptAllowed,
+      tavernHelperRenderEnabled,
+      tavernHelperGlobalScriptsEnabled,
     };
   }
 

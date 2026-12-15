@@ -29,7 +29,7 @@
 
 1. 直接用聊天附件路径调用 `st.card.preflight({ filePath })`（必要时配 `st.extension.registry` 核对当前插件启停），无需先把文件拷进导入目录。`.charx`/`.byaf` 严格在内存预检，零磁盘写入。
 2. 若玩家用手机“相册/图片”方式发送导致 PNG 被压缩转成 JPG/WebP，或预检报缺少 `chara`/`ccv3` 元数据，用自然口吻说明图片已被压缩丢失角色卡数据，请改用**“发送文件（File）”**重发原文件。
-3. 用自然语言说明：卡名、是否含世界书/正则、哪些所需扩展已预装、哪些第三方扩展缺失或被禁用（附来源仓库）。
+3. 用自然语言说明：卡名、卡片档位（`cardProfile`，是否含重前端界面/脚本）、是否含世界书/正则、哪些所需扩展已预装、哪些第三方扩展缺失或被禁用（附来源仓库）。
 
 ## 4. 第三方插件安全安装与两步启用
 
@@ -44,6 +44,6 @@
 
 ## 5. 官方导卡
 
-1. 获玩家明确同意后，调用 `st.character.import({ filePath, preservedName?, confirm: true })`（外部拉取的卡传 `stagedFilePath`）。
-2. 通过回执或 `st.character.list` 回读确认已入库。
+1. 获玩家明确同意后，调用 `st.character.import({ filePath, preservedName?, confirm: true })`（外部拉取的卡传 `stagedFilePath`）。若卡内含角色正则或酒馆助手脚本，后端会单次原子放行该卡的正则与脚本许可（绝不覆写玩家手动关闭的全局总开关，并在回执如实标明）。
+2. 通过回执或 `st.character.list` 回读确认已入库；若玩家是自己在酒馆网页手动导入的重前端卡且脚本未放行，确认后用 `st.character.manage({ action: "enable_card_runtime", avatar, confirm: true })` 补授权。
 3. 若本流程同时变动了扩展/开关（`reloadRequired: true`），首行绝对第 1 字符输出 `**请先刷新 SillyTavern 页面再继续操作**`。

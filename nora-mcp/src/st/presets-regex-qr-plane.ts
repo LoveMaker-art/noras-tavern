@@ -7,15 +7,21 @@ import { assertSafeRelativeSegment, resolveInsideRoot } from "./path-guard.js";
 import { redactSecrets } from "./redact.js";
 import {
   assertConfirmed,
+  assertHeavyFrontendRegexMutationAllowed,
   assertNoSensitiveFields,
   atomicWriteExportFile,
   buildOpenAiPresetOaiPatch,
   capturePreEditSnapshot,
   ensureCharacterRegexAllowed,
+  fetchCharacterCard,
   type HttpSubset,
+  inspectCardRuntimeReadiness,
+  isHeavyFrontendRegexScript,
   isRecord,
   measureJsonChars,
+  type PreEditSnapshotReceipt,
   readStSettings,
+  resolveCharacterAvatar,
   resolveSnapshotStateRoot,
   saveStSettings,
   stripSensitiveFields,
@@ -135,6 +141,7 @@ export interface UpsertRegexRequest {
   substituteRegex?: 0 | 1 | 2;
   minDepth?: number | null;
   maxDepth?: number | null;
+  allowDisableHeavyFrontend?: boolean;
   confirm?: boolean;
 }
 
@@ -185,6 +192,7 @@ export interface ManageRegexRequest {
   minDepth?: number | null;
   maxDepth?: number | null;
   allowPresetRegex?: boolean;
+  allowDisableHeavyFrontend?: boolean;
   sampleText?: string;
   includeDisabled?: boolean;
   confirm?: boolean;
@@ -839,20 +847,17 @@ export class StPresetsRegexQrPlane {
     scripts: Record<string, unknown>[];
     settings?: Record<string, unknown>;
     character?: Record<string, unknown>;
+    avatar?: string;
   }> {
     if (scope === "character") {
       if (!avatar) {
         throw new NoraRequestError("avatar is required when scope is 'character'.", "NORA_AVATAR_REQUIRED");
       }
-      const safeAvatar = assertSafeRelativeSegment(avatar, "avatar");
-      const character = await this.http.post("/api/characters/get", { avatar_url: safeAvatar });
-      if (!isRecord(character)) {
-        throw new NoraRequestError(`Character '${safeAvatar}' not found.`, "NORA_CHARACTER_NOT_FOUND");
-      }
+      const { avatar: safeAvatar, card: character } = await fetchCharacterCard(this.http, avatar);
       const data = isRecord(character.data) ? character.data : {};
       const exts = isRecord(data.extensions) ? data.extensions : {};
       const scripts = Array.isArray(exts.regex_scripts) ? exts.regex_scripts.filter(isRecord).map((s) => ({ ...s })) : [];
-      return { scripts, character };
+      return { scripts, character, avatar: safeAvatar };
     }
 
     const { settings } = await readStSettings(this.http);
@@ -864,10 +869,45 @@ export class StPresetsRegexQrPlane {
   private async writeRegexList(
     scope: "global" | "character",
     scripts: Record<string, unknown>[],
-    context: { avatar?: string; settings?: Record<string, unknown> },
-  ): Promise<void> {
+    context: {
+      avatar?: string;
+      settings?: Record<string, unknown>;
+      character?: Record<string, unknown>;
+      beforeScripts: Record<string, unknown>[];
+      operation: string;
+      allowDisableHeavyFrontend?: boolean;
+    },
+  ): Promise<PreEditSnapshotReceipt> {
+    // US-004 single-point write gate: guard BEFORE pre-edit snapshot and BEFORE any write (zero side effects on rejection)
+    if (
+      context.allowDisableHeavyFrontend !== true
+      && context.beforeScripts.some((script) => isHeavyFrontendRegexScript(script) && script.disabled !== true)
+    ) {
+      const runtimeReadiness = (scope === "character" && context.avatar && context.character)
+        ? await inspectCardRuntimeReadiness(this.http, context.avatar, context.character)
+        : undefined;
+      assertHeavyFrontendRegexMutationAllowed({
+        beforeScripts: context.beforeScripts,
+        afterScripts: scripts,
+        allowDisableHeavyFrontend: context.allowDisableHeavyFrontend,
+        runtimeReadiness,
+      });
+    }
+
+    const safeAvatar = scope === "character" ? assertSafeRelativeSegment(context.avatar || "", "avatar") : undefined;
+    const preEditSnapshot = await capturePreEditSnapshot({
+      stateRoot: resolveSnapshotStateRoot(this.config),
+      domain: "regex",
+      targetKey: scope === "character" ? `character__${safeAvatar}` : "global",
+      operation: context.operation,
+      state: {
+        scope,
+        ...(scope === "character" ? { avatar: safeAvatar } : {}),
+        scripts: structuredClone(context.beforeScripts),
+      },
+    });
+
     if (scope === "character") {
-      const safeAvatar = assertSafeRelativeSegment(context.avatar || "", "avatar");
       await this.http.post(
         "/api/characters/merge-attributes",
         {
@@ -880,7 +920,7 @@ export class StPresetsRegexQrPlane {
         },
         { acceptTextOk: true },
       );
-      return;
+      return preEditSnapshot;
     }
 
     const settings = context.settings || (await readStSettings(this.http)).settings;
@@ -892,12 +932,14 @@ export class StPresetsRegexQrPlane {
         regex: scripts,
       },
     });
+    return preEditSnapshot;
   }
 
   async upsertRegex(request: UpsertRegexRequest): Promise<Record<string, unknown>> {
     assertConfirmed(request.confirm);
     const scope = request.scope || "global";
-    const { scripts, settings } = await this.readRegexList(scope, request.avatar);
+    const { scripts, settings, character, avatar: resolvedAvatar } = await this.readRegexList(scope, request.avatar);
+    const canonicalAvatar = resolvedAvatar ?? request.avatar;
 
     const existingIdx = request.id
       ? scripts.findIndex((s) => String(s.id || "") === request.id)
@@ -926,29 +968,28 @@ export class StPresetsRegexQrPlane {
     };
 
     const created = existingIdx < 0;
-    const preEditScripts = structuredClone(scripts);
-    const preEditSnapshot = await capturePreEditSnapshot({
-      stateRoot: resolveSnapshotStateRoot(this.config),
-      domain: "regex",
-      targetKey: scope === "character" ? `character__${request.avatar}` : "global",
+    const nextScripts = created
+      ? [...scripts, script]
+      : scripts.map((s, idx) => (idx === existingIdx ? script : s));
+
+    const preEditSnapshot = await this.writeRegexList(scope, nextScripts, {
+      avatar: canonicalAvatar,
+      settings,
+      character,
+      beforeScripts: scripts,
       operation: "st.regex.upsert",
-      state: { scope, ...(scope === "character" ? { avatar: request.avatar } : {}), scripts: preEditScripts },
+      allowDisableHeavyFrontend: request.allowDisableHeavyFrontend,
     });
 
-    if (created) scripts.push(script);
-    else scripts[existingIdx] = script;
-
-    await this.writeRegexList(scope, scripts, { avatar: request.avatar, settings });
-
-    const verify = await this.readRegexList(scope, request.avatar);
+    const verify = await this.readRegexList(scope, canonicalAvatar);
     const verified = verify.scripts.find((s) => String(s.id || "") === id);
     if (!verified) {
       throw new NoraRequestError("Regex script failed readback verification.", "NORA_REGEX_VERIFY_FAILED");
     }
 
     let regexAllowed: boolean | undefined;
-    if (scope === "character" && request.avatar) {
-      const allowRes = await ensureCharacterRegexAllowed(this.http, request.avatar);
+    if (scope === "character" && canonicalAvatar) {
+      const allowRes = await ensureCharacterRegexAllowed(this.http, canonicalAvatar);
       regexAllowed = allowRes.allowed;
     }
 
@@ -958,7 +999,7 @@ export class StPresetsRegexQrPlane {
       verified: true,
       reloadRequired: true,
       scope,
-      ...(scope === "character" ? { avatar: request.avatar, regexAllowed } : {}),
+      ...(scope === "character" ? { avatar: canonicalAvatar, regexAllowed } : {}),
       id,
       created,
       script: verified,
@@ -972,6 +1013,7 @@ export class StPresetsRegexQrPlane {
     id?: string;
     scriptName?: string;
     enabled: boolean;
+    allowDisableHeavyFrontend?: boolean;
     confirm?: boolean;
   }): Promise<Record<string, unknown>> {
     assertConfirmed(request.confirm);
@@ -979,7 +1021,8 @@ export class StPresetsRegexQrPlane {
       throw new NoraRequestError("Provide either id or scriptName to identify the regex script.", "NORA_REGEX_NOT_FOUND");
     }
     const scope = request.scope || "global";
-    const { scripts, settings } = await this.readRegexList(scope, request.avatar);
+    const { scripts, settings, character, avatar: resolvedAvatar } = await this.readRegexList(scope, request.avatar);
+    const canonicalAvatar = resolvedAvatar ?? request.avatar;
     const idx = scripts.findIndex((s) =>
       (request.id && String(s.id || "") === request.id)
       || (request.scriptName && String(s.scriptName || "") === request.scriptName),
@@ -988,20 +1031,20 @@ export class StPresetsRegexQrPlane {
       throw new NoraRequestError("Target regex script was not found.", "NORA_REGEX_NOT_FOUND");
     }
 
-    const preEditSnapshot = await capturePreEditSnapshot({
-      stateRoot: resolveSnapshotStateRoot(this.config),
-      domain: "regex",
-      targetKey: scope === "character" ? `character__${request.avatar}` : "global",
-      operation: "st.regex.set_enabled",
-      state: { scope, ...(scope === "character" ? { avatar: request.avatar } : {}), scripts: structuredClone(scripts) },
-    });
-
     const targetId = String(scripts[idx].id || "");
     const targetName = String(scripts[idx].scriptName || "");
-    scripts[idx] = { ...scripts[idx], disabled: !request.enabled };
-    await this.writeRegexList(scope, scripts, { avatar: request.avatar, settings });
+    const nextScripts = scripts.map((s, i) => (i === idx ? { ...s, disabled: !request.enabled } : s));
 
-    const verify = await this.readRegexList(scope, request.avatar);
+    const preEditSnapshot = await this.writeRegexList(scope, nextScripts, {
+      avatar: canonicalAvatar,
+      settings,
+      character,
+      beforeScripts: scripts,
+      operation: "st.regex.set_enabled",
+      allowDisableHeavyFrontend: request.allowDisableHeavyFrontend,
+    });
+
+    const verify = await this.readRegexList(scope, canonicalAvatar);
     const verified = verify.scripts.find((s) =>
       (targetId && String(s.id || "") === targetId) || String(s.scriptName || "") === targetName,
     );
@@ -1010,8 +1053,8 @@ export class StPresetsRegexQrPlane {
     }
 
     let regexAllowed: boolean | undefined;
-    if (scope === "character" && request.avatar && request.enabled) {
-      const allowRes = await ensureCharacterRegexAllowed(this.http, request.avatar);
+    if (scope === "character" && canonicalAvatar && request.enabled) {
+      const allowRes = await ensureCharacterRegexAllowed(this.http, canonicalAvatar);
       regexAllowed = allowRes.allowed;
     }
 
@@ -1021,7 +1064,7 @@ export class StPresetsRegexQrPlane {
       verified: true,
       reloadRequired: true,
       scope,
-      ...(scope === "character" ? { avatar: request.avatar, ...(regexAllowed !== undefined ? { regexAllowed } : {}) } : {}),
+      ...(scope === "character" ? { avatar: canonicalAvatar, ...(regexAllowed !== undefined ? { regexAllowed } : {}) } : {}),
       id: targetId,
       scriptName: targetName,
       enabled: !Boolean(verified.disabled),
@@ -1034,6 +1077,7 @@ export class StPresetsRegexQrPlane {
     avatar?: string;
     id?: string;
     scriptName?: string;
+    allowDisableHeavyFrontend?: boolean;
     confirm?: boolean;
   }): Promise<Record<string, unknown>> {
     assertConfirmed(request.confirm);
@@ -1041,7 +1085,8 @@ export class StPresetsRegexQrPlane {
       throw new NoraRequestError("Provide either id or scriptName to delete the regex script.", "NORA_REGEX_NOT_FOUND");
     }
     const scope = request.scope || "global";
-    const { scripts, settings } = await this.readRegexList(scope, request.avatar);
+    const { scripts, settings, character, avatar: resolvedAvatar } = await this.readRegexList(scope, request.avatar);
+    const canonicalAvatar = resolvedAvatar ?? request.avatar;
     const idx = scripts.findIndex((s) =>
       (request.id && String(s.id || "") === request.id)
       || (request.scriptName && String(s.scriptName || "") === request.scriptName),
@@ -1050,19 +1095,18 @@ export class StPresetsRegexQrPlane {
       throw new NoraRequestError("Target regex script was not found.", "NORA_REGEX_NOT_FOUND");
     }
 
-    const preEditSnapshot = await capturePreEditSnapshot({
-      stateRoot: resolveSnapshotStateRoot(this.config),
-      domain: "regex",
-      targetKey: scope === "character" ? `character__${request.avatar}` : "global",
-      operation: "st.regex.delete",
-      state: { scope, ...(scope === "character" ? { avatar: request.avatar } : {}), scripts: structuredClone(scripts) },
-    });
-
     const removed = scripts[idx];
     const nextScripts = scripts.filter((_, i) => i !== idx);
-    await this.writeRegexList(scope, nextScripts, { avatar: request.avatar, settings });
+    const preEditSnapshot = await this.writeRegexList(scope, nextScripts, {
+      avatar: canonicalAvatar,
+      settings,
+      character,
+      beforeScripts: scripts,
+      operation: "st.regex.delete",
+      allowDisableHeavyFrontend: request.allowDisableHeavyFrontend,
+    });
 
-    const verify = await this.readRegexList(scope, request.avatar);
+    const verify = await this.readRegexList(scope, canonicalAvatar);
     if (verify.scripts.length !== nextScripts.length) {
       throw new NoraRequestError("Regex deletion failed readback verification.", "NORA_REGEX_VERIFY_FAILED");
     }
@@ -1073,7 +1117,7 @@ export class StPresetsRegexQrPlane {
       deleted: true,
       reloadRequired: true,
       scope,
-      ...(scope === "character" ? { avatar: request.avatar } : {}),
+      ...(scope === "character" ? { avatar: canonicalAvatar } : {}),
       id: String(removed.id || ""),
       scriptName: String(removed.scriptName || ""),
       preEditSnapshot,
@@ -1447,6 +1491,8 @@ export class StPresetsRegexQrPlane {
       const scope = request.scope || "global";
       let scripts: Record<string, unknown>[];
       let settings: Record<string, unknown> | undefined;
+      let character: Record<string, unknown> | undefined;
+      let canonicalAvatar: string | undefined = request.avatar;
       let presetMeta: { apiId: PresetApiId; safePresetName: string; preset: Record<string, unknown> } | null = null;
 
       if (scope === "preset") {
@@ -1461,6 +1507,8 @@ export class StPresetsRegexQrPlane {
         const loaded = await this.readRegexList(scope, request.avatar);
         scripts = loaded.scripts;
         settings = loaded.settings;
+        character = loaded.character;
+        canonicalAvatar = loaded.avatar ?? request.avatar;
       }
 
       const used = new Set<number>();
@@ -1481,25 +1529,27 @@ export class StPresetsRegexQrPlane {
         if (!used.has(i)) reordered.push(scripts[i]);
       }
 
-      const targetKey = scope === "character"
-        ? `character__${request.avatar}`
-        : scope === "preset" && presetMeta
-          ? `preset__${presetMeta.apiId}__${presetMeta.safePresetName}`
-          : "global";
-      const preEditSnapshot = await capturePreEditSnapshot({
-        stateRoot: resolveSnapshotStateRoot(this.config),
-        domain: "regex",
-        targetKey,
-        operation: "st.regex.manage:reorder",
-        state: { scope, scripts: structuredClone(scripts) },
-      });
-
+      let preEditSnapshot: PreEditSnapshotReceipt;
       let verifiedScripts: Record<string, unknown>[];
       if (scope === "preset" && presetMeta) {
+        preEditSnapshot = await capturePreEditSnapshot({
+          stateRoot: resolveSnapshotStateRoot(this.config),
+          domain: "regex",
+          targetKey: `preset__${presetMeta.apiId}__${presetMeta.safePresetName}`,
+          operation: "st.regex.manage:reorder",
+          state: { scope, scripts: structuredClone(scripts) },
+        });
         verifiedScripts = await this.writePresetRegexScripts(presetMeta.apiId, presetMeta.safePresetName, presetMeta.preset, reordered);
       } else {
-        await this.writeRegexList(scope as "global" | "character", reordered, { avatar: request.avatar, settings });
-        verifiedScripts = (await this.readRegexList(scope as "global" | "character", request.avatar)).scripts;
+        preEditSnapshot = await this.writeRegexList(scope as "global" | "character", reordered, {
+          avatar: canonicalAvatar,
+          settings,
+          character,
+          beforeScripts: scripts,
+          operation: "st.regex.manage:reorder",
+          allowDisableHeavyFrontend: request.allowDisableHeavyFrontend,
+        });
+        verifiedScripts = (await this.readRegexList(scope as "global" | "character", canonicalAvatar)).scripts;
       }
 
       const expectedIds = reordered.map((s) => String(s.id || s.scriptName || ""));
@@ -1515,7 +1565,7 @@ export class StPresetsRegexQrPlane {
         reloadRequired: true,
         action: "reorder",
         scope,
-        ...(scope === "character" ? { avatar: request.avatar } : {}),
+        ...(scope === "character" ? { avatar: canonicalAvatar } : {}),
         ...(presetMeta ? { apiId: presetMeta.apiId, presetName: presetMeta.safePresetName } : {}),
         order: actualIds,
         count: verifiedScripts.length,
@@ -1663,7 +1713,7 @@ export class StPresetsRegexQrPlane {
       if (!request.avatar || !request.avatar.trim()) {
         throw new NoraRequestError("avatar is required for character Quick Reply binding.", "NORA_AVATAR_REQUIRED");
       }
-      const safeAvatar = assertSafeRelativeSegment(request.avatar.trim(), "avatar");
+      const safeAvatar = await resolveCharacterAvatar(this.http, request.avatar);
 
       if (request.action === "bind_character") {
         const existsSet = await this.loadExistingQuickReplySet(safeName);

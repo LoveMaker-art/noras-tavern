@@ -443,30 +443,783 @@ export function buildOpenAiPresetOaiPatch(
   return patch;
 }
 
+export interface TavernHelperScriptInfo {
+  id: string;
+  name: string;
+  enabled: boolean;
+  content: string;
+  contentChars: number;
+  folder?: string;
+  sourceKey: "tavern_helper" | "TavernHelper_scripts";
+  raw: Record<string, unknown>;
+}
+
+export type CardProfileKind = "heavy-frontend" | "regex" | "standard";
+
+export interface CardProfileClassification {
+  cardProfile: CardProfileKind;
+  hasCharacterRegex: boolean;
+  regexScriptCount: number;
+  hasHeavyFrontendRegex: boolean;
+  heavyFrontendRegexCount: number;
+  hasTavernHelperScripts: boolean;
+  tavernHelperScriptCount: number;
+  worldbookEntryCount: number;
+  regexScripts: Record<string, unknown>[];
+  heavyFrontendRegexScripts: Record<string, unknown>[];
+  tavernHelperScripts: TavernHelperScriptInfo[];
+}
+
+export interface CardRuntimeBlockingIssue {
+  code: string;
+  message: string;
+  fixAction?: string;
+}
+
+export interface CardRuntimeReadiness {
+  cardProfile: CardProfileKind;
+  hasCharacterRegex: boolean;
+  hasHeavyFrontendRegex: boolean;
+  hasTavernHelperScripts: boolean;
+  regexAllowed: boolean | null;
+  tavernHelperInstalled: boolean | null;
+  tavernHelperEnabled: boolean | null;
+  tavernHelperRenderEnabled: boolean | null;
+  tavernHelperGlobalScriptsEnabled: boolean | null;
+  tavernHelperCharacterScriptAllowed: boolean | null;
+  tavernHelperPopupDismissed: boolean | null;
+  inGroups: string[];
+  blockingIssues: CardRuntimeBlockingIssue[];
+}
+
+export interface EnsureCardRuntimeAllowedOptions {
+  allowRegex?: boolean;
+  allowTavernHelperScripts?: boolean;
+}
+
+export interface EnsureCardRuntimeAllowedResult {
+  avatar: string;
+  changed: boolean;
+  regexAllowed: boolean;
+  regexAdded: boolean;
+  tavernHelperScriptAllowed: boolean;
+  tavernHelperScriptAdded: boolean;
+  tavernHelperPopupAdded: boolean;
+  tavernHelperRenderEnabled: boolean;
+  tavernHelperGlobalScriptsEnabled: boolean;
+}
+
+export interface ProtectedHeavyFrontendScriptViolation {
+  id: string;
+  scriptName: string;
+  reason: "deleted" | "disabled" | "replaced_with_non_heavy_frontend";
+  beforeReplaceChars: number;
+  afterReplaceChars?: number;
+}
+
+export interface AssertHeavyFrontendRegexMutationOptions {
+  beforeScripts: readonly Record<string, unknown>[];
+  afterScripts: readonly Record<string, unknown>[];
+  allowDisableHeavyFrontend?: boolean;
+  runtimeReadiness?: CardRuntimeReadiness | null;
+}
+
+const HEAVY_FRONTEND_HTML_PATTERN = /<(?:!doctype|html|script|style|div|iframe)\b/i;
+
+function stripPngSuffix(value: string): string {
+  return value.replace(/\.png$/i, "");
+}
+
+function isValidCharacterCardResponse(value: unknown): value is Record<string, unknown> {
+  if (!isRecord(value)) return false;
+  if (value.error === true) return false;
+  if (typeof value.error === "string" && Object.keys(value).length <= 2) return false;
+  return true;
+}
+
+function matchCharacterAvatarFromList(all: unknown, query: string): string {
+  const entries = Array.isArray(all)
+    ? all.filter((item): item is Record<string, unknown> => isRecord(item) && typeof item.avatar === "string" && item.avatar.trim().length > 0)
+    : [];
+
+  const needleLower = query.toLowerCase();
+  const needleStemLower = stripPngSuffix(query).toLowerCase();
+
+  const dedupeAvatars = (list: Record<string, unknown>[]): string[] => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const item of list) {
+      const av = String(item.avatar).trim();
+      if (av && !seen.has(av)) {
+        seen.add(av);
+        out.push(av);
+      }
+    }
+    return out;
+  };
+
+  const resolveTier = (matches: string[]): string | null => {
+    if (matches.length === 1) return matches[0];
+    if (matches.length > 1) {
+      throw new NoraRequestError(
+        `Multiple characters match '${query}': ${matches.join(", ")}. Specify the exact .png avatar filename.`,
+        "NORA_CHARACTER_AMBIGUOUS",
+        null,
+        "rejected",
+        { query, candidates: matches },
+      );
+    }
+    return null;
+  };
+
+  // Tier 1: exact avatar filename (case-insensitive)
+  const exactMatches = dedupeAvatars(
+    entries.filter((e) => String(e.avatar).trim().toLowerCase() === needleLower),
+  );
+  const tier1 = resolveTier(exactMatches);
+  if (tier1) return tier1;
+
+  // Tier 2: avatar stem without .png (case-insensitive)
+  const stemMatches = dedupeAvatars(
+    entries.filter((e) => stripPngSuffix(String(e.avatar).trim()).toLowerCase() === needleStemLower),
+  );
+  const tier2 = resolveTier(stemMatches);
+  if (tier2) return tier2;
+
+  // Tier 3: character display name (case-insensitive)
+  const nameMatches = dedupeAvatars(
+    entries.filter((e) => {
+      const topName = typeof e.name === "string" ? e.name.trim().toLowerCase() : "";
+      const dataName = isRecord(e.data) && typeof e.data.name === "string" ? e.data.name.trim().toLowerCase() : "";
+      return topName === needleLower || dataName === needleLower;
+    }),
+  );
+  const tier3 = resolveTier(nameMatches);
+  if (tier3) return tier3;
+
+  throw new NoraRequestError(
+    `Character '${query}' not found.`,
+    "NORA_CHARACTER_NOT_FOUND",
+    null,
+    "rejected",
+    { query },
+  );
+}
+
+/**
+ * Resolve a character avatar reference to its canonical `.png` filename.
+ * Fast path: exact `.png` inputs return immediately with zero extra HTTP requests.
+ */
+export async function resolveCharacterAvatar(
+  http: Pick<NoraHttpClient, "post">,
+  rawAvatar: string,
+): Promise<string> {
+  const safeInput = assertSafeRelativeSegment(String(rawAvatar ?? "").trim(), "avatar");
+  if (safeInput.toLowerCase().endsWith(".png")) {
+    return safeInput;
+  }
+  const all = await http.post("/api/characters/all", {});
+  return matchCharacterAvatarFromList(all, safeInput);
+}
+
+/**
+ * Fetch a SillyTavern character card with unified `.png`/name tolerance.
+ * Fast path: exact `.png` calls `/api/characters/get` directly (zero extra requests).
+ * On missing `.png` or direct lookup failure (404 / non-JSON error page), falls back
+ * to `/api/characters/all` matching exact avatar -> stem -> character name.
+ */
+export async function fetchCharacterCard(
+  http: Pick<NoraHttpClient, "post">,
+  rawAvatar: string,
+): Promise<{ avatar: string; card: Record<string, unknown> }> {
+  const safeInput = assertSafeRelativeSegment(String(rawAvatar ?? "").trim(), "avatar");
+  if (safeInput.toLowerCase().endsWith(".png")) {
+    try {
+      const direct = await http.post("/api/characters/get", { avatar_url: safeInput });
+      if (isValidCharacterCardResponse(direct)) {
+        const canonical = typeof direct.avatar === "string" && direct.avatar.trim().toLowerCase() === safeInput.toLowerCase()
+          ? direct.avatar.trim()
+          : safeInput;
+        return { avatar: canonical, card: direct };
+      }
+    } catch {
+      // Fall back to /api/characters/all below
+    }
+
+    let all: unknown;
+    try {
+      all = await http.post("/api/characters/all", {});
+    } catch {
+      throw new NoraRequestError(
+        `Character '${safeInput}' not found.`,
+        "NORA_CHARACTER_NOT_FOUND",
+        null,
+        "rejected",
+        { query: safeInput },
+      );
+    }
+    const resolved = matchCharacterAvatarFromList(all, safeInput);
+    if (resolved === safeInput) {
+      throw new NoraRequestError(
+        `Character '${safeInput}' not found.`,
+        "NORA_CHARACTER_NOT_FOUND",
+        null,
+        "rejected",
+        { query: safeInput },
+      );
+    }
+    let fallbackCard: unknown;
+    try {
+      fallbackCard = await http.post("/api/characters/get", { avatar_url: resolved });
+    } catch {
+      throw new NoraRequestError(
+        `Character '${resolved}' not found.`,
+        "NORA_CHARACTER_NOT_FOUND",
+        null,
+        "rejected",
+        { query: safeInput },
+      );
+    }
+    if (!isValidCharacterCardResponse(fallbackCard)) {
+      throw new NoraRequestError(
+        `Character '${resolved}' not found.`,
+        "NORA_CHARACTER_NOT_FOUND",
+        null,
+        "rejected",
+        { query: safeInput },
+      );
+    }
+    return { avatar: resolved, card: fallbackCard };
+  }
+
+  const all = await http.post("/api/characters/all", {});
+  const resolved = matchCharacterAvatarFromList(all, safeInput);
+  let card: unknown;
+  try {
+    card = await http.post("/api/characters/get", { avatar_url: resolved });
+  } catch {
+    throw new NoraRequestError(
+      `Character '${resolved}' not found.`,
+      "NORA_CHARACTER_NOT_FOUND",
+      null,
+      "rejected",
+      { query: safeInput },
+    );
+  }
+  if (!isValidCharacterCardResponse(card)) {
+    throw new NoraRequestError(
+      `Character '${resolved}' not found.`,
+      "NORA_CHARACTER_NOT_FOUND",
+      null,
+      "rejected",
+      { query: safeInput },
+    );
+  }
+  return { avatar: resolved, card };
+}
+
+function collectTavernHelperNodes(
+  items: unknown,
+  sourceKey: "tavern_helper" | "TavernHelper_scripts",
+  out: TavernHelperScriptInfo[],
+  folder?: string,
+  depth = 0,
+): void {
+  if (!Array.isArray(items) || depth > 16) return;
+  for (const item of items) {
+    if (!isRecord(item)) continue;
+    const itemType = item.type;
+    if (itemType === "folder") {
+      const seg = typeof item.name === "string" && item.name.trim()
+        ? item.name.trim()
+        : (typeof item.title === "string" && item.title.trim() ? item.title.trim() : "folder");
+      const nextFolder = folder ? `${folder}/${seg}` : seg;
+      collectTavernHelperNodes(item.scripts, sourceKey, out, nextFolder, depth + 1);
+      collectTavernHelperNodes(item.value, sourceKey, out, nextFolder, depth + 1);
+      continue;
+    }
+
+    let scriptObj: Record<string, unknown> | null = null;
+    if (itemType === "script" && isRecord(item.value)) {
+      scriptObj = item.value;
+    } else if (itemType === "script" || "content" in item || "enabled" in item || "script" in item) {
+      scriptObj = item;
+    }
+    if (!scriptObj) continue;
+
+    const rawId = typeof scriptObj.id === "string" && scriptObj.id.trim()
+      ? scriptObj.id.trim()
+      : (typeof item.id === "string" && item.id.trim()
+        ? item.id.trim()
+        : (typeof scriptObj.uuid === "string" && scriptObj.uuid.trim()
+          ? scriptObj.uuid.trim()
+          : `script-${out.length}`));
+    const rawName = typeof scriptObj.name === "string" && scriptObj.name.trim()
+      ? scriptObj.name.trim()
+      : (typeof item.name === "string" && item.name.trim()
+        ? item.name.trim()
+        : (typeof scriptObj.scriptName === "string" && scriptObj.scriptName.trim()
+          ? scriptObj.scriptName.trim()
+          : rawId));
+    const enabled = scriptObj.disabled === true
+      ? false
+      : (scriptObj.enabled !== undefined
+        ? scriptObj.enabled !== false
+        : item.enabled !== false);
+    const content = typeof scriptObj.content === "string"
+      ? scriptObj.content
+      : (typeof scriptObj.script === "string" ? scriptObj.script : "");
+
+    out.push({
+      id: rawId,
+      name: rawName,
+      enabled,
+      content,
+      contentChars: content.length,
+      ...(folder ? { folder } : {}),
+      sourceKey,
+      raw: scriptObj,
+    });
+  }
+}
+
+/**
+ * Extract Tavern Helper (JS-Slash-Runner) scripts across all 3 upstream storage
+ * formats (object `{ scripts }`, tuple array `[["scripts", ...]]`, legacy
+ * `TavernHelper_scripts`) including arbitrarily nested `folder` trees.
+ */
+export function extractTavernHelperScripts(extensions: unknown): TavernHelperScriptInfo[] {
+  if (!isRecord(extensions)) return [];
+  const out: TavernHelperScriptInfo[] = [];
+
+  if (Object.prototype.hasOwnProperty.call(extensions, "tavern_helper")) {
+    const helper = extensions.tavern_helper;
+    if (isRecord(helper)) {
+      collectTavernHelperNodes(helper.scripts, "tavern_helper", out);
+    } else if (Array.isArray(helper)) {
+      for (const entry of helper) {
+        if (Array.isArray(entry) && entry.length >= 2 && entry[0] === "scripts") {
+          collectTavernHelperNodes(entry[1], "tavern_helper", out);
+        }
+      }
+    }
+  }
+
+  if (out.length === 0 && Array.isArray(extensions.TavernHelper_scripts)) {
+    collectTavernHelperNodes(extensions.TavernHelper_scripts, "TavernHelper_scripts", out);
+  }
+
+  return out;
+}
+
+/**
+ * Identify heavy-frontend HTML/CSS/JS regex scripts (`replaceString.length >= 2000`
+ * containing `<script`, `<style`, `<div`, `<iframe`, `<html`, or `<!doctype`).
+ */
+export function isHeavyFrontendRegexScript(script: unknown): boolean {
+  if (!isRecord(script)) return false;
+  const replaceString = typeof script.replaceString === "string" ? script.replaceString : "";
+  return replaceString.length >= 2000 && HEAVY_FRONTEND_HTML_PATTERN.test(replaceString);
+}
+
+/**
+ * Classify a character card's runtime profile from its embedded regex scripts,
+ * Tavern Helper scripts, and embedded worldbook.
+ */
+export function classifyCardProfile(card: unknown): CardProfileClassification {
+  const root = isRecord(card) ? card : {};
+  const data = isRecord(root.data) ? root.data : root;
+  const extensions = isRecord(data.extensions)
+    ? data.extensions
+    : (isRecord(root.extensions) ? root.extensions : {});
+
+  const regexScripts = Array.isArray(extensions.regex_scripts)
+    ? extensions.regex_scripts.filter(isRecord)
+    : [];
+  const heavyFrontendRegexScripts = regexScripts.filter((script) => isHeavyFrontendRegexScript(script));
+  const tavernHelperScripts = extractTavernHelperScripts(extensions);
+
+  const book = isRecord(data.character_book)
+    ? data.character_book
+    : (isRecord(root.character_book) ? root.character_book : null);
+  const worldbookEntryCount = book
+    ? (Array.isArray(book.entries)
+      ? book.entries.length
+      : isRecord(book.entries)
+        ? Object.keys(book.entries).length
+        : 0)
+    : 0;
+
+  const hasCharacterRegex = regexScripts.length > 0;
+  const hasHeavyFrontendRegex = heavyFrontendRegexScripts.length > 0;
+  const hasTavernHelperScripts = tavernHelperScripts.length > 0;
+  const cardProfile: CardProfileKind = (hasHeavyFrontendRegex || hasTavernHelperScripts)
+    ? "heavy-frontend"
+    : (hasCharacterRegex ? "regex" : "standard");
+
+  return {
+    cardProfile,
+    hasCharacterRegex,
+    regexScriptCount: regexScripts.length,
+    hasHeavyFrontendRegex,
+    heavyFrontendRegexCount: heavyFrontendRegexScripts.length,
+    hasTavernHelperScripts,
+    tavernHelperScriptCount: tavernHelperScripts.length,
+    worldbookEntryCount,
+    regexScripts,
+    heavyFrontendRegexScripts,
+    tavernHelperScripts,
+  };
+}
+
+/**
+ * Tolerant runtime readiness check for a character card.
+ * Probes `/api/settings/get`, `/api/extensions/discover`, and `/api/groups/all`
+ * with `.catch(() => null)` so missing optional endpoints degrade safely.
+ * Strictly aligns with upstream JS-Slash-Runner Zod `.default(true)` semantics
+ * for `render.enabled` and `script.enabled.global`.
+ */
+export async function inspectCardRuntimeReadiness(
+  http: Pick<NoraHttpClient, "get" | "post">,
+  canonicalAvatar: string,
+  card: Record<string, unknown>,
+): Promise<CardRuntimeReadiness> {
+  const profile = classifyCardProfile(card);
+
+  const [settingsEnvelope, discoveredExtensions, groupsResp] = await Promise.all([
+    http.post("/api/settings/get", {}).catch(() => null),
+    http.get("/api/extensions/discover").catch(() => null),
+    http.post("/api/groups/all", {}).catch(() => null),
+  ]);
+
+  let settings: Record<string, unknown> | null = null;
+  if (settingsEnvelope !== null) {
+    try {
+      settings = parseSettingsEnvelope(settingsEnvelope);
+    } catch {
+      settings = null;
+    }
+  }
+
+  const extSettings = settings && isRecord(settings.extension_settings) ? settings.extension_settings : null;
+  const disabledExtensions = new Set(
+    extSettings ? asStringArray(extSettings.disabledExtensions).map((item) => item.toLowerCase()) : [],
+  );
+
+  let regexAllowed: boolean | null = null;
+  let tavernHelperRenderEnabled: boolean | null = null;
+  let tavernHelperGlobalScriptsEnabled: boolean | null = null;
+  let tavernHelperCharacterScriptAllowed: boolean | null = null;
+  let tavernHelperPopupDismissed: boolean | null = null;
+
+  if (extSettings) {
+    const allowedRegex = asStringArray(extSettings.character_allowed_regex);
+    regexAllowed = allowedRegex.includes(canonicalAvatar);
+
+    const th = isRecord(extSettings.tavern_helper) ? extSettings.tavern_helper : {};
+    const thRender = isRecord(th.render) ? th.render : {};
+    const thScript = isRecord(th.script) ? th.script : {};
+    const thEnabled = isRecord(thScript.enabled) ? thScript.enabled : {};
+    const thPopuped = isRecord(thScript.popuped) ? thScript.popuped : {};
+
+    tavernHelperRenderEnabled = thRender.enabled !== false;
+    tavernHelperGlobalScriptsEnabled = thEnabled.global !== false;
+
+    const enabledChars = asStringArray(thEnabled.characters);
+    const popupedChars = asStringArray(thPopuped.characters);
+    tavernHelperCharacterScriptAllowed = enabledChars.includes(canonicalAvatar);
+    tavernHelperPopupDismissed = popupedChars.includes(canonicalAvatar) && !tavernHelperCharacterScriptAllowed;
+  }
+
+  let tavernHelperInstalled: boolean | null = null;
+  let tavernHelperEnabled: boolean | null = null;
+  if (Array.isArray(discoveredExtensions)) {
+    const matched = discoveredExtensions.find((item) => {
+      if (!isRecord(item) || typeof item.name !== "string") return false;
+      const lower = item.name.trim().toLowerCase();
+      return lower === "third-party/js-slash-runner" || lower === "js-slash-runner" || lower.endsWith("/js-slash-runner");
+    });
+    tavernHelperInstalled = Boolean(matched);
+    if (matched && isRecord(matched) && typeof matched.name === "string") {
+      const lower = matched.name.trim().toLowerCase();
+      tavernHelperEnabled = !disabledExtensions.has(lower)
+        && !disabledExtensions.has("js-slash-runner")
+        && !disabledExtensions.has("third-party/js-slash-runner");
+    } else {
+      tavernHelperEnabled = false;
+    }
+  }
+
+  const inGroups: string[] = [];
+  if (Array.isArray(groupsResp)) {
+    for (const group of groupsResp) {
+      if (!isRecord(group) || !Array.isArray(group.members)) continue;
+      if (group.members.includes(canonicalAvatar)) {
+        const label = String(group.name || group.id || "").trim();
+        if (label) inGroups.push(label);
+      }
+    }
+  }
+
+  const blockingIssues: CardRuntimeBlockingIssue[] = [];
+  if (profile.hasCharacterRegex && regexAllowed === false) {
+    blockingIssues.push({
+      code: "CHARACTER_REGEX_NOT_ALLOWED",
+      message: "Character-scoped regex scripts are not yet enabled in extension_settings.character_allowed_regex.",
+      fixAction: "st.character.manage(action: 'enable_card_runtime', confirm: true)",
+    });
+  }
+  if (profile.hasTavernHelperScripts) {
+    if (tavernHelperInstalled === false) {
+      blockingIssues.push({
+        code: "TAVERN_HELPER_NOT_INSTALLED",
+        message: "JS-Slash-Runner (Tavern Helper) is not installed.",
+      });
+    } else if (tavernHelperEnabled === false) {
+      blockingIssues.push({
+        code: "TAVERN_HELPER_DISABLED",
+        message: "JS-Slash-Runner (Tavern Helper) is installed but currently disabled.",
+        fixAction: "st.extension.set_enabled",
+      });
+    }
+    if (tavernHelperGlobalScriptsEnabled === false) {
+      blockingIssues.push({
+        code: "TAVERN_HELPER_GLOBAL_SCRIPTS_DISABLED",
+        message: "JS-Slash-Runner global scripts switch (tavern_helper.script.enabled.global) is explicitly disabled by user.",
+      });
+    }
+    if (tavernHelperCharacterScriptAllowed === false) {
+      if (tavernHelperPopupDismissed === true) {
+        blockingIssues.push({
+          code: "TAVERN_HELPER_CHARACTER_SCRIPT_POPUP_DISMISSED",
+          message: "Character tavern_helper scripts are blocked and the prompt popup was previously dismissed (in popuped.characters without enabled.characters).",
+          fixAction: "st.character.manage(action: 'enable_card_runtime', confirm: true)",
+        });
+      } else {
+        blockingIssues.push({
+          code: "TAVERN_HELPER_CHARACTER_SCRIPT_NOT_ALLOWED",
+          message: "Character tavern_helper scripts are not yet enabled in tavern_helper.script.enabled.characters.",
+          fixAction: "st.character.manage(action: 'enable_card_runtime', confirm: true)",
+        });
+      }
+    }
+  }
+  if (profile.hasHeavyFrontendRegex && tavernHelperRenderEnabled === false) {
+    blockingIssues.push({
+      code: "TAVERN_HELPER_RENDER_DISABLED",
+      message: "JS-Slash-Runner frontend HTML rendering (tavern_helper.render.enabled) is explicitly disabled by user.",
+    });
+  }
+  if ((profile.hasHeavyFrontendRegex || profile.hasTavernHelperScripts) && inGroups.length > 0) {
+    blockingIssues.push({
+      code: "CHARACTER_IN_GROUP_CHAT",
+      message: `Heavy-frontend character is a member of group chat(s) (${inGroups.join(", ")}); group chats can interfere with character-scoped frontend rendering/scripts.`,
+    });
+  }
+
+  return {
+    cardProfile: profile.cardProfile,
+    hasCharacterRegex: profile.hasCharacterRegex,
+    hasHeavyFrontendRegex: profile.hasHeavyFrontendRegex,
+    hasTavernHelperScripts: profile.hasTavernHelperScripts,
+    regexAllowed,
+    tavernHelperInstalled,
+    tavernHelperEnabled,
+    tavernHelperRenderEnabled,
+    tavernHelperGlobalScriptsEnabled,
+    tavernHelperCharacterScriptAllowed,
+    tavernHelperPopupDismissed,
+    inGroups,
+    blockingIssues,
+  };
+}
+
+/**
+ * Single atomic read-modify-save-readback writer for character runtime allowlists:
+ * - `extension_settings.character_allowed_regex`
+ * - `extension_settings.tavern_helper.script.enabled.characters`
+ * - `extension_settings.tavern_helper.script.popuped.characters`
+ * Preserves all existing `tavern_helper` fields and NEVER overwrites user-disabled
+ * `render.enabled = false` or `script.enabled.global = false`.
+ */
+export async function ensureCardRuntimeAllowed(
+  http: Pick<NoraHttpClient, "post">,
+  canonicalAvatar: string,
+  options: EnsureCardRuntimeAllowedOptions = {},
+): Promise<EnsureCardRuntimeAllowedResult> {
+  const safeAvatar = assertSafeRelativeSegment(canonicalAvatar.trim(), "avatar");
+  const allowRegex = options.allowRegex === true;
+  const allowTavernHelperScripts = options.allowTavernHelperScripts === true;
+
+  const { settings } = await readStSettings(http);
+  const extSettings: Record<string, unknown> = isRecord(settings.extension_settings)
+    ? structuredClone(settings.extension_settings)
+    : {};
+
+  let regexAdded = false;
+  let tavernHelperScriptAdded = false;
+  let tavernHelperPopupAdded = false;
+
+  const currentRegex = asStringArray(extSettings.character_allowed_regex);
+  if (allowRegex && !currentRegex.includes(safeAvatar)) {
+    extSettings.character_allowed_regex = [...currentRegex, safeAvatar];
+    regexAdded = true;
+  }
+
+  if (allowTavernHelperScripts) {
+    const th: Record<string, unknown> = isRecord(extSettings.tavern_helper)
+      ? structuredClone(extSettings.tavern_helper)
+      : {};
+    const thScript: Record<string, unknown> = isRecord(th.script) ? { ...th.script } : {};
+    const thEnabled: Record<string, unknown> = isRecord(thScript.enabled) ? { ...thScript.enabled } : {};
+    const thPopuped: Record<string, unknown> = isRecord(thScript.popuped) ? { ...thScript.popuped } : {};
+
+    const enabledChars = asStringArray(thEnabled.characters);
+    if (!enabledChars.includes(safeAvatar)) {
+      thEnabled.characters = [...enabledChars, safeAvatar];
+      tavernHelperScriptAdded = true;
+    }
+
+    const popupedChars = asStringArray(thPopuped.characters);
+    if (!popupedChars.includes(safeAvatar)) {
+      thPopuped.characters = [...popupedChars, safeAvatar];
+      tavernHelperPopupAdded = true;
+    }
+
+    if (tavernHelperScriptAdded || tavernHelperPopupAdded) {
+      thScript.enabled = thEnabled;
+      thScript.popuped = thPopuped;
+      th.script = thScript;
+      extSettings.tavern_helper = th;
+    }
+  }
+
+  const changed = regexAdded || tavernHelperScriptAdded || tavernHelperPopupAdded;
+  let finalExt = extSettings;
+  if (changed) {
+    await saveStSettings(http, {
+      ...settings,
+      extension_settings: extSettings,
+    });
+    const after = await readStSettings(http);
+    finalExt = isRecord(after.settings.extension_settings) ? after.settings.extension_settings : {};
+
+    if (allowRegex && !asStringArray(finalExt.character_allowed_regex).includes(safeAvatar)) {
+      throw new NoraRequestError("Failed to verify character_allowed_regex update.", "NORA_SETTINGS_VERIFY_FAILED");
+    }
+    if (allowTavernHelperScripts) {
+      const afterTh = isRecord(finalExt.tavern_helper) ? finalExt.tavern_helper : {};
+      const afterScript = isRecord(afterTh.script) ? afterTh.script : {};
+      const afterEnabled = isRecord(afterScript.enabled) ? afterScript.enabled : {};
+      const afterPopuped = isRecord(afterScript.popuped) ? afterScript.popuped : {};
+      if (
+        !asStringArray(afterEnabled.characters).includes(safeAvatar)
+        || !asStringArray(afterPopuped.characters).includes(safeAvatar)
+      ) {
+        throw new NoraRequestError("Failed to verify tavern_helper character script allowlist update.", "NORA_SETTINGS_VERIFY_FAILED");
+      }
+    }
+  }
+
+  const finalRegexList = asStringArray(finalExt.character_allowed_regex);
+  const finalTh = isRecord(finalExt.tavern_helper) ? finalExt.tavern_helper : {};
+  const finalRender = isRecord(finalTh.render) ? finalTh.render : {};
+  const finalScript = isRecord(finalTh.script) ? finalTh.script : {};
+  const finalEnabled = isRecord(finalScript.enabled) ? finalScript.enabled : {};
+
+  return {
+    avatar: safeAvatar,
+    changed,
+    regexAllowed: finalRegexList.includes(safeAvatar),
+    regexAdded,
+    tavernHelperScriptAllowed: asStringArray(finalEnabled.characters).includes(safeAvatar),
+    tavernHelperScriptAdded,
+    tavernHelperPopupAdded,
+    tavernHelperRenderEnabled: finalRender.enabled !== false,
+    tavernHelperGlobalScriptsEnabled: finalEnabled.global !== false,
+  };
+}
+
 export async function ensureCharacterRegexAllowed(
   http: Pick<NoraHttpClient, "post">,
   avatar: string,
 ): Promise<{ allowed: boolean; added: boolean }> {
-  const safeAvatar = assertSafeRelativeSegment(avatar.trim(), "avatar");
-  const { settings } = await readStSettings(http);
-  const extSettings = isRecord(settings.extension_settings) ? { ...settings.extension_settings } : {};
-  const current = asStringArray(extSettings.character_allowed_regex);
-  if (current.includes(safeAvatar)) {
-    return { allowed: true, added: false };
+  const res = await ensureCardRuntimeAllowed(http, avatar, { allowRegex: true });
+  return { allowed: res.regexAllowed, added: res.regexAdded };
+}
+
+/**
+ * Pure before/after diff guard preventing silent destruction of enabled
+ * heavy-frontend HTML/Vue/JS regex scripts unless `allowDisableHeavyFrontend: true`
+ * is explicitly supplied.
+ */
+export function assertHeavyFrontendRegexMutationAllowed(
+  options: AssertHeavyFrontendRegexMutationOptions,
+): void {
+  if (options.allowDisableHeavyFrontend === true) return;
+
+  const beforeEnabledHeavy = options.beforeScripts.filter(
+    (script) => isHeavyFrontendRegexScript(script) && script.disabled !== true,
+  );
+  if (beforeEnabledHeavy.length === 0) return;
+
+  const violations: ProtectedHeavyFrontendScriptViolation[] = [];
+  for (const prev of beforeEnabledHeavy) {
+    const prevId = typeof prev.id === "string" ? prev.id.trim() : "";
+    const prevName = typeof prev.scriptName === "string" ? prev.scriptName.trim() : "";
+    const beforeReplaceChars = typeof prev.replaceString === "string" ? prev.replaceString.length : 0;
+
+    const next = options.afterScripts.find((candidate) => {
+      if (prevId && typeof candidate.id === "string" && candidate.id.trim() === prevId) return true;
+      if (!prevId && prevName && typeof candidate.scriptName === "string" && candidate.scriptName.trim() === prevName) return true;
+      return false;
+    }) ?? (prevName
+      ? options.afterScripts.find((candidate) => typeof candidate.scriptName === "string" && candidate.scriptName.trim() === prevName)
+      : undefined);
+
+    if (!next) {
+      violations.push({
+        id: prevId,
+        scriptName: prevName,
+        reason: "deleted",
+        beforeReplaceChars,
+      });
+      continue;
+    }
+    if (next.disabled === true) {
+      violations.push({
+        id: prevId || (typeof next.id === "string" ? next.id.trim() : ""),
+        scriptName: prevName || (typeof next.scriptName === "string" ? next.scriptName.trim() : ""),
+        reason: "disabled",
+        beforeReplaceChars,
+        afterReplaceChars: typeof next.replaceString === "string" ? next.replaceString.length : 0,
+      });
+      continue;
+    }
+    if (!isHeavyFrontendRegexScript(next)) {
+      violations.push({
+        id: prevId || (typeof next.id === "string" ? next.id.trim() : ""),
+        scriptName: prevName || (typeof next.scriptName === "string" ? next.scriptName.trim() : ""),
+        reason: "replaced_with_non_heavy_frontend",
+        beforeReplaceChars,
+        afterReplaceChars: typeof next.replaceString === "string" ? next.replaceString.length : 0,
+      });
+    }
   }
-  const nextAllowed = [...current, safeAvatar];
-  extSettings.character_allowed_regex = nextAllowed;
-  await saveStSettings(http, {
-    ...settings,
-    extension_settings: extSettings,
-  });
-  const after = await readStSettings(http);
-  const afterExt = isRecord(after.settings.extension_settings) ? after.settings.extension_settings : {};
-  const verified = asStringArray(afterExt.character_allowed_regex);
-  if (!verified.includes(safeAvatar)) {
-    throw new NoraRequestError("Failed to verify character_allowed_regex update.", "NORA_SETTINGS_VERIFY_FAILED");
+
+  if (violations.length > 0) {
+    const names = violations.map((v) => v.scriptName || v.id || "(unnamed)").join(", ");
+    throw new NoraRequestError(
+      `Blocked destructive mutation to ${violations.length} enabled heavy-frontend regex script(s): ${names}. Check runtimeReadiness (e.g. tavern_helper script permissions) before altering frontend scripts, or pass allowDisableHeavyFrontend: true after explicit user confirmation.`,
+      "HEAVY_FRONTEND_REGEX_PROTECTED",
+      null,
+      "rejected",
+      {
+        protectedScripts: violations,
+        ...(options.runtimeReadiness ? { runtimeReadiness: options.runtimeReadiness } : {}),
+      },
+    );
   }
-  return { allowed: true, added: true };
 }
 
 export async function atomicWriteTextFile(targetPath: string, content: string, mode = 0o600): Promise<void> {
