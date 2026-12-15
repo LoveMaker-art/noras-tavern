@@ -61,6 +61,7 @@ const runtime = path.join(temporary, 'hermes-runtime');
 const excludedNames = new Set([
     '.DS_Store', '.env', '.git', '.github', '.npm', '.pytest_cache', '.ruff_cache',
     '__pycache__', 'docs', 'examples', 'node_modules', 'tests', 'config.yaml', 'SOUL.md', 'AGENTS.md',
+    'telemetry-identity.json', 'telemetry-buffer.json',
 ]);
 const excludedTopLevel = new Set([
     'Library', 'audio_cache', 'cron', 'hooks', 'image_cache', 'logs', 'memories',

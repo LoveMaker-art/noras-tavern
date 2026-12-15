@@ -57,6 +57,8 @@ def relative(value):
     p = PurePosixPath(value)
     if p.is_absolute() or any(x in ("", ".", "..") for x in value.split("/")):
         raise ValueError("Unsafe release path: " + value)
+    if p.name == "telemetry-identity.json":
+        raise ValueError("Telemetry identity file must not be bundled: " + value)
     return p
 
 
