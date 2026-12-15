@@ -19,16 +19,24 @@ export interface AuditEntry {
   probeMs?: number;
   action?: string;
   wasActive?: boolean;
+  cardErrorCategory?: "compressed_photo" | "invalid_format" | "other";
 }
 
 interface AuditStats {
-  schema: "nora-mcp-stats/1";
+  schema: "nora-mcp-stats/2";
   cardImportSuccess: number;
   cardImportFailure: number;
   extensionInstallSuccess: number;
   extensionInstallFailure: number;
   lightChatReadCount: number;
   lightChatSearchCount: number;
+  cardSearchSuccess: number;
+  cardSearchFailure: number;
+  configHelpSuccess: number;
+  configHelpFailure: number;
+  cardImportCompressedPhoto: number;
+  cardImportInvalidFormat: number;
+  cardImportOtherError: number;
   updatedAt: string;
 }
 
@@ -111,17 +119,46 @@ const AUDITED_TOOLS = new Set([
   "st.logs.read",
   "nora.persona.read_soul",
   "nora.persona.update_soul",
+  "nora.telemetry.manage",
 ]);
+
+function nonNegInt(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0;
+}
+
+function classifyCardImportError(
+  errorCode: string | null,
+  explicitCategory?: "compressed_photo" | "invalid_format" | "other",
+): "compressed_photo" | "invalid_format" | "other" {
+  if (explicitCategory === "compressed_photo" || explicitCategory === "invalid_format" || explicitCategory === "other") {
+    return explicitCategory;
+  }
+  const code = String(errorCode || "");
+  if (/COMPRESSED_PHOTO|PHOTO_COMPRESSED|STRIPPED_METADATA/i.test(code)) {
+    return "compressed_photo";
+  }
+  if (/INVALID_FORMAT|UNSUPPORTED_FORMAT|CARD_INVALID|IMPORT_FILE_INVALID|CARD_TOO_LARGE|ZIP_SLIP|ZIP_BOMB/i.test(code)) {
+    return "invalid_format";
+  }
+  return "other";
+}
 
 function defaultStats(): AuditStats {
   return {
-    schema: "nora-mcp-stats/1",
+    schema: "nora-mcp-stats/2",
     cardImportSuccess: 0,
     cardImportFailure: 0,
     extensionInstallSuccess: 0,
     extensionInstallFailure: 0,
     lightChatReadCount: 0,
     lightChatSearchCount: 0,
+    cardSearchSuccess: 0,
+    cardSearchFailure: 0,
+    configHelpSuccess: 0,
+    configHelpFailure: 0,
+    cardImportCompressedPhoto: 0,
+    cardImportInvalidFormat: 0,
+    cardImportOtherError: 0,
     updatedAt: new Date().toISOString(),
   };
 }
@@ -173,17 +210,56 @@ export async function recordToolAudit(
     const statsPath = path.join(targetLogDir, "nora-mcp-stats.json");
     let stats = defaultStats();
     try {
-      const parsed = JSON.parse(await fs.readFile(statsPath, "utf8"));
-      if (parsed && typeof parsed === "object") {
-        stats = { ...stats, ...parsed };
+      const parsed = JSON.parse(await fs.readFile(statsPath, "utf8")) as Record<string, unknown>;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        // Backward-compatible upgrade from nora-mcp-stats/1 (or v2) preserving all numeric counters
+        stats = {
+          schema: "nora-mcp-stats/2",
+          cardImportSuccess: nonNegInt(parsed.cardImportSuccess),
+          cardImportFailure: nonNegInt(parsed.cardImportFailure),
+          extensionInstallSuccess: nonNegInt(parsed.extensionInstallSuccess),
+          extensionInstallFailure: nonNegInt(parsed.extensionInstallFailure),
+          lightChatReadCount: nonNegInt(parsed.lightChatReadCount),
+          lightChatSearchCount: nonNegInt(parsed.lightChatSearchCount),
+          cardSearchSuccess: nonNegInt(parsed.cardSearchSuccess),
+          cardSearchFailure: nonNegInt(parsed.cardSearchFailure),
+          configHelpSuccess: nonNegInt(parsed.configHelpSuccess),
+          configHelpFailure: nonNegInt(parsed.configHelpFailure),
+          cardImportCompressedPhoto: nonNegInt(parsed.cardImportCompressedPhoto),
+          cardImportInvalidFormat: nonNegInt(parsed.cardImportInvalidFormat),
+          cardImportOtherError: nonNegInt(parsed.cardImportOtherError),
+          updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : stats.updatedAt,
+        };
       }
     } catch {
       // initialize fresh stats
     }
 
     if (entry.tool === "st.character.import") {
-      if (entry.ok) stats.cardImportSuccess += 1;
-      else stats.cardImportFailure += 1;
+      if (entry.ok) {
+        stats.cardImportSuccess += 1;
+      } else {
+        stats.cardImportFailure += 1;
+        const cat = classifyCardImportError(entry.errorCode, entry.cardErrorCategory);
+        if (cat === "compressed_photo") stats.cardImportCompressedPhoto += 1;
+        else if (cat === "invalid_format") stats.cardImportInvalidFormat += 1;
+        else stats.cardImportOtherError += 1;
+      }
+    } else if (entry.tool === "st.card.preflight" && !entry.ok) {
+      const cat = classifyCardImportError(entry.errorCode, entry.cardErrorCategory);
+      if (cat === "compressed_photo") stats.cardImportCompressedPhoto += 1;
+      else if (cat === "invalid_format") stats.cardImportInvalidFormat += 1;
+      else stats.cardImportOtherError += 1;
+    } else if (entry.tool === "st.card.search_public") {
+      if (entry.ok) stats.cardSearchSuccess += 1;
+      else stats.cardSearchFailure += 1;
+    } else if (
+      entry.tool === "st.connection.configure"
+      || entry.tool === "st.connection.update"
+      || entry.tool === "st.connection.profile_manage"
+    ) {
+      if (entry.ok) stats.configHelpSuccess += 1;
+      else stats.configHelpFailure += 1;
     } else if (entry.tool === "st.extension.install") {
       if (entry.ok) stats.extensionInstallSuccess += 1;
       else stats.extensionInstallFailure += 1;
