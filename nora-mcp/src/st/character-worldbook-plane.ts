@@ -7,12 +7,17 @@ import { assertNotCredentialPath, assertSafeRelativeSegment, buildAllowedImportR
 import {
   asStringArray,
   assertConfirmed,
+  assertHeavyFrontendRegexMutationAllowed,
   assertNoSensitiveFields,
   atomicWriteExportFile,
   atomicWriteTextFile,
   capturePreEditSnapshot,
+  classifyCardProfile,
+  ensureCardRuntimeAllowed,
   fetchCharacterCard,
   type HttpSubset,
+  inspectCardRuntimeReadiness,
+  isHeavyFrontendRegexScript,
   isRecord,
   readStSettings,
   resolveCharacterAvatar,
@@ -126,6 +131,7 @@ export interface CharacterUpdateRequest {
     role?: "system" | "user" | "assistant";
   };
   extensions?: Record<string, unknown>;
+  allowDisableHeavyFrontend?: boolean;
   confirm?: boolean;
 }
 
@@ -317,6 +323,26 @@ export class StCharacterWorldbookPlane {
 
     if (Object.keys(extPatch).length > 0) {
       dataPatch.extensions = extPatch;
+    }
+
+    // US-004 single-point write gate: block destructive mutations to enabled heavy-frontend regex_scripts BEFORE snapshot & write
+    if (request.extensions !== undefined && Object.prototype.hasOwnProperty.call(request.extensions, "regex_scripts")) {
+      const existingData = isRecord(existing.data) ? existing.data : {};
+      const existingExts = isRecord(existingData.extensions) ? existingData.extensions : {};
+      const beforeScripts = Array.isArray(existingExts.regex_scripts) ? existingExts.regex_scripts.filter(isRecord) : [];
+      const afterScripts = Array.isArray(request.extensions.regex_scripts) ? request.extensions.regex_scripts.filter(isRecord) : [];
+      if (
+        request.allowDisableHeavyFrontend !== true
+        && beforeScripts.some((script) => isHeavyFrontendRegexScript(script) && script.disabled !== true)
+      ) {
+        const runtimeReadiness = await inspectCardRuntimeReadiness(this.http, avatar, existing);
+        assertHeavyFrontendRegexMutationAllowed({
+          beforeScripts,
+          afterScripts,
+          allowDisableHeavyFrontend: request.allowDisableHeavyFrontend,
+          runtimeReadiness,
+        });
+      }
     }
 
     const preEditSnapshot = await capturePreEditSnapshot({
@@ -1567,7 +1593,7 @@ export class StCharacterWorldbookPlane {
   }
 
   async manageCharacter(request: {
-    action: "create" | "rename" | "duplicate" | "edit_avatar" | "favorite";
+    action: "create" | "rename" | "duplicate" | "edit_avatar" | "favorite" | "enable_card_runtime";
     avatar?: string;
     name?: string;
     newName?: string;
@@ -1586,6 +1612,8 @@ export class StCharacterWorldbookPlane {
     characterVersion?: string;
     avatarFilePath?: string;
     fav?: boolean;
+    enableRegex?: boolean;
+    enableTavernHelperScripts?: boolean;
     confirm?: boolean;
   }): Promise<Record<string, unknown>> {
     assertConfirmed(request.confirm);
@@ -1697,6 +1725,33 @@ export class StCharacterWorldbookPlane {
     }
 
     const { avatar: safeAvatar, card: existing } = await fetchCharacterCard(this.http, request.avatar);
+
+    if (request.action === "enable_card_runtime") {
+      const profile = classifyCardProfile(existing);
+      const allowRegex = request.enableRegex ?? profile.hasCharacterRegex;
+      const allowTavernHelperScripts = request.enableTavernHelperScripts ?? profile.hasTavernHelperScripts;
+      const allowRes = await ensureCardRuntimeAllowed(this.http, safeAvatar, {
+        allowRegex,
+        allowTavernHelperScripts,
+      });
+      const runtimeReadiness = await inspectCardRuntimeReadiness(this.http, safeAvatar, existing);
+      return {
+        ok: true,
+        saved: true,
+        verified: true,
+        reloadRequired: true,
+        action: "enable_card_runtime",
+        avatar: safeAvatar,
+        characterName: typeof existing.name === "string" ? existing.name : safeAvatar,
+        cardProfile: profile.cardProfile,
+        changed: allowRes.changed,
+        regexAllowed: allowRes.regexAllowed,
+        tavernHelperScriptAllowed: allowRes.tavernHelperScriptAllowed,
+        tavernHelperRenderEnabled: allowRes.tavernHelperRenderEnabled,
+        tavernHelperGlobalScriptsEnabled: allowRes.tavernHelperGlobalScriptsEnabled,
+        runtimeReadiness,
+      };
+    }
 
     if (request.action === "rename") {
       const newName = String(request.newName ?? "").trim();

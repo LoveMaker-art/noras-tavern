@@ -1933,6 +1933,191 @@ class VanillaStMigrationTests(unittest.TestCase):
             self.assertNotIn("actor", saved)
             self.assertEqual(saved["sillytavern"]["app_id"], "app-live123456")
 
+    def test_migration_whitelists_tavern_helper_character_scripts_idempotently_and_preserves_global_disabled(self):
+        mod = load_module("nora_vanilla_migration_th_allowlist", UPDATER / "vanilla_st_migration.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            chars_dir = base / "chars"
+            chars_dir.mkdir(parents=True)
+
+            obj_card = {
+                "spec": "chara_card_v2",
+                "data": {
+                    "name": "ObjScriptHero",
+                    "extensions": {
+                        "tavern_helper": {
+                            "scripts": [{"type": "script", "id": "s1", "name": "HUD", "enabled": True, "content": "console.log(1);"}]
+                        }
+                    },
+                },
+            }
+            tuple_card = {
+                "spec": "chara_card_v2",
+                "data": {
+                    "name": "TupleScriptHero",
+                    "extensions": {
+                        "tavern_helper": [
+                            ["variables", {}],
+                            ["scripts", [{"type": "folder", "name": "F", "scripts": [{"type": "script", "id": "s2", "name": "Nested", "enabled": True, "content": "x"}]}]],
+                        ]
+                    },
+                },
+            }
+            legacy_key_card = {
+                "spec": "chara_card_v2",
+                "data": {
+                    "name": "LegacyKeyHero",
+                    "extensions": {
+                        "TavernHelper_scripts": [{"id": "s3", "name": "Legacy", "enabled": True, "content": "y"}]
+                    },
+                },
+            }
+            plain_card = {
+                "spec": "chara_card_v2",
+                "data": {"name": "PlainHero", "extensions": {}},
+            }
+
+            p_obj = chars_dir / "ObjScriptHero.png"
+            p_tuple = chars_dir / "TupleScriptHero.png"
+            p_legacy = chars_dir / "LegacyKeyHero.json"
+            p_plain = chars_dir / "PlainHero.png"
+            p_obj.write_bytes(make_card_png(obj_card))
+            p_tuple.write_bytes(make_card_png(tuple_card))
+            p_legacy.write_text(json.dumps(legacy_key_card), encoding="utf-8")
+            p_plain.write_bytes(make_card_png(plain_card))
+
+            avatars = mod.collect_character_tavern_helper_avatars([p_obj, p_tuple, p_legacy, p_plain, p_obj])
+            self.assertEqual(avatars, ["ObjScriptHero.png", "TupleScriptHero.png", "LegacyKeyHero.json"])
+
+            # Empty avatar list must NOT pollute settings.json with a tavern_helper key
+            clean_settings = {"extension_settings": {"disabledExtensions": []}}
+            untouched, added_empty = mod.merge_tavern_helper_allowed_characters(clean_settings, [])
+            self.assertEqual(added_empty, [])
+            self.assertNotIn("tavern_helper", untouched["extension_settings"])
+
+            # Non-empty avatars incrementally append deduplicated entries and preserve manually disabled global switches
+            pre_settings = {
+                "extension_settings": {
+                    "tavern_helper": {
+                        "render": {"enabled": False, "depth": 4},
+                        "script": {
+                            "enabled": {"global": False, "characters": ["ObjScriptHero.png", "ObjScriptHero.png"]},
+                            "popuped": {"characters": ["AlreadyPopuped.png"]},
+                            "scripts": [{"id": "g1"}],
+                        },
+                        "keepFlag": True,
+                    }
+                }
+            }
+            merged, added = mod.merge_tavern_helper_allowed_characters(pre_settings, avatars)
+            self.assertEqual(added, ["TupleScriptHero.png", "LegacyKeyHero.json"])
+            th = merged["extension_settings"]["tavern_helper"]
+            self.assertIs(th["render"]["enabled"], False)
+            self.assertEqual(th["render"]["depth"], 4)
+            self.assertIs(th["script"]["enabled"]["global"], False)
+            self.assertEqual(
+                th["script"]["enabled"]["characters"],
+                ["ObjScriptHero.png", "TupleScriptHero.png", "LegacyKeyHero.json"],
+            )
+            self.assertEqual(
+                th["script"]["popuped"]["characters"],
+                ["AlreadyPopuped.png", "ObjScriptHero.png", "TupleScriptHero.png", "LegacyKeyHero.json"],
+            )
+            self.assertEqual(th["script"]["scripts"], [{"id": "g1"}])
+            self.assertIs(th["keepFlag"], True)
+
+            # Second merge is idempotent
+            merged2, added2 = mod.merge_tavern_helper_allowed_characters(merged, avatars)
+            self.assertEqual(added2, [])
+            self.assertEqual(merged2, merged)
+
+        # Full migrate_to_vanilla_st: migrates heavy script card -> populates tavern_helper.script.{enabled,popuped}.characters
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = self._build_fixture(Path(tmp))
+            legacy_chars = fx["legacy_native"] / "default-user/characters"
+            (legacy_chars / "ScriptCard.png").write_bytes(make_card_png({
+                "spec": "chara_card_v2",
+                "data": {
+                    "name": "ScriptCard",
+                    "extensions": {
+                        "tavern_helper": {"scripts": [{"type": "script", "id": "s1", "name": "HUD", "enabled": True, "content": "console.log(1);"}]},
+                        "regex_scripts": [{"id": "r1", "scriptName": "UI", "findRegex": "/a/g", "replaceString": "b"}],
+                    },
+                },
+            }))
+
+            class StubSup:
+                def snapshot(self):
+                    return {"text": fx["sup_file"].read_text(encoding="utf-8"), "mode": 0o600}
+                def stop(self): pass
+                def start(self): return 4242
+                def node_text(self, command, directory):
+                    return f"[program:tavern]\ncommand={' '.join(command)}\ndirectory={directory}\n"
+                def install_text(self, text, **_kw):
+                    fx["sup_file"].write_text(text, encoding="utf-8")
+                def restore(self, snap):
+                    fx["sup_file"].write_text(snap["text"], encoding="utf-8")
+
+            res = mod.migrate_to_vanilla_st(
+                install_root=fx["install_root"],
+                hermes_home=fx["hermes_home"],
+                source_root=fx["source_root"],
+                vanilla_st_root=fx["vanilla_st_root"],
+                authorized=True,
+                target_port=8000,
+                legacy_port=8799,
+                service_manager=StubSup(),
+                port_check_fn=lambda _p: True,
+                health_check_fn=lambda port, **_kw: {"ok": True, "version": "1.19.1", "csrf": True},
+                liveware_fn=lambda *, action, **_kw: {"ok": True, "status": "updated", "snapshot": []},
+            )
+            self.assertTrue(res["ok"], res)
+            settings_after = json.loads((fx["vanilla_data"] / "default-user/settings.json").read_text(encoding="utf-8"))
+            th_after = settings_after["extension_settings"]["tavern_helper"]
+            self.assertIn("ScriptCard.png", th_after["script"]["enabled"]["characters"])
+            self.assertIn("ScriptCard.png", th_after["script"]["popuped"]["characters"])
+            self.assertIn("ScriptCard.png", settings_after["extension_settings"]["character_allowed_regex"])
+
+        # Full migrate_to_vanilla_st with ONLY plain cards must NOT write tavern_helper key into settings.json
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = self._build_fixture(Path(tmp))
+            legacy_chars = fx["legacy_native"] / "default-user/characters"
+            for existing_file in list(legacy_chars.iterdir()):
+                existing_file.unlink()
+            (legacy_chars / "OnlyPlain.png").write_bytes(make_card_png({
+                "spec": "chara_card_v2",
+                "data": {"name": "OnlyPlain", "extensions": {}},
+            }))
+
+            class StubSupPlain:
+                def snapshot(self):
+                    return {"text": fx["sup_file"].read_text(encoding="utf-8"), "mode": 0o600}
+                def stop(self): pass
+                def start(self): return 4242
+                def node_text(self, command, directory):
+                    return f"[program:tavern]\ncommand={' '.join(command)}\ndirectory={directory}\n"
+                def install_text(self, text, **_kw):
+                    fx["sup_file"].write_text(text, encoding="utf-8")
+                def restore(self, snap):
+                    fx["sup_file"].write_text(snap["text"], encoding="utf-8")
+
+            res_plain = mod.migrate_to_vanilla_st(
+                install_root=fx["install_root"],
+                hermes_home=fx["hermes_home"],
+                source_root=fx["source_root"],
+                vanilla_st_root=fx["vanilla_st_root"],
+                authorized=True,
+                target_port=8000,
+                legacy_port=8799,
+                service_manager=StubSupPlain(),
+                port_check_fn=lambda _p: True,
+                health_check_fn=lambda port, **_kw: {"ok": True, "version": "1.19.1", "csrf": True},
+                liveware_fn=lambda *, action, **_kw: {"ok": True, "status": "updated", "snapshot": []},
+            )
+            self.assertTrue(res_plain["ok"], res_plain)
+            settings_plain = json.loads((fx["vanilla_data"] / "default-user/settings.json").read_text(encoding="utf-8"))
+            self.assertNotIn("tavern_helper", settings_plain.get("extension_settings", {}))
+
 
 if __name__ == "__main__":
     unittest.main()

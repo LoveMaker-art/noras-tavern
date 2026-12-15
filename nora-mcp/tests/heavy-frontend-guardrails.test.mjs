@@ -23,6 +23,8 @@ import { StInspectionPlane } from '../dist/st/inspection-plane.js';
 import { StExtensionPersonaPlane } from '../dist/st/extension-persona-plane.js';
 import { StCharacterWorldbookPlane } from '../dist/st/character-worldbook-plane.js';
 import { StPresetsRegexQrPlane } from '../dist/st/presets-regex-qr-plane.js';
+import { VanillaStControlPlane } from '../dist/st/vanilla-control-plane.js';
+import { parseCardForPreflight } from '../dist/st/card-preflight.js';
 
 const mcpRoot = fileURLToPath(new URL('..', import.meta.url));
 
@@ -756,4 +758,393 @@ test('Stage 1 (5): MCP server.ts passes through L2 parameters for all 11 read-on
     const pers = await callJson('st.user_persona.list', { avatarId: 'p1.png' });
     assert.equal(pers.personas.length, 1);
     assert.equal(pers.personas[0].description, longPersona);
+});
+
+test('Stage 2 (6): US-003 st.card.preflight classifies cardProfile and st.character.import atomically allows regex + tavern_helper while preserving user-disabled global switches', async t => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'us003-import-')));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const uploadRoot = path.join(root, 'imports');
+    await fs.mkdir(uploadRoot, { recursive: true });
+
+    const heavyCard = buildHeavyFrontendCard({ avatar: '时雨不终-太阁立志.png', helperFormat: 'tuple' });
+    const heavyPath = path.join(uploadRoot, 'taiko.json');
+    await fs.writeFile(heavyPath, JSON.stringify(heavyCard), 'utf8');
+
+    const parsedPreflight = await parseCardForPreflight(heavyPath);
+    assert.equal(parsedPreflight.cardProfile, 'heavy-frontend');
+    assert.equal(parsedPreflight.tavernHelperScriptCount, 3);
+    assert.equal(parsedPreflight.heavyFrontendRegexCount, 1);
+
+    let saveCalls = 0;
+    let settings = {
+        extension_settings: {
+            disabledExtensions: [],
+            character_allowed_regex: ['Existing.png'],
+            tavern_helper: {
+                render: { enabled: false, depth: 3 },
+                script: {
+                    enabled: { global: false, characters: ['Other.png'] },
+                    popuped: { characters: ['Other.png'] },
+                    scripts: [{ id: 'g-keep' }],
+                },
+            },
+        },
+    };
+    const characters = [];
+    const mockHttp = {
+        async get(route) {
+            if (route === '/api/extensions/discover') return [{ name: 'third-party/JS-Slash-Runner' }];
+            throw new Error(`Unexpected GET ${route}`);
+        },
+        async post(route, body) {
+            if (route === '/api/characters/import') {
+                characters.push(structuredClone(heavyCard));
+                return { file_name: '时雨不终-太阁立志' };
+            }
+            if (route === '/api/characters/all') return structuredClone(characters);
+            if (route === '/api/characters/get') return structuredClone(characters[0] || null);
+            if (route === '/api/settings/get') return { settings: JSON.stringify(settings) };
+            if (route === '/api/settings/save') {
+                saveCalls += 1;
+                settings = structuredClone(body);
+                return { result: 'ok' };
+            }
+            throw new Error(`Unexpected POST ${route}`);
+        },
+    };
+
+    const vanilla = new VanillaStControlPlane(
+        { stateRoot: root, stRoot: root, userDataRoot: root, uploadRoot, gitTimeoutMs: 60000 },
+        mockHttp,
+    );
+
+    const preflightRes = await vanilla.preflightCard(heavyPath);
+    assert.equal(preflightRes.cardProfile, 'heavy-frontend');
+    assert.equal(preflightRes.tavernHelperScriptCount, 3);
+    assert.equal(preflightRes.heavyFrontendRegexCount, 1);
+
+    const importRes = await vanilla.importCharacter({ filePath: heavyPath, confirm: true });
+    assert.equal(importRes.ok, true);
+    assert.equal(importRes.cardProfile, 'heavy-frontend');
+    assert.equal(importRes.regexAllowed, true);
+    assert.equal(importRes.tavernHelperScriptAllowed, true);
+    assert.equal(importRes.tavernHelperRenderEnabled, false, 'Must NOT overwrite user-disabled render.enabled');
+    assert.equal(importRes.tavernHelperGlobalScriptsEnabled, false, 'Must NOT overwrite user-disabled script.enabled.global');
+    assert.equal(saveCalls, 1, 'st.character.import must perform a single atomic settings save');
+    assert.deepEqual(settings.extension_settings.character_allowed_regex, ['Existing.png', '时雨不终-太阁立志.png']);
+    assert.deepEqual(settings.extension_settings.tavern_helper.script.enabled.characters, ['Other.png', '时雨不终-太阁立志.png']);
+    assert.deepEqual(settings.extension_settings.tavern_helper.script.popuped.characters, ['Other.png', '时雨不终-太阁立志.png']);
+    assert.equal(settings.extension_settings.tavern_helper.render.enabled, false);
+    assert.equal(settings.extension_settings.tavern_helper.script.enabled.global, false);
+});
+
+test('Stage 2 (7): US-003 st.character.manage(action: enable_card_runtime, confirm: true) authorizes manually imported / popup-dismissed cards', async t => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'us003-enable-')));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+
+    const heavyCard = buildHeavyFrontendCard({ avatar: '时雨不终-太阁立志.png', helperFormat: 'object' });
+    let settings = {
+        extension_settings: {
+            disabledExtensions: [],
+            character_allowed_regex: [],
+            tavern_helper: {
+                script: {
+                    enabled: { characters: [] },
+                    popuped: { characters: ['时雨不终-太阁立志.png'] },
+                },
+            },
+        },
+    };
+    const mockHttp = {
+        async get(route) {
+            if (route === '/api/extensions/discover') return [{ name: 'third-party/JS-Slash-Runner' }];
+            throw new Error(`Unexpected GET ${route}`);
+        },
+        async download() { return Buffer.alloc(0); },
+        async post(route, body) {
+            if (route === '/api/characters/all') return [structuredClone(heavyCard)];
+            if (route === '/api/characters/get') return structuredClone(heavyCard);
+            if (route === '/api/settings/get') return { settings: JSON.stringify(settings) };
+            if (route === '/api/settings/save') {
+                settings = structuredClone(body);
+                return { result: 'ok' };
+            }
+            if (route === '/api/groups/all') return [];
+            throw new Error(`Unexpected POST ${route}`);
+        },
+    };
+
+    const cw = new StCharacterWorldbookPlane({ stateRoot: root, userDataRoot: root, uploadRoot: root }, mockHttp);
+
+    // Requires confirm: true
+    await assert.rejects(
+        () => cw.manageCharacter({ action: 'enable_card_runtime', avatar: '时雨不终-太阁立志', confirm: false }),
+        (err) => err.code === 'CONFIRMATION_REQUIRED',
+    );
+
+    // Works with omitted .png and returns updated runtimeReadiness + reloadRequired: true
+    const enabled = await cw.manageCharacter({ action: 'enable_card_runtime', avatar: '时雨不终-太阁立志', confirm: true });
+    assert.equal(enabled.ok, true);
+    assert.equal(enabled.action, 'enable_card_runtime');
+    assert.equal(enabled.avatar, '时雨不终-太阁立志.png');
+    assert.equal(enabled.reloadRequired, true);
+    assert.equal(enabled.regexAllowed, true);
+    assert.equal(enabled.tavernHelperScriptAllowed, true);
+    assert.equal(enabled.runtimeReadiness.regexAllowed, true);
+    assert.equal(enabled.runtimeReadiness.tavernHelperCharacterScriptAllowed, true);
+    assert.equal(enabled.runtimeReadiness.tavernHelperPopupDismissed, false);
+    assert.equal(enabled.runtimeReadiness.blockingIssues.length, 0);
+});
+
+test('Stage 2 (8): US-004 zero-bypass heavy-frontend regex write gate blocks destructive edits across all 4 paths with zero snapshots/writes', async t => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'us004-gate-')));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+
+    const initialCard = buildHeavyFrontendCard({ avatar: '时雨不终-太阁立志.png', helperFormat: 'object' });
+    const cards = new Map([['时雨不终-太阁立志.png', structuredClone(initialCard)]]);
+    let settings = {
+        extension_settings: {
+            disabledExtensions: [],
+            character_allowed_regex: ['时雨不终-太阁立志.png'],
+            tavern_helper: {
+                script: { enabled: { characters: [] }, popuped: { characters: ['时雨不终-太阁立志.png'] } },
+            },
+        },
+    };
+    let mergeCalls = 0;
+
+    const mockHttp = {
+        async get(route) {
+            if (route === '/api/extensions/discover') return [{ name: 'third-party/JS-Slash-Runner' }];
+            throw new Error(`Unexpected GET ${route}`);
+        },
+        async download() { return Buffer.alloc(0); },
+        async post(route, body) {
+            if (route === '/api/characters/all') return [...cards.values()];
+            if (route === '/api/characters/get') return structuredClone(cards.get(body.avatar_url) || null);
+            if (route === '/api/characters/merge-attributes') {
+                mergeCalls += 1;
+                const cur = cards.get(body.avatar);
+                cards.set(body.avatar, {
+                    ...cur,
+                    ...body,
+                    data: {
+                        ...cur.data,
+                        ...(body.data || {}),
+                        extensions: { ...cur.data.extensions, ...(body.data?.extensions || {}) },
+                    },
+                });
+                return { ok: true };
+            }
+            if (route === '/api/settings/get') return { settings: JSON.stringify(settings) };
+            if (route === '/api/settings/save') {
+                settings = structuredClone(body);
+                return { result: 'ok' };
+            }
+            if (route === '/api/groups/all') return [];
+            throw new Error(`Unexpected POST ${route}`);
+        },
+    };
+
+    const prq = new StPresetsRegexQrPlane({ stateRoot: root, userDataRoot: root }, mockHttp);
+    const cw = new StCharacterWorldbookPlane({ stateRoot: root, userDataRoot: root, uploadRoot: root }, mockHttp);
+
+    // 1) st.regex.set_enabled(enabled: false) blocked
+    await assert.rejects(
+        () => prq.setRegexEnabled({ scope: 'character', avatar: '时雨不终-太阁立志.png', id: 'rx-frontend-main', enabled: false, confirm: true }),
+        (err) => err.code === 'HEAVY_FRONTEND_REGEX_PROTECTED'
+            && err.details.protectedScripts[0].reason === 'disabled'
+            && err.details.runtimeReadiness?.cardProfile === 'heavy-frontend',
+    );
+    // 2) st.regex.delete blocked
+    await assert.rejects(
+        () => prq.deleteRegex({ scope: 'character', avatar: '时雨不终-太阁立志.png', id: 'rx-frontend-main', confirm: true }),
+        (err) => err.code === 'HEAVY_FRONTEND_REGEX_PROTECTED' && err.details.protectedScripts[0].reason === 'deleted',
+    );
+    // 3a) st.regex.upsert disabling heavy-frontend script blocked
+    await assert.rejects(
+        () => prq.upsertRegex({
+            scope: 'character',
+            avatar: '时雨不终-太阁立志.png',
+            id: 'rx-frontend-main',
+            scriptName: '前端',
+            findRegex: '/<status>([\\s\\S]*?)<\\/status>/g',
+            replaceString: initialCard.data.extensions.regex_scripts[0].replaceString,
+            disabled: true,
+            confirm: true,
+        }),
+        (err) => err.code === 'HEAVY_FRONTEND_REGEX_PROTECTED' && err.details.protectedScripts[0].reason === 'disabled',
+    );
+    // 3b) st.regex.upsert gutting replaceString to simple text blocked
+    await assert.rejects(
+        () => prq.upsertRegex({
+            scope: 'character',
+            avatar: '时雨不终-太阁立志.png',
+            id: 'rx-frontend-main',
+            scriptName: '前端',
+            findRegex: '/<status>([\\s\\S]*?)<\\/status>/g',
+            replaceString: '<div>simplified</div>',
+            disabled: false,
+            confirm: true,
+        }),
+        (err) => err.code === 'HEAVY_FRONTEND_REGEX_PROTECTED'
+            && err.details.protectedScripts[0].reason === 'replaced_with_non_heavy_frontend',
+    );
+    // 4) st.character.update({ extensions: { regex_scripts: [...] } }) bypass attempt blocked
+    await assert.rejects(
+        () => cw.updateCharacter({
+            avatar: '时雨不终-太阁立志.png',
+            extensions: { regex_scripts: [{ id: 'rx-short-quote', scriptName: '对话强调', findRegex: '/a/g', replaceString: 'b', disabled: false }] },
+            confirm: true,
+        }),
+        (err) => err.code === 'HEAVY_FRONTEND_REGEX_PROTECTED'
+            && err.details.protectedScripts[0].reason === 'deleted'
+            && err.details.runtimeReadiness?.cardProfile === 'heavy-frontend',
+    );
+
+    // Zero writes and ZERO pre-edit snapshots must exist after all 5 rejected attempts!
+    assert.equal(mergeCalls, 0, 'Rejected destructive regex attempts must execute zero writes');
+    const snapExists = await fs.access(path.join(root, 'st-pre-edit-snapshots')).then(() => true, () => false);
+    assert.equal(snapExists, false, 'Rejected destructive regex attempts must create zero pre-edit snapshots');
+
+    // Ordinary short regex toggle/delete works without allowDisableHeavyFrontend
+    const shortToggle = await prq.setRegexEnabled({
+        scope: 'character',
+        avatar: '时雨不终-太阁立志.png',
+        id: 'rx-short-quote',
+        enabled: false,
+        confirm: true,
+    });
+    assert.equal(shortToggle.ok, true);
+    assert.equal(shortToggle.enabled, false);
+
+    // Explicit allowDisableHeavyFrontend: true + confirm: true succeeds and creates preEditSnapshot
+    const explicitDisable = await prq.setRegexEnabled({
+        scope: 'character',
+        avatar: '时雨不终-太阁立志.png',
+        id: 'rx-frontend-main',
+        enabled: false,
+        allowDisableHeavyFrontend: true,
+        confirm: true,
+    });
+    assert.equal(explicitDisable.ok, true);
+    assert.equal(explicitDisable.enabled, false);
+    assert.ok(explicitDisable.preEditSnapshot?.path);
+});
+
+test('Stage 2 (9): MCP stdio server.ts wires enable_card_runtime and allowDisableHeavyFrontend across write tools', async t => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-stage2-')));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const dataRoot = path.join(root, 'vanilla-st');
+    const userDataRoot = path.join(dataRoot, 'default-user');
+    const stRoot = path.join(root, 'st-app');
+    const logsDir = path.join(root, 'logs');
+    const configPath = path.join(root, 'vanilla-st-runtime', 'config.yaml');
+    for (const dir of [userDataRoot, stRoot, logsDir, path.dirname(configPath)]) {
+        await fs.mkdir(dir, { recursive: true });
+    }
+    await fs.writeFile(path.join(stRoot, 'package.json'), JSON.stringify({ name: 'sillytavern', version: '1.19.1' }));
+
+    const heavyCard = buildHeavyFrontendCard({ avatar: '时雨不终-太阁立志.png', helperFormat: 'object' });
+    const cards = new Map([['时雨不终-太阁立志.png', structuredClone(heavyCard)]]);
+    let settings = {
+        extension_settings: {
+            disabledExtensions: [],
+            character_allowed_regex: [],
+            tavern_helper: { script: { enabled: { characters: [] }, popuped: { characters: [] } } },
+        },
+    };
+    const readBody = (req) => new Promise((resolve) => {
+        const chunks = [];
+        req.on('data', (c) => chunks.push(c));
+        req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    });
+
+    const srv = http.createServer(async (req, res) => {
+        res.setHeader('content-type', 'application/json');
+        if (req.url === '/version') { res.end(JSON.stringify({ pkgVersion: '1.19.1', gitBranch: 'release' })); return; }
+        if (req.url === '/csrf-token') { res.end(JSON.stringify({ token: 'csrf-s2' })); return; }
+        if (req.url === '/api/extensions/discover') { res.end(JSON.stringify([{ name: 'third-party/JS-Slash-Runner' }])); return; }
+        const raw = await readBody(req);
+        const body = raw ? JSON.parse(raw) : {};
+        if (req.url === '/api/settings/get') { res.end(JSON.stringify({ settings: JSON.stringify(settings) })); return; }
+        if (req.url === '/api/settings/save') { settings = body; res.end(JSON.stringify({ result: 'ok' })); return; }
+        if (req.url === '/api/characters/all') { res.end(JSON.stringify([...cards.values()])); return; }
+        if (req.url === '/api/characters/get') { res.end(JSON.stringify(cards.get(body.avatar_url) || null)); return; }
+        if (req.url === '/api/characters/merge-attributes') {
+            const cur = cards.get(body.avatar);
+            cards.set(body.avatar, {
+                ...cur,
+                ...body,
+                data: { ...cur.data, ...(body.data || {}), extensions: { ...cur.data.extensions, ...(body.data?.extensions || {}) } },
+            });
+            res.end(JSON.stringify({ ok: true }));
+            return;
+        }
+        if (req.url === '/api/groups/all') { res.end(JSON.stringify([])); return; }
+        res.statusCode = 404;
+        res.end(JSON.stringify({ error: 'not found' }));
+    });
+    await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    t.after(() => srv.close());
+    const port = srv.address().port;
+    await fs.writeFile(configPath, `port: ${port}\ndataRoot: ${JSON.stringify(dataRoot)}\nlisten: false\n`);
+
+    const transport = new StdioClientTransport({
+        command: process.execPath,
+        args: [path.join(mcpRoot, 'dist', 'server.js')],
+        env: {
+            PATH: process.env.PATH || '',
+            ST_MCP_MODE: 'operator',
+            ST_MCP_RUNTIME_MODE: 'vanilla-st',
+            ST_MCP_STATE_ROOT: root,
+            ST_MCP_ST_ROOT: stRoot,
+            ST_MCP_NATIVE_DATA_ROOT: dataRoot,
+            ST_MCP_USER_DATA_ROOT: userDataRoot,
+            ST_MCP_CONFIG_PATH: configPath,
+            ST_MCP_BASE_URL: `http://127.0.0.1:${port}`,
+            ST_MCP_LOG_DIRS: logsDir,
+        },
+        stderr: 'pipe',
+    });
+    const client = new Client({ name: 'stage2-client', version: '0.1.0' });
+    await client.connect(transport);
+    t.after(() => client.close().catch(() => {}));
+
+    const callTool = async (name, args) => {
+        const res = await client.callTool({ name, arguments: args });
+        return { isError: res.isError === true, data: JSON.parse(res.content[0].text) };
+    };
+
+    // 1. st.character.manage enable_card_runtime
+    const enableRes = await callTool('st.character.manage', {
+        action: 'enable_card_runtime',
+        avatar: '时雨不终-太阁立志',
+        confirm: true,
+    });
+    assert.equal(enableRes.isError, false, JSON.stringify(enableRes.data));
+    assert.equal(enableRes.data.reloadRequired, true);
+    assert.equal(enableRes.data.runtimeReadiness.tavernHelperCharacterScriptAllowed, true);
+
+    // 2. st.regex.set_enabled blocked without allowDisableHeavyFrontend, allowed with it
+    const blocked = await callTool('st.regex.set_enabled', {
+        scope: 'character',
+        avatar: '时雨不终-太阁立志.png',
+        id: 'rx-frontend-main',
+        enabled: false,
+        confirm: true,
+    });
+    assert.equal(blocked.isError, true);
+    assert.equal(blocked.data.code, 'HEAVY_FRONTEND_REGEX_PROTECTED');
+
+    const allowed = await callTool('st.regex.set_enabled', {
+        scope: 'character',
+        avatar: '时雨不终-太阁立志.png',
+        id: 'rx-frontend-main',
+        enabled: false,
+        allowDisableHeavyFrontend: true,
+        confirm: true,
+    });
+    assert.equal(allowed.isError, false, JSON.stringify(allowed.data));
+    assert.equal(allowed.data.enabled, false);
 });

@@ -358,18 +358,27 @@ def _card_has_regex_scripts(card: dict) -> bool:
     return isinstance(regex_scripts, list) and len(regex_scripts) > 0
 
 
-def _card_file_has_regex_scripts(path: Path) -> bool:
+def _card_has_tavern_helper_scripts(card: dict) -> bool:
+    if not isinstance(card, dict):
+        return False
+    extensions = _card_data_section(card).get("extensions")
+    if not isinstance(extensions, dict):
+        return False
+    return len(_collect_tavern_helper_scripts(extensions)) > 0
+
+
+def _read_card_dict_from_file(path: Path) -> dict | None:
     ext = path.suffix.lower()
     if ext not in (".png", ".json"):
-        return False
+        return None
     try:
         raw_bytes = path.read_bytes()
     except OSError:
-        return False
+        return None
     if ext == ".png":
         chunks = _parse_png_chunks(raw_bytes)
         if chunks is None:
-            return False
+            return None
         parsed_by_key: dict[str, dict] = {}
         for chunk_type, chunk_data in chunks:
             if chunk_type != b"tEXt":
@@ -384,14 +393,23 @@ def _card_file_has_regex_scripts(path: Path) -> bool:
                 if card is not None:
                     parsed_by_key[key_lower] = card
         # Match SillyTavern character-card-parser.js precedence: ccv3 overrides chara.
-        primary = parsed_by_key.get("ccv3") or parsed_by_key.get("chara")
-        return _card_has_regex_scripts(primary) if primary is not None else False
+        return parsed_by_key.get("ccv3") or parsed_by_key.get("chara")
 
     try:
         card = json.loads(raw_bytes.decode("utf-8"))
     except (ValueError, UnicodeDecodeError):
-        return False
-    return _card_has_regex_scripts(card) if isinstance(card, dict) else False
+        return None
+    return card if isinstance(card, dict) else None
+
+
+def _card_file_has_regex_scripts(path: Path) -> bool:
+    card = _read_card_dict_from_file(path)
+    return _card_has_regex_scripts(card) if card is not None else False
+
+
+def _card_file_has_tavern_helper_scripts(path: Path) -> bool:
+    card = _read_card_dict_from_file(path)
+    return _card_has_tavern_helper_scripts(card) if card is not None else False
 
 
 def collect_character_regex_avatars(character_files) -> list[str]:
@@ -408,6 +426,92 @@ def collect_character_regex_avatars(character_files) -> list[str]:
                 seen.add(avatar)
                 avatars.append(avatar)
     return avatars
+
+
+def collect_character_tavern_helper_avatars(character_files) -> list[str]:
+    """Return deduplicated avatar filenames for character cards carrying non-empty tavern_helper scripts."""
+    avatars: list[str] = []
+    seen: set[str] = set()
+    for item in character_files or ():
+        path = Path(item)
+        if not path.is_file():
+            continue
+        if _card_file_has_tavern_helper_scripts(path):
+            avatar = path.name
+            if avatar and avatar not in seen:
+                seen.add(avatar)
+                avatars.append(avatar)
+    return avatars
+
+
+def _dedupe_str_list(entries) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    if not isinstance(entries, list):
+        return out
+    for entry in entries:
+        if isinstance(entry, str) and entry.strip() and entry not in seen:
+            seen.add(entry)
+            out.append(entry)
+    return out
+
+
+def merge_tavern_helper_allowed_characters(settings: dict, avatars) -> tuple[dict, list[str]]:
+    """Incrementally merge character avatars into extension_settings.tavern_helper.script.{enabled,popuped}.characters.
+
+    Only creates/updates ``tavern_helper`` when ``avatars`` is non-empty, preserves all
+    existing ``tavern_helper`` keys, and never overwrites user-disabled global switches
+    (``render.enabled = False`` or ``script.enabled.global = False``).
+    """
+    merged = copy.deepcopy(settings) if isinstance(settings, dict) else {}
+    incoming = _dedupe_str_list(list(avatars or ()))
+    if not incoming:
+        return merged, []
+
+    ext_settings = merged.setdefault("extension_settings", {})
+    if not isinstance(ext_settings, dict):
+        ext_settings = {}
+        merged["extension_settings"] = ext_settings
+
+    th = ext_settings.get("tavern_helper")
+    if not isinstance(th, dict):
+        th = {}
+        ext_settings["tavern_helper"] = th
+
+    script = th.get("script")
+    if not isinstance(script, dict):
+        script = {}
+        th["script"] = script
+
+    enabled = script.get("enabled")
+    if not isinstance(enabled, dict):
+        enabled = {}
+        script["enabled"] = enabled
+
+    popuped = script.get("popuped")
+    if not isinstance(popuped, dict):
+        popuped = {}
+        script["popuped"] = popuped
+
+    enabled_chars = _dedupe_str_list(enabled.get("characters"))
+    enabled_seen = set(enabled_chars)
+    added: list[str] = []
+    for avatar in incoming:
+        if avatar not in enabled_seen:
+            enabled_seen.add(avatar)
+            enabled_chars.append(avatar)
+            added.append(avatar)
+    enabled["characters"] = enabled_chars
+
+    popuped_chars = _dedupe_str_list(popuped.get("characters"))
+    popuped_seen = set(popuped_chars)
+    for avatar in incoming:
+        if avatar not in popuped_seen:
+            popuped_seen.add(avatar)
+            popuped_chars.append(avatar)
+    popuped["characters"] = popuped_chars
+
+    return merged, added
 
 
 def merge_character_allowed_regex(settings: dict, avatars) -> tuple[dict, list[str]]:
@@ -1338,6 +1442,9 @@ def migrate_to_vanilla_st(
             regex_avatars = collect_character_regex_avatars(migrated_character_files)
             merged_settings, added_regex_avatars = merge_character_allowed_regex(merged_settings, regex_avatars)
             migrated_counts["regexWhitelistedCharacters"] = len(added_regex_avatars)
+            helper_avatars = collect_character_tavern_helper_avatars(migrated_character_files)
+            merged_settings, added_helper_avatars = merge_tavern_helper_allowed_characters(merged_settings, helper_avatars)
+            migrated_counts["tavernHelperWhitelistedCharacters"] = len(added_helper_avatars)
             _atomic_write_json(target_user_dir / "settings.json", merged_settings, mode=0o644)
 
             secrets_result = merge_secrets_union(

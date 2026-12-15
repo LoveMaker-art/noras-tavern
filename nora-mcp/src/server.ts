@@ -405,6 +405,7 @@ server.tool(
       role: z.enum(["system", "user", "assistant"]).optional(),
     }).optional(),
     extensions: z.record(z.unknown()).optional(),
+    allowDisableHeavyFrontend: z.boolean().optional(),
     confirm: z.boolean().optional(),
   },
   async (request) => textResult(await charWorldbook.updateCharacter(request)),
@@ -435,9 +436,9 @@ server.tool(
 
 server.tool(
   "st.character.manage",
-  "Manage SillyTavern character lifecycle: create (/api/characters/create), rename (/api/characters/rename), duplicate (/api/characters/duplicate), edit_avatar (/api/characters/edit-avatar, validated image <=12 MiB in uploadRoot or inbound media roots), or toggle favorite. Captures pre-edit snapshots and verifies readback. Requires confirm: true.",
+  "Manage SillyTavern character lifecycle: create (/api/characters/create), rename (/api/characters/rename), duplicate (/api/characters/duplicate), edit_avatar (/api/characters/edit-avatar, validated image <=12 MiB in uploadRoot or inbound media roots), favorite, or enable_card_runtime (atomically authorizes character_allowed_regex and tavern_helper.script.{enabled,popuped}.characters without overwriting manually disabled global switches). Captures pre-edit snapshots and verifies readback. Requires confirm: true.",
   {
-    action: z.enum(["create", "rename", "duplicate", "edit_avatar", "favorite"]),
+    action: z.enum(["create", "rename", "duplicate", "edit_avatar", "favorite", "enable_card_runtime"]),
     avatar: z.string().min(1).max(200).optional(),
     name: z.string().min(1).max(200).optional(),
     newName: z.string().min(1).max(200).optional(),
@@ -456,6 +457,8 @@ server.tool(
     characterVersion: z.string().max(100).optional(),
     avatarFilePath: z.string().min(1).optional(),
     fav: z.boolean().optional(),
+    enableRegex: z.boolean().optional(),
+    enableTavernHelperScripts: z.boolean().optional(),
     confirm: z.boolean().optional(),
   },
   async (request) => textResult(await charWorldbook.manageCharacter(request)),
@@ -743,6 +746,7 @@ server.tool(
     substituteRegex: z.union([z.literal(0), z.literal(1), z.literal(2)]).optional(),
     minDepth: z.number().int().min(0).max(10000).nullable().optional(),
     maxDepth: z.number().int().min(0).max(10000).nullable().optional(),
+    allowDisableHeavyFrontend: z.boolean().optional(),
     confirm: z.boolean().optional(),
   },
   async (request) => textResult(await presetsRegexQr.upsertRegex(request)),
@@ -750,13 +754,14 @@ server.tool(
 
 server.tool(
   "st.regex.set_enabled",
-  "Enable or disable a global or character-scoped SillyTavern regex script with readback verification. Requires confirm: true.",
+  "Enable or disable a global or character-scoped SillyTavern regex script with readback verification. Protects enabled heavy-frontend HTML/Vue regex unless allowDisableHeavyFrontend: true. Requires confirm: true.",
   {
     scope: z.enum(["global", "character"]).optional(),
     avatar: z.string().min(1).max(200).optional(),
     id: z.string().min(1).max(160).optional(),
     scriptName: z.string().min(1).max(200).optional(),
     enabled: z.boolean(),
+    allowDisableHeavyFrontend: z.boolean().optional(),
     confirm: z.boolean().optional(),
   },
   async (request) => textResult(await presetsRegexQr.setRegexEnabled(request)),
@@ -764,12 +769,13 @@ server.tool(
 
 server.tool(
   "st.regex.delete",
-  "Delete a global or character-scoped SillyTavern regex script with readback verification. Requires confirm: true.",
+  "Delete a global or character-scoped SillyTavern regex script with readback verification. Protects enabled heavy-frontend HTML/Vue regex unless allowDisableHeavyFrontend: true. Requires confirm: true.",
   {
     scope: z.enum(["global", "character"]).optional(),
     avatar: z.string().min(1).max(200).optional(),
     id: z.string().min(1).max(160).optional(),
     scriptName: z.string().min(1).max(200).optional(),
+    allowDisableHeavyFrontend: z.boolean().optional(),
     confirm: z.boolean().optional(),
   },
   async (request) => textResult(await presetsRegexQr.deleteRegex(request)),
@@ -799,6 +805,7 @@ server.tool(
     minDepth: z.number().int().min(0).max(10000).nullable().optional(),
     maxDepth: z.number().int().min(0).max(10000).nullable().optional(),
     allowPresetRegex: z.boolean().optional(),
+    allowDisableHeavyFrontend: z.boolean().optional(),
     sampleText: z.string().max(16000).optional(),
     includeDisabled: z.boolean().optional(),
     confirm: z.boolean().optional(),

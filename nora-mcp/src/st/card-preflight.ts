@@ -3,6 +3,7 @@ import path from "node:path";
 import zlib from "node:zlib";
 import YAML from "yaml";
 import { NoraRequestError } from "../errors.js";
+import { type CardProfileKind, classifyCardProfile } from "./st-helpers.js";
 
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const MAX_CARD_BYTES = 64 * 1024 * 1024;
@@ -40,9 +41,12 @@ export interface ParsedCardSummary {
   spec: string;
   cardName: string;
   format: "png" | "json" | "charx" | "yaml" | "byaf";
+  cardProfile: CardProfileKind;
   hasWorldbook: boolean;
   worldbookEntryCount: number;
   regexScriptCount: number;
+  heavyFrontendRegexCount: number;
+  tavernHelperScriptCount: number;
   dependencies: DetectedDependency[];
 }
 
@@ -594,13 +598,18 @@ export async function parseCardForPreflight(resolvedFilePath: string): Promise<P
           ? "byaf"
           : "json";
 
+  const profile = classifyCardProfile(rawCard);
+
   return {
     spec,
     cardName,
     format,
+    cardProfile: profile.cardProfile,
     hasWorldbook: bookEntries.length > 0,
     worldbookEntryCount: bookEntries.length,
     regexScriptCount: regexScripts.length,
+    heavyFrontendRegexCount: profile.heavyFrontendRegexCount,
+    tavernHelperScriptCount: profile.tavernHelperScriptCount,
     dependencies: [...deps.values()],
   };
 }
