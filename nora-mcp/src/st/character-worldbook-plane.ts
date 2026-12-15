@@ -11,9 +11,11 @@ import {
   atomicWriteExportFile,
   atomicWriteTextFile,
   capturePreEditSnapshot,
+  fetchCharacterCard,
   type HttpSubset,
   isRecord,
   readStSettings,
+  resolveCharacterAvatar,
   resolveSnapshotStateRoot,
   saveStSettings,
   stripSensitiveFields,
@@ -257,12 +259,7 @@ export class StCharacterWorldbookPlane {
 
   async updateCharacter(request: CharacterUpdateRequest): Promise<Record<string, unknown>> {
     assertConfirmed(request.confirm);
-    const avatar = assertSafeRelativeSegment(request.avatar, "avatar");
-
-    const existing = await this.http.post("/api/characters/get", { avatar_url: avatar });
-    if (!isRecord(existing)) {
-      throw new NoraRequestError(`Character '${avatar}' not found.`, "NORA_CHARACTER_NOT_FOUND");
-    }
+    const { avatar, card: existing } = await fetchCharacterCard(this.http, request.avatar);
 
     const topPatch: Record<string, unknown> = {};
     const dataPatch: Record<string, unknown> = {};
@@ -379,13 +376,8 @@ export class StCharacterWorldbookPlane {
 
   async deleteCharacter(request: { avatar: string; deleteChats?: boolean; confirm?: boolean }): Promise<Record<string, unknown>> {
     assertConfirmed(request.confirm);
-    const avatar = assertSafeRelativeSegment(request.avatar, "avatar");
     const deleteChats = request.deleteChats === true;
-
-    const existing = await this.http.post("/api/characters/get", { avatar_url: avatar });
-    if (!isRecord(existing)) {
-      throw new NoraRequestError(`Character '${avatar}' not found.`, "NORA_CHARACTER_NOT_FOUND");
-    }
+    const { avatar, card: existing } = await fetchCharacterCard(this.http, request.avatar);
 
     const preEditSnapshot = await capturePreEditSnapshot({
       stateRoot: resolveSnapshotStateRoot(this.config),
@@ -427,7 +419,7 @@ export class StCharacterWorldbookPlane {
     confirm?: boolean;
   }): Promise<Record<string, unknown>> {
     assertConfirmed(request.confirm);
-    const avatar = assertSafeRelativeSegment(request.avatar, "avatar");
+    const avatar = await resolveCharacterAvatar(this.http, request.avatar);
     const format = request.format || "json";
 
     const baseName = path.parse(avatar).name;
@@ -744,7 +736,7 @@ export class StCharacterWorldbookPlane {
     if (!options.avatar || !options.avatar.trim()) {
       throw new NoraRequestError("avatar is required for non-group chat worldbook binding.", "NORA_AVATAR_REQUIRED");
     }
-    const avatarUrl = assertSafeRelativeSegment(options.avatar.trim(), "avatar");
+    const avatarUrl = await resolveCharacterAvatar(this.http, options.avatar);
     const charDirName = assertSafeRelativeSegment(avatarUrl.replace(/\.png$/i, ""), "character folder");
     const chatsRoot = path.join(this.config.userDataRoot, "chats");
     const folder = await resolveInsideRoot(chatsRoot, charDirName, { rejectSymlinkLeaf: true });
@@ -817,7 +809,7 @@ export class StCharacterWorldbookPlane {
     let characterExtraBooks: string[] | undefined;
     let safeAvatar: string | undefined;
     if (request.avatar) {
-      safeAvatar = assertSafeRelativeSegment(request.avatar.trim(), "avatar");
+      safeAvatar = await resolveCharacterAvatar(this.http, request.avatar);
       const charKey = path.parse(safeAvatar).name;
       const entry = charLore.find((item) => item.name === charKey || item.name === safeAvatar);
       characterExtraBooks = entry ? entry.extraBooks : [];
@@ -918,7 +910,7 @@ export class StCharacterWorldbookPlane {
 
     let charLoreTarget: { charKey: string; extraBooks: string[] } | null = null;
     if (request.charLore !== undefined) {
-      const safeAvatar = assertSafeRelativeSegment(request.charLore.avatar.trim(), "avatar");
+      const safeAvatar = await resolveCharacterAvatar(this.http, request.charLore.avatar);
       const charKey = path.parse(safeAvatar).name;
       const cleanedBooks: string[] = [];
       for (const rawBook of request.charLore.extraBooks) {
@@ -1220,12 +1212,12 @@ export class StCharacterWorldbookPlane {
 
     let avatarDetail: Record<string, unknown> = {};
     if (request.avatar) {
-      const safeAvatar = assertSafeRelativeSegment(request.avatar.trim(), "avatar");
+      const safeAvatar = await resolveCharacterAvatar(this.http, request.avatar);
       const assignedTagIds = tagMap[safeAvatar] ?? [];
       const tagById = new Map(tags.map((item) => [item.id, item]));
       const assignedTags = assignedTagIds.map((id) => tagById.get(id)).filter(Boolean);
-      const character = await this.http.post("/api/characters/get", { avatar_url: safeAvatar }).catch(() => null);
-      const charObj = isRecord(character) ? character : null;
+      const fetched = await fetchCharacterCard(this.http, safeAvatar).catch(() => null);
+      const charObj = fetched ? fetched.card : null;
       const charData = charObj && isRecord(charObj.data) ? charObj.data : {};
       const charExts = isRecord(charData.extensions) ? charData.extensions : {};
       const fav = Boolean(charObj?.fav === true || charObj?.fav === "true" || charExts.fav === true);
@@ -1248,14 +1240,11 @@ export class StCharacterWorldbookPlane {
   }
 
   private async setCharacterFavoriteInternal(
-    safeAvatar: string,
+    rawAvatar: string,
     fav: boolean,
     operation: string,
-  ): Promise<{ fav: boolean; preEditSnapshot: Awaited<ReturnType<typeof capturePreEditSnapshot>> }> {
-    const existing = await this.http.post("/api/characters/get", { avatar_url: safeAvatar });
-    if (!isRecord(existing)) {
-      throw new NoraRequestError(`Character '${safeAvatar}' not found.`, "NORA_CHARACTER_NOT_FOUND");
-    }
+  ): Promise<{ avatar: string; fav: boolean; preEditSnapshot: Awaited<ReturnType<typeof capturePreEditSnapshot>> }> {
+    const { avatar: safeAvatar, card: existing } = await fetchCharacterCard(this.http, rawAvatar);
     const preEditSnapshot = await capturePreEditSnapshot({
       stateRoot: resolveSnapshotStateRoot(this.config),
       domain: "character",
@@ -1284,7 +1273,7 @@ export class StCharacterWorldbookPlane {
     if (verifiedFav !== fav) {
       throw new NoraRequestError("Character favorite state failed readback verification.", "NORA_CHARACTER_VERIFY_FAILED");
     }
-    return { fav: verifiedFav, preEditSnapshot };
+    return { avatar: safeAvatar, fav: verifiedFav, preEditSnapshot };
   }
 
   async manageTag(request: {
@@ -1311,15 +1300,14 @@ export class StCharacterWorldbookPlane {
       if (typeof request.fav !== "boolean") {
         throw new NoraRequestError("fav (boolean) is required for set_favorite.", "NORA_TAG_INVALID");
       }
-      const safeAvatar = assertSafeRelativeSegment(request.avatar.trim(), "avatar");
-      const res = await this.setCharacterFavoriteInternal(safeAvatar, request.fav, "st.tag.manage:set_favorite");
+      const res = await this.setCharacterFavoriteInternal(request.avatar, request.fav, "st.tag.manage:set_favorite");
       return {
         ok: true,
         saved: true,
         verified: true,
         reloadRequired: true,
         action: "set_favorite",
-        avatar: safeAvatar,
+        avatar: res.avatar,
         fav: res.fav,
         preEditSnapshot: res.preEditSnapshot,
       };
@@ -1512,7 +1500,9 @@ export class StCharacterWorldbookPlane {
     if (!rawEntity || !rawEntity.trim()) {
       throw new NoraRequestError("avatar or entityKey is required for tag assign/unassign.", "NORA_AVATAR_REQUIRED");
     }
-    const targetEntity = assertSafeRelativeSegment(rawEntity.trim(), request.avatar ? "avatar" : "entityKey");
+    const targetEntity = request.avatar
+      ? await resolveCharacterAvatar(this.http, request.avatar)
+      : assertSafeRelativeSegment(rawEntity.trim(), "entityKey");
 
     const resolvedTagIds: string[] = [];
     const addResolvedId = (id: string) => {
@@ -1688,29 +1678,25 @@ export class StCharacterWorldbookPlane {
     if (!request.avatar || !request.avatar.trim()) {
       throw new NoraRequestError(`avatar is required for character ${request.action}.`, "NORA_AVATAR_REQUIRED");
     }
-    const safeAvatar = assertSafeRelativeSegment(request.avatar.trim(), "avatar");
 
     if (request.action === "favorite") {
       if (typeof request.fav !== "boolean") {
         throw new NoraRequestError("fav (boolean) is required for character favorite toggle.", "NORA_CHARACTER_INVALID");
       }
-      const res = await this.setCharacterFavoriteInternal(safeAvatar, request.fav, "st.character.manage:favorite");
+      const res = await this.setCharacterFavoriteInternal(request.avatar, request.fav, "st.character.manage:favorite");
       return {
         ok: true,
         saved: true,
         verified: true,
         reloadRequired: true,
         action: "favorite",
-        avatar: safeAvatar,
+        avatar: res.avatar,
         fav: res.fav,
         preEditSnapshot: res.preEditSnapshot,
       };
     }
 
-    const existing = await this.http.post("/api/characters/get", { avatar_url: safeAvatar });
-    if (!isRecord(existing)) {
-      throw new NoraRequestError(`Character '${safeAvatar}' not found.`, "NORA_CHARACTER_NOT_FOUND");
-    }
+    const { avatar: safeAvatar, card: existing } = await fetchCharacterCard(this.http, request.avatar);
 
     if (request.action === "rename") {
       const newName = String(request.newName ?? "").trim();

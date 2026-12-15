@@ -283,6 +283,28 @@ export class StExtensionPersonaPlane {
       throw new NoraRequestError("Extension settings update failed readback verification.", "NORA_SETTINGS_VERIFY_FAILED");
     }
     const { sanitized, redactedKeys } = stripSensitiveFields(afterExt[safeKey]);
+    const updatedKeys = Object.keys(request.patch);
+    let prioritizedEcho: unknown = sanitized;
+    if (isRecord(sanitized) && updatedKeys.length > 0) {
+      const ordered: Record<string, unknown> = {};
+      for (const k of updatedKeys) {
+        if (Object.prototype.hasOwnProperty.call(sanitized, k)) {
+          ordered[k] = sanitized[k];
+        }
+      }
+      for (const [k, v] of Object.entries(sanitized)) {
+        if (!Object.prototype.hasOwnProperty.call(ordered, k)) {
+          ordered[k] = v;
+        }
+      }
+      prioritizedEcho = ordered;
+    }
+    const bounded = boundJsonValue(prioritizedEcho, {
+      maxTotalChars: 8000,
+      maxStringChars: 500,
+      maxArrayItems: 30,
+      maxObjectKeys: 60,
+    });
 
     return {
       ok: true,
@@ -290,9 +312,11 @@ export class StExtensionPersonaPlane {
       verified: true,
       reloadRequired: true,
       extensionKey: safeKey,
-      updatedKeys: Object.keys(request.patch),
+      updatedKeys,
       redactedKeys,
-      settings: sanitized,
+      truncated: bounded.truncated,
+      totalChars: bounded.totalChars,
+      settings: bounded.value,
     };
   }
 

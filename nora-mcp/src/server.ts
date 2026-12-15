@@ -60,20 +60,28 @@ server.tool(
 
 server.tool(
   "st.character.inspect",
-  "Read one character card with its core narrative field list.",
+  "Read one character card with bounded L1 semantic summary (<=8192 chars, includes runtimeReadiness in vanilla-st mode) or targeted L2 drill-down via fields, regexId, scriptId, or full.",
   {
     avatar: z.string().min(1),
+    full: z.boolean().optional(),
+    fields: z.array(z.string().min(1).max(120)).max(30).optional(),
+    regexId: z.string().min(1).max(200).optional(),
+    scriptId: z.string().min(1).max(200).optional(),
+    maxFieldChars: z.number().int().min(100).max(50000).optional(),
+    maxChars: z.number().int().min(1000).max(64000).optional(),
   },
-  async ({ avatar }) => textResult(await control.inspectCharacter(avatar)),
+  async ({ avatar, ...options }) => textResult(await control.inspectCharacter(avatar, options)),
 );
 
 server.tool(
   "st.character.chats",
-  "List chat files for one character avatar.",
+  "List chat files for one character avatar with bounded L1/L2 paging.",
   {
     avatar: z.string().min(1),
     metadata: z.boolean().optional(),
     simple: z.boolean().optional(),
+    limit: z.number().int().min(1).max(200).optional(),
+    maxChars: z.number().int().min(500).max(32000).optional(),
   },
   async (request) => textResult(await control.listCharacterChats(request)),
 );
@@ -87,20 +95,32 @@ server.tool(
 
 server.tool(
   "st.worldbook.inspect",
-  "Read one worldbook including entries and extension metadata.",
+  "Read one worldbook including entries and extension metadata with bounded L1 previews or targeted L2 drill-down via uid/query/full.",
   {
     book: z.string().min(1),
+    uid: z.number().int().min(0).optional(),
+    query: z.string().trim().min(1).max(200).optional(),
+    full: z.boolean().optional(),
+    maxEntries: z.number().int().min(1).max(200).optional(),
+    maxContentChars: z.number().int().min(80).max(50000).optional(),
+    maxChars: z.number().int().min(1000).max(64000).optional(),
   },
-  async ({ book }) => textResult(await control.inspectWorldbook(book)),
+  async ({ book, ...options }) => textResult(await control.inspectWorldbook(book, options)),
 );
 
 server.tool(
   "st.worldbook.entries",
-  "List entries from one worldbook with core trigger and insertion fields.",
+  "List entries from one worldbook with core trigger and insertion fields, supporting targeted L2 drill-down via uid/query/full.",
   {
     book: z.string().min(1),
+    uid: z.number().int().min(0).optional(),
+    query: z.string().trim().min(1).max(200).optional(),
+    full: z.boolean().optional(),
+    maxEntries: z.number().int().min(1).max(200).optional(),
+    maxContentChars: z.number().int().min(80).max(50000).optional(),
+    maxChars: z.number().int().min(1000).max(64000).optional(),
   },
-  async ({ book }) => textResult(await control.listWorldbookEntries(book)),
+  async ({ book, ...options }) => textResult(await control.listWorldbookEntries(book, options)),
 );
 
 server.tool(
@@ -112,17 +132,20 @@ server.tool(
 
 server.tool(
   "st.mvu.entries",
-  "List MVU-related worldbook entries and their exact disable/enabled storage field.",
+  "List MVU-related worldbook entries and their exact disable/enabled storage field with bounded L1/L2 content controls.",
   {
     book: z.string().min(1).optional(),
     includeContent: z.boolean().optional(),
+    maxEntries: z.number().int().min(1).max(200).optional(),
+    maxContentChars: z.number().int().min(80).max(50000).optional(),
+    maxChars: z.number().int().min(1000).max(48000).optional(),
   },
   async (request) => textResult(await control.listMvuEntries(request)),
 );
 
 server.tool(
   "st.extension.registry",
-  "List discovered frontend extensions with enabled state, inferred extension_settings config keys, and current config.",
+  "List discovered frontend extensions with enabled state, inferred extension_settings config keys, and compact runtimeSummary for JS-Slash-Runner.",
   {},
   async () => textResult(await control.extensionRegistry()),
 );
@@ -136,16 +159,30 @@ server.tool(
 
 server.tool(
   "st.regex.registry",
-  "List global ST regex scripts with normalized placement metadata.",
-  {},
-  async () => textResult(await control.regexRegistry()),
+  "List global ST regex scripts with normalized placement metadata and targeted L2 drill-down via id/scriptName/full.",
+  {
+    id: z.string().min(1).max(160).optional(),
+    scriptName: z.string().min(1).max(200).optional(),
+    full: z.boolean().optional(),
+    maxFieldChars: z.number().int().min(80).max(50000).optional(),
+    maxScripts: z.number().int().min(1).max(200).optional(),
+    maxChars: z.number().int().min(1000).max(48000).optional(),
+  },
+  async (request) => textResult(await control.regexRegistry(request)),
 );
 
 server.tool(
   "st.quick_reply.registry",
-  "List Quick Reply V2 settings and saved slash-command quick reply sets.",
-  {},
-  async () => textResult(await control.quickReplyRegistry()),
+  "List Quick Reply V2 settings and saved slash-command quick reply sets with targeted L2 drill-down via setName/full.",
+  {
+    setName: z.string().min(1).max(200).optional(),
+    full: z.boolean().optional(),
+    maxMessageChars: z.number().int().min(80).max(50000).optional(),
+    maxSets: z.number().int().min(1).max(100).optional(),
+    maxRepliesPerSet: z.number().int().min(1).max(200).optional(),
+    maxChars: z.number().int().min(1000).max(48000).optional(),
+  },
+  async (request) => textResult(await control.quickReplyRegistry(request)),
 );
 
 server.tool(
@@ -217,9 +254,12 @@ server.tool(
 
 server.tool(
   "st.appearance.get",
-  "Read current whitelisted SillyTavern appearance (power_user), available themes, and active/available Chat Completion presets without exposing secrets.",
-  {},
-  async () => textResult(await vanilla.getAppearance()),
+  "Read current whitelisted SillyTavern appearance (power_user), available themes, and active/available Chat Completion presets without exposing secrets. Supports bounded custom_css preview or full expansion.",
+  {
+    full: z.boolean().optional(),
+    maxCssChars: z.number().int().min(120).max(50000).optional(),
+  },
+  async (request) => textResult(await vanilla.getAppearance(request)),
 );
 
 server.tool(
@@ -600,10 +640,14 @@ server.tool(
 
 server.tool(
   "st.preset.inspect",
-  "Read a single SillyTavern preset JSON with sensitive field redaction (read-only).",
+  "Read a single SillyTavern preset JSON with sensitive field redaction (read-only), supporting bounded L1 previews or targeted L2 drill-down via identifier/full.",
   {
     name: z.string().min(1).max(200),
     apiId: presetApiEnum.optional(),
+    identifier: z.string().min(1).max(200).optional(),
+    full: z.boolean().optional(),
+    maxPromptChars: z.number().int().min(80).max(50000).optional(),
+    maxPrompts: z.number().int().min(1).max(200).optional(),
   },
   async (request) => textResult(await presetsRegexQr.inspectPreset(request)),
 );
@@ -852,9 +896,11 @@ server.tool(
 
 server.tool(
   "st.extension.settings_get",
-  "Read non-sensitive configuration under extension_settings.<extensionKey>. Recursively strips/redacts key/token/secret/password/auth fields and never reads secrets.json or .env.",
+  "Read non-sensitive configuration under extension_settings.<extensionKey>. Recursively strips/redacts key/token/secret/password/auth fields and never reads secrets.json or .env. Supports bounded maxChars or full expansion.",
   {
     extensionKey: z.string().min(1).max(200),
+    maxChars: z.number().int().min(500).max(32000).optional(),
+    full: z.boolean().optional(),
   },
   async (request) => textResult(await extPersona.getExtensionSettings(request)),
 );
@@ -886,9 +932,13 @@ server.tool(
 
 server.tool(
   "st.user_persona.list",
-  "List SillyTavern player User Personas (power_user.personas / persona_descriptions / default_persona), strictly isolated from Nora SOUL.md.",
-  {},
-  async () => textResult(await extPersona.listUserPersonas()),
+  "List SillyTavern player User Personas (power_user.personas / persona_descriptions / default_persona), strictly isolated from Nora SOUL.md. Supports targeted L2 expansion via avatarId/full.",
+  {
+    avatarId: z.string().min(1).max(200).optional(),
+    full: z.boolean().optional(),
+    maxDescriptionChars: z.number().int().min(80).max(50000).optional(),
+  },
+  async (request) => textResult(await extPersona.listUserPersonas(request)),
 );
 
 server.tool(

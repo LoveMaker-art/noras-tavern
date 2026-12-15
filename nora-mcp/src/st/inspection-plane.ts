@@ -3,9 +3,19 @@ import path from "node:path";
 import YAML from "yaml";
 
 import type { NoraMcpConfig } from "../config.js";
+import { NoraRequestError } from "../errors.js";
 import { StMcpError } from "./errors.js";
 import { StHttpClient } from "./http.js";
-import { boundJsonValue, measureJsonChars, truncateText } from "./st-helpers.js";
+import {
+  boundJsonValue,
+  extractTavernHelperScripts,
+  fetchCharacterCard,
+  inspectCardRuntimeReadiness,
+  isHeavyFrontendRegexScript,
+  measureJsonChars,
+  resolveCharacterAvatar,
+  truncateText,
+} from "./st-helpers.js";
 
 export class StInspectionPlane {
   constructor(
@@ -61,13 +71,137 @@ export class StInspectionPlane {
 
   async inspectCharacter(
     avatar: string,
-    options: { full?: boolean; fields?: string[]; maxFieldChars?: number } = {},
+    options: {
+      full?: boolean;
+      fields?: string[];
+      regexId?: string;
+      scriptId?: string;
+      maxFieldChars?: number;
+      maxChars?: number;
+    } = {},
   ): Promise<unknown> {
-    const card = await this.http.post("/api/characters/get", { avatar_url: avatar });
-    if (!isRecord(card)) throw new StMcpError(`character not found: ${avatar}`);
-
+    const { avatar: canonicalAvatar, card } = await fetchCharacterCard(this.http, avatar);
     const totalChars = measureJsonChars(card);
+    const runtimeReadiness = this.isVanillaSt()
+      ? await inspectCardRuntimeReadiness(this.http, canonicalAvatar, card)
+      : undefined;
+
+    const meta = this.isVanillaSt()
+      ? {
+        configurationAvailable: true,
+        mutationTool: "st.character.update",
+        mutationTools: ["st.character.update", "st.character.delete", "st.character.export"],
+        requiresLiveClient: false,
+        reason: "Edit character cards directly via st.character.update, export via st.character.export, or delete via st.character.delete (requires confirm: true).",
+      }
+      : {
+        configurationAvailable: false,
+        reason: "Library source cards are read-only; edit the active World runtime card through nora.control.execute with cards.fields.",
+      };
+
+    const cardData = isRecord(card.data) ? card.data : card;
+    const cardExts = isRecord(cardData.extensions)
+      ? cardData.extensions
+      : (isRecord(card.extensions) ? card.extensions : {});
+
+    // L2 drill-down: targeted single regex script by id or scriptName
+    if (typeof options.regexId === "string" && options.regexId.trim()) {
+      const needle = options.regexId.trim();
+      const needleLower = needle.toLowerCase();
+      const rawScripts = Array.isArray(cardExts.regex_scripts) ? cardExts.regex_scripts.filter(isRecord) : [];
+      const matched = rawScripts.find((s) => String(s.id || "").trim() === needle || String(s.scriptName || "").trim() === needle)
+        ?? rawScripts.find((s) => String(s.id || "").trim().toLowerCase() === needleLower || String(s.scriptName || "").trim().toLowerCase() === needleLower);
+      if (!matched) {
+        throw new NoraRequestError(`Character regex script '${needle}' not found on '${canonicalAvatar}'.`, "NORA_REGEX_NOT_FOUND");
+      }
+      const scriptTotalChars = measureJsonChars(matched);
+      const maxDetailChars = Math.max(1000, Math.min(64000, Math.floor(options.maxChars ?? 16000)));
+      const replaceRaw = typeof matched.replaceString === "string" ? matched.replaceString : "";
+      const findRaw = typeof matched.findRegex === "string" ? matched.findRegex : "";
+      let detailTruncated = false;
+      let boundedScript: Record<string, unknown> = {
+        ...matched,
+        enabled: matched.disabled !== true,
+        isHeavyFrontendHtml: isHeavyFrontendRegexScript(matched),
+        replaceStringChars: replaceRaw.length,
+      };
+      if (options.full !== true && measureJsonChars(boundedScript) > maxDetailChars) {
+        const findBudget = Math.min(1000, Math.max(160, Math.floor(maxDetailChars * 0.2)));
+        const replaceBudget = Math.max(240, maxDetailChars - findBudget - 600);
+        const findRes = truncateText(findRaw, findBudget);
+        const replaceRes = truncateText(replaceRaw, replaceBudget);
+        detailTruncated = findRes.truncated || replaceRes.truncated;
+        boundedScript = {
+          ...boundedScript,
+          findRegex: findRes.text,
+          replaceString: replaceRes.text,
+          ...(findRes.truncated ? { findRegexTruncated: true } : {}),
+          ...(replaceRes.truncated ? { replaceStringTruncated: true } : {}),
+        };
+        if (measureJsonChars(boundedScript) > maxDetailChars) {
+          const fallbackBounded = boundJsonValue(boundedScript, { maxTotalChars: maxDetailChars, maxStringChars: replaceBudget });
+          boundedScript = isRecord(fallbackBounded.value) ? fallbackBounded.value : boundedScript;
+          detailTruncated = true;
+        }
+      }
+      return {
+        schema: "st-character-core/v1",
+        mode: "regex-detail",
+        avatar: canonicalAvatar,
+        regexId: needle,
+        script: boundedScript,
+        truncated: detailTruncated,
+        totalChars: scriptTotalChars,
+        ...(runtimeReadiness ? { runtimeReadiness } : {}),
+        ...meta,
+      };
+    }
+
+    // L2 drill-down: targeted single tavern_helper script by id or name
+    if (typeof options.scriptId === "string" && options.scriptId.trim()) {
+      const needle = options.scriptId.trim();
+      const needleLower = needle.toLowerCase();
+      const allHelperScripts = extractTavernHelperScripts(cardExts);
+      const matched = allHelperScripts.find((s) => s.id === needle || s.name === needle)
+        ?? allHelperScripts.find((s) => s.id.toLowerCase() === needleLower || s.name.toLowerCase() === needleLower);
+      if (!matched) {
+        throw new NoraRequestError(`Tavern Helper script '${needle}' not found on '${canonicalAvatar}'.`, "NORA_SCRIPT_NOT_FOUND");
+      }
+      const scriptTotalChars = measureJsonChars(matched.raw);
+      const maxDetailChars = Math.max(1000, Math.min(64000, Math.floor(options.maxChars ?? 16000)));
+      let detailTruncated = false;
+      let contentText = matched.content;
+      if (options.full !== true) {
+        const contentBudget = Math.max(240, maxDetailChars - 600);
+        const contentRes = truncateText(matched.content, contentBudget);
+        contentText = contentRes.text;
+        detailTruncated = contentRes.truncated;
+      }
+      const boundedScript: Record<string, unknown> = {
+        id: matched.id,
+        name: matched.name,
+        enabled: matched.enabled,
+        ...(matched.folder ? { folder: matched.folder } : {}),
+        sourceKey: matched.sourceKey,
+        contentChars: matched.contentChars,
+        content: contentText,
+        ...(detailTruncated ? { contentTruncated: true } : {}),
+      };
+      return {
+        schema: "st-character-core/v1",
+        mode: "tavern-helper-script-detail",
+        avatar: canonicalAvatar,
+        scriptId: needle,
+        script: boundedScript,
+        truncated: detailTruncated,
+        totalChars: scriptTotalChars,
+        ...(runtimeReadiness ? { runtimeReadiness } : {}),
+        ...meta,
+      };
+    }
+
     const expandedFields = new Set((options.fields || []).map((f) => f.trim()).filter(Boolean));
+    const isDefaultL1 = options.full !== true && expandedFields.size === 0;
     const maxFieldChars = Math.max(100, Math.floor(options.maxFieldChars ?? 800));
     let truncated = false;
     const truncatedFields: string[] = [];
@@ -131,23 +265,66 @@ export class StInspectionPlane {
             markTruncated("alternate_greetings");
           }
         }
-        if (isRecord(nextData.character_book) && !expandedFields.has("character_book") && measureJsonChars(nextData.character_book) > 4000) {
-          nextData.character_book = boundJsonValue(nextData.character_book, {
-            maxTotalChars: 3000,
-            maxStringChars: 240,
-            maxArrayItems: 20,
-          }).value;
-          markTruncated("character_book");
+        if (isRecord(nextData.character_book) && !expandedFields.has("character_book")) {
+          const bookSummary = summarizeCharacterBook(nextData.character_book);
+          if (bookSummary.didSummarize) {
+            nextData.character_book = bookSummary.summary;
+            markTruncated("character_book");
+          }
         }
         if (isRecord(nextData.extensions)) {
           const nextExts: Record<string, unknown> = { ...nextData.extensions };
-          if (Array.isArray(nextExts.regex_scripts) && !expandedFields.has("regex_scripts") && measureJsonChars(nextExts.regex_scripts) > 3000) {
-            nextExts.regex_scripts = boundJsonValue(nextExts.regex_scripts, {
-              maxTotalChars: 2400,
-              maxStringChars: 240,
-              maxArrayItems: 20,
-            }).value;
-            markTruncated("regex_scripts");
+          if (Array.isArray(nextExts.regex_scripts) && !expandedFields.has("regex_scripts")) {
+            const rxSummary = summarizeCardRegexScripts(nextExts.regex_scripts);
+            if (rxSummary.didSummarize) {
+              nextExts.regex_scripts = rxSummary.summary;
+              markTruncated("regex_scripts");
+            }
+          }
+          if (Object.prototype.hasOwnProperty.call(nextExts, "tavern_helper") && !expandedFields.has("tavern_helper")) {
+            const thSummary = summarizeTavernHelperExtension(nextExts, "tavern_helper");
+            if (thSummary.didSummarize) {
+              nextExts.tavern_helper = thSummary.summary;
+              markTruncated("tavern_helper");
+            }
+          }
+          if (Object.prototype.hasOwnProperty.call(nextExts, "TavernHelper_scripts") && !expandedFields.has("TavernHelper_scripts")) {
+            const legacySummary = summarizeTavernHelperExtension(nextExts, "TavernHelper_scripts");
+            if (legacySummary.didSummarize) {
+              nextExts.TavernHelper_scripts = legacySummary.summary;
+              markTruncated("TavernHelper_scripts");
+            }
+          }
+
+          // Bound ALL remaining unknown data.extensions keys to prevent context explosion
+          const KNOWN_COMPACT_EXT_KEYS = new Set(["world", "fav", "talkativeness", "regex_scripts", "tavern_helper", "TavernHelper_scripts"]);
+          let unknownBudgetRemaining = 1200;
+          for (const [extKey, extVal] of Object.entries(nextExts)) {
+            if (KNOWN_COMPACT_EXT_KEYS.has(extKey)) continue;
+            if (expandedFields.has(extKey) || expandedFields.has(`extensions.${extKey}`)) continue;
+            const extChars = measureJsonChars(extVal);
+            if (extChars > 240 || (extChars > 80 && unknownBudgetRemaining <= 0)) {
+              const perKeyBudget = Math.min(256, Math.max(120, unknownBudgetRemaining));
+              nextExts[extKey] = {
+                summarized: true,
+                totalChars: extChars,
+                ...(unknownBudgetRemaining > 120
+                  ? {
+                    preview: boundJsonValue(extVal, {
+                      maxTotalChars: perKeyBudget,
+                      maxStringChars: 80,
+                      maxArrayItems: 4,
+                      maxObjectKeys: 6,
+                      maxDepth: 2,
+                    }).value,
+                  }
+                  : {}),
+              };
+              unknownBudgetRemaining -= measureJsonChars(nextExts[extKey]);
+              markTruncated(`extensions.${extKey}`);
+            } else {
+              unknownBudgetRemaining -= extChars;
+            }
           }
           nextData.extensions = nextExts;
         }
@@ -155,30 +332,30 @@ export class StInspectionPlane {
       }
     }
 
-    const meta = this.isVanillaSt()
-      ? {
-        configurationAvailable: true,
-        mutationTool: "st.character.update",
-        mutationTools: ["st.character.update", "st.character.delete", "st.character.export"],
-        requiresLiveClient: false,
-        reason: "Edit character cards directly via st.character.update, export via st.character.export, or delete via st.character.delete (requires confirm: true).",
-      }
-      : {
-        configurationAvailable: false,
-        reason: "Library source cards are read-only; edit the active World runtime card through nora.control.execute with cards.fields.",
-      };
-
-    return {
+    const result: Record<string, unknown> = {
       schema: "st-character-core/v1",
-      avatar,
+      avatar: canonicalAvatar,
       card: boundedCard,
       coreFields: characterCoreFields(),
       truncated,
       totalChars,
       ...(truncatedFields.length > 0 ? { truncatedFields } : {}),
       ...(alternateGreetingsTotal !== undefined ? { alternateGreetingsTotal } : {}),
+      ...(runtimeReadiness ? { runtimeReadiness } : {}),
       ...meta,
     };
+
+    // Whole-payload <= 8,192 chars fuse (applies strictly to default L1; never alters full:true or fields)
+    if (isDefaultL1) {
+      const maxTotalPayloadChars = Math.max(2048, Math.min(32000, Math.floor(options.maxChars ?? 8192)));
+      enforceDefaultL1PayloadBudget(result, boundedCard, LONG_CHAR_FIELDS, markTruncated, maxTotalPayloadChars);
+      result.truncated = truncated;
+      if (truncatedFields.length > 0) {
+        result.truncatedFields = truncatedFields;
+      }
+    }
+
+    return result;
   }
 
   async listCharacters(): Promise<unknown> {
@@ -220,10 +397,11 @@ export class StInspectionPlane {
     limit?: number;
     maxChars?: number;
   }): Promise<unknown> {
+    let canonicalAvatar = await resolveCharacterAvatar(this.http, request.avatar);
     let chats: unknown;
     try {
       chats = await this.http.post("/api/characters/chats", {
-        avatar_url: request.avatar,
+        avatar_url: canonicalAvatar,
         metadata: Boolean(request.metadata),
         simple: request.simple !== false,
       });
@@ -231,11 +409,12 @@ export class StInspectionPlane {
       const err = error as { code?: string; status?: number | null };
       if (err?.code === "NORA_HTTP_FAILED" && err?.status === 200) {
         // Real ST returns HTTP 200 { error: true } when a valid character has no chats directory yet.
-        const existing = await this.http.post("/api/characters/get", { avatar_url: request.avatar }).catch(() => null);
-        if (isRecord(existing)) {
+        const existing = await fetchCharacterCard(this.http, canonicalAvatar).catch(() => null);
+        if (existing) {
+          canonicalAvatar = existing.avatar;
           return {
             schema: "st-character-chats/v1",
-            avatar: request.avatar,
+            avatar: canonicalAvatar,
             count: 0,
             returnedCount: 0,
             truncated: false,
@@ -250,7 +429,7 @@ export class StInspectionPlane {
     if (isRecord(chats) && chats.error) {
       return {
         schema: "st-character-chats/v1",
-        avatar: request.avatar,
+        avatar: canonicalAvatar,
         count: 0,
         returnedCount: 0,
         truncated: false,
@@ -298,7 +477,7 @@ export class StInspectionPlane {
 
     return {
       schema: "st-character-chats/v1",
-      avatar: request.avatar,
+      avatar: canonicalAvatar,
       count: chats.length,
       returnedCount: boundedChats.length,
       truncated,
@@ -670,8 +849,15 @@ export class StInspectionPlane {
     if (!Array.isArray(discovered)) throw new StMcpError("Extension discovery returned a non-array response.");
     const extensions = Array.isArray(discovered) ? discovered.filter(isRecord).map((item) => {
       const name = String(item.name || "");
-      const candidates = extensionConfigCandidates(name);
+      const isJsSlashRunner = /^(?:third-party\/)?js-slash-runner$/i.test(name.trim())
+        || name.trim().toLowerCase().endsWith("/js-slash-runner");
+      const candidates = isJsSlashRunner
+        ? [...new Set(["tavern_helper", ...extensionConfigCandidates(name)])]
+        : extensionConfigCandidates(name);
       const configKey = candidates.find((candidate) => Object.prototype.hasOwnProperty.call(extensionSettings, candidate)) || null;
+      const runtimeSummary = isJsSlashRunner
+        ? buildTavernHelperRuntimeSummary(extensionSettings.tavern_helper)
+        : undefined;
       return {
         ...item,
         enabled: !disabled.has(name),
@@ -679,6 +865,7 @@ export class StInspectionPlane {
         configCandidates: candidates,
         hasConfig: Boolean(configKey),
         configKeys: configKey && isRecord(extensionSettings[configKey]) ? Object.keys(extensionSettings[configKey] as Record<string, unknown>) : [],
+        ...(runtimeSummary ? { runtimeSummary } : {}),
       };
     }) : discovered;
 
@@ -1055,6 +1242,255 @@ function classifyMvuWorldbookEntry(entry: Record<string, unknown>): string | nul
   }
   if (/变量更新规则|变量输出格式|MUV变量规则|MVU变量规则/i.test(haystack)) return "variable_rule";
   return null;
+}
+
+function summarizeCharacterBook(book: Record<string, unknown>): { summary: Record<string, unknown>; didSummarize: boolean } {
+  const entriesRaw = Array.isArray(book.entries)
+    ? book.entries.filter(isRecord)
+    : (isRecord(book.entries) ? Object.values(book.entries).filter(isRecord) : []);
+  const bookChars = measureJsonChars(book);
+  if (entriesRaw.length === 0 && bookChars <= 400) {
+    return { summary: book, didSummarize: false };
+  }
+  const enabledCount = entriesRaw.filter((e) => e.disable !== true && e.enabled !== false).length;
+  const sampleEntries = entriesRaw.slice(0, 8).map((e, idx) => ({
+    uid: e.uid ?? e.id ?? idx,
+    comment: truncateText(String(e.comment ?? e.name ?? ""), 60).text,
+    enabled: e.disable !== true && e.enabled !== false,
+  }));
+  return {
+    didSummarize: true,
+    summary: {
+      summarized: true,
+      name: typeof book.name === "string" ? book.name : "",
+      entryCount: entriesRaw.length,
+      enabledCount,
+      totalChars: bookChars,
+      sampleEntries,
+      ...(entriesRaw.length > sampleEntries.length ? { omittedEntries: entriesRaw.length - sampleEntries.length } : {}),
+    },
+  };
+}
+
+function summarizeCardRegexScripts(rawScripts: unknown[]): { summary: unknown; didSummarize: boolean } {
+  const scripts = rawScripts.filter(isRecord);
+  if (scripts.length === 0) {
+    return { summary: [], didSummarize: false };
+  }
+  let heavyFrontendCount = 0;
+  const summarizedScripts = scripts.slice(0, 12).map((s, idx) => {
+    const replaceRaw = typeof s.replaceString === "string" ? s.replaceString : "";
+    const findRaw = typeof s.findRegex === "string" ? s.findRegex : "";
+    const isHeavy = isHeavyFrontendRegexScript(s);
+    if (isHeavy) heavyFrontendCount += 1;
+    return {
+      id: typeof s.id === "string" && s.id.trim() ? s.id.trim() : `regex-${idx}`,
+      scriptName: truncateText(String(s.scriptName ?? ""), 80).text,
+      enabled: s.disabled !== true,
+      placement: Array.isArray(s.placement) ? s.placement : [],
+      isHeavyFrontendHtml: isHeavy,
+      replaceStringChars: replaceRaw.length,
+      findRegex: truncateText(findRaw, 100).text,
+      replacePreview: truncateText(replaceRaw, 100).text,
+    };
+  });
+  for (const s of scripts.slice(12)) {
+    if (isHeavyFrontendRegexScript(s)) heavyFrontendCount += 1;
+  }
+  return {
+    didSummarize: true,
+    summary: {
+      summarized: true,
+      count: scripts.length,
+      heavyFrontendCount,
+      totalChars: measureJsonChars(rawScripts),
+      scripts: summarizedScripts,
+      ...(scripts.length > summarizedScripts.length ? { omittedScripts: scripts.length - summarizedScripts.length } : {}),
+    },
+  };
+}
+
+function summarizeTavernHelperExtension(
+  extensions: Record<string, unknown>,
+  key: "tavern_helper" | "TavernHelper_scripts",
+): { summary: Record<string, unknown>; didSummarize: boolean } {
+  const rawVal = extensions[key];
+  const rawChars = measureJsonChars(rawVal);
+  const isolated = { [key]: rawVal };
+  const scripts = extractTavernHelperScripts(isolated);
+  if (scripts.length === 0 && rawChars <= 240) {
+    return { summary: isRecord(rawVal) ? rawVal : { raw: rawVal }, didSummarize: false };
+  }
+  const format = key === "TavernHelper_scripts"
+    ? "TavernHelper_scripts"
+    : (Array.isArray(rawVal) ? "tuple-array" : "object");
+  const scriptSummaries = scripts.slice(0, 12).map((s) => ({
+    id: s.id,
+    name: truncateText(s.name, 80).text,
+    enabled: s.enabled,
+    contentChars: s.contentChars,
+    ...(s.folder ? { folder: truncateText(s.folder, 60).text } : {}),
+  }));
+  return {
+    didSummarize: true,
+    summary: {
+      summarized: true,
+      format,
+      scriptCount: scripts.length,
+      enabledCount: scripts.filter((s) => s.enabled).length,
+      totalChars: rawChars,
+      scripts: scriptSummaries,
+      ...(scripts.length > scriptSummaries.length ? { omittedScripts: scripts.length - scriptSummaries.length } : {}),
+    },
+  };
+}
+
+function buildTavernHelperRuntimeSummary(rawHelper: unknown): Record<string, unknown> {
+  const th = isRecord(rawHelper) ? rawHelper : {};
+  const thRender = isRecord(th.render) ? th.render : {};
+  const thScript = isRecord(th.script) ? th.script : {};
+  const thEnabled = isRecord(thScript.enabled) ? thScript.enabled : {};
+  const thPopuped = isRecord(thScript.popuped) ? thScript.popuped : {};
+  const enabledChars = asStringArray(thEnabled.characters);
+  const popupedChars = asStringArray(thPopuped.characters);
+  const globalScripts = Array.isArray(thScript.scripts) ? thScript.scripts : [];
+  return {
+    renderEnabled: thRender.enabled !== false,
+    globalScriptsEnabled: thEnabled.global !== false,
+    allowedCharacterCount: enabledChars.length,
+    allowedCharacters: enabledChars.slice(0, 30),
+    popupedCharacterCount: popupedChars.length,
+    popupedCharacters: popupedChars.slice(0, 30),
+    globalScriptCount: globalScripts.length,
+  };
+}
+
+function enforceDefaultL1PayloadBudget(
+  result: Record<string, unknown>,
+  boundedCard: Record<string, unknown>,
+  longFields: readonly string[],
+  markTruncated: (fieldName: string) => void,
+  maxTotalChars: number,
+): void {
+  if (measureJsonChars(result) <= maxTotalChars) return;
+
+  // Pass 1: strip raw json_data dump in L1 summary
+  if (typeof boundedCard.json_data === "string" && boundedCard.json_data.length > 0) {
+    boundedCard.json_data = "[omitted in L1 summary]";
+    markTruncated("json_data");
+  }
+  if (measureJsonChars(result) <= maxTotalChars) return;
+
+  // Pass 2: progressively tighten narrative fields and alternate_greetings
+  const shrinkFields = (limit: number) => {
+    for (const field of longFields) {
+      const topVal = boundedCard[field];
+      if (typeof topVal === "string" && topVal.length > limit) {
+        boundedCard[field] = truncateText(topVal, limit).text;
+        markTruncated(field);
+      }
+      if (isRecord(boundedCard.data)) {
+        const dataVal = boundedCard.data[field];
+        if (typeof dataVal === "string" && dataVal.length > limit) {
+          boundedCard.data[field] = truncateText(dataVal, limit).text;
+          markTruncated(field);
+        }
+      }
+    }
+    const altLimit = Math.min(120, limit);
+    if (Array.isArray(boundedCard.alternate_greetings)) {
+      const altRes = boundAlternateGreetings(boundedCard.alternate_greetings, altLimit, 2);
+      if (altRes.truncated) {
+        boundedCard.alternate_greetings = altRes.items;
+        markTruncated("alternate_greetings");
+      }
+    }
+    if (isRecord(boundedCard.data) && Array.isArray(boundedCard.data.alternate_greetings)) {
+      const altRes = boundAlternateGreetings(boundedCard.data.alternate_greetings, altLimit, 2);
+      if (altRes.truncated) {
+        boundedCard.data.alternate_greetings = altRes.items;
+        markTruncated("alternate_greetings");
+      }
+    }
+  };
+
+  for (const limit of [240, 120, 64]) {
+    shrinkFields(limit);
+    if (measureJsonChars(result) <= maxTotalChars) return;
+  }
+
+  // Pass 3: strip previews from summarized unknown extensions and cap unknown extension keys
+  if (isRecord(boundedCard.data) && isRecord(boundedCard.data.extensions)) {
+    const exts = boundedCard.data.extensions;
+    const PROTECTED_KEYS = new Set(["world", "fav", "talkativeness", "regex_scripts", "tavern_helper", "TavernHelper_scripts"]);
+    const unknownKeys = Object.keys(exts).filter((k) => !PROTECTED_KEYS.has(k));
+    for (const key of unknownKeys) {
+      const val = exts[key];
+      if (isRecord(val) && val.summarized === true) {
+        exts[key] = { summarized: true, totalChars: val.totalChars };
+      } else if (measureJsonChars(val) > 80) {
+        exts[key] = { summarized: true, totalChars: measureJsonChars(val) };
+        markTruncated(`extensions.${key}`);
+      }
+    }
+    if (unknownKeys.length > 8) {
+      const omitted = unknownKeys.slice(8);
+      for (const key of omitted) delete exts[key];
+      exts._omittedExtensionKeys = omitted.length;
+    }
+  }
+  if (measureJsonChars(result) <= maxTotalChars) return;
+
+  // Pass 4: compact sample lists inside character_book / regex_scripts / tavern_helper while preserving semantic signals
+  if (isRecord(boundedCard.data)) {
+    if (isRecord(boundedCard.data.character_book) && Array.isArray(boundedCard.data.character_book.sampleEntries)) {
+      boundedCard.data.character_book = {
+        ...boundedCard.data.character_book,
+        sampleEntries: (boundedCard.data.character_book.sampleEntries as unknown[]).slice(0, 3),
+      };
+    }
+    if (isRecord(boundedCard.data.extensions)) {
+      const exts = boundedCard.data.extensions;
+      if (isRecord(exts.regex_scripts) && Array.isArray(exts.regex_scripts.scripts)) {
+        exts.regex_scripts = {
+          ...exts.regex_scripts,
+          scripts: (exts.regex_scripts.scripts as Record<string, unknown>[]).slice(0, 6).map((s) => ({
+            id: s.id,
+            scriptName: truncateText(String(s.scriptName ?? ""), 40).text,
+            enabled: s.enabled,
+            isHeavyFrontendHtml: s.isHeavyFrontendHtml,
+            replaceStringChars: s.replaceStringChars,
+          })),
+        };
+      }
+      if (isRecord(exts.tavern_helper) && Array.isArray(exts.tavern_helper.scripts)) {
+        exts.tavern_helper = {
+          ...exts.tavern_helper,
+          scripts: (exts.tavern_helper.scripts as unknown[]).slice(0, 6),
+        };
+      }
+    }
+  }
+  if (measureJsonChars(result) <= maxTotalChars) return;
+
+  // Pass 5: drop redundant data.* copies of narrative strings that already exist at top-level
+  if (isRecord(boundedCard.data)) {
+    for (const field of longFields) {
+      if (typeof boundedCard[field] === "string" && field in boundedCard.data) {
+        delete boundedCard.data[field];
+      }
+    }
+    if (isRecord(boundedCard.data.character_book) && "sampleEntries" in boundedCard.data.character_book) {
+      delete boundedCard.data.character_book.sampleEntries;
+    }
+  }
+  shrinkFields(32);
+  if (measureJsonChars(result) <= maxTotalChars) return;
+
+  // Final safety cap: trim verbose metadata strings if still slightly over budget
+  if (Array.isArray(result.truncatedFields) && result.truncatedFields.length > 10) {
+    result.truncatedFields = [...(result.truncatedFields as string[]).slice(0, 10), "...more"];
+  }
 }
 
 function boundAlternateGreetings(
