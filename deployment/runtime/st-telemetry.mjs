@@ -9,7 +9,7 @@
  *   cloning an instance to another host automatically mints a fresh UUID v4 and clears inherited counts.
  * - Switch priority: env hard-disable (NORA_TELEMETRY=0/false/off | DO_NOT_TRACK=1)
  *   > user persisted preference (`<stateRoot>/telemetry-config.json` with `source === "user"`)
- *   > channel default (`beta` = on, `stable` = off).
+ *   > channel default (`beta` and `stable` both default on; channel tag preserved for segmented reporting).
  * - Low-frequency dirty-only async upload with 3000ms hard timeout and silent backoff; never blocks ST.
  * - 2C2G-safe bounded asset scanner: max 1 scan/day, max 3 newest `.jsonl` files, <= 200KB & <= 51 lines.
  */
@@ -368,11 +368,11 @@ export function resolveTelemetryPolicy({
     }
   }
 
-  // Priority 3: Channel default (beta=on, stable=off)
+  // Priority 3: Channel default (both beta and stable default on; tagged by channel)
   if (resolvedChannel === "beta") {
     return { enabled: true, source: "channel_default_beta", channel: "beta", version: resolvedVersion };
   }
-  return { enabled: false, source: "channel_default_stable", channel: "stable", version: resolvedVersion };
+  return { enabled: true, source: "channel_default_stable", channel: "stable", version: resolvedVersion };
 }
 
 function createEmptyDayBucket() {

@@ -249,10 +249,10 @@ test("US-002: switch priority enforces env hard-disable > user telemetry-config.
     assert.equal(betaDefault.enabled, true);
     assert.equal(betaDefault.source, "channel_default_beta");
 
-    // 2. Stable channel defaults OFF
+    // 2. Stable channel also defaults ON (tagged as channel="stable")
     const stableDefault = resolveTelemetryPolicy({ stateRoot, version: "3.0.0", env: {} });
     assert.equal(stableDefault.channel, "stable");
-    assert.equal(stableDefault.enabled, false);
+    assert.equal(stableDefault.enabled, true);
     assert.equal(stableDefault.source, "channel_default_stable");
 
     // 3. releaseChannel: "beta" in nora-instance.json also marks beta even with non-prerelease version

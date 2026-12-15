@@ -172,11 +172,11 @@ test('telemetry-control policy resolves channel defaults, user persistence acros
     assert.equal(betaPol.enabled, true);
     assert.equal(betaPol.source, 'channel_default_beta');
 
-    // 2. Stable channel defaults OFF
+    // 2. Stable channel also defaults ON (tagged as channel="stable")
     await fs.writeFile(versionFile, '3.0.0\n');
     const stablePol = await resolveTelemetryPolicy({ stateRoot, hermesHome }, { env: {} });
     assert.equal(stablePol.channel, 'stable');
-    assert.equal(stablePol.enabled, false);
+    assert.equal(stablePol.enabled, true);
     assert.equal(stablePol.source, 'channel_default_stable');
 
     // 3. set_enabled requires confirm: true

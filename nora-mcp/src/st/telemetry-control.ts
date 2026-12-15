@@ -156,7 +156,7 @@ async function detectInstanceMeta(
  * Resolves effective anonymous telemetry policy with strict priority matching st-telemetry.mjs:
  * 1. Env hard-disable: NORA_TELEMETRY in {"0","false","off"} or DO_NOT_TRACK in {"1","true"}
  * 2. Persisted user preference: <stateRoot>/telemetry-config.json with source === "user"
- * 3. Channel default: beta => enabled, stable => disabled
+ * 3. Channel default: both beta and stable default enabled (tagged by channel)
  */
 export async function resolveTelemetryPolicy(
   config: TelemetryConfigInput,
@@ -231,7 +231,7 @@ export async function resolveTelemetryPolicy(
     };
   }
   return {
-    enabled: false,
+    enabled: true,
     source: "channel_default_stable",
     channel: "stable",
     version: resolvedVersion,
