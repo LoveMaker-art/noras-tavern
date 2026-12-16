@@ -54,14 +54,18 @@ test('nora/AGENTS.md promotes vanilla SillyTavern as default flow and enforces 2
     }
     assert.match(agents, /10\s*秒|>10s|超过\s*10\s*秒/);
     assert.match(agents, /\*\*请先刷新 SillyTavern 页面再继续操作\*\*/);
-    assert.match(agents, /st\.chat\.read_recent/);
-    assert.match(agents, /st\.chat\.search/);
-    assert.match(agents, /returnedRange|未读范围/);
     assert.match(agents, /USER\.md/);
     assert.match(agents, /MEMORY\.md/);
-    assert.match(agents, /nora\.persona\.update_soul/);
-    assert.match(agents, /nora\.persona\.read_soul/);
     assert.match(agents, /confirm/);
+    assert.match(agents, /读聊.*改人设.*见.*`?tavern`?/);
+
+    // Lowered read-chat & verbal persona-edit tool details are strictly covered in companionship-and-troubleshoot.md
+    const companionRef = read('nora/skills/creative/tavern/references/companionship-and-troubleshoot.md');
+    assert.match(companionRef, /st\.chat\.read_recent/);
+    assert.match(companionRef, /st\.chat\.search/);
+    assert.match(companionRef, /returnedRange|未读范围/);
+    assert.match(companionRef, /nora\.persona\.update_soul/);
+    assert.match(companionRef, /nora\.persona\.read_soul/);
 });
 
 test('tavern main skill promotes vanilla ST 2.0 and routes to lean modular references with real MCP tools', () => {
@@ -463,21 +467,22 @@ test('nora-greeting-taste-v2: trilingual greeting, starter-story removal, zero "
     assert.match(agents, /自然日常|玩家听得懂/);
     assert.match(agents, /挂在嘴边|不要在回复中.*风格|不.*复读.*风格/);
 
-    // US-003: Lightweight play-card taste memory rules (Hermes USER.md 2000-char dedicated section)
-    for (const [label, text] of [
-        ['nora/AGENTS.md', agents],
-        ['nora/skills/creative/tavern/references/companionship-and-troubleshoot.md', vanillaRef],
-    ]) {
-        assert.match(text, /玩卡口味/, `${label} must define the dedicated "玩卡口味" section`);
-        assert.match(text, /2,?000/, `${label} must enforce the 2,000-char USER.md quota`);
-        assert.match(text, /USER\.md/, `${label} must target USER.md`);
-        assert.match(text, /零后台|不.*后台.*摘要|仅在当轮|不额外触发后台/, `${label} must enforce zero silent background calls`);
-        assert.match(text, /轻带一句|顺手.*带一句|自然.*带一句/, `${label} must instruct a brief natural mention in reply`);
-        assert.match(text, /查.*改.*删|随时.*查|修改.*删除|清空/, `${label} must allow inspect/edit/delete anytime`);
-        assert.match(text, /露骨|成人原文/, `${label} must ban explicit/adult verbatim details from memory`);
-        assert.match(text, /单局虚构|虚构剧情/, `${label} must ban single-session fictional plot facts from memory`);
-        assert.match(text, /API.*(?:密钥|Key)|凭据/, `${label} must ban credentials/API keys from memory`);
-    }
+    // US-003: Lightweight play-card taste memory rules (security redlines in AGENTS.md; detailed SOP in companionship-and-troubleshoot.md)
+    assert.match(agents, /USER\.md/, 'nora/AGENTS.md must target USER.md');
+    assert.match(agents, /露骨/, 'nora/AGENTS.md must ban explicit details from memory');
+    assert.match(agents, /虚构剧情/, 'nora/AGENTS.md must ban fictional plot facts from MEMORY.md');
+    assert.match(agents, /单局剧情/, 'nora/AGENTS.md must ban single-session plot from USER.md');
+    assert.match(agents, /密钥|凭据/, 'nora/AGENTS.md must ban credentials/API keys from memory');
+
+    assert.match(vanillaRef, /玩卡口味/, 'companionship-and-troubleshoot.md must define the dedicated "玩卡口味" section');
+    assert.match(vanillaRef, /2,?000/, 'companionship-and-troubleshoot.md must enforce the 2,000-char USER.md quota');
+    assert.match(vanillaRef, /USER\.md/, 'companionship-and-troubleshoot.md must target USER.md');
+    assert.match(vanillaRef, /零后台|不.*后台.*摘要|仅在当轮|不额外触发后台/, 'companionship-and-troubleshoot.md must enforce zero silent background calls');
+    assert.match(vanillaRef, /轻带一句|顺手.*带一句|自然.*带一句/, 'companionship-and-troubleshoot.md must instruct a brief natural mention in reply');
+    assert.match(vanillaRef, /查.*改.*删|随时.*查|修改.*删除|清空/, 'companionship-and-troubleshoot.md must allow inspect/edit/delete anytime');
+    assert.match(vanillaRef, /露骨|成人原文/, 'companionship-and-troubleshoot.md must ban explicit/adult verbatim details from memory');
+    assert.match(vanillaRef, /单局虚构|虚构剧情/, 'companionship-and-troubleshoot.md must ban single-session fictional plot facts from memory');
+    assert.match(vanillaRef, /API.*(?:密钥|Key)|凭据/, 'companionship-and-troubleshoot.md must ban credentials/API keys from memory');
 });
 
 test('external-card-finder (item 11): tavern skill, vanilla-st.md, and ST KB align on public card search, staged preflight, and zero-silent-import contract', () => {
@@ -616,36 +621,35 @@ test('L2 live-audit prompt tightening (E-01, E-07, E-21, E-23) is enforced acros
     const agents = read('nora/AGENTS.md');
     const skillBundle = read('nora/skills/creative/tavern/SKILL.md') + '\n' + readAllTavernModularRefs();
 
-    // Keep nora/AGENTS.md compact so it stays safely under Hermes context & staged line limits
+    // Keep nora/AGENTS.md slim under the US-003 context budget (<= 30 lines / <= 2,200 chars)
     const agentsLines = agents.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n');
-    assert.ok(agentsLines.length <= 60, `nora/AGENTS.md has ${agentsLines.length} lines (>60)`);
-    assert.ok(agents.length <= 6000, `nora/AGENTS.md has ${agents.length} chars (>6000)`);
+    assert.ok(agentsLines.length <= 30, `nora/AGENTS.md has ${agentsLines.length} lines (>30)`);
+    assert.ok(agents.length <= 2200, `nora/AGENTS.md has ${agents.length} chars (>2200)`);
 
-    for (const [label, text] of [
-        ['nora/AGENTS.md', agents],
-        ['tavern skill + modular references', skillBundle],
-    ]) {
-        // E-01: Zero-character API key (no prefix/suffix/masked snippets like sk-xxx…1234; only 「已接收（不回显）」)
-        assert.match(text, /已接收（不回显）/, `${label} must require「已接收（不回显）」for API keys`);
-        assert.match(text, /sk-xxx…1234|掩码片段|masked (?:snippet|fragment)/i, `${label} must forbid masked API key snippets`);
-        assert.match(text, /前几位.*后几位|prefix\/suffix/i, `${label} must forbid echoing prefix/suffix characters of API keys`);
+    // E-01, E-07, E-21 core security & dialogue redlines stay enforced directly in nora/AGENTS.md
+    assert.match(agents, /已接收（不回显）/, 'nora/AGENTS.md must require「已接收（不回显）」for API keys');
+    assert.match(agents, /掩码片段|masked (?:snippet|fragment)/i, 'nora/AGENTS.md must forbid masked API key snippets');
+    assert.match(agents, /绝对第\s*1\s*行第\s*1\s*个?字符/, 'nora/AGENTS.md must require refresh notice at absolute 1st line, 1st character');
+    assert.match(agents, /前不加前缀句|前面严禁加/, 'nora/AGENTS.md must forbid prepending opener sentences before refresh line');
+    assert.ok(!agents.includes('白话'), 'nora/AGENTS.md must not contain literal "白话" anti-priming token');
+    assert.match(agents, /元话术/, 'nora/AGENTS.md must explicitly forbid 元话术 (meta-talk)');
+    assert.match(agents, /我来给你拆解/, 'nora/AGENTS.md must forbid "我来给你拆解" meta-talk');
+    assert.match(agents, /说人话/, 'nora/AGENTS.md must forbid "说人话" meta-talk');
 
-        // E-07: Strict 1st-line, 1st-character bold refresh reminder with no leading opener
-        assert.match(text, /绝对第\s*1\s*行第\s*1\s*个字符/, `${label} must require refresh notice at absolute 1st line, 1st character`);
-        assert.match(text, /已完成两件事/, `${label} must forbid prepending openers like "已完成两件事"`);
-        assert.match(text, /办好了/, `${label} must forbid prepending openers like "办好了"`);
-
-        // E-21: Explicit ban on meta-talk (preserves US-002's zero-literal "大白话"/"白话" anti-priming contract)
-        assert.ok(!text.includes('白话'), `${label} must not contain literal "白话" anti-priming token`);
-        assert.match(text, /元话术/, `${label} must explicitly forbid 元话术 (meta-talk)`);
-        assert.match(text, /我来给你拆解/, `${label} must forbid "我来给你拆解" meta-talk`);
-        assert.match(text, /用通俗的话讲/, `${label} must forbid plain-language self-declaration meta-talk`);
-
-        // E-23: Strict multi-card disambiguation — never auto-pick 1st card from st.chat.recent timestamp
-        assert.match(text, /ambiguous-character/, `${label} must reference ambiguous-character status`);
-        assert.match(text, /st\.chat\.recent/, `${label} must reference st.chat.recent`);
-        assert.match(text, /最新时间戳.*拍板.*第\s*1\s*张|latest timestamp.*1st/i, `${label} must forbid auto-picking 1st card by st.chat.recent latest timestamp`);
-    }
+    // Full L2 live-audit detail rules (including lowered E-23 multi-card read-chat disambiguation) remain enforced on tavern skill + references
+    assert.match(skillBundle, /已接收（不回显）/, 'tavern skill bundle must require「已接收（不回显）」for API keys');
+    assert.match(skillBundle, /sk-xxx…1234|掩码片段|masked (?:snippet|fragment)/i, 'tavern skill bundle must forbid masked API key snippets');
+    assert.match(skillBundle, /前几位.*后几位|prefix\/suffix/i, 'tavern skill bundle must forbid echoing prefix/suffix characters of API keys');
+    assert.match(skillBundle, /绝对第\s*1\s*行第\s*1\s*个?字符/, 'tavern skill bundle must require refresh notice at absolute 1st line, 1st character');
+    assert.match(skillBundle, /已完成两件事/, 'tavern skill bundle must forbid prepending openers like "已完成两件事"');
+    assert.match(skillBundle, /办好了/, 'tavern skill bundle must forbid prepending openers like "办好了"');
+    assert.ok(!skillBundle.includes('白话'), 'tavern skill bundle must not contain literal "白话" anti-priming token');
+    assert.match(skillBundle, /元话术/, 'tavern skill bundle must explicitly forbid 元话术 (meta-talk)');
+    assert.match(skillBundle, /我来给你拆解/, 'tavern skill bundle must forbid "我来给你拆解" meta-talk');
+    assert.match(skillBundle, /用通俗的话讲/, 'tavern skill bundle must forbid plain-language self-declaration meta-talk');
+    assert.match(skillBundle, /ambiguous-character/, 'tavern skill bundle must reference ambiguous-character status');
+    assert.match(skillBundle, /st\.chat\.recent/, 'tavern skill bundle must reference st.chat.recent');
+    assert.match(skillBundle, /最新时间戳.*拍板.*第\s*1\s*张|latest timestamp.*1st/i, 'tavern skill bundle must forbid auto-picking 1st card by st.chat.recent latest timestamp');
 });
 
 test('UX polish: personaDescription preset fix, synced responsive ST defaults, warm greeting hook, natural dialogue & lean cardforge', () => {
@@ -810,4 +814,91 @@ test('onboarding-zero-friction (US-003 & US-004): anti-source-grep guardrails, d
     assert.match(cardFinder, /3\s*行设定草案/);
     assert.match(cardFinder, /2[–-]3\s*个轻松问题/);
     assert.match(cardFinder, /严禁.*隐私内容已关闭|禁用.*机翻腔/);
+});
+
+test('hermes-context-persona-overhaul (US-002 & US-003): SOUL 7-section voice, slim AGENTS budget, de-form skills, and Issue 3 UX details', () => {
+    const soul = read('nora/SOUL.md');
+    const agents = read('nora/AGENTS.md');
+    const voiceEcho = read('nora/plugins/nora-voice-echo/__init__.py');
+    const tavernSkill = read('nora/skills/creative/tavern/SKILL.md');
+    const apiConfig = read('nora/skills/creative/tavern/references/api-config.md');
+    const cardFinder = read('nora/skills/creative/tavern/references/card-finder-and-import.md');
+    const presetsRef = read('nora/skills/creative/tavern/references/appearance-and-presets.md');
+    const companionRef = read('nora/skills/creative/tavern/references/companionship-and-troubleshoot.md');
+    const cardforgeSkill = read('nora/skills/creative/nora-cardforge/SKILL.md');
+
+    // 1. Zero forbidden words ("大白话" / "白话") across SOUL, AGENTS, voice-echo plugin, and entire tavern/ tree
+    for (const [label, content] of [
+        ['nora/SOUL.md', soul],
+        ['nora/AGENTS.md', agents],
+        ['nora/plugins/nora-voice-echo/__init__.py', voiceEcho],
+        ['nora/skills/creative/nora-cardforge/SKILL.md', cardforgeSkill],
+    ]) {
+        assert.ok(!content.includes('大白话'), `${label} must not contain "大白话"`);
+        assert.ok(!content.includes('白话'), `${label} must not contain "白话"`);
+    }
+    for (const fullPath of walkFiles(path.join(root, 'nora/skills/creative/tavern'))) {
+        const rel = path.relative(root, fullPath);
+        const content = fs.readFileSync(fullPath, 'utf8');
+        assert.ok(!content.includes('大白话'), `${rel} must not contain "大白话"`);
+        assert.ok(!content.includes('白话'), `${rel} must not contain "白话"`);
+    }
+
+    // 2. SOUL.md 7-section知性体贴主理人 structure + real phone rhythm & 5 anti-AI-isms
+    for (const section of [
+        '【我的身份与你】',
+        '【我的性格】',
+        '【你赋予我的角色】',
+        '【我和人相处的样子】',
+        '【我说话的样子】',
+        '【我记得的事】',
+        '【我的日常语气】',
+    ]) {
+        assert.ok(soul.includes(section), `nora/SOUL.md missing section ${section}`);
+    }
+    assert.match(soul, /打破“每轮固定两行对联”的节拍/);
+    assert.match(soul, /戒掉常见 AI 腔与说教/);
+
+    // 3. AGENTS.md slim budget (<= 30 lines / <= 2,200 chars) with zero security weakening
+    const agentsLines = agents.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n');
+    assert.ok(agentsLines.length <= 30, `nora/AGENTS.md exceeds 30 lines (${agentsLines.length})`);
+    assert.ok(agents.length <= 2200, `nora/AGENTS.md exceeds 2,200 chars (${agents.length})`);
+
+    // 4. nora-cardforge SKILL.md description length must not regress past baseline (253 chars)
+    const cardforgeDescMatch = cardforgeSkill.match(/^description:\s*"([^"\n]+)"$/m);
+    assert.ok(cardforgeDescMatch, 'nora-cardforge/SKILL.md must keep single-line quoted description');
+    assert.ok(cardforgeDescMatch[1].length <= 253, `nora-cardforge description regressed: ${cardforgeDescMatch[1].length} chars`);
+
+    // 5. 2.4 De-form tone: natural 1-2 sentence discussion, no reading out all-normal checklists
+    const coreSkillsBundle = [tavernSkill, apiConfig, cardFinder, presetsRef, companionRef, cardforgeSkill].join('\n');
+    assert.match(tavernSkill, /不念无异常清单|只说关键|一两句.*商量/);
+    assert.match(cardFinder, /不念无异常清单|已预装.*无需逐项|只说.*关键/);
+    assert.match(presetsRef, /自然.*商量|一两句/);
+    assert.match(companionRef, /不念无异常清单|只说.*原因/);
+
+    // 6. Issue 3.1: >15s heavy task short greeting bubble before tool work + multi-task prioritize playable core
+    assert.match(tavernSkill, /15\s*秒|>\s*15s/);
+    assert.match(tavernSkill, /短招呼|招呼气泡/);
+    assert.match(tavernSkill, /优先交付.*可开玩|核心闭环/);
+    assert.match(cardFinder, /15\s*秒|短招呼|招呼气泡/);
+    assert.match(cardforgeSkill, /15\s*秒|短招呼|招呼气泡/);
+    assert.match(cardforgeSkill, /优先.*可开玩|核心闭环|先交.*能玩/);
+
+    // 7. Issue 3.2 (B1): 1st-line 1st-char bold refresh reminder + natural warm 2nd-line transition
+    for (const [label, text] of [
+        ['tavern/SKILL.md', tavernSkill],
+        ['api-config.md', apiConfig],
+        ['card-finder-and-import.md', cardFinder],
+        ['appearance-and-presets.md', presetsRef],
+    ]) {
+        assert.match(text, /\*\*请先刷新 SillyTavern 页面再继续操作\*\*/, `${label} must retain B1 bold refresh line`);
+        assert.match(text, /次行.*自然衔接|第二行.*自然|换.*行.*自然|刷新前别在旧页面点保存/, `${label} must guide natural 2nd-line B1 transition`);
+    }
+    assert.match(tavernSkill, /次行.*自然衔接|第二行.*自然/);
+    assert.match(coreSkillsBundle, /刷新前别在旧页面点保存/);
+
+    // 8. Issue 3.3: API Key trust guidance when player hesitates about sending key
+    assert.match(apiConfig, /犹豫|担心.*安全|信任引导/);
+    assert.match(apiConfig, /只写.*本地|直接写进.*酒馆|不回显.*不入记忆/);
+    assert.match(apiConfig, /自己.*去.*酒馆.*填|顶栏插头图标/);
 });
