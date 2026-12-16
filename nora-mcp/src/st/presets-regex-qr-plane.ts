@@ -214,6 +214,114 @@ const MAX_DRY_RUN_PATTERN_CHARS = 1000;
 const MAX_DRY_RUN_OUTPUT_CHARS = 12000;
 const MAX_DRY_RUN_MATCHES_PER_SCRIPT = 500;
 const SAFE_REGEX_FLAGS = new Set(["g", "i", "m", "s", "u"]);
+const PROMPT_ORDER_SUMMARY_THRESHOLD_CHARS = 2000;
+const PROMPT_ORDER_SAMPLE_LIMIT = 12;
+
+interface PromptOrderGroup {
+  character_id?: unknown;
+  order: Record<string, unknown>[];
+}
+
+function extractPromptOrderGroups(rawPromptOrder: unknown): PromptOrderGroup[] {
+  if (!Array.isArray(rawPromptOrder)) return [];
+  const groups: PromptOrderGroup[] = [];
+  for (const item of rawPromptOrder) {
+    if (!isRecord(item) || !Array.isArray(item.order)) continue;
+    groups.push({
+      character_id: item.character_id,
+      order: item.order.filter(isRecord),
+    });
+  }
+  return groups;
+}
+
+function selectActivePromptOrderGroup(groups: PromptOrderGroup[]): PromptOrderGroup | null {
+  if (groups.length === 0) return null;
+  return groups.find((g) => g.character_id === 100001 || g.character_id === "100001") ?? groups[0];
+}
+
+function computePresetPromptStats(
+  allPrompts: Record<string, unknown>[],
+  rawPromptOrder: unknown,
+): {
+  promptContentChars: number;
+  enabledPromptCount: number;
+  enabledPromptContentChars: number;
+} {
+  let promptContentChars = 0;
+  for (const p of allPrompts) {
+    if (typeof p.content === "string") {
+      promptContentChars += p.content.length;
+    }
+  }
+
+  const activeGroup = selectActivePromptOrderGroup(extractPromptOrderGroups(rawPromptOrder));
+  if (activeGroup) {
+    const enabledIds = new Set<string>();
+    let enabledPromptCount = 0;
+    for (const entry of activeGroup.order) {
+      if (entry.enabled === true) {
+        enabledPromptCount += 1;
+        if (typeof entry.identifier === "string" && entry.identifier.length > 0) {
+          enabledIds.add(entry.identifier);
+        }
+      }
+    }
+    let enabledPromptContentChars = 0;
+    for (const p of allPrompts) {
+      if (typeof p.identifier === "string" && enabledIds.has(p.identifier) && typeof p.content === "string") {
+        enabledPromptContentChars += p.content.length;
+      }
+    }
+    return {
+      promptContentChars,
+      enabledPromptCount,
+      enabledPromptContentChars,
+    };
+  }
+
+  let enabledPromptCount = 0;
+  let enabledPromptContentChars = 0;
+  for (const p of allPrompts) {
+    if (p.enabled !== false) {
+      enabledPromptCount += 1;
+      if (typeof p.content === "string") {
+        enabledPromptContentChars += p.content.length;
+      }
+    }
+  }
+  return {
+    promptContentChars,
+    enabledPromptCount,
+    enabledPromptContentChars,
+  };
+}
+
+function summarizePromptOrder(rawPromptOrder: unknown[], size: number): Record<string, unknown> {
+  const groups = extractPromptOrderGroups(rawPromptOrder);
+  const activeGroup = selectActivePromptOrderGroup(groups);
+  const activeOrder = activeGroup ? activeGroup.order : [];
+  let enabledEntries = 0;
+  for (const entry of activeOrder) {
+    if (entry.enabled === true) enabledEntries += 1;
+  }
+  const totalEntries = activeOrder.length;
+  const disabledEntries = totalEntries - enabledEntries;
+  const sampleOrder = activeOrder.slice(0, PROMPT_ORDER_SAMPLE_LIMIT).map((entry) => ({
+    identifier: typeof entry.identifier === "string" ? entry.identifier : String(entry.identifier ?? ""),
+    enabled: entry.enabled === true,
+  }));
+
+  return {
+    truncated: true,
+    totalChars: size,
+    groupCount: groups.length,
+    totalEntries,
+    enabledEntries,
+    disabledEntries,
+    sampleOrder,
+  };
+}
 
 function hasUnsafeRegexPattern(pattern: string): boolean {
   // Block nested quantifiers such as (a+)+, (a*)*, ([a-z]+){2,}, (.*)+ that cause catastrophic backtracking
@@ -391,6 +499,12 @@ export class StPresetsRegexQrPlane {
     const sanitizedObj = isRecord(sanitized) ? sanitized : {};
     const totalChars = measureJsonChars(sanitizedObj);
     const allPrompts = Array.isArray(sanitizedObj.prompts) ? sanitizedObj.prompts.filter(isRecord) : null;
+    const promptStatsFields = allPrompts
+      ? {
+          promptCount: allPrompts.length,
+          ...computePresetPromptStats(allPrompts, sanitizedObj.prompt_order),
+        }
+      : {};
 
     if (request.full === true) {
       return {
@@ -401,7 +515,7 @@ export class StPresetsRegexQrPlane {
         redactedKeys,
         truncated: false,
         totalChars,
-        ...(allPrompts ? { promptCount: allPrompts.length } : {}),
+        ...promptStatsFields,
         preset: sanitizedObj,
       };
     }
@@ -411,9 +525,15 @@ export class StPresetsRegexQrPlane {
         return { value: truncateText(value, 1000).text, didTruncate: true };
       }
       if (value && typeof value === "object") {
-        const limit = key === "prompt_order" ? 20000 : 8000;
+        const limit = key === "prompt_order" ? PROMPT_ORDER_SUMMARY_THRESHOLD_CHARS : 8000;
         const size = measureJsonChars(value);
         if (size > limit) {
+          if (key === "prompt_order" && Array.isArray(value)) {
+            return {
+              value: summarizePromptOrder(value, size),
+              didTruncate: true,
+            };
+          }
           if (Array.isArray(value)) {
             return {
               value: {
@@ -464,7 +584,7 @@ export class StPresetsRegexQrPlane {
         filteredByIdentifier: targetId,
         truncated: focusedTruncated,
         totalChars,
-        ...(allPrompts ? { promptCount: allPrompts.length } : {}),
+        ...promptStatsFields,
         preset: focusedPreset,
       };
     }
@@ -505,7 +625,7 @@ export class StPresetsRegexQrPlane {
       redactedKeys,
       truncated,
       totalChars,
-      ...(allPrompts ? { promptCount: allPrompts.length } : {}),
+      ...promptStatsFields,
       preset: boundedPreset,
     };
   }

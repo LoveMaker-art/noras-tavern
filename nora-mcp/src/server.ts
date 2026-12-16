@@ -643,7 +643,7 @@ server.tool(
 
 server.tool(
   "st.preset.inspect",
-  "Read a single SillyTavern preset JSON with sensitive field redaction (read-only), supporting bounded L1 previews or targeted L2 drill-down via identifier/full.",
+  "Read a single SillyTavern preset JSON with sensitive field redaction (read-only), supporting bounded L1 previews or targeted L2 drill-down via identifier/full. promptContentChars is the actual prompt content char total, while totalChars is the entire serialized JSON char length.",
   {
     name: z.string().min(1).max(200),
     apiId: presetApiEnum.optional(),
