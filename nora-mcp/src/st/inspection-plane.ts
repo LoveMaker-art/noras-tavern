@@ -367,6 +367,12 @@ export class StInspectionPlane {
       const tags = Array.isArray(char.tags)
         ? char.tags.filter((t): t is string => typeof t === "string")
         : (Array.isArray(data.tags) ? data.tags.filter((t): t is string => typeof t === "string") : []);
+      const rawAlternateGreetings = Array.isArray(data.alternate_greetings)
+        ? data.alternate_greetings
+        : (Array.isArray(char.alternate_greetings) ? char.alternate_greetings : []);
+      const alternateGreetingCount = rawAlternateGreetings.filter(
+        (item): item is string => typeof item === "string" && item.trim().length > 0,
+      ).length;
       return {
         avatar: typeof char.avatar === "string" ? char.avatar : "",
         name: typeof char.name === "string" ? char.name : (typeof data.name === "string" ? data.name : ""),
@@ -378,6 +384,9 @@ export class StInspectionPlane {
         chatSize: typeof char.chat_size === "number" ? char.chat_size : 0,
         dateLastChat: char.date_last_chat ?? null,
         dateAdded: char.date_added ?? null,
+        descriptionPreview: buildCharacterListPreview(data.description, char.description, 100),
+        firstMesPreview: buildCharacterListPreview(data.first_mes, char.first_mes, 120),
+        alternateGreetingCount,
       };
     });
     return {
@@ -1575,6 +1584,48 @@ function extensionConfigCandidates(name: string): string[] {
   const last = clean.split("/").filter(Boolean).at(-1) || clean;
   const withoutPrefix = clean.replace(/^third-party\//, "");
   return [...new Set([withoutPrefix, last, clean].filter(Boolean))];
+}
+
+const PREVIEW_BLOCK_HTML_TAG_PATTERN =
+  /<\/?(?:address|article|aside|blockquote|br|dd|details|div|dl|dt|fieldset|figcaption|figure|footer|form|h[1-6]|header|hr|li|main|nav|ol|p|pre|section|summary|table|tbody|td|tfoot|th|thead|tr|ul)\b[^>]*>/gi;
+const PREVIEW_ANY_HTML_TAG_PATTERN = /<\/?[a-zA-Z!][^>]*>/g;
+
+function stripHtmlForPreview(raw: string): string {
+  return raw
+    .replace(/<script\b[^>]*\/>|<script\b[^>]*>(?:[\s\S]*?<\/script\s*>|[\s\S]*$)/gi, " ")
+    .replace(/<style\b[^>]*\/>|<style\b[^>]*>(?:[\s\S]*?<\/style\s*>|[\s\S]*$)/gi, " ")
+    .replace(/<!--(?:[\s\S]*?-->|[\s\S]*$)/g, " ")
+    .replace(PREVIEW_BLOCK_HTML_TAG_PATTERN, " ")
+    .replace(PREVIEW_ANY_HTML_TAG_PATTERN, "")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function clipPreviewText(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  let end = Math.max(0, maxChars - 1);
+  if (end > 0) {
+    const lastCode = text.charCodeAt(end - 1);
+    if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+      end -= 1;
+    }
+  }
+  return `${text.slice(0, end).trimEnd()}…`;
+}
+
+function buildCharacterListPreview(rawPrimary: unknown, rawFallback: unknown, maxChars: number): string {
+  const primary = typeof rawPrimary === "string" && rawPrimary.trim().length > 0 ? rawPrimary : "";
+  const fallback = typeof rawFallback === "string" && rawFallback.trim().length > 0 ? rawFallback : "";
+  const source = primary || fallback;
+  if (!source) return "";
+  const cleaned = stripHtmlForPreview(source);
+  if (cleaned) return clipPreviewText(cleaned, maxChars);
+  if (primary && fallback && fallback !== primary) {
+    const fallbackCleaned = stripHtmlForPreview(fallback);
+    if (fallbackCleaned) return clipPreviewText(fallbackCleaned, maxChars);
+  }
+  return "";
 }
 
 async function exists(filePath: string): Promise<boolean> {
