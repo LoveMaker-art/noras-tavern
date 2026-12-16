@@ -1324,7 +1324,7 @@ export function createEdgeProxyServer({
       if (!res.headersSent) {
         res.writeHead(502, { "Content-Type": "text/plain; charset=utf-8" });
       }
-      res.end("SillyTavern upstream is starting or unavailable.");
+      res.end("SillyTavern upstream is starting or unavailable.\n反馈与交流：ClawChat 找 Milo 或 QQ 群 904830926");
     });
 
     req.pipe(upstreamReq);

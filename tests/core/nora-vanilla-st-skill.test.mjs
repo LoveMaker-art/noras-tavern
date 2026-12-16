@@ -902,3 +902,72 @@ test('hermes-context-persona-overhaul (US-002 & US-003): SOUL 7-section voice, s
     assert.match(apiConfig, /只写.*本地|直接写进.*酒馆|不回显.*不入记忆/);
     assert.match(apiConfig, /自己.*去.*酒馆.*填|顶栏插头图标/);
 });
+
+test('zero-intrusion Milo feedback fallback: st-edge-proxy 502 body, troubleshoot/ops references, and untouched greeting/AGENTS/SOUL', async (t) => {
+    const http = await import('node:http');
+    const os = await import('node:os');
+    const { createEdgeProxyServer } = await import('../../deployment/runtime/st-edge-proxy.mjs');
+
+    // 1. Live HTTP 502 response from st-edge-proxy retains original English first line and appends Milo + QQ group line
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'st-edge-502-'));
+    t.after(() => fs.rmSync(tmpRoot, { recursive: true, force: true }));
+    fs.mkdirSync(path.join(tmpRoot, 'public'), { recursive: true });
+    fs.writeFileSync(path.join(tmpRoot, 'package.json'), JSON.stringify({ name: 'sillytavern', version: '1.19.1' }));
+    fs.writeFileSync(path.join(tmpRoot, 'public', 'index.html'), '<!DOCTYPE html><html><head></head><body></body></html>');
+
+    const closedServer = http.createServer();
+    await new Promise((resolve) => closedServer.listen(0, '127.0.0.1', resolve));
+    const deadPort = closedServer.address().port;
+    await new Promise((resolve) => closedServer.close(resolve));
+
+    const { server } = createEdgeProxyServer({ stRoot: tmpRoot, upstreamPort: deadPort });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise((resolve) => server.close(resolve)));
+    const proxyPort = server.address().port;
+
+    const resp = await new Promise((resolve, reject) => {
+        const req = http.request({ hostname: '127.0.0.1', port: proxyPort, method: 'GET', path: '/api/health-check-502' }, (res) => {
+            const chunks = [];
+            res.on('data', (c) => chunks.push(c));
+            res.on('end', () => resolve({
+                status: res.statusCode,
+                contentType: res.headers['content-type'],
+                body: Buffer.concat(chunks).toString('utf8'),
+            }));
+        });
+        req.on('error', reject);
+        req.end();
+    });
+
+    assert.equal(resp.status, 502);
+    assert.equal(resp.contentType, 'text/plain; charset=utf-8');
+    assert.equal(
+        resp.body,
+        'SillyTavern upstream is starting or unavailable.\n反馈与交流：ClawChat 找 Milo 或 QQ 群 904830926',
+    );
+
+    // 2. companionship-and-troubleshoot.md §3 includes non-intrusive Milo + QQ 904830926 guidance
+    const companionRef = read('nora/skills/creative/tavern/references/companionship-and-troubleshoot.md');
+    const sec3 = companionRef.split('## 3.')[1].split('## 4.')[0];
+    assert.match(sec3, /平时绝不主动提/);
+    assert.match(sec3, /2\s*次/);
+    assert.ok(sec3.includes('直接跟 Milo 说就行，作者那边看得到；或者去 QQ 群 904830926'));
+    assert.match(sec3, /不发复制模板/);
+    assert.match(sec3, /不端工单腔/);
+
+    // 3. tavern-ops/SKILL.md Procedure includes minimal Milo + QQ 904830926 fallback
+    const opsSkill = read('nora/skills/creative/tavern-ops/SKILL.md');
+    const procedureSec = opsSkill.split('## Procedure')[1];
+    assert.ok(procedureSec, 'tavern-ops/SKILL.md must contain ## Procedure');
+    assert.match(procedureSec, /2\s*(?:次|consecutive)/i);
+    assert.ok(procedureSec.includes('Milo'));
+    assert.ok(procedureSec.includes('ClawChat'));
+    assert.ok(procedureSec.includes('904830926'));
+    assert.ok(!opsSkill.includes('大白话') && !opsSkill.includes('白话'));
+
+    // 4. Zero intrusion into nora/greeting.md, nora/AGENTS.md, nora/SOUL.md
+    for (const untouched of ['nora/greeting.md', 'nora/AGENTS.md', 'nora/SOUL.md']) {
+        const text = read(untouched);
+        assert.ok(!text.includes('Milo'), `${untouched} must remain untouched without Milo feedback text`);
+    }
+});
