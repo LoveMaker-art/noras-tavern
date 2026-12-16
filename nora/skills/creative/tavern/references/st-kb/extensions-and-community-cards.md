@@ -63,4 +63,4 @@
   - **Sprites 表情立绘**：`st.sprites.manage`（只读 `list`；确认后 `upload` ≤12 MiB 图片、`delete`、`update_settings`）；
   - **Gallery 图库文件管理**：`st.gallery.manage`（只读 `list_folders`/`list`；确认后 `upload` ≤12 MiB 已有本地图片、`delete`——严格仅做已有文件管理，绝不生图）；
   - **Assets 资源包**：`st.assets.manage`（只读 `list`/`list_character`；确认后 `delete`）。
-- **刷新提醒**：扩展安装、更新、启停、卸载或配置修改后，回复**首行必须加粗**：`**请先刷新 SillyTavern 页面再继续操作**`。
+- **刷新提醒**：扩展安装、更新、启停、卸载或配置修改后（`reloadRequired: true`），不再硬贴顶行加粗横幅，用自然熟人口吻在正文或结尾提醒玩家刷新一下酒馆页面生效（如同时涉及连接、美化或预设，顺带提醒刷新前别在旧页面点保存）。

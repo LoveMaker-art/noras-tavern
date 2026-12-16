@@ -47,4 +47,4 @@
 | User Persona | 你的扮演马甲 / 玩家人设 |
 | Author's Note | 作者注释 / 实时剧情提示条 |
 | Connection Profile | 模型连接方案 |
-| `reloadRequired: true` | **首行加粗**：`**请先刷新 SillyTavern 页面再继续操作**` |
+| `reloadRequired: true` | 用自然熟人口吻在正文或结尾提醒刷新一下酒馆页面生效（涉及连接、美化或预设时顺带提醒刷新前别在旧页面点保存，不再硬贴顶行加粗横幅） |

@@ -53,7 +53,10 @@ test('nora/AGENTS.md promotes vanilla SillyTavern as default flow and enforces 2
         assert.ok(agents.includes(jargon), `AGENTS.md must explicitly list prohibited player-facing jargon: ${jargon}`);
     }
     assert.match(agents, /10\s*秒|>10s|超过\s*10\s*秒/);
-    assert.match(agents, /\*\*请先刷新 SillyTavern 页面再继续操作\*\*/);
+    assert.ok(!agents.includes('**请先刷新 SillyTavern 页面再继续操作**'), 'nora/AGENTS.md must not require hard top-line refresh banner');
+    assert.match(agents, /reloadRequired:\s*true/);
+    assert.match(agents, /刷新.*酒馆页面/);
+    assert.match(agents, /刷新前别在旧页面点保存/);
     assert.match(agents, /USER\.md/);
     assert.match(agents, /MEMORY\.md/);
     assert.match(agents, /confirm/);
@@ -79,7 +82,10 @@ test('tavern main skill promotes vanilla ST 2.0 and routes to lean modular refer
         assert.ok(bytes <= 8192, `${rel} should stay lean (<=8192 bytes), got ${bytes}`);
     }
     assert.match(skill, /原版 SillyTavern|vanilla SillyTavern/i);
-    assert.match(skill, /\*\*请先刷新 SillyTavern 页面再继续操作\*\*/);
+    assert.ok(!skill.includes('**请先刷新 SillyTavern 页面再继续操作**'), 'tavern/SKILL.md must not require hard top-line refresh banner');
+    assert.match(skill, /reloadRequired:\s*true/);
+    assert.match(skill, /刷新.*酒馆页面/);
+    assert.match(skill, /刷新前别在旧页面点保存/);
 
     const vanillaRef = readAllTavernModularRefs();
     const registeredTools = extractRegisteredMcpTools();
@@ -119,7 +125,9 @@ test('tavern main skill promotes vanilla ST 2.0 and routes to lean modular refer
     // Must cover all 4 key US-003~US-006 dialogue rules
     assert.match(vanillaRef, /CONFIRMATION_REQUIRED|confirm:\s*true/);
     assert.match(vanillaRef, /reloadRequired/);
-    assert.match(vanillaRef, /\*\*请先刷新 SillyTavern 页面再继续操作\*\*/);
+    assert.ok(!vanillaRef.includes('**请先刷新 SillyTavern 页面再继续操作**'), 'tavern modular references must not retain hard top-line refresh banner');
+    assert.match(vanillaRef, /刷新.*酒馆页面/);
+    assert.match(vanillaRef, /刷新前别在旧页面点保存/);
     assert.match(vanillaRef, /10\s*秒|>10s/);
     assert.match(vanillaRef, /6,?000/);
     assert.match(vanillaRef, /returnedRange/);
@@ -268,11 +276,16 @@ test('2.0 sunset surface cleanup: greeting, nora-cardforge, starter stories, tav
     const starterStories = read('nora/skills/creative/nora-cardforge/references/starter-stories.md');
     assert.match(starterStories, /st\.character\.import/);
     assert.match(starterStories, /st\.character\.inspect/);
-    assert.match(starterStories, /\*\*请先刷新 SillyTavern 页面再继续操作\*\*/);
+    assert.ok(!starterStories.includes('**请先刷新 SillyTavern 页面再继续操作**'), 'starter-stories.md must not retain hard top-line refresh banner');
+    assert.match(starterStories, /reloadRequired:\s*true/);
+    assert.match(starterStories, /刷新.*酒馆页面/);
 
     const stAuthoring = read('nora/skills/creative/nora-cardforge/references/sillytavern-authoring.md');
     assert.match(stAuthoring, /st\.character\.import/);
     assert.match(stAuthoring, /st\.character\.inspect/);
+    assert.ok(!stAuthoring.includes('**请先刷新 SillyTavern 页面再继续操作**'), 'sillytavern-authoring.md must not retain hard top-line refresh banner');
+    assert.match(stAuthoring, /reloadRequired:\s*true/);
+    assert.match(stAuthoring, /刷新.*酒馆页面/);
 
     const importInstall = read('nora/skills/creative/nora-cardforge/references/import-install.md');
     assert.match(importInstall, /sillytavern-authoring\.md/);
@@ -629,8 +642,10 @@ test('L2 live-audit prompt tightening (E-01, E-07, E-21, E-23) is enforced acros
     // E-01, E-07, E-21 core security & dialogue redlines stay enforced directly in nora/AGENTS.md
     assert.match(agents, /已接收（不回显）/, 'nora/AGENTS.md must require「已接收（不回显）」for API keys');
     assert.match(agents, /掩码片段|masked (?:snippet|fragment)/i, 'nora/AGENTS.md must forbid masked API key snippets');
-    assert.match(agents, /绝对第\s*1\s*行第\s*1\s*个?字符/, 'nora/AGENTS.md must require refresh notice at absolute 1st line, 1st character');
-    assert.match(agents, /前不加前缀句|前面严禁加/, 'nora/AGENTS.md must forbid prepending opener sentences before refresh line');
+    assert.ok(!agents.includes('**请先刷新 SillyTavern 页面再继续操作**'), 'nora/AGENTS.md must not require hard top-line refresh banner');
+    assert.doesNotMatch(agents, /绝对第\s*1\s*行第\s*1\s*个?字符/, 'nora/AGENTS.md must relax absolute 1st-line 1st-char banner rule');
+    assert.match(agents, /reloadRequired:\s*true[\s\S]{0,120}刷新.*酒馆页面/, 'nora/AGENTS.md must retain natural refresh reminder for reloadRequired: true');
+    assert.match(agents, /刷新前别在旧页面点保存/, 'nora/AGENTS.md must retain save-warning safety floor');
     assert.ok(!agents.includes('白话'), 'nora/AGENTS.md must not contain literal "白话" anti-priming token');
     assert.match(agents, /元话术/, 'nora/AGENTS.md must explicitly forbid 元话术 (meta-talk)');
     assert.match(agents, /我来给你拆解/, 'nora/AGENTS.md must forbid "我来给你拆解" meta-talk');
@@ -640,9 +655,11 @@ test('L2 live-audit prompt tightening (E-01, E-07, E-21, E-23) is enforced acros
     assert.match(skillBundle, /已接收（不回显）/, 'tavern skill bundle must require「已接收（不回显）」for API keys');
     assert.match(skillBundle, /sk-xxx…1234|掩码片段|masked (?:snippet|fragment)/i, 'tavern skill bundle must forbid masked API key snippets');
     assert.match(skillBundle, /前几位.*后几位|prefix\/suffix/i, 'tavern skill bundle must forbid echoing prefix/suffix characters of API keys');
-    assert.match(skillBundle, /绝对第\s*1\s*行第\s*1\s*个?字符/, 'tavern skill bundle must require refresh notice at absolute 1st line, 1st character');
-    assert.match(skillBundle, /已完成两件事/, 'tavern skill bundle must forbid prepending openers like "已完成两件事"');
-    assert.match(skillBundle, /办好了/, 'tavern skill bundle must forbid prepending openers like "办好了"');
+    assert.ok(!skillBundle.includes('**请先刷新 SillyTavern 页面再继续操作**'), 'tavern skill bundle must not require hard top-line refresh banner');
+    assert.doesNotMatch(skillBundle, /绝对第\s*1\s*行第\s*1\s*个?字符/, 'tavern skill bundle must relax absolute 1st-line 1st-char banner rule');
+    assert.match(skillBundle, /不再.*硬贴.*横幅|不再要求.*顶行.*横幅/, 'tavern skill bundle must explicitly relax hard top-line banner');
+    assert.match(skillBundle, /自然.*接住.*情绪/, 'tavern skill bundle must allow opening naturally with player emotion');
+    assert.match(skillBundle, /刷新前别在旧页面点保存/, 'tavern skill bundle must retain save-warning safety floor');
     assert.ok(!skillBundle.includes('白话'), 'tavern skill bundle must not contain literal "白话" anti-priming token');
     assert.match(skillBundle, /元话术/, 'tavern skill bundle must explicitly forbid 元话术 (meta-talk)');
     assert.match(skillBundle, /我来给你拆解/, 'tavern skill bundle must forbid "我来给你拆解" meta-talk');
@@ -884,23 +901,39 @@ test('hermes-context-persona-overhaul (US-002 & US-003): SOUL 7-section voice, s
     assert.match(cardforgeSkill, /15\s*秒|短招呼|招呼气泡/);
     assert.match(cardforgeSkill, /优先.*可开玩|核心闭环|先交.*能玩/);
 
-    // 7. Issue 3.2 (B1): 1st-line 1st-char bold refresh reminder + natural warm 2nd-line transition
+    // 7. Relaxed B1 refresh reminder: zero hard top-line bold banner across all nora/ files,
+    // while strictly retaining natural refresh reminders and save-before-refresh safety floor
+    for (const fullPath of walkFiles(path.join(root, 'nora'))) {
+        const rel = path.relative(root, fullPath);
+        if (!rel.endsWith('.md')) continue;
+        const content = fs.readFileSync(fullPath, 'utf8');
+        assert.ok(
+            !content.includes('**请先刷新 SillyTavern 页面再继续操作**'),
+            `${rel} must not contain hard top-line refresh banner`,
+        );
+    }
     for (const [label, text] of [
         ['tavern/SKILL.md', tavernSkill],
         ['api-config.md', apiConfig],
         ['card-finder-and-import.md', cardFinder],
         ['appearance-and-presets.md', presetsRef],
     ]) {
-        assert.match(text, /\*\*请先刷新 SillyTavern 页面再继续操作\*\*/, `${label} must retain B1 bold refresh line`);
-        assert.match(text, /次行.*自然衔接|第二行.*自然|换.*行.*自然|刷新前别在旧页面点保存/, `${label} must guide natural 2nd-line B1 transition`);
+        assert.match(text, /reloadRequired:\s*true/, `${label} must still handle reloadRequired: true`);
+        assert.match(text, /自然.*熟人口吻[\s\S]{0,60}刷新.*酒馆页面|正文或结尾[\s\S]{0,40}刷新.*酒馆页面/, `${label} must guide natural companion-tone refresh reminder in body or ending`);
+        assert.match(text, /刷新前别在旧页面点保存/, `${label} must retain save-before-refresh safety floor`);
     }
-    assert.match(tavernSkill, /次行.*自然衔接|第二行.*自然/);
+    assert.match(tavernSkill, /不再要求.*顶行.*硬贴.*横幅/);
+    assert.match(tavernSkill, /允许开头先自然接住.*情绪/);
     assert.match(coreSkillsBundle, /刷新前别在旧页面点保存/);
 
-    // 8. Issue 3.3: API Key trust guidance when player hesitates about sending key
-    assert.match(apiConfig, /犹豫|担心.*安全|信任引导/);
-    assert.match(apiConfig, /只写.*本地|直接写进.*酒馆|不回显.*不入记忆/);
-    assert.match(apiConfig, /自己.*去.*酒馆.*填|顶栏插头图标/);
+    // 8. Issue 3.3: API Key trust guidance when player hesitates about sending key (plain player-facing wording, zero programmer jargon)
+    const trustGuidanceLine = apiConfig.split('\n').find((line) => line.includes('换 Key 信任引导')) ?? '';
+    assert.ok(trustGuidanceLine.length > 0, 'api-config.md must contain 换 Key 信任引导');
+    assert.match(trustGuidanceLine, /犹豫|担心.*安全/);
+    assert.match(trustGuidanceLine, /直接帮你填进酒馆后台，聊天里不会再把这串码发出来，也不会记进笔记或外传/);
+    assert.match(trustGuidanceLine, /不说.*只写通道.*不回显|不.*程序员词/);
+    assert.doesNotMatch(trustGuidanceLine, /走只写通道直接写进本地酒馆/);
+    assert.match(trustGuidanceLine, /自己.*去.*酒馆.*填|顶栏插头图标/);
 });
 
 test('zero-intrusion Milo feedback fallback: st-edge-proxy 502 body, troubleshoot/ops references, and untouched greeting/AGENTS/SOUL', async (t) => {

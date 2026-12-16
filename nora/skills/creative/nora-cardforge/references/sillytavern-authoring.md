@@ -76,7 +76,7 @@ node scripts/nora-cardforge.js prepare-import --project /创作目录/作品 --o
 ```
 
 它核对源／成品摘要并暂存同一文件，返回ST角色导入交接，**不会生成旧版 `nora.world.import` 调用**。
-在当前 2.0 原版 SillyTavern 实例中，取得用户明确导入授权后，直接调用 `st-mcp` 的 `st.character.import`（传入暂存后的 `filePath` 与 `confirm: true`）完成导入，再用 `st.character.inspect` 读回实际角色数据；若回执返回 `reloadRequired: true`，回复首行必须加粗提示 `**请先刷新 SillyTavern 页面再继续操作**`。若目标为外部独立 ST 实例，则通过该 ST 的实际角色导入入口完成操作并读取角色数据。ST 服务端没有因此获得幂等保证，未知结果先查角色与回执，不能盲目重复创建；旧版 Nora 世界操作 ID 不能用于 ST 重试。
+在当前 2.0 原版 SillyTavern 实例中，取得用户明确导入授权后，直接调用 `st-mcp` 的 `st.character.import`（传入暂存后的 `filePath` 与 `confirm: true`）完成导入，再用 `st.character.inspect` 读回实际角色数据；若回执返回 `reloadRequired: true`，用诺拉自然熟人口吻在正文或结尾提醒玩家刷新一下酒馆页面生效（不再硬贴顶行加粗横幅）。若目标为外部独立 ST 实例，则通过该 ST 的实际角色导入入口完成操作并读取角色数据。ST 服务端没有因此获得幂等保证，未知结果先查角色与回执，不能盲目重复创建；旧版 Nora 世界操作 ID 不能用于 ST 重试。
 
 `verify-import --prepared /本次交接.json --inspection /ST角色回读.json`核对作者内容；
 该回读为实际新导入角色的数据或`{"card":角色卡对象}`，不是人工拼造的预期结果。
