@@ -137,6 +137,140 @@ class UpdaterSkillCliRoutingTests(unittest.TestCase):
         self.assertEqual(requests, [{'scope': 'desktop', 'action': 'status', 'confirm': False, 'noraHome': str(root)}])
         self.assertFalse((root / 'installer/skill-update/request.json').exists())
 
+    def test_terminal_block_codes_strip_stacks_and_emit_early_stop_envelope(self):
+        for code in (
+            'UPDATER_IDENTITY_INVALID',
+            'DESKTOP_SUNSET_UNSUPPORTED',
+            'UPDATE_RECOVERY_REQUIRED',
+            'VERIFICATION_FAILED',
+        ):
+            with self.subTest(code=code):
+                root, home, install, _, environment = self.installation()
+                task_script = install / 'apps/tavern-ops/updater/task.py'
+                payload = {
+                    'event': 'error',
+                    'code': code,
+                    'message': '校验未通过，未修改程序和用户数据。',
+                    'log': '/opt/data/installer/update-jobs/demo/worker.log',
+                    'diagnostic': {
+                        'name': 'Error',
+                        'code': code,
+                        'message': '校验未通过',
+                        'stack': (
+                            'Error: fail\n'
+                            '    at fail (/opt/data/apps/tavern-ops/installer/desktop/updater-capability.js:14:30)\n'
+                            '    at verifyReader (/opt/data/apps/tavern-ops/installer/desktop/updater-capability.js:194:5)'
+                        ),
+                    },
+                }
+                task_script.write_text(
+                    'import json, sys\n'
+                    f'print(json.dumps({payload!r}, ensure_ascii=False), file=sys.stderr)\n'
+                    'print("    at main (/opt/data/apps/tavern-ops/installer/desktop/updater-task.js:265:3)", file=sys.stderr)\n'
+                    'raise SystemExit(1)\n',
+                    encoding='utf-8',
+                )
+                result = subprocess.run(
+                    [sys.executable, '-B', str(SPEC.origin), '--check'],
+                    env=environment,
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                )
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout.strip(), '')
+                self.assertNotIn('updater-capability.js', result.stderr)
+                self.assertNotIn('updater-task.js', result.stderr)
+                self.assertNotIn('at fail', result.stderr)
+                envelope = json.loads(result.stderr.strip())
+                self.assertEqual(envelope['event'], 'error')
+                self.assertEqual(envelope['code'], code)
+                self.assertEqual(envelope['message'], payload['message'])
+                self.assertEqual(envelope['log'], payload['log'])
+                self.assertEqual(envelope['status'], 'blocked')
+                self.assertIs(envelope['terminal'], True)
+                self.assertIs(envelope['stopAndReport'], True)
+                self.assertIs(envelope['userDataTouched'], False)
+                self.assertTrue(isinstance(envelope.get('nextAction'), str) and envelope['nextAction'].strip())
+                self.assertNotIn('diagnostic', envelope)
+
+    def test_non_terminal_errors_pass_through_unchanged(self):
+        root, home, install, _, environment = self.installation()
+        task_script = install / 'apps/tavern-ops/updater/task.py'
+        payload = {
+            'event': 'error',
+            'code': 'UPDATER_REQUEST_FAILED',
+            'message': '网络请求超时，请稍后重试。',
+        }
+        task_script.write_text(
+            'import json, sys\n'
+            f'print(json.dumps({payload!r}, ensure_ascii=False), file=sys.stderr)\n'
+            'raise SystemExit(1)\n',
+            encoding='utf-8',
+        )
+        result = subprocess.run(
+            [sys.executable, '-B', str(SPEC.origin), '--check'],
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        self.assertEqual(result.returncode, 1)
+        parsed = json.loads(result.stderr.strip())
+        self.assertEqual(parsed, payload)
+        self.assertNotIn('terminal', parsed)
+        self.assertNotIn('stopAndReport', parsed)
+
+    def test_terminal_block_in_nested_operation_failure_on_stdout_is_intercepted(self):
+        root, home, install, _, environment = self.installation()
+        task_script = install / 'apps/tavern-ops/updater/task.py'
+        payload = {
+            'event': 'result',
+            'ok': False,
+            'log': '/opt/data/installer/update-jobs/demo/worker.log',
+            'operation': {
+                'state': 'failed',
+                'currentFailure': {
+                    'code': 'UPDATE_RECOVERY_REQUIRED',
+                    'guidance': {'title': '上次更新仍需恢复。'},
+                },
+            },
+        }
+        task_script.write_text(
+            'import json\n'
+            f'print(json.dumps({payload!r}, ensure_ascii=False))\n'
+            'raise SystemExit(1)\n',
+            encoding='utf-8',
+        )
+        result = subprocess.run(
+            [sys.executable, '-B', str(SPEC.origin), '--apply', '--confirm'],
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout.strip(), '')
+        envelope = json.loads(result.stderr.strip())
+        self.assertEqual(envelope['code'], 'UPDATE_RECOVERY_REQUIRED')
+        self.assertEqual(envelope['status'], 'blocked')
+        self.assertIs(envelope['terminal'], True)
+        self.assertIs(envelope['stopAndReport'], True)
+        self.assertIs(envelope['userDataTouched'], False)
+        self.assertEqual(envelope['log'], '/opt/data/installer/update-jobs/demo/worker.log')
+
+    def test_updater_skill_enforces_terminal_early_stop_without_full_disk_scan(self):
+        skill_text = (SKILL_ROOT / 'system/nora-updater/SKILL.md').read_text(encoding='utf-8')
+        self.assertNotIn('before further diagnosis', skill_text)
+        for token in (
+            'stopAndReport',
+            'UPDATER_IDENTITY_INVALID',
+            'DESKTOP_SUNSET_UNSUPPORTED',
+            'UPDATE_RECOVERY_REQUIRED',
+            'VERIFICATION_FAILED',
+        ):
+            self.assertIn(token, skill_text)
+
 
 class UpdaterSkillEnvironmentTests(unittest.TestCase):
     def test_legacy_desktop_transport_cannot_check_or_submit_updates(self):
