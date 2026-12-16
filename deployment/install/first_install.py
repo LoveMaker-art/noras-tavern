@@ -27,6 +27,7 @@ import uuid
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 HOST_HOOK = Path("hooks/tavern-liveware-register")
+VOICE_ECHO_PLUGIN = Path("plugins/nora-voice-echo")
 _installation_state = None
 
 
@@ -160,7 +161,7 @@ class FirstInstallJournal:
     STATE = {name.removeprefix('tavern-state/') for name in TAVERN if name.startswith('tavern-state/')}
     LEGACY_STATE = STATE - VANILLA_STATE
     HERMES = _recovery.MANAGED | {'config.yaml', 'AGENTS.md', 'AGENTS.md.bak', 'nora-instance.json',
-        'hooks/tavern-liveware-register', 'clawchat/greeting.md', 'clawchat/nora-greeting.json',
+        'hooks/tavern-liveware-register', 'plugins/nora-voice-echo', 'clawchat/greeting.md', 'clawchat/nora-greeting.json',
         'clawchat/greeting.nora-example.md', 'plugins/clawchat/clawchat_gateway/adapter.py',
         'plugins/clawchat/clawchat_gateway/storage.py'} | {'skills/' + name for name in _recovery.SKILLS}
 
@@ -701,7 +702,7 @@ class FirstInstallJournal:
                 or item['path'] in {'tavern-state/native-runtime/runs', 'tavern-state/native-runtime/dependencies.json',
                     'tavern-state/native-runtime/ready.json', 'tavern-state/vanilla-st',
                     'tavern-state/vanilla-st-runtime', 'tavern-state/vanilla-st-mode.json'})
-        return item['path'] in self.HERMES - {'config.yaml', 'AGENTS.md', 'AGENTS.md.bak', 'SOUL.md',
+        return item['path'] in self.HERMES - {'config.yaml', 'AGENTS.md', 'AGENTS.md.bak', 'SOUL.md', 'SOUL.md.bak',
             'SOUL.nora-tavern.example.md', 'clawchat/greeting.md', 'clawchat/greeting.nora-example.md', 'cron/jobs.json'}
 
     def restore(self, *, stop=None):
@@ -1079,6 +1080,17 @@ def install_host_hook(home: Path, source: Path, journal=None) -> str:
     return str(target)
 
 
+def install_managed_plugins(home: Path, source: Path, journal=None) -> list[str]:
+    origin = source / "ops" / VOICE_ECHO_PLUGIN
+    required = ("plugin.yaml", "__init__.py")
+    missing = [name for name in required if not (origin / name).is_file()]
+    if missing:
+        raise RuntimeError("发布包缺少受管回声插件：" + ", ".join(missing))
+    target = home / VOICE_ECHO_PLUGIN
+    copy_tree(origin, target, journal)
+    return [VOICE_ECHO_PLUGIN.name]
+
+
 def snapshot_targets(home: Path, targets: list[Path], backup: Path) -> list[dict]:
     records = []
     root = Path(filesystem_path(backup / "targets"))
@@ -1240,24 +1252,45 @@ def render_mcp(hermes_home: Path, install_root: Path, port: int = 8799, *, runti
     return yaml.safe_dump(config, allow_unicode=True, sort_keys=False).encode()
 
 
+def _managed_context_module(source: Path | None = None):
+    candidates = []
+    if source is not None:
+        candidates.append(Path(source) / "ops/updater/managed_context.py")
+    candidates.extend([
+        ROOT / "ops/updater/managed_context.py",
+        HERE.parent / "updater/managed_context.py",
+        HERE.parent / "shared/managed_context.py",
+    ])
+    for candidate in candidates:
+        if candidate.is_file():
+            return module_at("first_install_managed_context", candidate)
+    raise RuntimeError("无法定位受管上下文模块 managed_context.py")
+
+
 def install_soul(home: Path, source: Path, *, replace: bool, dedicated: bool = False, journal=None) -> dict:
     template = source / "ops/installer/templates/SOUL.md"
     if not template.is_file():
         raise RuntimeError("发布包缺少 Nora SOUL 模板")
+    template_bytes = template.read_bytes()
     target = home / "SOUL.md"
+    backup = home / "SOUL.md.bak"
     example = home / "SOUL.nora-tavern.example.md"
     write = journal.apply_bytes if journal is not None else atomic
-    if dedicated and target.exists() and not replace:
-        defaults = home / "hermes-agent/hermes_cli/default_soul.py"
-        if defaults.is_file():
-            upstream = module_at("nora_upstream_default_soul", defaults)
-            replace = target.read_text(encoding="utf-8").strip() == upstream.DEFAULT_SOUL_MD.strip()
-    if target.exists() and not replace:
-        write(example, template.read_bytes(), mode=0o600)
-        return {"status": "preserved-existing", "path": str(target), "example": str(example)}
-    replaced = target.exists()
-    write(target, template.read_bytes(), mode=0o600)
-    return {"status": "replaced-with-backup" if replaced else "installed", "path": str(target)}
+    current_bytes = target.read_bytes() if target.exists() else None
+    context = _managed_context_module(source)
+    decision = context.soul_upgrade_decision(home, current_bytes, template_bytes, replace=replace)
+    if decision == "install":
+        write(target, template_bytes, mode=0o600)
+        return {"status": "installed", "path": str(target)}
+    if decision == "unchanged":
+        return {"status": "unchanged", "path": str(target)}
+    if decision == "upgrade-with-backup":
+        write(backup, current_bytes, mode=0o600)
+        write(target, template_bytes, mode=0o600)
+        return {"status": "replaced-with-backup", "path": str(target), "backup": str(backup)}
+    if not (example.is_file() and example.read_bytes() == template_bytes):
+        write(example, template_bytes, mode=0o600)
+    return {"status": "preserved-existing", "path": str(target), "example": str(example)}
 
 
 def write_install_receipt(root: Path, manifest: dict, journal=None, *, runtime_mode: str | None = None) -> None:
@@ -1607,8 +1640,10 @@ def _install(args, operation_id, context_ref) -> dict:
             hermes_home / "AGENTS.md",
             hermes_home / "AGENTS.md.bak",
             hermes_home / "SOUL.md",
+            hermes_home / "SOUL.md.bak",
             hermes_home / "SOUL.nora-tavern.example.md",
             hermes_home / HOST_HOOK,
+            hermes_home / VOICE_ECHO_PLUGIN,
             hermes_home / "nora-instance.json",
             hermes_home / "cron/jobs.json",
             hermes_home / "clawchat/greeting.md",
@@ -1647,6 +1682,7 @@ def _install(args, operation_id, context_ref) -> dict:
             log("安装 Hermes skills、AGENTS 和 Nora MCP 配置")
             skills = install_skills(hermes_home, prepared_skills, journal)
             host_hook = install_host_hook(hermes_home, source, journal)
+            managed_plugins = install_managed_plugins(hermes_home, source, journal)
             agents = install_agents(hermes_home, document, journal)
             mcp_bytes = (
                 render_mcp(hermes_home, install_root, args.port, runtime_mode="vanilla-st")
@@ -1812,6 +1848,7 @@ def _install(args, operation_id, context_ref) -> dict:
             "hostHook": host_hook,
         },
         "skills": skills,
+        "plugins": managed_plugins,
         "soul": soul,
         "runtime": {
             "pid": runtime.get("pid") if vanilla_mode else runtime.get("native_pid"),

@@ -156,7 +156,7 @@ def build_release_bundle(
     for top_file in sorted((ROOT / "ops").iterdir()):
         if top_file.is_file() and not top_file.is_symlink():
             ops_files["ops/" + top_file.name] = top_file.read_bytes()
-    for sub in ("scripts", "updater", "installer", "hooks", "skills"):
+    for sub in ("scripts", "updater", "installer", "hooks", "plugins", "skills"):
         sub_root = ROOT / "ops" / sub
         for src_file in sorted(sub_root.rglob("*")):
             if src_file.is_file() and not src_file.is_symlink():

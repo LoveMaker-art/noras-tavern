@@ -24,7 +24,7 @@ SKILLS = {'creative/tavern','creative/tavern-ops','creative/nora-cardforge',
 RETIRED = {'tavern-world','tavern-runtime-plugins','tavern-continuity',
            'tavern-story-profile','tavern-frontend','tavern-world-visuals',
            'system/model-provider-config'}
-MANAGED = {'SOUL.md','SOUL.nora-tavern.example.md','nora-installation.json',
+MANAGED = {'SOUL.md','SOUL.md.bak','SOUL.nora-tavern.example.md','nora-installation.json',
            'cron/jobs.json','clawchat-skills','scripts/nora-instance.py',
            'scripts/nora-tavern-update-check.py','scripts/nora-tavern-card-send.py'}
 CRON_RUNTIME_FIELDS = {'last_run_at','last_status','last_error','last_delivery_error',
@@ -504,9 +504,12 @@ def allowed_target(name, namespace, relative):
             for s in RETIRED
         )
     if name=='host-hook-tavern-liveware-register':return relative=='hooks/tavern-liveware-register'
+    if name=='plugin-nora-voice-echo':return relative=='plugins/nora-voice-echo'
     if name.startswith('clawchat-greeting-'):
         stem=name[len('clawchat-greeting-'):]
         return stem in ('adapter','storage') and relative=='plugins/clawchat/clawchat_gateway/'+stem+'.py'
+    if re.fullmatch(r'nora-soul-\d+',name):
+        return relative in {'SOUL.md','SOUL.md.bak','SOUL.nora-tavern.example.md'}
     return bool(re.fullmatch(r'nora-context-\d+',name)) and relative in {
         'clawchat/greeting.md','clawchat/greeting.nora-example.md',
         'clawchat/nora-greeting.json','scripts/nora-instance.py'}

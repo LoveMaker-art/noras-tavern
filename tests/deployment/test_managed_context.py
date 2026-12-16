@@ -170,7 +170,8 @@ class ManagedContextTests(unittest.TestCase):
                      "ops/installer/templates/greeting.md", "ops/installer/templates/SOUL.md",
                      "ops/skills/agents-tavern.md", "ops/scripts/nora-instance.py",
                      "ops/hooks/tavern-liveware-register/HOOK.yaml", "ops/hooks/tavern-liveware-register/handler.py",
-                     "ops/hooks/tavern-liveware-register/run.sh"):
+                     "ops/hooks/tavern-liveware-register/run.sh",
+                     "ops/plugins/nora-voice-echo/plugin.yaml", "ops/plugins/nora-voice-echo/__init__.py"):
             target = source / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / name, target)
@@ -258,6 +259,7 @@ class ManagedContextTests(unittest.TestCase):
                     for name, value in {"python_layout": None, "changed_roots": set(),
                                         "roots_with_unmanaged_files": set(), "prepare_dependencies": {},
                                         "prepare_skills": {}, "prepare_host_hook_swap": None,
+                                        "prepare_voice_echo_plugin_swap": None,
                                         "port_open": True, "render_mcp": b"unrelated: preserve\n"}.items():
                         stack.enter_context(patch.object(UPDATER, name, return_value=value))
                     stack.enter_context(patch.object(UPDATER, "module_at", side_effect=modules))

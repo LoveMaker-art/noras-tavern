@@ -132,6 +132,7 @@ class IncrementalUpdateTests(unittest.TestCase):
                 "python_layout": None, "changed_roots": set(), "roots_with_unmanaged_files": set(),
                 "prepare_dependencies": {}, "prepare_skills": {}, "merged_agents": b"managed instructions",
                 "render_mcp": b"mcp_servers: {}", "prepare_host_hook_swap": None,
+                "prepare_voice_echo_plugin_swap": None,
                 "copy_host_backup": None, "port_open": False,
             }
             stack.enter_context(mock.patch.dict("os.environ"))
@@ -332,13 +333,19 @@ class IncrementalUpdateTests(unittest.TestCase):
             "ops/scripts/install-hermes-skills.py": b"skills",
             "ops/updater/update.py": b"updater",
             "ops/updater/hermes_context_hygiene.py": b"hygiene",
+            "ops/plugins/nora-voice-echo/plugin.yaml": b"name: nora-voice-echo\n",
+            "ops/plugins/nora-voice-echo/__init__.py": b"def register(ctx): pass\n",
             "ops/skills/agents-tavern.md": b"agents",
             "ops/skills/creative/nora-cardforge/SKILL.md": b"cardforge",
         }
         groups = {
             "nora-runtime": ["app/native-runtime.json", "app/story_profile_runtime/manifest.json"],
             "nora-mcp": ["nora-mcp/dist/server.js", "nora-mcp/npm-shrinkwrap.json"],
-            "operations": ["ops/scripts/install-hermes-skills.py"],
+            "operations": [
+                "ops/scripts/install-hermes-skills.py",
+                "ops/plugins/nora-voice-echo/plugin.yaml",
+                "ops/plugins/nora-voice-echo/__init__.py",
+            ],
             "updater": ["ops/updater/update.py", "ops/updater/hermes_context_hygiene.py"],
             "skills": ["ops/skills/agents-tavern.md", "ops/skills/creative/nora-cardforge/SKILL.md"],
         }

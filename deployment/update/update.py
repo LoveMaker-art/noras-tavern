@@ -65,7 +65,8 @@ UPDATE_CHECK_FILES = (UPDATE_CHECK_SCRIPT, "nora-tavern-card-send.py", "nora-ins
 UPDATE_CHECK_PATHS = (*(f'scripts/{name}' for name in UPDATE_CHECK_FILES), 'cron/jobs.json')
 NORA_USER_CHAR_LIMIT = 2000
 HOST_HOOK = Path("hooks/tavern-liveware-register")
-MANAGED_BACKUP_FILES = ("SOUL.md", "SOUL.nora-tavern.example.md",
+VOICE_ECHO_PLUGIN = Path("plugins/nora-voice-echo")
+MANAGED_BACKUP_FILES = ("SOUL.md", "SOUL.md.bak", "SOUL.nora-tavern.example.md",
                         "nora-installation.json", "cron/jobs.json", "clawchat-skills")
 
 
@@ -1118,6 +1119,22 @@ def prepare_host_hook_swap(hermes_home, source, prepared_root):
     prepared = prepared_root / HOST_HOOK.name
     shutil.copytree(origin, prepared, symlinks=False)
     return "host-hook-tavern-liveware-register", prepared, target
+
+
+def prepare_voice_echo_plugin_swap(hermes_home, source, prepared_root):
+    origin = Path(source) / "ops" / VOICE_ECHO_PLUGIN
+    required = ("plugin.yaml", "__init__.py")
+    missing = [name for name in required if not (origin / name).is_file()]
+    if missing:
+        raise RuntimeError("发布包缺少受管回声插件：" + ", ".join(missing))
+    target = Path(hermes_home) / VOICE_ECHO_PLUGIN
+    if trees_equal(origin, target):
+        return None
+    prepared_root = Path(prepared_root)
+    prepared_root.mkdir(parents=True, exist_ok=True)
+    prepared = prepared_root / VOICE_ECHO_PLUGIN.name
+    shutil.copytree(origin, prepared, symlinks=False)
+    return "plugin-nora-voice-echo", prepared, target
 
 
 def hermes_model(hermes_home, source):
@@ -2369,6 +2386,9 @@ def _install_vanilla_st(
     context = module_at("release_managed_context", source / "ops/updater/managed_context.py")
     context_swaps, greeting_report = context.prepare_greeting(hermes_home, source, work / "greeting")
     swaps.extend(context_swaps)
+    if (source / "ops/installer/templates/SOUL.md").is_file() and hasattr(context, "prepare_soul"):
+        soul_swaps, _soul_report = context.prepare_soul(hermes_home, source, work / "soul")
+        swaps.extend(soul_swaps)
     if ops_changed:
         swaps.append(("ops", source / "ops", roots["ops"]))
     if mcp_changed:
@@ -2378,6 +2398,9 @@ def _install_vanilla_st(
     host_hook = prepare_host_hook_swap(hermes_home, source, work / "host-hooks")
     if host_hook:
         swaps.append(host_hook)
+    voice_echo_plugin = prepare_voice_echo_plugin_swap(hermes_home, source, work / "managed-plugins")
+    if voice_echo_plugin:
+        swaps.append(voice_echo_plugin)
     gateway_patch = module_at("release_clawchat_greeting_patch", source / "ops/updater/clawchat_greeting_patch.py")
     gateway_swaps, gateway_report = gateway_patch.prepare(hermes_home, work / "clawchat-greeting")
     swaps.extend(gateway_swaps)
@@ -2874,6 +2897,9 @@ def install(args):
             host_hook = prepare_host_hook_swap(hermes_home, source, work / "host-hooks")
             if host_hook:
                 swaps.append(host_hook)
+            voice_echo_plugin = prepare_voice_echo_plugin_swap(hermes_home, source, work / "managed-plugins")
+            if voice_echo_plugin:
+                swaps.append(voice_echo_plugin)
             gateway_patch = module_at("release_clawchat_greeting_patch", source / "ops/updater/clawchat_greeting_patch.py")
             gateway_swaps, gateway_report = gateway_patch.prepare(hermes_home, work / "clawchat-greeting")
             swaps.extend(gateway_swaps)
@@ -3072,9 +3098,9 @@ def install(args):
                 else:
                     log("应用非运行时更新，Tavern 保持运行")
                 if managed:
-                    journal.mark_metadata([hermes_home/name for name in ('SOUL.md','SOUL.nora-tavern.example.md')])
+                    journal.mark_metadata([hermes_home/name for name in ('SOUL.md','SOUL.md.bak','SOUL.nora-tavern.example.md')])
                     helpers.install_soul(hermes_home, source, replace=False, dedicated=True)
-                    journal.finish_metadata([hermes_home/name for name in ('SOUL.md','SOUL.nora-tavern.example.md')])
+                    journal.finish_metadata([hermes_home/name for name in ('SOUL.md','SOUL.md.bak','SOUL.nora-tavern.example.md')])
                 for name, prepared, target in swaps:
                     saved = backup / "trees" / name
                     if journal is not None:

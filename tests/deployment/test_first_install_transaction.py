@@ -487,7 +487,8 @@ class FirstInstallTransactionTests(unittest.TestCase):
         (source / 'ops/skills/agents-tavern.md').write_text('Nora fixture instructions\n')
         for relative in ('ops/updater/managed_context.py', 'ops/updater/clawchat_greeting_patch.py',
                          'ops/scripts/nora-instance.py', 'ops/installer/templates/greeting.md',
-                         'ops/installer/templates/SOUL.md'):
+                         'ops/installer/templates/SOUL.md',
+                         'ops/plugins/nora-voice-echo/plugin.yaml', 'ops/plugins/nora-voice-echo/__init__.py'):
             target = source / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(first_install.ROOT / relative, target)

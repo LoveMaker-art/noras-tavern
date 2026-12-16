@@ -30,7 +30,8 @@ class FirstBootstrapEntry(unittest.TestCase):
             'ops/installer/templates/SOUL.md', 'ops/installer/templates/greeting.md',
             'ops/updater/managed_context.py', 'ops/updater/hermes_context_hygiene.py', 'ops/installer/nora_system.py',
             'ops/scripts/nora-instance.py', 'ops/scripts/nora-tavern-update-check.py',
-            'ops/hooks/tavern-liveware-register/handler.py', 'ops/updater/bundle.py',
+            'ops/hooks/tavern-liveware-register/handler.py', 'ops/plugins/nora-voice-echo/plugin.yaml',
+            'ops/plugins/nora-voice-echo/__init__.py', 'ops/updater/bundle.py',
             'ops/scripts/install-hermes-skills.py']}
         self.files['ops/installer/first_install.py'] = b"raise AssertionError('The real installer must never execute in this entry test')\n"
         for name in ['operation_cli.py', 'operation_control.py', 'operation_evidence.py']:

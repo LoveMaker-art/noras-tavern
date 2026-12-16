@@ -39,7 +39,8 @@ class FirstInstallSnapshotTests(unittest.TestCase):
                     (state / name).write_bytes(b'original user content')
                 for name in ('ops/updater/managed_context.py', 'ops/updater/clawchat_greeting_patch.py',
                              'ops/skills/agents-tavern.md', 'ops/installer/templates/SOUL.md',
-                             'ops/installer/templates/greeting.md', 'ops/scripts/nora-instance.py'):
+                             'ops/installer/templates/greeting.md', 'ops/scripts/nora-instance.py',
+                             'ops/plugins/nora-voice-echo/plugin.yaml', 'ops/plugins/nora-voice-echo/__init__.py'):
                     target = source / name
                     target.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(ROOT / name, target)
@@ -396,7 +397,8 @@ assert soul in load_soul_md(home_override=home), "SOUL identity not loaded separ
             (source / "ops/skills/agents-tavern.md").write_bytes(b"## Environment\n\nNora instructions.\n")
             (source / "ops/installer/templates/SOUL.md").write_text("Nora template")
             for name in ("ops/updater/managed_context.py", "ops/installer/templates/greeting.md",
-                         "ops/scripts/nora-instance.py"):
+                         "ops/scripts/nora-instance.py",
+                         "ops/plugins/nora-voice-echo/plugin.yaml", "ops/plugins/nora-voice-echo/__init__.py"):
                 target = source / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(ROOT / name, target)

@@ -229,6 +229,7 @@ def extract_bundle(directory, destination, manifest, *, roots=None):
                      "nora-mcp/dist/server.js", "nora-mcp/npm-shrinkwrap.json",
                      "ops/scripts/install-hermes-skills.py", "ops/updater/update.py",
                      "ops/updater/hermes_context_hygiene.py",
+                     "ops/plugins/nora-voice-echo/plugin.yaml", "ops/plugins/nora-voice-echo/__init__.py",
                      "ops/skills/agents-tavern.md", "ops/skills/creative/nora-cardforge/SKILL.md"):
         if required not in seen:
             raise ValueError("Incomplete full release: " + required)

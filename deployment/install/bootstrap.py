@@ -531,6 +531,8 @@ def extract_ops_runner(release_dir: Path, destination: Path, *, manifest_sha256=
         "ops/scripts/nora-instance.py",
         "ops/scripts/nora-tavern-update-check.py",
         "ops/hooks/tavern-liveware-register/handler.py",
+        "ops/plugins/nora-voice-echo/plugin.yaml",
+        "ops/plugins/nora-voice-echo/__init__.py",
         "ops/updater/bundle.py",
         "ops/installer/operation_control.py",
         "ops/installer/operation_cli.py",
