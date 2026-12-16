@@ -17,6 +17,7 @@ import {
   fetchCharacterCard,
   measureJsonChars,
   resolveSnapshotStateRoot,
+  stripEmptySensitivePlaceholders,
   truncateText,
 } from "./st-helpers.js";
 
@@ -947,6 +948,7 @@ export class VanillaStControlPlane {
     assertConfirmed(request.confirm);
     const safePresetName = assertSafeRelativeSegment(request.presetName.trim(), "presetName");
     let importedPreset: Record<string, unknown> | null = null;
+    let strippedEmptySensitiveKeys: string[] = [];
 
     if (request.importFilePath) {
       assertNotCredentialPath(request.importFilePath);
@@ -965,8 +967,13 @@ export class VanillaStControlPlane {
       if (!isRecord(parsedPreset)) {
         throw new NoraRequestError("Preset file must be a JSON object.", "NORA_PRESET_INVALID");
       }
-      assertNoSensitiveFields(parsedPreset, "preset");
-      importedPreset = parsedPreset;
+      const { sanitized: cleanedPreset, strippedKeys } = stripEmptySensitivePlaceholders(parsedPreset, "preset");
+      if (!isRecord(cleanedPreset)) {
+        throw new NoraRequestError("Preset file must be a JSON object.", "NORA_PRESET_INVALID");
+      }
+      assertNoSensitiveFields(cleanedPreset, "preset");
+      importedPreset = cleanedPreset;
+      strippedEmptySensitiveKeys = strippedKeys;
     }
 
     const { envelope, settings } = await this.readSettings();
@@ -1077,6 +1084,7 @@ export class VanillaStControlPlane {
       reloadRequired: true,
       presetName: safePresetName,
       updatedFields: Object.keys(oaiPatch),
+      ...(request.importFilePath ? { strippedEmptySensitiveKeys } : {}),
       preEditSnapshot,
     };
   }
