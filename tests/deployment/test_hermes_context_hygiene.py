@@ -1,0 +1,442 @@
+"""TDD tests for US-001: Hermes context hygiene single source of truth and integration."""
+from __future__ import annotations
+
+import importlib.util
+import json
+import sqlite3
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _resolve_file(source_rel: str, projected_rel: str) -> Path:
+    src = REPO_ROOT / source_rel
+    if src.is_file():
+        return src
+    return REPO_ROOT / projected_rel
+
+
+def _load_module(name: str, source_rel: str, projected_rel: str):
+    path = _resolve_file(source_rel, projected_rel)
+    if not path.is_file():
+        raise FileNotFoundError(f"Module not found at {source_rel} or {projected_rel}")
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Cannot load module from {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _load_yaml():
+    try:
+        import yaml
+        return yaml
+    except ModuleNotFoundError:
+        import io
+        from ruamel.yaml import YAML as _RuamelYAML
+
+        class _Compat:
+            @staticmethod
+            def safe_load(stream):
+                return _RuamelYAML(typ="safe").load(stream)
+
+            @staticmethod
+            def safe_dump(data, *, allow_unicode=True, sort_keys=False):
+                y = _RuamelYAML(typ="safe")
+                y.default_flow_style = False
+                y.allow_unicode = allow_unicode
+                y.sort_base_mapping_type_on_output = sort_keys
+                buf = io.StringIO()
+                y.dump(data, buf)
+                return buf.getvalue()
+
+        return _Compat
+
+
+EXPECTED_DISABLED_TOOLSETS = (
+    "code_execution",
+    "delegation",
+    "todo",
+    "kanban",
+    "desktop_ui",
+    "computer_use",
+)
+
+PROTECTED_TOOLSETS = (
+    "browser",
+    "cronjob",
+    "web",
+    "vision",
+    "terminal",
+    "file",
+    "memory",
+    "skills",
+    "nora-mcp",
+)
+
+EXPECTED_DISABLED_SKILLS = (
+    # Apple (4)
+    "apple-notes",
+    "apple-reminders",
+    "findmy",
+    "imessage",
+    # Coding agents (4)
+    "claude-code",
+    "codex",
+    "computer-use",
+    "hermes-agent",
+    # Software engineering (9)
+    "sdlc-review",
+    "codebase-inspection",
+    "dogfood",
+    "github",
+    "requesting-code-review",
+    "simplify-code",
+    "spike",
+    "systematic-debugging",
+    "test-driven-development",
+    # Code visuals / audio-video dev (9)
+    "architecture-diagram",
+    "ascii-video",
+    "baoyu-infographic",
+    "claude-design",
+    "humanizer",
+    "manim-video",
+    "p5js",
+    "popular-web-designs",
+    "songwriting-and-ai-music",
+    # Office / email / notes / research / social (16; pdf rescued)
+    "email-inbox-triage",
+    "himalaya",
+    "youtube-content",
+    "obsidian",
+    "document-to-action-items",
+    "google-workspace",
+    "maps",
+    "meeting-action-items",
+    "microsoft-office",
+    "product-price-monitor",
+    "teams-meeting-pipeline",
+    "weekly-review-planning",
+    "arxiv",
+    "competitor-news-monitor",
+    "grounded-citations",
+    "xurl",
+    # ClawChat dev-oriented platform skills (3)
+    "clawchat-liveware-dev",
+    "clawchat-liveware-sample",
+    "clawchat-orchestration",
+)
+
+PROTECTED_SKILLS = (
+    # Nora 6
+    "tavern",
+    "nora-cardforge",
+    "tavern-ops",
+    "nora-model-config",
+    "nora-updater",
+    "nora-skill-library",
+    # ClawChat 3
+    "clawchat-core",
+    "clawchat-liveware",
+    "clawchat-set-greeting",
+    # General 2
+    "blocked-page-recovery",
+    "pdf",
+)
+
+
+def _create_memory_store(db_path: Path, fact_count: int) -> None:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute("CREATE TABLE facts (id INTEGER PRIMARY KEY, content TEXT)")
+        for idx in range(fact_count):
+            conn.execute("INSERT INTO facts (content) VALUES (?)", (f"fact-{idx}",))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+class HermesContextHygieneTests(unittest.TestCase):
+    def setUp(self):
+        self.hygiene = _load_module(
+            "test_hermes_context_hygiene_mod",
+            "deployment/shared/hermes_context_hygiene.py",
+            "ops/updater/hermes_context_hygiene.py",
+        )
+        self.yaml = _load_yaml()
+        self.tmp = tempfile.TemporaryDirectory(prefix="nora-hygiene-test-")
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        self.home = self.root / "hermes"
+        self.home.mkdir()
+
+    def _read_config(self) -> dict:
+        return self.yaml.safe_load((self.home / "config.yaml").read_text(encoding="utf-8"))
+
+    def test_exact_45_disabled_skills_and_6_disabled_toolsets(self):
+        self.assertEqual(len(EXPECTED_DISABLED_SKILLS), 45)
+        self.assertEqual(len(set(EXPECTED_DISABLED_SKILLS)), 45)
+        self.assertEqual(tuple(self.hygiene.MANAGED_DISABLED_SKILLS), EXPECTED_DISABLED_SKILLS)
+        self.assertEqual(tuple(self.hygiene.MANAGED_DISABLED_TOOLSETS), EXPECTED_DISABLED_TOOLSETS)
+        for protected in PROTECTED_SKILLS:
+            self.assertNotIn(protected, self.hygiene.MANAGED_DISABLED_SKILLS)
+        for protected in PROTECTED_TOOLSETS:
+            self.assertNotIn(protected, self.hygiene.MANAGED_DISABLED_TOOLSETS)
+
+    def test_fresh_instance_applies_full_context_hygiene(self):
+        (self.home / "config.yaml").write_text(
+            "memory:\n  user_profile_enabled: false\n  provider: holographic\n",
+            encoding="utf-8",
+        )
+        report = self.hygiene.apply_hermes_context_hygiene(self.home)
+        self.assertTrue(report["changed"])
+        self.assertEqual(report["holographicAction"], "disabled")
+
+        cfg = self._read_config()
+        self.assertIs(cfg["agent"]["tool_use_enforcement"], False)
+        self.assertIs(cfg["agent"]["execution_guidance"], False)
+        self.assertIs(cfg["agent"]["task_completion_guidance"], False)
+        self.assertIs(cfg["agent"]["parallel_tool_call_guidance"], True)
+
+        for toolset in EXPECTED_DISABLED_TOOLSETS:
+            self.assertIn(toolset, cfg["agent"]["disabled_toolsets"])
+        for kept in PROTECTED_TOOLSETS:
+            self.assertNotIn(kept, cfg["agent"]["disabled_toolsets"])
+
+        self.assertEqual(cfg["skills"]["creation_nudge_interval"], 0)
+        self.assertEqual(len(cfg["skills"]["disabled"]), 45)
+        for skill in EXPECTED_DISABLED_SKILLS:
+            self.assertIn(skill, cfg["skills"]["disabled"])
+        for kept in PROTECTED_SKILLS:
+            self.assertNotIn(kept, cfg["skills"]["disabled"])
+
+        self.assertIs(cfg["memory"]["user_profile_enabled"], True)
+        self.assertEqual(cfg["memory"]["provider"], "")
+        self.assertIn("nora-voice-echo", cfg["plugins"]["enabled"])
+
+    def test_zero_facts_memory_store_disables_holographic_in_both_locations(self):
+        for rel in ("memory_store.db", "memories/memory_store.db"):
+            with self.subTest(db=rel):
+                home = self.root / ("zero-" + rel.replace("/", "_"))
+                home.mkdir(parents=True)
+                _create_memory_store(home / rel, 0)
+                (home / "config.yaml").write_text(
+                    "memory:\n  provider: holographic\n  user_profile_enabled: false\n",
+                    encoding="utf-8",
+                )
+                report = self.hygiene.apply_hermes_context_hygiene(home)
+                self.assertEqual(report["holographicFacts"], 0)
+                self.assertEqual(report["holographicAction"], "disabled")
+                cfg = self.yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))
+                self.assertIs(cfg["memory"]["user_profile_enabled"], True)
+                self.assertEqual(cfg["memory"]["provider"], "")
+
+    def test_existing_facts_preserves_holographic_and_applies_other_hygiene(self):
+        for rel in ("memory_store.db", "memories/memory_store.db"):
+            with self.subTest(db=rel):
+                home = self.root / ("facts-" + rel.replace("/", "_"))
+                home.mkdir(parents=True)
+                _create_memory_store(home / rel, 3)
+                (home / "config.yaml").write_text(
+                    "memory:\n  provider: holographic\n  user_profile_enabled: false\n",
+                    encoding="utf-8",
+                )
+                report = self.hygiene.apply_hermes_context_hygiene(home)
+                self.assertEqual(report["holographicFacts"], 3)
+                self.assertEqual(report["holographicAction"], "preserved-existing-facts")
+                cfg = self.yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))
+                self.assertIs(cfg["memory"]["user_profile_enabled"], True)
+                self.assertEqual(cfg["memory"]["provider"], "holographic")
+                self.assertIs(cfg["agent"]["execution_guidance"], False)
+                self.assertIs(cfg["agent"]["parallel_tool_call_guidance"], True)
+                self.assertEqual(cfg["skills"]["creation_nudge_interval"], 0)
+                self.assertIn("nora-voice-echo", cfg["plugins"]["enabled"])
+
+    def test_corrupt_nonempty_memory_store_fails_safe_preserving_holographic(self):
+        (self.home / "memory_store.db").write_bytes(b"not a valid sqlite file payload")
+        (self.home / "config.yaml").write_text(
+            "memory:\n  provider: holographic\n  user_profile_enabled: false\n",
+            encoding="utf-8",
+        )
+        report = self.hygiene.apply_hermes_context_hygiene(self.home)
+        self.assertIsNone(report["holographicFacts"])
+        self.assertEqual(report["holographicAction"], "preserved-unreadable-store")
+        cfg = self._read_config()
+        self.assertIs(cfg["memory"]["user_profile_enabled"], True)
+        self.assertEqual(cfg["memory"]["provider"], "holographic")
+
+    def test_preserves_providers_keys_third_party_plugins_and_custom_disabled_lists(self):
+        original = {
+            "model": {"default": "deepseek/deepseek-chat", "provider": "deepseek"},
+            "providers": {
+                "deepseek": {"api_key": "sk-user-test-placeholder-0001", "base_url": "https://api.deepseek.com/v1"},
+            },
+            "mcp_servers": {"custom_mcp": {"command": "node", "args": ["custom.js"]}},
+            "agent": {
+                "max_turns": 40,
+                "disabled_toolsets": ["custom_toolset", "code_execution"],
+            },
+            "skills": {
+                "external_dirs": ["/opt/user-skills"],
+                "disabled": ["user-custom-disabled-skill", "github"],
+            },
+            "memory": {
+                "user_char_limit": 2400,
+                "memory_char_limit": 2200,
+                "provider": "honcho",
+                "user_profile_enabled": False,
+            },
+            "plugins": {
+                "enabled": ["clawchat", "third-party-plugin"],
+                "disabled": ["user-disabled-plugin"],
+            },
+        }
+        (self.home / "config.yaml").write_text(
+            self.yaml.safe_dump(original, allow_unicode=True, sort_keys=False),
+            encoding="utf-8",
+        )
+        self.hygiene.apply_hermes_context_hygiene(self.home)
+        cfg = self._read_config()
+
+        self.assertEqual(cfg["model"], original["model"])
+        self.assertEqual(cfg["providers"], original["providers"])
+        self.assertEqual(cfg["mcp_servers"], original["mcp_servers"])
+        self.assertEqual(cfg["agent"]["max_turns"], 40)
+        self.assertIn("custom_toolset", cfg["agent"]["disabled_toolsets"])
+        self.assertEqual(cfg["agent"]["disabled_toolsets"].count("code_execution"), 1)
+        self.assertEqual(cfg["skills"]["external_dirs"], ["/opt/user-skills"])
+        self.assertIn("user-custom-disabled-skill", cfg["skills"]["disabled"])
+        self.assertEqual(cfg["skills"]["disabled"].count("github"), 1)
+        self.assertEqual(len(cfg["skills"]["disabled"]), 46)
+        self.assertEqual(cfg["memory"]["user_char_limit"], 2400)
+        self.assertEqual(cfg["memory"]["memory_char_limit"], 2200)
+        self.assertEqual(cfg["memory"]["provider"], "honcho")
+        self.assertIs(cfg["memory"]["user_profile_enabled"], True)
+        self.assertEqual(cfg["plugins"]["enabled"], ["clawchat", "third-party-plugin", "nora-voice-echo"])
+        self.assertEqual(cfg["plugins"]["disabled"], ["user-disabled-plugin"])
+
+    def test_respects_user_disabled_nora_voice_echo_plugin(self):
+        (self.home / "config.yaml").write_text(
+            "plugins:\n  enabled:\n    - clawchat\n  disabled:\n    - nora-voice-echo\n",
+            encoding="utf-8",
+        )
+        report = self.hygiene.apply_hermes_context_hygiene(self.home)
+        self.assertEqual(report["voiceEchoPlugin"], "respected-user-disabled")
+        cfg = self._read_config()
+        self.assertEqual(cfg["plugins"]["disabled"], ["nora-voice-echo"])
+        self.assertEqual(cfg["plugins"]["enabled"], ["clawchat"])
+
+    def test_idempotent_on_repeated_calls(self):
+        (self.home / "config.yaml").write_text("model:\n  default: test\n", encoding="utf-8")
+        first = self.hygiene.apply_hermes_context_hygiene(self.home)
+        self.assertTrue(first["changed"])
+        bytes_after_first = (self.home / "config.yaml").read_bytes()
+
+        second = self.hygiene.apply_hermes_context_hygiene(self.home)
+        self.assertFalse(second["changed"])
+        self.assertEqual((self.home / "config.yaml").read_bytes(), bytes_after_first)
+
+    def test_symlink_config_rejected_without_modification(self):
+        outside = self.root / "outside.yaml"
+        outside.write_text("keep: true\n", encoding="utf-8")
+        (self.home / "config.yaml").symlink_to(outside)
+        with self.assertRaises(RuntimeError):
+            self.hygiene.apply_hermes_context_hygiene(self.home)
+        self.assertEqual(outside.read_text(encoding="utf-8"), "keep: true\n")
+
+    def test_update_and_first_install_render_mcp_integrate_hygiene(self):
+        updater_path = REPO_ROOT / "ops/updater/update.py"
+        installer_path = REPO_ROOT / "ops/installer/first_install.py"
+        if not (updater_path.is_file() and installer_path.is_file()):
+            # Raw author tree without materialized external maintenance inputs:
+            # verify wiring directly in source files (full runtime execution runs under tooling/run.mjs).
+            update_src = (REPO_ROOT / "deployment/update/update.py").read_text(encoding="utf-8")
+            install_src = (REPO_ROOT / "deployment/install/first_install.py").read_text(encoding="utf-8")
+            self.assertIn("hermes_context_hygiene.py", update_src)
+            self.assertIn("merge_hermes_context_hygiene", update_src)
+            self.assertIn("hermes_context_hygiene.py", install_src)
+            self.assertIn("merge_hermes_context_hygiene", install_src)
+            return
+
+        updater_dir = str(updater_path.parent)
+        if updater_dir not in sys.path:
+            sys.path.insert(0, updater_dir)
+        updater = _load_module("test_hygiene_updater", "deployment/update/update.py", "ops/updater/update.py")
+        installer = _load_module("test_hygiene_installer", "deployment/install/first_install.py", "ops/installer/first_install.py")
+
+        tavern = self.root / "tavern"
+        tavern.mkdir()
+        (self.home / "config.yaml").write_text(
+            "model:\n  default: deepseek-chat\nmemory:\n  provider: holographic\n  user_profile_enabled: false\n",
+            encoding="utf-8",
+        )
+        rendered_update = updater.render_mcp(self.home, tavern, 8000, runtime_mode="vanilla-st")
+        parsed_update = self.yaml.safe_load(rendered_update)
+        self.assertIs(parsed_update["agent"]["execution_guidance"], False)
+        self.assertIs(parsed_update["agent"]["tool_use_enforcement"], False)
+        self.assertIs(parsed_update["agent"]["task_completion_guidance"], False)
+        self.assertIs(parsed_update["agent"]["parallel_tool_call_guidance"], True)
+        self.assertEqual(parsed_update["skills"]["creation_nudge_interval"], 0)
+        self.assertEqual(len(parsed_update["skills"]["disabled"]), 45)
+        self.assertIs(parsed_update["memory"]["user_profile_enabled"], True)
+        self.assertEqual(parsed_update["memory"]["provider"], "")
+        self.assertIn("nora-voice-echo", parsed_update["plugins"]["enabled"])
+        self.assertEqual(parsed_update["model"], {"default": "deepseek-chat"})
+
+        # Idempotent re-render with updated bytes
+        self.assertEqual(
+            updater.render_mcp(self.home, tavern, 8000, config_source=rendered_update, runtime_mode="vanilla-st"),
+            rendered_update,
+        )
+
+        # First install renders matching hygiene + preserves holographic when facts > 0
+        home_with_facts = self.root / "hermes-facts"
+        home_with_facts.mkdir()
+        _create_memory_store(home_with_facts / "memory_store.db", 2)
+        (home_with_facts / "config.yaml").write_text(
+            "memory:\n  provider: holographic\n  user_profile_enabled: false\n",
+            encoding="utf-8",
+        )
+        rendered_install = installer.render_mcp(home_with_facts, tavern, 8000, runtime_mode="vanilla-st")
+        parsed_install = self.yaml.safe_load(rendered_install)
+        self.assertIs(parsed_install["memory"]["user_profile_enabled"], True)
+        self.assertEqual(parsed_install["memory"]["provider"], "holographic")
+        self.assertIs(parsed_install["agent"]["execution_guidance"], False)
+        self.assertIn("nora-voice-echo", parsed_install["plugins"]["enabled"])
+
+    def test_packaging_and_bootstrap_register_hygiene_and_exclude_memory_store(self):
+        layout_path = REPO_ROOT / "tooling/source-layout.json"
+        if layout_path.is_file():
+            layout = json.loads(layout_path.read_text(encoding="utf-8"))
+            self.assertIn(
+                ["deployment/shared/hermes_context_hygiene.py", "ops/updater/hermes_context_hygiene.py"],
+                layout["rules"],
+            )
+
+        bootstrap_src = _resolve_file("deployment/install/bootstrap.py", "ops/installer/bootstrap.py").read_text(encoding="utf-8")
+        self.assertIn("ops/updater/hermes_context_hygiene.py", bootstrap_src)
+
+        bundle_src = _resolve_file("deployment/update/bundle.py", "ops/updater/bundle.py").read_text(encoding="utf-8")
+        self.assertIn("ops/updater/hermes_context_hygiene.py", bundle_src)
+        self.assertIn("memory_store.db", bundle_src)
+
+        release_src = _resolve_file("tooling/release/release-source.mjs", "ops/scripts/release-source.mjs").read_text(encoding="utf-8")
+        self.assertIn("ops/updater/hermes_context_hygiene.py", release_src)
+        self.assertIn("memory_store\\.db", release_src)
+
+        pkg_runtime_src = _resolve_file(
+            "tooling/release/package-hermes-runtime.mjs",
+            "ops/scripts/package-hermes-runtime.mjs",
+        ).read_text(encoding="utf-8")
+        self.assertIn("memory_store.db", pkg_runtime_src)
+
+
+if __name__ == "__main__":
+    unittest.main()

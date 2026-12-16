@@ -363,6 +363,9 @@ _operation_control = module_at('nora_update_operation_control', _control_path)
 _evidence_path = HERE.parent / 'installer/operation_evidence.py'
 if not _evidence_path.is_file(): _evidence_path = HERE.parent / 'shared/operation_evidence.py'
 _operation_evidence = module_at('nora_update_operation_evidence', _evidence_path)
+_hygiene_path = HERE / 'hermes_context_hygiene.py'
+if not _hygiene_path.is_file(): _hygiene_path = HERE.parent / 'shared/hermes_context_hygiene.py'
+_hermes_context_hygiene = module_at('nora_update_hermes_context_hygiene', _hygiene_path)
 _standalone_execution = None
 
 
@@ -1476,6 +1479,7 @@ def render_mcp(hermes_home, install_root, port=None, *, config_source=..., runti
     elif memory["user_char_limit"] in (1375, 1875):
         # Migrate previous defaults to the fixed target; repeated updates are idempotent.
         memory["user_char_limit"] = NORA_USER_CHAR_LIMIT
+    value, _ = _hermes_context_hygiene.merge_hermes_context_hygiene(value, hermes_home)
     servers = value.setdefault("mcp_servers", {})
     current = servers.get("nora") if isinstance(servers.get("nora"), dict) else {}
     env = current.get("env") if isinstance(current.get("env"), dict) else {}

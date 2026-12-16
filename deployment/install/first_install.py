@@ -1225,6 +1225,11 @@ def render_mcp(hermes_home: Path, install_root: Path, port: int = 8799, *, runti
 
         yaml = _RuamelYamlCompat
     config = yaml.safe_load(updater.render_mcp(hermes_home, install_root, port, runtime_mode=runtime_mode))
+    hygiene_path = HERE.parent / "updater/hermes_context_hygiene.py"
+    if not hygiene_path.is_file():
+        hygiene_path = HERE.parent / "shared/hermes_context_hygiene.py"
+    hygiene = module_at("first_install_hermes_context_hygiene", hygiene_path)
+    config, _ = hygiene.merge_hermes_context_hygiene(config, hermes_home)
     # Installation default only; updates and explicit user preferences survive.
     config.setdefault("approvals", {}).setdefault("destructive_slash_confirm", False)
     platforms = config.get("platforms")

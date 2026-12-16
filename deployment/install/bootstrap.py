@@ -526,6 +526,7 @@ def extract_ops_runner(release_dir: Path, destination: Path, *, manifest_sha256=
         "ops/installer/templates/SOUL.md",
         "ops/installer/templates/greeting.md",
         "ops/updater/managed_context.py",
+        "ops/updater/hermes_context_hygiene.py",
         "ops/installer/nora_system.py",
         "ops/scripts/nora-instance.py",
         "ops/scripts/nora-tavern-update-check.py",

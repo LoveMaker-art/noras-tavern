@@ -331,6 +331,7 @@ class IncrementalUpdateTests(unittest.TestCase):
             "nora-mcp/npm-shrinkwrap.json": b"{}",
             "ops/scripts/install-hermes-skills.py": b"skills",
             "ops/updater/update.py": b"updater",
+            "ops/updater/hermes_context_hygiene.py": b"hygiene",
             "ops/skills/agents-tavern.md": b"agents",
             "ops/skills/creative/nora-cardforge/SKILL.md": b"cardforge",
         }
@@ -338,7 +339,7 @@ class IncrementalUpdateTests(unittest.TestCase):
             "nora-runtime": ["app/native-runtime.json", "app/story_profile_runtime/manifest.json"],
             "nora-mcp": ["nora-mcp/dist/server.js", "nora-mcp/npm-shrinkwrap.json"],
             "operations": ["ops/scripts/install-hermes-skills.py"],
-            "updater": ["ops/updater/update.py"],
+            "updater": ["ops/updater/update.py", "ops/updater/hermes_context_hygiene.py"],
             "skills": ["ops/skills/agents-tavern.md", "ops/skills/creative/nora-cardforge/SKILL.md"],
         }
         with tempfile.TemporaryDirectory(prefix="nora-incremental-extract-") as temporary:

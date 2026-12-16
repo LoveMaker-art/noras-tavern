@@ -78,6 +78,10 @@
       "ops/updater/managed_context.py"
     ],
     [
+      "deployment/shared/hermes_context_hygiene.py",
+      "ops/updater/hermes_context_hygiene.py"
+    ],
+    [
       "deployment/shared/runtime_process.py",
       "ops/updater/runtime_process.py"
     ],

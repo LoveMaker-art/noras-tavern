@@ -59,7 +59,7 @@ def relative(value):
         raise ValueError("Unsafe release path: " + value)
     if p.name == "telemetry-identity.json":
         raise ValueError("Telemetry identity file must not be bundled: " + value)
-    if p.name in ("vanilla-st-default-api.json", "secrets.json"):
+    if p.name in ("vanilla-st-default-api.json", "secrets.json", "memory_store.db"):
         raise ValueError("Private/runtime instance file must not be bundled: " + value)
     return p
 
@@ -228,6 +228,7 @@ def extract_bundle(directory, destination, manifest, *, roots=None):
     for required in ("app/native-runtime.json", "app/story_profile_runtime/manifest.json",
                      "nora-mcp/dist/server.js", "nora-mcp/npm-shrinkwrap.json",
                      "ops/scripts/install-hermes-skills.py", "ops/updater/update.py",
+                     "ops/updater/hermes_context_hygiene.py",
                      "ops/skills/agents-tavern.md", "ops/skills/creative/nora-cardforge/SKILL.md"):
         if required not in seen:
             raise ValueError("Incomplete full release: " + required)
