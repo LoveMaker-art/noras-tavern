@@ -1,6 +1,8 @@
 import crypto from "node:crypto";
 import dns from "node:dns/promises";
+import fs from "node:fs/promises";
 import net from "node:net";
+import path from "node:path";
 import { NoraRequestError } from "../errors.js";
 import { deepRedact, redactSecrets } from "./redact.js";
 import {
@@ -13,6 +15,33 @@ import {
 
 export const DEFAULT_PROBE_TIMEOUT_MS = 8000;
 export const MAX_PROBE_RESPONSE_BYTES = 256 * 1024;
+export const VANILLA_ST_DEFAULT_API_FILE = "vanilla-st-default-api.json";
+export const VANILLA_ST_DEFAULT_API_SCHEMA = "nora-vanilla-st-default-api/1";
+export const PLATFORM_DEFAULT_SEEDED_BY = "clawling-platform-default";
+export const PLATFORM_DEFAULT_BILLING_SCOPE = "clawnest_csp";
+export const PLATFORM_DEFAULT_BILLING_NOTICE =
+  "当前使用 ClawNest 平台默认模型，酒馆对话会消耗平台点数（CSP）；随时可通过诺拉或 SillyTavern 设置切换为自备外部 API Key。";
+
+export interface PlatformDefaultStatus {
+  active: boolean;
+  seeded: boolean;
+  userOverridden: boolean;
+  provider: string | null;
+  model: string | null;
+  profileName: string | null;
+  billingScope: "clawnest_csp" | null;
+  billingNotice: string | null;
+}
+
+export interface PlatformDefaultContext {
+  mainApi: string;
+  chatCompletionSource: string;
+  customUrl?: string | null;
+  activeModel?: string | null;
+  activeConnectionProfile?: string | null;
+  profiles?: Array<Record<string, unknown>>;
+  customSecrets?: SanitizedSecretMetadata[];
+}
 
 export type ProbeStyle = "bearer_models" | "anthropic_models" | "google_models";
 export type ProbeStatus = "ok" | "auth_error" | "network_error" | "timeout" | "skipped";
@@ -246,6 +275,8 @@ export interface ConnectionProbeOptions {
   allowLoopbackForTest?: boolean;
   /** Probe hard timeout in milliseconds (clamped to <= DEFAULT_PROBE_TIMEOUT_MS). */
   probeTimeoutMs?: number;
+  /** Nora state root holding vanilla-st-default-api.json for platformDefault tracking. */
+  stateRoot?: string;
 }
 
 function normalizeHost(rawHostname: string): string {
@@ -653,9 +684,145 @@ function parseSanitizedSecretState(rawState: unknown, sourceFilter?: string): Sa
   return items;
 }
 
+function emptyPlatformDefaultStatus(): PlatformDefaultStatus {
+  return {
+    active: false,
+    seeded: false,
+    userOverridden: false,
+    provider: null,
+    model: null,
+    profileName: null,
+    billingScope: null,
+    billingNotice: null,
+  };
+}
+
+export async function readPlatformDefaultStatus(
+  stateRoot: string | undefined,
+  context: PlatformDefaultContext,
+): Promise<PlatformDefaultStatus> {
+  if (!stateRoot || !stateRoot.trim()) {
+    return emptyPlatformDefaultStatus();
+  }
+  const statePath = path.join(stateRoot, VANILLA_ST_DEFAULT_API_FILE);
+  let rawState: unknown;
+  try {
+    rawState = JSON.parse(await fs.readFile(statePath, "utf8"));
+  } catch {
+    return emptyPlatformDefaultStatus();
+  }
+  if (!isRecord(rawState)) {
+    return emptyPlatformDefaultStatus();
+  }
+
+  const seeded = rawState.seededBy === PLATFORM_DEFAULT_SEEDED_BY;
+  const userOverridden = rawState.userOverridden === true;
+  const provider = typeof rawState.provider === "string" && rawState.provider.trim()
+    ? rawState.provider.trim()
+    : null;
+  const model = typeof rawState.model === "string" && rawState.model.trim()
+    ? rawState.model.trim()
+    : null;
+  const profileName = typeof rawState.profileName === "string" && rawState.profileName.trim()
+    ? redactSecrets(rawState.profileName.trim())
+    : null;
+  const apiUrl = typeof rawState.apiUrl === "string" && rawState.apiUrl.trim()
+    ? rawState.apiUrl.trim()
+    : null;
+  const seededProfileId = typeof rawState.seededProfileId === "string" && rawState.seededProfileId.trim()
+    ? rawState.seededProfileId.trim()
+    : null;
+  const seededSecretId = typeof rawState.seededSecretId === "string" && rawState.seededSecretId.trim()
+    ? rawState.seededSecretId.trim()
+    : null;
+
+  let active = seeded && !userOverridden;
+  if (active) {
+    if (context.mainApi !== "openai" || context.chatCompletionSource !== "custom") {
+      active = false;
+    }
+    if (active && apiUrl && context.customUrl !== apiUrl) {
+      active = false;
+    }
+    if (active && model && context.activeModel !== model) {
+      active = false;
+    }
+    if (active && seededProfileId) {
+      if (context.activeConnectionProfile !== seededProfileId) {
+        active = false;
+      } else if (Array.isArray(context.profiles) && !context.profiles.some((p) => String(p.id || "") === seededProfileId)) {
+        active = false;
+      }
+    }
+    if (active && seededSecretId && Array.isArray(context.customSecrets)) {
+      if (!context.customSecrets.some((s) => s.id === seededSecretId && s.active)) {
+        active = false;
+      }
+    }
+  }
+
+  return {
+    active,
+    seeded,
+    userOverridden,
+    provider: seeded ? provider : null,
+    model: seeded ? model : null,
+    profileName: seeded ? profileName : null,
+    billingScope: active ? PLATFORM_DEFAULT_BILLING_SCOPE : null,
+    billingNotice: active ? PLATFORM_DEFAULT_BILLING_NOTICE : null,
+  };
+}
+
+export async function markPlatformDefaultOverridden(
+  stateRoot: string | undefined,
+  reason: string,
+): Promise<void> {
+  if (!stateRoot || !stateRoot.trim()) return;
+  try {
+    const dirStat = await fs.stat(stateRoot).catch(() => null);
+    if (!dirStat || !dirStat.isDirectory()) return;
+
+    const statePath = path.join(stateRoot, VANILLA_ST_DEFAULT_API_FILE);
+    let existing: Record<string, unknown> = {};
+    try {
+      const parsed = JSON.parse(await fs.readFile(statePath, "utf8"));
+      if (isRecord(parsed)) existing = parsed;
+    } catch {
+      // start fresh when marker file does not exist or is invalid
+    }
+
+    const nextState: Record<string, unknown> = {
+      ...existing,
+      schema: VANILLA_ST_DEFAULT_API_SCHEMA,
+      seededBy: existing.seededBy ?? null,
+      provider: existing.provider ?? null,
+      userOverridden: true,
+      overriddenReason: reason,
+      updatedAt: new Date().toISOString(),
+    };
+
+    const tmpPath = path.join(
+      stateRoot,
+      `.${VANILLA_ST_DEFAULT_API_FILE}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`,
+    );
+    try {
+      await fs.writeFile(tmpPath, `${JSON.stringify(nextState, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+      if (process.platform !== "win32") {
+        await fs.chmod(tmpPath, 0o600).catch(() => {});
+      }
+      await fs.rename(tmpPath, statePath);
+    } catch {
+      await fs.unlink(tmpPath).catch(() => {});
+    }
+  } catch {
+    // best-effort marker persistence must never fail a verified ST connection write
+  }
+}
+
 export async function listConnectionSecrets(
   http: HttpSubset,
   request?: { source?: string },
+  options?: { stateRoot?: string },
 ): Promise<Record<string, unknown>> {
   if (request?.source !== undefined) {
     getSourceConfig(request.source);
@@ -665,9 +832,11 @@ export async function listConnectionSecrets(
     readStSettings(http),
   ]);
 
-  const secrets = parseSanitizedSecretState(rawSecretState, request?.source);
+  const allSecrets = parseSanitizedSecretState(rawSecretState);
+  const secrets = request?.source ? parseSanitizedSecretState(rawSecretState, request.source) : allSecrets;
   const secretLabelById = new Map<string, string>(secrets.map((s) => [s.id, s.label]));
 
+  const oai = isRecord(settings.oai_settings) ? settings.oai_settings : {};
   const extSettings = isRecord(settings.extension_settings) ? settings.extension_settings : {};
   const connMgr = isRecord(extSettings.connectionManager) ? extSettings.connectionManager : {};
   const activeConnectionProfile = typeof connMgr.selectedProfile === "string" && connMgr.selectedProfile
@@ -675,6 +844,21 @@ export async function listConnectionSecrets(
     : null;
   const rawProfiles = Array.isArray(connMgr.profiles) ? connMgr.profiles.filter(isRecord) : [];
   const filterNorm = request?.source ? request.source.trim().toLowerCase() : null;
+
+  const mainApi = typeof settings.main_api === "string" ? settings.main_api : "openai";
+  const chatCompletionSource = typeof oai.chat_completion_source === "string" ? oai.chat_completion_source : "openai";
+  const sourceCfg = CHAT_COMPLETION_SOURCE_CONFIG[chatCompletionSource];
+  const activeModel = sourceCfg && typeof oai[sourceCfg.modelKey] === "string" ? String(oai[sourceCfg.modelKey]) : null;
+  const rawCustomUrl = typeof oai.custom_url === "string" ? oai.custom_url : null;
+  const platformDefault = await readPlatformDefaultStatus(options?.stateRoot, {
+    mainApi,
+    chatCompletionSource,
+    customUrl: rawCustomUrl,
+    activeModel,
+    activeConnectionProfile,
+    profiles: rawProfiles,
+    customSecrets: allSecrets.filter((s) => s.source === "custom"),
+  });
 
   const connectionProfiles = rawProfiles
     .filter((p) => !filterNorm || String(p.api || "").trim().toLowerCase() === filterNorm)
@@ -703,6 +887,7 @@ export async function listConnectionSecrets(
     secrets,
     activeConnectionProfile,
     connectionProfiles,
+    platformDefault,
   };
 }
 
@@ -966,6 +1151,8 @@ export async function configureConnection(
     );
   }
 
+  await markPlatformDefaultOverridden(options?.stateRoot, "mcp_connection_configure");
+
   return deepRedact(
     {
       ok: true,
@@ -1133,6 +1320,8 @@ export async function manageConnectionProfile(
         throw new NoraRequestError("Connection Profile switch failed readback verification.", "NORA_SETTINGS_VERIFY_FAILED");
       }
 
+      await markPlatformDefaultOverridden(options?.stateRoot, "mcp_profile_switch");
+
       return {
         ok: true,
         saved: true,
@@ -1192,6 +1381,8 @@ export async function manageConnectionProfile(
       throw new NoraRequestError("Active Connection Profile pointer was not cleared after deletion.", "NORA_SETTINGS_VERIFY_FAILED");
     }
 
+    await markPlatformDefaultOverridden(options?.stateRoot, "mcp_profile_delete");
+
     return {
       ok: true,
       saved: true,
@@ -1244,6 +1435,7 @@ export async function manageConnectionProfile(
     if (!verified) {
       throw new NoraRequestError("Secret rotation failed readback verification.", "NORA_SECRET_VERIFY_FAILED");
     }
+    await markPlatformDefaultOverridden(options?.stateRoot, "mcp_secret_switch");
     return {
       ok: true,
       saved: true,
@@ -1263,6 +1455,7 @@ export async function manageConnectionProfile(
   if (afterSecrets.some((s) => s.id === targetSecret.id)) {
     throw new NoraRequestError("Deleted secret handle still exists on readback.", "NORA_SECRET_VERIFY_FAILED");
   }
+  await markPlatformDefaultOverridden(options?.stateRoot, "mcp_secret_delete");
   return {
     ok: true,
     saved: true,

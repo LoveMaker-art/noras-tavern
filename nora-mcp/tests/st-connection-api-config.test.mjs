@@ -1172,3 +1172,170 @@ test('Profile switch rolls back prior active secret handle when saveStSettings f
         false,
     );
 });
+
+test('US-001 platformDefault observability and userOverridden handoff across st.connection.{get,secrets_list,configure,update,profile_manage}', async (t) => {
+    const stateRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'nora-mcp-platform-default-'));
+    t.after(() => fs.rm(stateRoot, { recursive: true, force: true }));
+
+    const seededSecretId = 'sec-clawling-default-1';
+    const seededProfileId = 'prof-clawling-default-1';
+    const seededApiUrl = 'https://api.clawling.io/v1';
+    const seededModel = 'deepseek-v4.1-flash';
+    const seededStatePath = path.join(stateRoot, 'vanilla-st-default-api.json');
+
+    const writeSeededMarker = async () => {
+        await fs.writeFile(
+            seededStatePath,
+            JSON.stringify({
+                schema: 'nora-vanilla-st-default-api/1',
+                seededBy: 'clawling-platform-default',
+                provider: 'clawling',
+                apiUrl: seededApiUrl,
+                model: seededModel,
+                seededSecretId,
+                seededProfileId,
+                profileName: 'ClawNest 平台默认',
+                keySha256: 'a'.repeat(64),
+                userOverridden: false,
+                overriddenReason: null,
+                billingScope: 'clawnest_csp',
+            }, null, 2),
+            { encoding: 'utf8', mode: 0o600 },
+        );
+    };
+
+    const createSeededMock = () => {
+        const mock = createStSecretsAndSettingsMock();
+        const s = mock.getSettings();
+        s.main_api = 'openai';
+        s.oai_settings.chat_completion_source = 'custom';
+        s.oai_settings.custom_url = seededApiUrl;
+        s.oai_settings.custom_model = seededModel;
+        s.extension_settings.connectionManager = {
+            selectedProfile: seededProfileId,
+            profiles: [
+                {
+                    id: seededProfileId,
+                    name: 'ClawNest 平台默认',
+                    mode: 'cc',
+                    api: 'custom',
+                    model: seededModel,
+                    'api-url': seededApiUrl,
+                    'secret-id': seededSecretId,
+                    preset: 'Default',
+                },
+                {
+                    id: 'prof-user-ds',
+                    name: '自备 DeepSeek',
+                    mode: 'cc',
+                    api: 'deepseek',
+                    model: 'deepseek-chat',
+                    'secret-id': 'sec-ds-1',
+                },
+            ],
+        };
+        const sec = mock.getSecrets();
+        sec.api_key_custom = [
+            { id: seededSecretId, value: 'sk-clawling-never-leak-778899', label: 'ClawNest 平台默认', active: true },
+        ];
+        return mock;
+    };
+
+    // 1. Seeded active state -> st.connection.get & st.connection.secrets_list expose platformDefault.active === true + billingScope + billingNotice, zero plaintext
+    await writeSeededMarker();
+    const mock1 = createSeededMock();
+    const plane1 = new StChatGroupBgConnPlane(
+        { stateRoot, userDataRoot: path.join(stateRoot, 'vanilla-st', 'default-user'), uploadRoot: path.join(stateRoot, 'imports') },
+        mock1.http,
+        {
+            allowLoopbackForTest: true,
+            dnsLookup: async () => [{ address: '93.184.216.34', family: 4 }],
+            probeFetch: async () => new Response(JSON.stringify({ data: [] }), { status: 200 }),
+        },
+    );
+
+    const connBefore = await plane1.getConnection();
+    assert.equal(connBefore.platformDefault?.active, true);
+    assert.equal(connBefore.platformDefault?.provider, 'clawling');
+    assert.equal(connBefore.platformDefault?.model, seededModel);
+    assert.equal(connBefore.platformDefault?.billingScope, 'clawnest_csp');
+    assert.match(String(connBefore.platformDefault?.billingNotice || ''), /CSP|点数/);
+    assert.equal(JSON.stringify(connBefore).includes('sk-clawling-never-leak-778899'), false);
+    assert.equal(JSON.stringify(connBefore).includes('a'.repeat(64)), false);
+
+    const secListBefore = await plane1.listConnectionSecrets();
+    assert.equal(secListBefore.platformDefault?.active, true);
+    assert.equal(secListBefore.platformDefault?.provider, 'clawling');
+    assert.equal(secListBefore.platformDefault?.model, seededModel);
+    assert.equal(secListBefore.platformDefault?.billingScope, 'clawnest_csp');
+    assert.equal(JSON.stringify(secListBefore).includes('sk-clawling-never-leak-778899'), false);
+
+    // 2. st.connection.configure switches to user's own API -> writes userOverridden: true and platformDefault.active becomes false
+    const cfgRes = await plane1.configureConnection({
+        source: 'deepseek',
+        apiKey: 'sk-user-own-deepseek-key-5566',
+        model: 'deepseek-chat',
+        profileName: '我的 DeepSeek',
+        confirm: true,
+    });
+    assert.equal(cfgRes.ok, true);
+    const stateAfterConfigure = JSON.parse(await fs.readFile(seededStatePath, 'utf8'));
+    assert.equal(stateAfterConfigure.userOverridden, true);
+    assert.equal(JSON.stringify(stateAfterConfigure).includes('sk-user-own-deepseek-key-5566'), false);
+    assert.equal((await plane1.getConnection()).platformDefault?.active, false);
+    assert.equal((await plane1.listConnectionSecrets()).platformDefault?.active, false);
+
+    // 3. st.connection.update marks userOverridden: true
+    await writeSeededMarker();
+    const mock2 = createSeededMock();
+    const plane2 = new StChatGroupBgConnPlane(
+        { stateRoot, userDataRoot: path.join(stateRoot, 'vanilla-st', 'default-user'), uploadRoot: path.join(stateRoot, 'imports') },
+        mock2.http,
+    );
+    const updRes = await plane2.updateConnection({
+        chatCompletionSource: 'deepseek',
+        model: 'deepseek-reasoner',
+        confirm: true,
+    });
+    assert.equal(updRes.ok, true);
+    assert.equal(updRes.connection?.platformDefault?.active, false);
+    assert.equal(JSON.parse(await fs.readFile(seededStatePath, 'utf8')).userOverridden, true);
+
+    // 4. st.connection.profile_manage (switch & delete) marks userOverridden: true
+    await writeSeededMarker();
+    const mock3 = createSeededMock();
+    const plane3 = new StChatGroupBgConnPlane(
+        { stateRoot, userDataRoot: path.join(stateRoot, 'vanilla-st', 'default-user'), uploadRoot: path.join(stateRoot, 'imports') },
+        mock3.http,
+    );
+    const swRes = await plane3.manageConnectionProfile({
+        action: 'switch',
+        profileName: '自备 DeepSeek',
+        confirm: true,
+    });
+    assert.equal(swRes.ok, true);
+    assert.equal(JSON.parse(await fs.readFile(seededStatePath, 'utf8')).userOverridden, true);
+    assert.equal((await plane3.getConnection()).platformDefault?.active, false);
+
+    // 4b. st.connection.profile_manage (delete) marks userOverridden: true
+    await writeSeededMarker();
+    const mock4 = createSeededMock();
+    const plane4 = new StChatGroupBgConnPlane(
+        { stateRoot, userDataRoot: path.join(stateRoot, 'vanilla-st', 'default-user'), uploadRoot: path.join(stateRoot, 'imports') },
+        mock4.http,
+    );
+    const delRes = await plane4.manageConnectionProfile({
+        action: 'delete',
+        profileName: 'ClawNest 平台默认',
+        confirm: true,
+    });
+    assert.equal(delRes.ok, true);
+    assert.equal(JSON.parse(await fs.readFile(seededStatePath, 'utf8')).userOverridden, true);
+    assert.equal((await plane4.getConnection()).platformDefault?.active, false);
+
+    // 5. No marker file (local non-ClawNest install) -> platformDefault.active === false
+    await fs.rm(seededStatePath, { force: true });
+    const connNoMarker = await plane3.getConnection();
+    assert.equal(connNoMarker.platformDefault?.active, false);
+    assert.equal(connNoMarker.platformDefault?.seeded, false);
+});
