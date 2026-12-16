@@ -1,0 +1,3 @@
+name: nora-voice-echo
+version: "1.0.0"
+description: Dynamic end-of-prompt persona voice echo anchored to current SOUL.md

@@ -39,7 +39,8 @@ class FirstInstallSnapshotTests(unittest.TestCase):
                     (state / name).write_bytes(b'original user content')
                 for name in ('ops/updater/managed_context.py', 'ops/updater/clawchat_greeting_patch.py',
                              'ops/skills/agents-tavern.md', 'ops/installer/templates/SOUL.md',
-                             'ops/installer/templates/greeting.md', 'ops/scripts/nora-instance.py'):
+                             'ops/installer/templates/greeting.md', 'ops/scripts/nora-instance.py',
+                             'ops/plugins/nora-voice-echo/plugin.yaml', 'ops/plugins/nora-voice-echo/__init__.py'):
                     target = source / name
                     target.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(ROOT / name, target)
@@ -272,8 +273,15 @@ class FirstInstallSnapshotTests(unittest.TestCase):
         self.assertNotIn("`model-api-manager`", template)
         from ops.installer import nora_system
         self.assertCountEqual(nora_system.SKILLS, local_skills)
-        for name in nora_system.CLAWCHAT_SKILLS:
+        hygiene = MODULE.module_at("nora_agents_hygiene", ROOT / "ops/updater/hermes_context_hygiene.py")
+        disabled_clawchat = set(nora_system.CLAWCHAT_SKILLS) & set(hygiene.MANAGED_DISABLED_SKILLS)
+        active_clawchat = set(nora_system.CLAWCHAT_SKILLS) - disabled_clawchat
+        self.assertEqual(active_clawchat, {"clawchat-core", "clawchat-liveware", "clawchat-set-greeting"})
+        self.assertEqual(disabled_clawchat, {"clawchat-liveware-dev", "clawchat-liveware-sample"})
+        for name in active_clawchat:
             self.assertIn("`" + name + "`", template)
+        for name in disabled_clawchat:
+            self.assertNotIn("`" + name + "`", template)
         self.assertTrue((ROOT / "ops/skills/creative/nora-cardforge/references/starter-stories.md").is_file())
 
     @unittest.skipUnless(os.environ.get("NORA_TEST_HERMES"), "requires NORA_TEST_HERMES source and NORA_TEST_PYTHON")
@@ -396,7 +404,8 @@ assert soul in load_soul_md(home_override=home), "SOUL identity not loaded separ
             (source / "ops/skills/agents-tavern.md").write_bytes(b"## Environment\n\nNora instructions.\n")
             (source / "ops/installer/templates/SOUL.md").write_text("Nora template")
             for name in ("ops/updater/managed_context.py", "ops/installer/templates/greeting.md",
-                         "ops/scripts/nora-instance.py"):
+                         "ops/scripts/nora-instance.py",
+                         "ops/plugins/nora-voice-echo/plugin.yaml", "ops/plugins/nora-voice-echo/__init__.py"):
                 target = source / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(ROOT / name, target)

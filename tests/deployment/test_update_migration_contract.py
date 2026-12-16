@@ -180,6 +180,7 @@ class MigrationInstallFixture:
                 'roots_with_unmanaged_files':{'return_value':set()},
                 'prepare_skills':{'return_value':{}},
                 'prepare_host_hook_swap':{'return_value':None},
+                'prepare_voice_echo_plugin_swap':{'return_value':None},
                 'render_mcp':{'return_value':self.config},
                 'managed_lifecycle':{'side_effect':self.lifecycle},
                 'verify_worlds':{'return_value':{}},

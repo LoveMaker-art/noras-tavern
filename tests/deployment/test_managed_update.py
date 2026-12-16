@@ -125,6 +125,8 @@ class ManagedUpdateTests(unittest.TestCase):
                 write(source / "ops/skills/agents-tavern.md", "# New Nora instructions\n")
                 for name in ("HOOK.yaml", "handler.py", "run.sh"):
                     write(source / "ops/hooks/tavern-liveware-register" / name, "new hook")
+                for name in ("plugin.yaml", "__init__.py"):
+                    write(source / "ops/plugins/nora-voice-echo" / name, "new voice echo")
                 return {"changedModules": ["tavern-engine", "updater"]}
 
             def skills(_source, destination, *, local=False):

@@ -261,7 +261,12 @@ class CoreSharedLogicTests(unittest.TestCase):
             for writer in (update.render_mcp, first_install.render_mcp):
                 rendered = writer(self.home, self.tavern, 18899)
                 value = yaml.safe_load(rendered)
-                self.assertEqual(value['memory'], {'memory_char_limit': 2200, 'user_char_limit': expected})
+                self.assertEqual(value['memory'], {
+                    'memory_char_limit': 2200,
+                    'user_char_limit': expected,
+                    'user_profile_enabled': True,
+                    'provider': '',
+                })
                 self.assertEqual(value['model'], original['model'])
                 target.write_bytes(rendered)
 

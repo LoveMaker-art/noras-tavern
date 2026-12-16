@@ -14,6 +14,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 # Map each source-layout path to its projected delivery-layout path so the test
 # runs identically both in the author tree and inside tooling/run.mjs.
 MANAGED_YAML_FILES = [
+    ("deployment/shared/hermes_context_hygiene.py", "ops/updater/hermes_context_hygiene.py"),
     ("deployment/shared/liveware_notice.py", "ops/updater/liveware_notice.py"),
     ("deployment/shared/services.py", "ops/installer/launcher_services.py"),
     ("deployment/shared/model_config.py", "ops/installer/model_config.py"),

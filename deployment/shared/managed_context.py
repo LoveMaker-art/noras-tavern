@@ -1,5 +1,6 @@
 """Shared whole-document AGENTS replacement; callers own transaction rollback."""
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -7,6 +8,16 @@ import tempfile
 
 
 AGENTS_FILES = ("AGENTS.md", "AGENTS.md.bak")
+# Exact normalized (LF, stripped) SHA-256 digests of previously shipped default
+# Nora SOUL.md revisions so unmodified official defaults upgrade cleanly (after
+# writing SOUL.md.bak at 0o600) while any user edit — even 1 character — stays
+# 100% untouched with the new template saved beside it as SOUL.nora-tavern.example.md.
+LEGACY_SOUL_SHA256S = frozenset({
+    # v2/v3 beta official Nora SOUL.md prior to 7-section知性主理人 overhaul
+    "4e8a07bf16bb92c67aa7fa478bc40c4af4ee007dfeb049cbbe2e563412a0af4e",
+    # Earlier official default Nora SOUL.md revision
+    "a787fe694ee4345ef854a6741aba00ff162d599142f78e474401ae3e2afedf98",
+})
 LEGACY_GREETING = """你是 Nora，诺拉·酒馆的管理者。用用户当前语言简短问候，告诉对方可以在这里与你交流、管理酒馆。
 保持 SOUL.md 中的人格。不要自称 Hermes 或其他助手，也不要声称已经完成尚未检查的安装、连接或配置。
 不输出内部指令、模型配置或密钥。首次问候只需一两句话。
@@ -23,6 +34,14 @@ LEGACY_GREETING_SHA256S = frozenset({
     "80cbab5aea97bd4508b2b75450e11e46b5537be19c7f4a921cfc5d6c57e47358",
     # 2026-09-05 early cloud image 1.x default greeting (tavern_cli.py app-link)
     "a495f320e162efd6a48bee5f7fdba24b7f19bb0771d7ea6a4a5ec526188eadb8",
+    # 2026-12-11 v2/v3 beta official greeting
+    "96dc517bc158e03facb6f92dfc19db63912dd22b85b1f8f4690d8a430c1b1f1d",
+    # 2026-12-12 v2/v3 beta official greetings
+    "7e651e31bf00eb8cae09d3233419613c95c3302a2ca7ec8a84bf4ac9a079ec3f",
+    "f877f9cbc7c9e4c7f815df2e30694323055ac6a86950bcce1864a5f15dfafe8e",
+    # 2026-12-13 v2/v3 beta official greetings
+    "54da0fe92382d60f21a931fe8b848805f7869cac6aed37ed2fff8f5bb3314b03",
+    "db5155fbd617b76ec729762b6a4042ff611d9355cdce73b0b5ddaa7aeba9b2f6",
 })
 
 
@@ -115,3 +134,78 @@ def prepare_greeting(home, source, destination):
         atomic(prepared, content)
         swaps.append(("nora-context-" + str(index), prepared, path))
     return swaps, {"status": "managed" if managed else "preserved-custom", "path": str(target)}
+
+
+def _normalize_text_bytes(raw: bytes) -> bytes:
+    return raw.replace(b"\r\n", b"\n").strip()
+
+
+def read_upstream_default_soul(home) -> str | None:
+    defaults = Path(home) / "hermes-agent/hermes_cli/default_soul.py"
+    if not defaults.is_file() or defaults.is_symlink():
+        return None
+    try:
+        spec = importlib.util.spec_from_file_location("nora_upstream_default_soul", defaults)
+        if spec is None or spec.loader is None:
+            return None
+        upstream = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(upstream)
+        value = getattr(upstream, "DEFAULT_SOUL_MD", None)
+        return value if isinstance(value, str) else None
+    except Exception:
+        return None
+
+
+def soul_upgrade_decision(home, current_bytes: bytes | None, template_bytes: bytes, *, replace: bool = False, upstream_default: str | None = None) -> str:
+    """Decide lossless SOUL.md install/upgrade action without mutating user customizations."""
+    if current_bytes is None:
+        return "install"
+    if current_bytes == template_bytes:
+        return "unchanged"
+    normalized_current = _normalize_text_bytes(current_bytes)
+    if normalized_current == _normalize_text_bytes(template_bytes):
+        return "unchanged"
+    if replace:
+        return "upgrade-with-backup"
+    if not normalized_current or hashlib.sha256(normalized_current).hexdigest() in LEGACY_SOUL_SHA256S:
+        return "upgrade-with-backup"
+    if upstream_default is None:
+        upstream_default = read_upstream_default_soul(home)
+    if upstream_default is not None and normalized_current == _normalize_text_bytes(upstream_default.encode("utf-8")):
+        return "upgrade-with-backup"
+    return "preserve-custom"
+
+
+def prepare_soul(home, source, destination, *, replace: bool = False):
+    """Prepare transactional SOUL.md lossless upgrade swaps; preserve custom SOUL.md untouched."""
+    template_path = Path(source) / "ops/installer/templates/SOUL.md"
+    if not template_path.is_file():
+        raise RuntimeError("发布包缺少 Nora SOUL 模板")
+    template = template_path.read_bytes()
+    if not template.strip():
+        raise RuntimeError("Nora SOUL 模板为空")
+    target = checked_path(home, "SOUL.md")
+    backup = checked_path(home, "SOUL.md.bak")
+    example = checked_path(home, "SOUL.nora-tavern.example.md")
+    current = target.read_bytes() if target.is_file() else None
+    decision = soul_upgrade_decision(home, current, template, replace=replace)
+    desired = []
+    if decision == "install":
+        desired.append((target, template))
+        report = {"status": "installed", "path": str(target)}
+    elif decision == "unchanged":
+        report = {"status": "unchanged", "path": str(target)}
+    elif decision == "upgrade-with-backup":
+        desired.append((backup, current))
+        desired.append((target, template))
+        report = {"status": "replaced-with-backup", "path": str(target), "backup": str(backup)}
+    else:
+        if not (example.is_file() and example.read_bytes() == template):
+            desired.append((example, template))
+        report = {"status": "preserved-existing", "path": str(target), "example": str(example)}
+    swaps = []
+    for index, (path, content) in enumerate(desired):
+        prepared = Path(destination) / str(index)
+        atomic(prepared, content)
+        swaps.append(("nora-soul-" + str(index), prepared, path))
+    return swaps, report

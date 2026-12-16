@@ -22,6 +22,10 @@
       "ops/hooks/"
     ],
     [
+      "nora/plugins/",
+      "ops/plugins/"
+    ],
+    [
       "deployment/update/system-update.js",
       "ops/installer/desktop/system-update.js"
     ],
@@ -76,6 +80,10 @@
     [
       "deployment/shared/managed_context.py",
       "ops/updater/managed_context.py"
+    ],
+    [
+      "deployment/shared/hermes_context_hygiene.py",
+      "ops/updater/hermes_context_hygiene.py"
     ],
     [
       "deployment/shared/runtime_process.py",

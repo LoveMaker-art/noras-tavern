@@ -195,6 +195,7 @@ def install_fixture(base,*,interrupt=False,success=False,cron_mutation=None,resu
         stack.enter_context(patch.object(updater,'roots_with_unmanaged_files',return_value=set()))
         stack.enter_context(patch.object(updater,'prepare_skills',return_value={}))
         stack.enter_context(patch.object(updater,'prepare_host_hook_swap',return_value=None))
+        stack.enter_context(patch.object(updater,'prepare_voice_echo_plugin_swap',return_value=None))
         if config_before_backup is None:
             candidate=MANAGED_CONFIG+'mcp_servers: {}\n' if interrupt=='metadata' else MANAGED_CONFIG
             stack.enter_context(patch.object(updater,'render_mcp',return_value=candidate.encode()))

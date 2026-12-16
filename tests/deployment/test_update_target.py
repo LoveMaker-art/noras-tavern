@@ -476,7 +476,8 @@ class UpdateTargetTests(unittest.TestCase):
         replacements = {
             "python_layout": None, "changed_roots": {"app"}, "roots_with_unmanaged_files": set(),
             "prepare_dependencies": {}, "prepare_skills": {},
-            "prepare_host_hook_swap": None, "dependency_marker": {}, "stop_unmanaged": [],
+            "prepare_host_hook_swap": None, "prepare_voice_echo_plugin_swap": None,
+            "dependency_marker": {}, "stop_unmanaged": [],
             "refresh_liveware": {"status": "unchanged"},
         }
         with ExitStack() as stack:
