@@ -18,11 +18,16 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 KNOWN_LEGACY_SOUL_SHA256S = (
     "4e8a07bf16bb92c67aa7fa478bc40c4af4ee007dfeb049cbbe2e563412a0af4e",
     "a787fe694ee4345ef854a6741aba00ff162d599142f78e474401ae3e2afedf98",
+    "78a66290018e453899b98ac68bd57ce393459103d81a9b02a75d14535a845bb7",
 )
 
 EXPECTED_DEFAULT_ECHO = (
     "【本会话角色回声】当前你是「诺拉」。遵循：事实、安全、工具纪律与用户明确要求 > 角色风格 > 历史旧口吻；"
-    "保持温润知性、体贴有条理的熟人语感，日常短句自然松弛，不写客服小作文，讲玩法与办正事清晰利落。"
+    "保持温润知性、体贴有条理的熟人语感，无论闲聊还是办正事都先给两三句结论、不一次倒完细节，追问再展开。"
+)
+EXPECTED_CUSTOM_ECHO = (
+    "【本会话角色回声】当前你是「{name}」。遵循：事实、安全、工具纪律与用户明确要求 > 角色风格 > 历史旧口吻；"
+    "紧贴当前 SOUL.md 的称呼与人设，无论闲聊还是办正事都先给两三句结论、不一次倒完细节，追问再展开。"
 )
 
 EXPECTED_SOUL_SECTIONS = (
@@ -173,6 +178,7 @@ class NoraVoiceEchoPluginTests(unittest.TestCase):
             with self.subTest(expected_name=expected_name):
                 (self.home / "SOUL.md").write_text(content, encoding="utf-8")
                 rendered = builder({"hermes_home": str(self.home)})
+                self.assertEqual(rendered, EXPECTED_CUSTOM_ECHO.format(name=expected_name))
                 self.assertIn(f"「{expected_name}」", rendered)
                 self.assertIn("紧贴当前 SOUL.md 的称呼与人设", rendered)
                 self.assertNotIn("温润知性", rendered)
@@ -192,6 +198,7 @@ class NoraVoiceEchoPluginTests(unittest.TestCase):
         # 1. Missing SOUL.md
         with mock.patch.dict(os.environ, {"HERMES_HOME": str(self.home)}):
             rendered_missing = builder({})
+        self.assertEqual(rendered_missing, EXPECTED_CUSTOM_ECHO.format(name="当前伙伴"))
         self.assertIn("「当前伙伴」", rendered_missing)
         self.assertNotIn("温润知性", rendered_missing)
         self.assertLessEqual(len(rendered_missing), 120)
@@ -199,12 +206,14 @@ class NoraVoiceEchoPluginTests(unittest.TestCase):
         # 2. Empty SOUL.md
         (self.home / "SOUL.md").write_text("   \n", encoding="utf-8")
         rendered_empty = builder({"hermes_home": str(self.home)})
+        self.assertEqual(rendered_empty, EXPECTED_CUSTOM_ECHO.format(name="当前伙伴"))
         self.assertIn("「当前伙伴」", rendered_empty)
         self.assertLessEqual(len(rendered_empty), 120)
 
         # 3. Nameless prose SOUL.md
         (self.home / "SOUL.md").write_text("保持克制，少说废话。\n", encoding="utf-8")
         rendered_nameless = builder({"hermes_home": str(self.home)})
+        self.assertEqual(rendered_nameless, EXPECTED_CUSTOM_ECHO.format(name="当前伙伴"))
         self.assertIn("「当前伙伴」", rendered_nameless)
         self.assertNotIn("温润知性", rendered_nameless)
         self.assertLessEqual(len(rendered_nameless), 120)
@@ -212,6 +221,7 @@ class NoraVoiceEchoPluginTests(unittest.TestCase):
         # 4. Non-UTF-8 bytes SOUL.md must fall back safely without raising UnicodeDecodeError
         (self.home / "SOUL.md").write_bytes(b"\xff\xfe\x80\x81invalid-utf8-soul")
         rendered_bad_utf8 = builder({"hermes_home": str(self.home)})
+        self.assertEqual(rendered_bad_utf8, EXPECTED_CUSTOM_ECHO.format(name="当前伙伴"))
         self.assertIn("「当前伙伴」", rendered_bad_utf8)
         self.assertNotIn("温润知性", rendered_bad_utf8)
         self.assertLessEqual(len(rendered_bad_utf8), 120)
@@ -223,6 +233,11 @@ class NoraVoiceEchoPluginTests(unittest.TestCase):
         self.assertIn("酒馆的主理人", text)
         self.assertIn("打破“每轮固定两行对联”的节拍", text)
         self.assertIn("戒掉常见 AI 腔与说教", text)
+        self.assertIn(
+            "哪怕是在教你玩法、查完酒馆数据或处理正事，也照样按手机聊天的篇幅说话——先用两三句把结论和建议说透，不把查到的所有细节、列表或参数一次倒完，你追问哪块我再展开哪块。",
+            text,
+        )
+        self.assertNotIn("再自然收起短句限制", text)
         self.assertNotIn("大白话", text)
         self.assertNotIn("白话", text)
 
@@ -245,10 +260,11 @@ class SoulLosslessUpgradeTests(unittest.TestCase):
         (self.source / "ops/installer/templates").mkdir(parents=True)
         (self.source / "ops/installer/templates/SOUL.md").write_bytes(self.soul_path.read_bytes())
 
-    def test_legacy_soul_sha256_whitelist_contains_exact_two_official_digests(self):
+    def test_legacy_soul_sha256_whitelist_contains_exact_three_official_digests(self):
         for digest in KNOWN_LEGACY_SOUL_SHA256S:
             self.assertIn(digest, self.context.LEGACY_SOUL_SHA256S)
-        self.assertEqual(len(self.context.LEGACY_SOUL_SHA256S), 2)
+        self.assertEqual(len(self.context.LEGACY_SOUL_SHA256S), 3)
+        self.assertEqual(self.context.LEGACY_SOUL_SHA256S, frozenset(KNOWN_LEGACY_SOUL_SHA256S))
 
     def test_prepare_soul_upgrades_known_legacy_official_with_0600_backup_and_is_idempotent(self):
         home = self.root / "legacy-home"
