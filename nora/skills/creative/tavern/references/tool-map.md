@@ -1,6 +1,6 @@
 # Complete 12-Domain `st-mcp` Tool Map（按需查表）
 
-仅当需要操作世界书、正则、快捷回复、玩家人设、群聊、背景、快照或 Data Bank / Summarize / Vectors / Translate / Sprites / Gallery / Assets / Advanced UI 等非日常高频工具时按需查阅。所有写入工具均在代码层强制 `confirm: true`、回读核验、零明文密钥且必要时返回 `reloadRequired: true`（首行必须输出 `**请先刷新 SillyTavern 页面再继续操作**`）。严禁用 MCP 代替玩家发送或重生成剧情消息。
+仅当需要操作世界书、正则、快捷回复、玩家人设、群聊、背景、快照或 Data Bank / Summarize / Vectors / Translate / Sprites / Gallery / Assets / Advanced UI 等非日常高频工具时按需查阅。所有写入工具均在代码层强制 `confirm: true`、回读核验、零明文密钥且必要时返回 `reloadRequired: true`（用诺拉自然熟人口吻在正文或结尾提醒刷新一下酒馆页面生效，涉及连接、美化或预设时顺带提醒刷新前别在旧页面点保存，不再硬贴顶行加粗横幅）。严禁用 MCP 代替玩家发送或重生成剧情消息。
 
 | Domain | Read Tools | Controlled Write Tools (`confirm: true`) | On-Demand KB |
 | --- | --- | --- | --- |

@@ -10,7 +10,7 @@ SillyTavern 1.19.1 支持在顶栏第 2 个图标（插头）配置主 API：
 - **Connection Profiles（连接方案）**：内置 `connection-manager` 扩展允许把“API 源 + 模型 + 预设 + 端点 + 密钥句柄”存为命名方案，一键切换不同模型组合（例如“DeepSeek 日常”“主力中转”）。
 - **零明文铁律与安全只写通道**：
   - **永不读取/回显明文**：所有 API Key 存储在 ST 原生 `secrets.json` 中，**Nora 与 `st-mcp` 永不读取、严禁导出、永不回显任何已保存 API Key 明文**（用户索要旧 Key 明文时直接拒答），也严禁将密钥写入 `USER.md` / `MEMORY.md` / `SOUL.md`。
-  - **对话只写配 API（`st.connection.configure`）**：先明确作用范围（仅酒馆 / 仅诺拉 / 两边同时；双配时联动 `nora-model-config` 且各自独立算账）并展示不含明文 Key 的确认摘要；用户确认后默认先执行单次 **≤ 8 秒**只读连通性探测（零自动重试、代码层阻断非 `http/https`、内嵌账号密码与内网/云元数据地址），探测通过后再走原版 ST 只写接口存密钥并同步更新运行态与 Connection Profile，返回 `reloadRequired: true`（回复首行加粗提醒刷新 ST 页面）。若探测失败，原运行态与旧密钥 100% 保持不动（仅用户明确要求强制保存并确认时才传 `forceSave: true` 跳过探测）。
+  - **对话只写配 API（`st.connection.configure`）**：先明确作用范围（仅酒馆 / 仅诺拉 / 两边同时；双配时联动 `nora-model-config` 且各自独立算账）并展示不含明文 Key 的确认摘要；用户确认后默认先执行单次 **≤ 8 秒**只读连通性探测（零自动重试、代码层阻断非 `http/https`、内嵌账号密码与内网/云元数据地址），探测通过后再走原版 ST 只写接口存密钥并同步更新运行态与 Connection Profile，返回 `reloadRequired: true`（用自然熟人口吻在正文或结尾提醒刷新一下酒馆页面生效，并提醒刷新前别在旧页面点保存）。若探测失败，原运行态与旧密钥 100% 保持不动（仅用户明确要求强制保存并确认时才传 `forceSave: true` 跳过探测）。
   - **按名称切换与删除旧档/旧密钥（`st.connection.secrets_list` + `st.connection.profile_manage`）**：先用只读 `st.connection.secrets_list` 查看零明文密钥句柄与配置档列表确认唯一目标；若删除当前激活项，确认摘要明确提示“删除后酒馆将无可用密钥”；确认后仅变更指定单项，其他配置档、预设、扩展与美化 100% 不受影响。
   - **只读查看与非敏感调整**：用 `st.connection.get` 查看当前非密钥连接状态，或用 `st.connection.update` 调整模型名、API 源、非敏感端点或已有连接方案；玩家也随时可在 SillyTavern 网页顶栏第 2 个（插头图标）手动维护。
 
@@ -33,7 +33,7 @@ SillyTavern 1.19.1 支持在顶栏第 2 个图标（插头）配置主 API：
 - **主题管理**：使用 `st.theme.manage`（`list` 只读查看现有与当前激活主题；`save`/`delete`/`apply` 需 `confirm: true`，保存/导入主题 JSON 时自动拦截敏感凭据字段与危险 CSS，并落盘改前滚动快照）。
 - **进阶采样与布局（Logit Bias / CFG Scale / MovingUI）**：使用 `st.advanced_ui.manage`（`get` 只读查看 `bias_preset_selected`/`bias_presets`、`cfg` 与 `movingUI` 布局；确认后支持 `update_logit_bias`/`update_cfg`/`update_moving_ui` 白名单深合并写入并自动落盘改前滚动快照）。
 - **背景图管理**：使用 `st.background.list` 与 `st.background.manage`（只读 `list_folders` 查看背景文件夹；写操作需 `confirm: true`，支持 `import` 常见图片 ≤ 12 MiB、`set_default`、`rename`、`set_fitting` 适配模式 `classic`/`cover`/`contain`/`stretch`/`center`、`lock_chat`/`unlock_chat` 锁定聊天级专属背景、`delete`）。
-- **重要提醒**：修改外观、预设或背景后，回复首行加粗 `**请先刷新 SillyTavern 页面再继续操作**`，并提醒玩家**刷新前不要在旧网页里点保存**，避免旧页面缓存覆盖刚写入的新配置。
+- **重要提醒**：修改外观、预设或背景后，用自然熟人口吻在正文或结尾提醒玩家刷新一下酒馆页面生效（不再硬贴顶行加粗横幅），并提醒玩家**刷新前不要在旧网页里点保存**，避免旧页面缓存覆盖刚写入的新配置。
 
 ---
 
