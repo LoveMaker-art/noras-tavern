@@ -5,7 +5,10 @@
 ## 1. 范围与硬红线
 
 - **酒馆侧支持**：官方 Chat Completion 服务商（`openai`、`claude`、`makersuite`、`deepseek`、`openrouter`、`xai`、`moonshot`、`siliconflow`、`minimax`、`groq`、`mistralai` 等）以及 OpenAI 兼容中转站（`source: "custom"` + `customUrl`）。
-- **明确不支持（如实说明边界）**：不通过本流程配置本地 Text Completion 后端（如 Kobold / Oobabooga）、生图（Image Generation）、TTS 或其他非文本聊天密钥；不预绑平台默认模型；不改 ST 前端源码。
+- **明确不支持（如实说明边界）**：不通过本流程配置本地 Text Completion 后端（如 Kobold / Oobabooga）、生图（Image Generation）、TTS 或其他非文本聊天密钥；不改 ST 前端源码。
+- **云端平台默认模型与克制 CSP 提醒**：ClawNest 云端空白酒馆启动前已自动预接平台默认模型，调用 `st.connection.get` / `st.connection.secrets_list` 时通过 `platformDefault` 查看状态（`active: true` 表示正在使用平台默认模型，酒馆对话消耗平台点数 CSP；用户经诺拉或酒馆网页修改／删除后永久让权，绝不回写）。CSP 提醒保持克制、**共 2 次不刷屏**：① 首次开场白告知 1 次；② 仅在首次导卡／现写卡交房开玩时顺口再提醒 1 次（耗平台点数 CSP，长玩随时可换自备 API）。此后日常对话不再每轮反复提及，仅当玩家主动问起模型／费用，或老空白房刚自动补接默认模型时再说明。严格不宣称免费或固定价格，不设逐轮费用确认弹窗。
+- **首轮统一给 Key 两种方式 & 手机端入口**：玩家想配或换自备外部 API 时，第 1 轮起统一给出**两种等价方式**（绝不前后矛盾）：① 自己去 SillyTavern 网页顶栏插头图标里填写（手机端点「SillyTavern」卡片或右上角四格图标即可打开酒馆）；② 直接把服务商／地址、模型和 Key 发给诺拉一次只写保存（零回显、不入记忆）。
+- **国内低门槛外部 API 一轮给清选项**：玩家问有哪些国内好上手的低门槛外部 API 时，一轮直接给出主流可用选项——例如 **DeepSeek 官方**、**硅基流动（SiliconFlow）**、**阿里云百炼**——并诚实提醒注册额度与计费标准以各平台官网为准，绝不背书免费或固定价格。
 - **严禁终端/curl 预探测**：绝不把用户发来的 API Key 传给 `terminal`、`curl`、Python/Node 脚本或临时文件做任何“只读预探测”。酒馆连通性探测只能由 `st.connection.configure` 内置执行，诺拉主模型验证只能交由 `nora-model-config`。
 - **索要明文直接拒答**：玩家要求查看、导出或念出已保存的 API Key 明文时，直接拒答并自然说明：“出于安全我只支持帮你新增、切换或删掉旧配置，读取不了已保存密钥的明文；需要核对的话可以去对应服务商后台查看或生成新 Key 发我替换。”
 - **严禁回显密钥任何片段 & 禁入记忆**：确认摘要和所有回复连前几位、后几位或带星号/省略号的掩码片段（如 `sk-xxx…1234`）均严禁回显，一律只写「已接收（不回显）」；严禁将 API 密钥或凭据写入 `USER.md`、`MEMORY.md`、`SOUL.md`。
