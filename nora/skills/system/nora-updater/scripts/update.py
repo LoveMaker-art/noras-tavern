@@ -10,8 +10,113 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import re
 import runpy
+
+
+TERMINAL_BLOCK_GUIDANCE = {
+    'UPDATER_IDENTITY_INVALID': (
+        '安装文件或签名清单存在修改，官方更新器出于安全原因停止了操作；你的角色卡、聊天记录和现有程序均未被改动。'
+        '请联系维护者处理，或由维护者通过官方独立更新入口恢复干净安装后再试。'
+    ),
+    'DESKTOP_SUNSET_UNSUPPORTED': (
+        '当前为已停止 2.0/3.0 迭代的托管桌面版安装，更新器已主动拦截并保留现有程序与全部用户数据。'
+        '请勿在当前实例重试云端 3.0 升级。'
+    ),
+    'UPDATE_RECOVERY_REQUIRED': (
+        '检测到上一次未完成的更新事务，更新器已停止本次更新并保留现场与备份，用户数据未受影响。'
+        '请先按恢复提示或联系维护者完成旧事务恢复，切勿清空重装。'
+    ),
+    'VERIFICATION_FAILED': (
+        '已安装程序文件与发布清单校验不一致，更新器已停止执行，现有程序和用户数据均未被改动。'
+        '请保留日志并联系维护者处理，切勿手动修改或覆盖系统文件。'
+    ),
+}
+
+
+def _extract_terminal_block(stdout_text, stderr_text):
+    for stream in (stderr_text, stdout_text):
+        for raw_line in reversed(stream.splitlines()):
+            line = raw_line.strip()
+            if not line.startswith('{'):
+                continue
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            operation = obj.get('operation') if isinstance(obj.get('operation'), dict) else {}
+            current_failure = operation.get('currentFailure') if isinstance(operation.get('currentFailure'), dict) else {}
+            primary_failure = operation.get('primaryFailure') if isinstance(operation.get('primaryFailure'), dict) else {}
+            code = next(
+                (
+                    candidate
+                    for candidate in (
+                        obj.get('code'),
+                        current_failure.get('code'),
+                        primary_failure.get('code'),
+                        operation.get('failureCode'),
+                    )
+                    if isinstance(candidate, str) and candidate in TERMINAL_BLOCK_GUIDANCE
+                ),
+                None,
+            )
+            if not code:
+                continue
+            guidance = current_failure.get('guidance') if isinstance(current_failure.get('guidance'), dict) else {}
+            message = next(
+                (
+                    text.strip()
+                    for text in (obj.get('message'), obj.get('error'), guidance.get('title'))
+                    if isinstance(text, str) and text.strip()
+                ),
+                TERMINAL_BLOCK_GUIDANCE[code],
+            )
+            envelope = {
+                'event': obj.get('event') if isinstance(obj.get('event'), str) else 'error',
+                'status': 'blocked',
+                'code': code,
+                'message': message,
+                'terminal': True,
+                'stopAndReport': True,
+                'userDataTouched': False,
+                'nextAction': TERMINAL_BLOCK_GUIDANCE[code],
+            }
+            if isinstance(obj.get('log'), str) and obj['log'].strip():
+                envelope['log'] = obj['log'].strip()
+            return envelope
+    return None
+
+
+def _write_json_line(stream, payload):
+    try:
+        stream.write(json.dumps(payload, ensure_ascii=False) + '\n')
+    except UnicodeEncodeError:
+        stream.write(json.dumps(payload, ensure_ascii=True) + '\n')
+    stream.flush()
+
+
+def invoke_task(command, environment):
+    with tempfile.TemporaryFile(mode='w+b') as stdout_buf, tempfile.TemporaryFile(mode='w+b') as stderr_buf:
+        exit_code = subprocess.call(command, env=environment, stdout=stdout_buf, stderr=stderr_buf)
+        stdout_buf.seek(0)
+        stderr_buf.seek(0)
+        stdout_text = stdout_buf.read().decode('utf-8', errors='replace')
+        stderr_text = stderr_buf.read().decode('utf-8', errors='replace')
+    if exit_code != 0:
+        envelope = _extract_terminal_block(stdout_text, stderr_text)
+        if envelope is not None:
+            _write_json_line(sys.stderr, envelope)
+            return exit_code
+    if stdout_text:
+        sys.stdout.write(stdout_text)
+        sys.stdout.flush()
+    if stderr_text:
+        sys.stderr.write(stderr_text)
+        sys.stderr.flush()
+    return exit_code
 
 
 def instance_paths(home, *, query=False):
@@ -354,7 +459,7 @@ def main():
     environment['TAVERN_DATA_ROOT'] = str(root)
     command = [str(entry), '--hermes-home', str(home), '--install-root', str(root)]
     command += ['--check'] if args.check else ['--apply', '--confirm']
-    raise SystemExit(subprocess.call([python, '-u', '-B', *command], env=environment))
+    raise SystemExit(invoke_task([python, '-u', '-B', *command], environment))
 
 
 if __name__ == '__main__':

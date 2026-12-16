@@ -184,8 +184,26 @@ Fresh entry code checks installation ownership and downloads a hash-verified
 runner before transferring to the same independent task. Source-only changes
 have not changed the public download until released.
 
+## Terminal block early-stop (strict)
+
+When `--check`, `--apply --confirm`, or `--status` returns `stopAndReport: true`,
+`terminal: true`, or any terminal admission/integrity block code
+(`UPDATER_IDENTITY_INVALID`, `DESKTOP_SUNSET_UNSUPPORTED`,
+`UPDATE_RECOVERY_REQUIRED`, `VERIFICATION_FAILED`), **stop immediately in the
+current turn with zero additional tool calls**. Report to the owner in plain
+language: (1) the error code and why the updater stopped, (2) that existing
+programs and user data were not modified, and (3) the returned `nextAction` /
+recovery guidance (and log path if present).
+
+Never read updater source files, run scripts to diff `installed-manifest.json`,
+or run directory-wide searches (`rg`, `grep`, `find`) across `$HERMES_HOME` or
+`/opt/data` to diagnose a terminal block. Only if the owner explicitly asks in a
+later turn to inspect the failure log may you read the exact `log` file returned
+by the updater—still never scan `$HERMES_HOME` or `/opt/data`.
+
 Report progress before starting, when a stage changes, and during long waits.
-After an error, report it before further diagnosis; distinguish dependency
-failure, startup failure and rollback. Preserve credentials, worlds and chats.
-Confirm the installed version and service health, then report the actual result
-and backup path. Downloaded files alone do not establish a successful update.
+On any non-terminal error, report the failure clearly before deciding whether to
+retry; distinguish network/dependency failure, startup failure and rollback.
+Preserve credentials, worlds and chats. Confirm the installed version and
+service health, then report the actual result and backup path. Downloaded files
+alone do not establish a successful update.
