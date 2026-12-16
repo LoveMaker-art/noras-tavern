@@ -273,8 +273,15 @@ class FirstInstallSnapshotTests(unittest.TestCase):
         self.assertNotIn("`model-api-manager`", template)
         from ops.installer import nora_system
         self.assertCountEqual(nora_system.SKILLS, local_skills)
-        for name in nora_system.CLAWCHAT_SKILLS:
+        hygiene = MODULE.module_at("nora_agents_hygiene", ROOT / "ops/updater/hermes_context_hygiene.py")
+        disabled_clawchat = set(nora_system.CLAWCHAT_SKILLS) & set(hygiene.MANAGED_DISABLED_SKILLS)
+        active_clawchat = set(nora_system.CLAWCHAT_SKILLS) - disabled_clawchat
+        self.assertEqual(active_clawchat, {"clawchat-core", "clawchat-liveware", "clawchat-set-greeting"})
+        self.assertEqual(disabled_clawchat, {"clawchat-liveware-dev", "clawchat-liveware-sample"})
+        for name in active_clawchat:
             self.assertIn("`" + name + "`", template)
+        for name in disabled_clawchat:
+            self.assertNotIn("`" + name + "`", template)
         self.assertTrue((ROOT / "ops/skills/creative/nora-cardforge/references/starter-stories.md").is_file())
 
     @unittest.skipUnless(os.environ.get("NORA_TEST_HERMES"), "requires NORA_TEST_HERMES source and NORA_TEST_PYTHON")
