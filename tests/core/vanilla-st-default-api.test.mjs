@@ -120,13 +120,41 @@ test("parseClawlingProviderFromYaml handles quotes, comments, key order, CRLF/BO
     defaultModel: "deepseek-v4.1-flash",
   });
 
-  // Non-https URL rejected
-  assert.equal(
+  // Official legacy ClawNest http://api.clawling.io (no port, no credentials) upgrades to https://
+  assert.deepEqual(
     parseClawlingProviderFromYaml("providers:\n  clawling:\n    api: http://api.clawling.io/v1\n    api_key: sk-real-123456\n    default_model: deepseek-v4.1-flash\n"),
-    null,
+    {
+      api: "https://api.clawling.io/v1",
+      apiKey: "sk-real-123456",
+      defaultModel: "deepseek-v4.1-flash",
+    },
+  );
+  assert.deepEqual(
+    parseClawlingProviderFromYaml("providers:\n  clawling:\n    api: http://API.CLAWLING.IO/v1\n    api_key: sk-real-123456\n    default_model: deepseek-v4.1-flash\n"),
+    {
+      api: "https://api.clawling.io/v1",
+      apiKey: "sk-real-123456",
+      defaultModel: "deepseek-v4.1-flash",
+    },
   );
 
-  // Embedded credentials in URL rejected
+  // All non-official, spoofed, custom-port, or credential-bearing http:// URLs stay rejected
+  for (const badHttpUrl of [
+    "http://api.openai.com/v1",
+    "http://api.clawling.io.evil.com/v1",
+    "http://evil.api.clawling.io/v1",
+    "http://api.clawling.io:8080/v1",
+    "http://user:pass@api.clawling.io/v1",
+    "http://127.0.0.1/v1",
+  ]) {
+    assert.equal(
+      parseClawlingProviderFromYaml(`providers:\n  clawling:\n    api: ${badHttpUrl}\n    api_key: sk-real-123456\n    default_model: deepseek-v4.1-flash\n`),
+      null,
+      `Expected non-official/unsafe http URL to be rejected: ${badHttpUrl}`,
+    );
+  }
+
+  // Embedded credentials in https URL rejected
   assert.equal(
     parseClawlingProviderFromYaml("providers:\n  clawling:\n    api: https://user:pass@api.clawling.io/v1\n    api_key: sk-real-123456\n    default_model: deepseek-v4.1-flash\n"),
     null,
@@ -149,6 +177,31 @@ test("parseClawlingProviderFromYaml handles quotes, comments, key order, CRLF/BO
     parseClawlingProviderFromYaml("providers:\n  openai:\n    api: https://api.openai.com/v1\n    api_key: sk-openai-123\n"),
     null,
   );
+});
+
+test("legacy ClawNest http://api.clawling.io/v1 upgrades to https:// before writing ST settings.json", (t) => {
+  const legacyHttpYaml = VALID_CLAWLING_YAML.replace("https://api.clawling.io/v1", "http://api.clawling.io/v1");
+  const fx = makeFixture(t, {
+    hermesConfig: legacyHttpYaml,
+    settings: {
+      main_api: "openai",
+      oai_settings: { preset_settings_openai: "Default", chat_completion_source: "custom" },
+    },
+  });
+
+  const res = ensureDefaultVanillaStApi({
+    configPath: fx.configPath,
+    dataRoot: fx.dataRoot,
+    hermesHome: fx.hermesHome,
+    env: {},
+  });
+
+  assert.equal(res.status, "seeded");
+  const settings = JSON.parse(fs.readFileSync(fx.settingsPath, "utf8"));
+  assert.equal(settings.oai_settings.custom_url, "https://api.clawling.io/v1");
+  assert.equal(settings.oai_settings.custom_url.startsWith("http://"), false);
+  const rawSettings = fs.readFileSync(fx.settingsPath, "utf8");
+  assert.equal(rawSettings.includes("http://api.clawling.io"), false);
 });
 
 test("US-001 fresh clone boot: seeds secrets.json (0o600, _migrated: []), merges settings.json + profile, writes redacted state with keySha256, and is idempotent on steady restart", (t) => {

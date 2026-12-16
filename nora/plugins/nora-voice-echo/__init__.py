@@ -38,7 +38,7 @@ def _render_voice_echo(session_info=None) -> str:
     soul_path = (Path(home) if home else Path(__file__).resolve().parents[2]) / "SOUL.md"
     try:
         text = soul_path.read_text(encoding="utf-8") if soul_path.is_file() else ""
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         text = ""
     name = _extract_persona_name(text) if text.strip() else None
     if name and name.lower() in ("诺拉", "nora"):

@@ -131,6 +131,19 @@ EXPECTED_DISABLED_SKILLS = (
     "clawchat-liveware-dev",
     "clawchat-liveware-sample",
     "clawchat-orchestration",
+    # Hermes 0.21.0 legacy container built-ins (12)
+    "model-provider-config",
+    "coding-agents",
+    "github-workflow",
+    "media-content",
+    "local-llm-inference",
+    "box",
+    "docx",
+    "xlsx",
+    "red-teaming",
+    "research-data",
+    "software-process",
+    "supervisord-go",
 )
 
 PROTECTED_SKILLS = (
@@ -180,11 +193,12 @@ class HermesContextHygieneTests(unittest.TestCase):
     def _read_config(self) -> dict:
         return self.yaml.safe_load((self.home / "config.yaml").read_text(encoding="utf-8"))
 
-    def test_exact_45_disabled_skills_and_6_disabled_toolsets(self):
-        self.assertEqual(len(EXPECTED_DISABLED_SKILLS), 45)
-        self.assertEqual(len(set(EXPECTED_DISABLED_SKILLS)), 45)
+    def test_exact_57_disabled_skills_and_6_disabled_toolsets(self):
+        self.assertEqual(len(EXPECTED_DISABLED_SKILLS), 57)
+        self.assertEqual(len(set(EXPECTED_DISABLED_SKILLS)), 57)
         self.assertEqual(tuple(self.hygiene.MANAGED_DISABLED_SKILLS), EXPECTED_DISABLED_SKILLS)
         self.assertEqual(tuple(self.hygiene.MANAGED_DISABLED_TOOLSETS), EXPECTED_DISABLED_TOOLSETS)
+        self.assertIn("model-provider-config", self.hygiene.MANAGED_DISABLED_SKILLS)
         for protected in PROTECTED_SKILLS:
             self.assertNotIn(protected, self.hygiene.MANAGED_DISABLED_SKILLS)
         for protected in PROTECTED_TOOLSETS:
@@ -211,7 +225,7 @@ class HermesContextHygieneTests(unittest.TestCase):
             self.assertNotIn(kept, cfg["agent"]["disabled_toolsets"])
 
         self.assertEqual(cfg["skills"]["creation_nudge_interval"], 0)
-        self.assertEqual(len(cfg["skills"]["disabled"]), 45)
+        self.assertEqual(len(cfg["skills"]["disabled"]), 57)
         for skill in EXPECTED_DISABLED_SKILLS:
             self.assertIn(skill, cfg["skills"]["disabled"])
         for kept in PROTECTED_SKILLS:
@@ -314,7 +328,7 @@ class HermesContextHygieneTests(unittest.TestCase):
         self.assertEqual(cfg["skills"]["external_dirs"], ["/opt/user-skills"])
         self.assertIn("user-custom-disabled-skill", cfg["skills"]["disabled"])
         self.assertEqual(cfg["skills"]["disabled"].count("github"), 1)
-        self.assertEqual(len(cfg["skills"]["disabled"]), 46)
+        self.assertEqual(len(cfg["skills"]["disabled"]), 58)
         self.assertEqual(cfg["memory"]["user_char_limit"], 2400)
         self.assertEqual(cfg["memory"]["memory_char_limit"], 2200)
         self.assertEqual(cfg["memory"]["provider"], "honcho")
@@ -384,7 +398,7 @@ class HermesContextHygieneTests(unittest.TestCase):
         self.assertIs(parsed_update["agent"]["task_completion_guidance"], False)
         self.assertIs(parsed_update["agent"]["parallel_tool_call_guidance"], True)
         self.assertEqual(parsed_update["skills"]["creation_nudge_interval"], 0)
-        self.assertEqual(len(parsed_update["skills"]["disabled"]), 45)
+        self.assertEqual(len(parsed_update["skills"]["disabled"]), 57)
         self.assertIs(parsed_update["memory"]["user_profile_enabled"], True)
         self.assertEqual(parsed_update["memory"]["provider"], "")
         self.assertIn("nora-voice-echo", parsed_update["plugins"]["enabled"])

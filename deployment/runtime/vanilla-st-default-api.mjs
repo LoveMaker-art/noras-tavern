@@ -153,10 +153,20 @@ function validateClawlingApiUrl(rawUrl) {
   } catch {
     return null;
   }
-  if (parsed.protocol !== "https:") return null;
   if (!parsed.hostname) return null;
   if (parsed.username || parsed.password) return null;
-  return trimmed;
+  if (parsed.protocol === "https:") {
+    return trimmed;
+  }
+  if (
+    parsed.protocol === "http:" &&
+    parsed.hostname.toLowerCase() === "api.clawling.io" &&
+    !parsed.port
+  ) {
+    parsed.protocol = "https:";
+    return parsed.toString();
+  }
+  return null;
 }
 
 /**

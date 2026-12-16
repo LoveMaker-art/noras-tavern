@@ -209,6 +209,13 @@ class NoraVoiceEchoPluginTests(unittest.TestCase):
         self.assertNotIn("温润知性", rendered_nameless)
         self.assertLessEqual(len(rendered_nameless), 120)
 
+        # 4. Non-UTF-8 bytes SOUL.md must fall back safely without raising UnicodeDecodeError
+        (self.home / "SOUL.md").write_bytes(b"\xff\xfe\x80\x81invalid-utf8-soul")
+        rendered_bad_utf8 = builder({"hermes_home": str(self.home)})
+        self.assertIn("「当前伙伴」", rendered_bad_utf8)
+        self.assertNotIn("温润知性", rendered_bad_utf8)
+        self.assertLessEqual(len(rendered_bad_utf8), 120)
+
     def test_soul_md_has_7_approved_sections_and_zero_forbidden_words(self):
         text = self.soul_path.read_text(encoding="utf-8")
         for header in EXPECTED_SOUL_SECTIONS:

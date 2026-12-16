@@ -34,6 +34,14 @@ LEGACY_GREETING_SHA256S = frozenset({
     "80cbab5aea97bd4508b2b75450e11e46b5537be19c7f4a921cfc5d6c57e47358",
     # 2026-09-05 early cloud image 1.x default greeting (tavern_cli.py app-link)
     "a495f320e162efd6a48bee5f7fdba24b7f19bb0771d7ea6a4a5ec526188eadb8",
+    # 2026-12-11 v2/v3 beta official greeting
+    "96dc517bc158e03facb6f92dfc19db63912dd22b85b1f8f4690d8a430c1b1f1d",
+    # 2026-12-12 v2/v3 beta official greetings
+    "7e651e31bf00eb8cae09d3233419613c95c3302a2ca7ec8a84bf4ac9a079ec3f",
+    "f877f9cbc7c9e4c7f815df2e30694323055ac6a86950bcce1864a5f15dfafe8e",
+    # 2026-12-13 v2/v3 beta official greetings
+    "54da0fe92382d60f21a931fe8b848805f7869cac6aed37ed2fff8f5bb3314b03",
+    "db5155fbd617b76ec729762b6a4042ff611d9355cdce73b0b5ddaa7aeba9b2f6",
 })
 
 

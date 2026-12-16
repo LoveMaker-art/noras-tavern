@@ -141,6 +141,39 @@ class ManagedContextTests(unittest.TestCase):
         ):
             self.assertIn(digest, context.LEGACY_GREETING_SHA256S)
 
+    def test_v2_v3_beta_official_greeting_hashes_refresh_losslessly_and_preserve_custom_edits(self):
+        beta_digests = (
+            "96dc517bc158e03facb6f92dfc19db63912dd22b85b1f8f4690d8a430c1b1f1d",
+            "7e651e31bf00eb8cae09d3233419613c95c3302a2ca7ec8a84bf4ac9a079ec3f",
+            "f877f9cbc7c9e4c7f815df2e30694323055ac6a86950bcce1864a5f15dfafe8e",
+            "54da0fe92382d60f21a931fe8b848805f7869cac6aed37ed2fff8f5bb3314b03",
+            "db5155fbd617b76ec729762b6a4042ff611d9355cdce73b0b5ddaa7aeba9b2f6",
+        )
+        for digest in beta_digests:
+            self.assertIn(digest, context.LEGACY_GREETING_SHA256S)
+
+        import hashlib
+        greeting = self.home / "clawchat/greeting.md"
+        greeting.parent.mkdir(parents=True, exist_ok=True)
+        expected = (ROOT / "ops/installer/templates/greeting.md").read_bytes()
+        # Synthetic beta greeting matching a whitelisted normalized SHA-256 refreshes cleanly
+        beta_body = b"Legacy beta official greeting\r\n"
+        beta_hash = hashlib.sha256(beta_body.replace(b"\r\n", b"\n").strip()).hexdigest()
+        greeting.write_bytes(beta_body)
+        with patch.object(context, "LEGACY_GREETING_SHA256S", context.LEGACY_GREETING_SHA256S | {beta_hash}):
+            report = self.apply_greeting()
+        self.assertEqual(report["status"], "managed")
+        self.assertEqual(greeting.read_bytes(), expected)
+
+        # Changing even 1 character from a whitelisted beta greeting stays preserved-custom
+        (self.home / "clawchat/nora-greeting.json").unlink(missing_ok=True)
+        custom_body = b"Legacy beta official greetinX\n"
+        greeting.write_bytes(custom_body)
+        with patch.object(context, "LEGACY_GREETING_SHA256S", context.LEGACY_GREETING_SHA256S | {beta_hash}):
+            report_custom = self.apply_greeting()
+        self.assertEqual(report_custom["status"], "preserved-custom")
+        self.assertEqual(greeting.read_bytes(), custom_body)
+
     def test_greeting_rejects_directory_escape(self):
         outside = self.root / "outside"
         outside.mkdir()

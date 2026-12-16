@@ -28,8 +28,9 @@ MANAGED_DISABLED_TOOLSETS = (
 
 MANAGED_SKILLS_CREATION_NUDGE_INTERVAL = 0
 
-# Exact 45 unrelated built-in skills disabled incrementally (prd.md §3.2).
-# Explicitly preserves Nora 6, ClawChat 3, blocked-page-recovery, pdf, and user skills.
+# Exact 57 unrelated built-in skills disabled incrementally (prd.md §3.2):
+# 45 Hermes 0.22+ skills + 12 Hermes 0.21.0 legacy container built-in skills.
+# Explicitly preserves nora-model-config, Nora 6, ClawChat 3, blocked-page-recovery, pdf, and user skills.
 MANAGED_DISABLED_SKILLS = (
     # Apple (4)
     "apple-notes",
@@ -82,6 +83,19 @@ MANAGED_DISABLED_SKILLS = (
     "clawchat-liveware-dev",
     "clawchat-liveware-sample",
     "clawchat-orchestration",
+    # Hermes 0.21.0 legacy container built-in skills (12; harmless on 0.22+)
+    "model-provider-config",
+    "coding-agents",
+    "github-workflow",
+    "media-content",
+    "local-llm-inference",
+    "box",
+    "docx",
+    "xlsx",
+    "red-teaming",
+    "research-data",
+    "software-process",
+    "supervisord-go",
 )
 
 MANAGED_VOICE_ECHO_PLUGIN = "nora-voice-echo"
