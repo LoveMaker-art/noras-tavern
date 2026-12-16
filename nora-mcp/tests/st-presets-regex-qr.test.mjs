@@ -600,3 +600,202 @@ test('Regression: official ST preset with existing proxy_password allows savePre
         { code: 'NORA_SENSITIVE_FIELD_DENIED' },
     );
 });
+
+test('inspectPreset reports accurate promptContentChars/enabled stats and summarizes oversized prompt_order without bloat', async t => {
+    const mock = await createPresetMock(t);
+    const plane = new StPresetsRegexQrPlane({ userDataRoot: mock.userDataRoot }, mock.http);
+
+    // 1) Giant preset: 238 prompts + huge extensions (>1M totalChars) + large prompt_order (>15k chars, 2 groups)
+    const prompts238 = Array.from({ length: 238 }, (_, i) => ({
+        identifier: `block_${String(i).padStart(3, '0')}_uuid_segment_123456`,
+        name: `Prompt Block ${i}`,
+        role: 'system',
+        content: i % 10 === 0 ? '' : `Body_${i}_` + '中'.repeat(120),
+    }));
+    const activeOrder100001 = prompts238.map((p, i) => ({
+        identifier: p.identifier,
+        enabled: i % 3 !== 0,
+    }));
+    const fallbackOrder100000 = prompts238.slice(0, 20).map((p) => ({
+        identifier: p.identifier,
+        enabled: true,
+    }));
+    const rawPromptOrder = [
+        { character_id: 100000, order: fallbackOrder100000 },
+        { character_id: 100001, order: activeOrder100001 },
+    ];
+    const expectedPromptOrderChars = JSON.stringify(rawPromptOrder).length;
+    assert.ok(expectedPromptOrderChars > 15000, `Expected large prompt_order > 15000 chars, got ${expectedPromptOrderChars}`);
+
+    const expectedPromptContentChars = prompts238.reduce((sum, p) => sum + p.content.length, 0);
+    const expectedEnabledCount = activeOrder100001.filter((e) => e.enabled === true).length;
+    const enabledSet = new Set(activeOrder100001.filter((e) => e.enabled === true).map((e) => e.identifier));
+    const expectedEnabledContentChars = prompts238
+        .filter((p) => enabledSet.has(p.identifier))
+        .reduce((sum, p) => sum + p.content.length, 0);
+
+    await fs.writeFile(
+        path.join(mock.userDataRoot, 'OpenAI Settings', 'GiantBloatPreset.json'),
+        JSON.stringify({
+            temperature: 0.95,
+            openai_max_tokens: 4096,
+            prompts: prompts238,
+            prompt_order: rawPromptOrder,
+            extensions: {
+                SPreset: { megaPayload: 'X'.repeat(1_050_000) },
+            },
+        }),
+    );
+
+    // L1 overview with bounded prompts
+    const l1 = await plane.inspectPreset({
+        name: 'GiantBloatPreset',
+        apiId: 'openai',
+        maxPrompts: 4,
+        maxPromptChars: 220,
+    });
+    assert.equal(l1.ok, true);
+    assert.equal(l1.truncated, true);
+    assert.ok(l1.totalChars > 1_000_000);
+    assert.equal(l1.promptCount, 238);
+    assert.equal(l1.promptContentChars, expectedPromptContentChars);
+    assert.ok(l1.promptContentChars < 50_000, 'promptContentChars must reflect real prompt content, not 1M+ JSON bloat');
+    assert.equal(l1.enabledPromptCount, expectedEnabledCount);
+    assert.equal(l1.enabledPromptContentChars, expectedEnabledContentChars);
+    assert.equal(l1.preset.prompts.length, 4);
+    assert.deepEqual(l1.preset.prompt_order, {
+        truncated: true,
+        totalChars: expectedPromptOrderChars,
+        groupCount: 2,
+        totalEntries: 238,
+        enabledEntries: expectedEnabledCount,
+        disabledEntries: 238 - expectedEnabledCount,
+        sampleOrder: activeOrder100001.slice(0, 12),
+    });
+    assert.ok(
+        JSON.stringify(l1).length < 10000,
+        `Expected L1 serialized inspectPreset payload < 10000 chars, got ${JSON.stringify(l1).length}`,
+    );
+
+    // identifier focused mode
+    const focused = await plane.inspectPreset({
+        name: 'GiantBloatPreset',
+        apiId: 'openai',
+        identifier: prompts238[5].identifier,
+    });
+    assert.equal(focused.ok, true);
+    assert.equal(focused.truncated, true);
+    assert.ok(focused.totalChars > 1_000_000);
+    assert.equal(focused.promptCount, 238);
+    assert.equal(focused.promptContentChars, expectedPromptContentChars);
+    assert.equal(focused.enabledPromptCount, expectedEnabledCount);
+    assert.equal(focused.enabledPromptContentChars, expectedEnabledContentChars);
+    assert.equal(focused.preset.prompts.length, 1);
+    assert.equal(focused.preset.prompts[0].content, prompts238[5].content);
+    assert.equal(focused.preset.prompt_order.truncated, true);
+    assert.equal(focused.preset.prompt_order.sampleOrder.length, 12);
+    assert.ok(
+        JSON.stringify(focused).length < 10000,
+        `Expected identifier-focused serialized payload < 10000 chars, got ${JSON.stringify(focused).length}`,
+    );
+
+    // full: true mode returns unmodified prompt_order while keeping accurate top-level stats
+    const fullRes = await plane.inspectPreset({
+        name: 'GiantBloatPreset',
+        apiId: 'openai',
+        full: true,
+    });
+    assert.equal(fullRes.ok, true);
+    assert.equal(fullRes.truncated, false);
+    assert.ok(fullRes.totalChars > 1_000_000);
+    assert.equal(fullRes.promptCount, 238);
+    assert.equal(fullRes.promptContentChars, expectedPromptContentChars);
+    assert.equal(fullRes.enabledPromptCount, expectedEnabledCount);
+    assert.equal(fullRes.enabledPromptContentChars, expectedEnabledContentChars);
+    assert.deepEqual(fullRes.preset.prompt_order, rawPromptOrder);
+    assert.equal(fullRes.preset.prompts.length, 238);
+
+    // 2) Small prompt_order (<= 2000 chars) without character_id=100001 falls back to first group and is NOT truncated
+    const smallOrder = [
+        {
+            character_id: 100000,
+            order: [
+                { identifier: 'p1', enabled: true },
+                { identifier: 'p2', enabled: false },
+                { identifier: 'p3', enabled: true },
+            ],
+        },
+    ];
+    assert.ok(JSON.stringify(smallOrder).length <= 2000);
+    await fs.writeFile(
+        path.join(mock.userDataRoot, 'OpenAI Settings', 'SmallOrderPreset.json'),
+        JSON.stringify({
+            temperature: 0.7,
+            prompts: [
+                { identifier: 'p1', content: 'Alpha' },
+                { identifier: 'p2', content: 'BetaDisabled' },
+                { identifier: 'p3', content: 'Gamma!' },
+            ],
+            prompt_order: smallOrder,
+        }),
+    );
+
+    const smallL1 = await plane.inspectPreset({ name: 'SmallOrderPreset', apiId: 'openai' });
+    assert.equal(smallL1.truncated, false);
+    assert.equal(smallL1.promptCount, 3);
+    assert.equal(smallL1.promptContentChars, 'Alpha'.length + 'BetaDisabled'.length + 'Gamma!'.length);
+    assert.equal(smallL1.enabledPromptCount, 2);
+    assert.equal(smallL1.enabledPromptContentChars, 'Alpha'.length + 'Gamma!'.length);
+    assert.deepEqual(smallL1.preset.prompt_order, smallOrder);
+
+    const smallFocused = await plane.inspectPreset({ name: 'SmallOrderPreset', apiId: 'openai', identifier: 'p2' });
+    assert.equal(smallFocused.truncated, false);
+    assert.equal(smallFocused.enabledPromptCount, 2);
+    assert.equal(smallFocused.enabledPromptContentChars, 'Alpha'.length + 'Gamma!'.length);
+    assert.deepEqual(smallFocused.preset.prompt_order, smallOrder);
+
+    // 3) Preset without prompt_order (and empty prompt_order: []) falls back to prompts where enabled !== false
+    await fs.writeFile(
+        path.join(mock.userDataRoot, 'OpenAI Settings', 'NoOrderPreset.json'),
+        JSON.stringify({
+            temperature: 0.8,
+            prompts: [
+                { identifier: 'implicit_on', content: 'ImplicitOn' },
+                { identifier: 'explicit_on', content: 'ExplicitOn!', enabled: true },
+                { identifier: 'marker_no_content', marker: true },
+                { identifier: 'explicit_off', content: 'ExplicitOffXXXX', enabled: false },
+            ],
+        }),
+    );
+    await fs.writeFile(
+        path.join(mock.userDataRoot, 'OpenAI Settings', 'EmptyOrderPreset.json'),
+        JSON.stringify({
+            temperature: 0.8,
+            prompts: [
+                { identifier: 'implicit_on', content: 'ImplicitOn' },
+                { identifier: 'explicit_off', content: 'ExplicitOffXXXX', enabled: false },
+            ],
+            prompt_order: [],
+        }),
+    );
+
+    for (const req of [
+        { name: 'NoOrderPreset', apiId: 'openai' },
+        { name: 'NoOrderPreset', apiId: 'openai', identifier: 'explicit_off' },
+        { name: 'NoOrderPreset', apiId: 'openai', full: true },
+    ]) {
+        const res = await plane.inspectPreset(req);
+        assert.equal(res.promptCount, 4);
+        assert.equal(res.promptContentChars, 'ImplicitOn'.length + 'ExplicitOn!'.length + 'ExplicitOffXXXX'.length);
+        assert.equal(res.enabledPromptCount, 3);
+        assert.equal(res.enabledPromptContentChars, 'ImplicitOn'.length + 'ExplicitOn!'.length);
+    }
+
+    const emptyOrderRes = await plane.inspectPreset({ name: 'EmptyOrderPreset', apiId: 'openai' });
+    assert.equal(emptyOrderRes.truncated, false);
+    assert.equal(emptyOrderRes.promptCount, 2);
+    assert.equal(emptyOrderRes.promptContentChars, 'ImplicitOn'.length + 'ExplicitOffXXXX'.length);
+    assert.equal(emptyOrderRes.enabledPromptCount, 1);
+    assert.equal(emptyOrderRes.enabledPromptContentChars, 'ImplicitOn'.length);
+    assert.deepEqual(emptyOrderRes.preset.prompt_order, []);
+});
