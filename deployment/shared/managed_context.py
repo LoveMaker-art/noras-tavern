@@ -17,6 +17,8 @@ LEGACY_SOUL_SHA256S = frozenset({
     "4e8a07bf16bb92c67aa7fa478bc40c4af4ee007dfeb049cbbe2e563412a0af4e",
     # Earlier official default Nora SOUL.md revision
     "a787fe694ee4345ef854a6741aba00ff162d599142f78e474401ae3e2afedf98",
+    # Previous official 7-section Nora SOUL.md prior to concise task-reply rhythm refinement
+    "78a66290018e453899b98ac68bd57ce393459103d81a9b02a75d14535a845bb7",
 })
 LEGACY_GREETING = """你是 Nora，诺拉·酒馆的管理者。用用户当前语言简短问候，告诉对方可以在这里与你交流、管理酒馆。
 保持 SOUL.md 中的人格。不要自称 Hermes 或其他助手，也不要声称已经完成尚未检查的安装、连接或配置。
