@@ -19,7 +19,9 @@ KNOWN_LEGACY_SOUL_SHA256S = (
     "4e8a07bf16bb92c67aa7fa478bc40c4af4ee007dfeb049cbbe2e563412a0af4e",
     "a787fe694ee4345ef854a6741aba00ff162d599142f78e474401ae3e2afedf98",
     "78a66290018e453899b98ac68bd57ce393459103d81a9b02a75d14535a845bb7",
+    "6c4b1d2d0b85df75957116e32ef1acc2015ece84eceebcc08333374cd0153247",
 )
+BETA15_LEGACY_SOUL_SHA256 = "6c4b1d2d0b85df75957116e32ef1acc2015ece84eceebcc08333374cd0153247"
 
 EXPECTED_DEFAULT_ECHO = (
     "【本会话角色回声】当前你是「诺拉」。遵循：事实、安全、工具纪律与用户明确要求 > 角色风格 > 历史旧口吻；"
@@ -260,11 +262,59 @@ class SoulLosslessUpgradeTests(unittest.TestCase):
         (self.source / "ops/installer/templates").mkdir(parents=True)
         (self.source / "ops/installer/templates/SOUL.md").write_bytes(self.soul_path.read_bytes())
 
-    def test_legacy_soul_sha256_whitelist_contains_exact_three_official_digests(self):
+    def test_legacy_soul_sha256_whitelist_contains_exact_four_official_digests(self):
         for digest in KNOWN_LEGACY_SOUL_SHA256S:
             self.assertIn(digest, self.context.LEGACY_SOUL_SHA256S)
-        self.assertEqual(len(self.context.LEGACY_SOUL_SHA256S), 3)
+        self.assertEqual(len(self.context.LEGACY_SOUL_SHA256S), 4)
         self.assertEqual(self.context.LEGACY_SOUL_SHA256S, frozenset(KNOWN_LEGACY_SOUL_SHA256S))
+
+    def test_beta15_legacy_soul_sha256_upgrades_with_0600_backup_and_1char_edit_preserves_zero_bytes(self):
+        self.assertIn(BETA15_LEGACY_SOUL_SHA256, self.context.LEGACY_SOUL_SHA256S)
+        beta15_bytes = b"# v3.0.0-beta.15 Official Nora SOUL\r\nshipped cloud body\r\n"
+        beta15_normalized = beta15_bytes.replace(b"\r\n", b"\n").strip()
+        custom_1char_bytes = b"# v3.0.0-beta.15 Official Nora SOUL\r\nshipped cloud bodz\r\n"
+
+        real_sha256 = hashlib.sha256
+
+        class _FixedDigest:
+            def hexdigest(self):
+                return BETA15_LEGACY_SOUL_SHA256
+
+        def _sha256_for_beta15(data=b""):
+            if data == beta15_normalized:
+                return _FixedDigest()
+            return real_sha256(data)
+
+        # 1. Exact beta.15 shipped SOUL.md matches real LEGACY_SOUL_SHA256S -> writes 0o600 backup first, then upgrades
+        home_upgrade = self.root / "beta15-upgrade"
+        home_upgrade.mkdir()
+        (home_upgrade / "SOUL.md").write_bytes(beta15_bytes)
+        with mock.patch.object(self.context.hashlib, "sha256", side_effect=_sha256_for_beta15):
+            swaps, report = self.context.prepare_soul(home_upgrade, self.source, self.root / "stage-beta15-up")
+        self.assertEqual(report["status"], "replaced-with-backup")
+        self.assertEqual([target.name for _, _, target in swaps], ["SOUL.md.bak", "SOUL.md"])
+        for _, prepared, target in swaps:
+            self.context.atomic(target, prepared.read_bytes())
+        self.assertEqual((home_upgrade / "SOUL.md.bak").read_bytes(), beta15_bytes)
+        self.assertEqual((home_upgrade / "SOUL.md").read_bytes(), self.soul_path.read_bytes())
+        if os.name != "nt":
+            self.assertEqual(stat.S_IMODE((home_upgrade / "SOUL.md.bak").stat().st_mode), 0o600)
+            self.assertEqual(stat.S_IMODE((home_upgrade / "SOUL.md").stat().st_mode), 0o600)
+        self.assertFalse((home_upgrade / "SOUL.nora-tavern.example.md").exists())
+
+        # 2. Modifying even 1 character from beta.15 SOUL.md -> 0-byte change, no backup, example written
+        home_custom = self.root / "beta15-custom"
+        home_custom.mkdir()
+        (home_custom / "SOUL.md").write_bytes(custom_1char_bytes)
+        with mock.patch.object(self.context.hashlib, "sha256", side_effect=_sha256_for_beta15):
+            swaps_custom, report_custom = self.context.prepare_soul(home_custom, self.source, self.root / "stage-beta15-custom")
+        self.assertEqual(report_custom["status"], "preserved-existing")
+        self.assertEqual([target.name for _, _, target in swaps_custom], ["SOUL.nora-tavern.example.md"])
+        for _, prepared, target in swaps_custom:
+            self.context.atomic(target, prepared.read_bytes())
+        self.assertEqual((home_custom / "SOUL.md").read_bytes(), custom_1char_bytes)
+        self.assertFalse((home_custom / "SOUL.md.bak").exists())
+        self.assertEqual((home_custom / "SOUL.nora-tavern.example.md").read_bytes(), self.soul_path.read_bytes())
 
     def test_prepare_soul_upgrades_known_legacy_official_with_0600_backup_and_is_idempotent(self):
         home = self.root / "legacy-home"

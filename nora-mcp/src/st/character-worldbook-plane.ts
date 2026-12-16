@@ -473,14 +473,24 @@ export class StCharacterWorldbookPlane {
   }
 
   async createWorldbook(request: {
-    name: string;
+    name?: string;
+    book?: string;
     entries?: WorldbookEntryInput[] | Record<string, WorldbookEntryInput>;
     importFilePath?: string;
     overwrite?: boolean;
     confirm?: boolean;
   }): Promise<Record<string, unknown>> {
     assertConfirmed(request.confirm);
-    const safeName = assertSafeRelativeSegment(request.name.trim(), "worldbook name");
+    const trimmedName = typeof request.name === "string" ? request.name.trim() : undefined;
+    const trimmedBook = typeof request.book === "string" ? request.book.trim() : undefined;
+    if (trimmedName !== undefined && trimmedBook !== undefined && trimmedName !== trimmedBook) {
+      throw new NoraRequestError("Worldbook 'name' and 'book' parameters must match when both are provided.", "NORA_WORLDBOOK_INVALID");
+    }
+    const effectiveName = (request.name ?? request.book ?? "").trim();
+    if (!effectiveName) {
+      throw new NoraRequestError("Worldbook 'name' or 'book' must be a non-empty string.", "NORA_WORLDBOOK_INVALID");
+    }
+    const safeName = assertSafeRelativeSegment(effectiveName, "worldbook name");
 
     const existingNames = await this.listWorldbookNames();
     if (!request.overwrite && existingNames.some((item) => item.toLowerCase() === safeName.toLowerCase())) {

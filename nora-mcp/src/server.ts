@@ -519,9 +519,10 @@ const worldbookEntryFields = {
 
 server.tool(
   "st.worldbook.create",
-  "Create or import a SillyTavern World Info book via official /api/worldinfo/edit with readback verification. Requires confirm: true.",
+  "Create or import a SillyTavern World Info book (accepts name or book) via official /api/worldinfo/edit with readback verification. Requires confirm: true.",
   {
-    name: z.string().min(1).max(200),
+    name: z.string().min(1).max(200).optional(),
+    book: z.string().min(1).max(200).optional(),
     entries: z.union([z.array(z.object(worldbookEntryFields)), z.record(z.object(worldbookEntryFields))]).optional(),
     importFilePath: z.string().min(1).optional(),
     overwrite: z.boolean().optional(),
@@ -950,7 +951,7 @@ server.tool(
 
 server.tool(
   "st.user_persona.upsert",
-  "Create or update a SillyTavern player User Persona (power_user.personas / persona_descriptions / default_persona) without touching Nora SOUL.md. Requires confirm: true.",
+  "Create or update a SillyTavern player User Persona (power_user.personas / persona_descriptions / default_persona) without touching Nora SOUL.md. Automatically generates a default placeholder avatar PNG if avatarId does not yet exist—do NOT generate, draw, or upload a custom image unless the user explicitly asks for a custom avatar. Requires confirm: true.",
   {
     avatarId: z.string().min(1).max(200),
     name: z.string().min(1).max(160),

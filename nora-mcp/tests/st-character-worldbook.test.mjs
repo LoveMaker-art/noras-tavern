@@ -294,6 +294,70 @@ test('Worldbook create, entry CRUD (full ST 1.19 fields), globalSelect toggle, a
     assert.equal(mock.worldbooks.has('Arcane'), false);
 });
 
+test('st.worldbook.create accepts book alias, matching name+book, and rejects conflicting or missing name/book with NORA_WORLDBOOK_INVALID', async t => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'st-wb-alias-')));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const uploadRoot = path.join(root, 'imports');
+    await fs.mkdir(uploadRoot, { recursive: true });
+
+    const mock = createMockEnv(t);
+    const plane = new StCharacterWorldbookPlane(
+        { stateRoot: root, userDataRoot: path.join(root, 'default-user'), uploadRoot },
+        mock.http,
+    );
+
+    // 1. Only `book` provided -> succeeds
+    const createdByBook = await plane.createWorldbook({ book: 'BookOnlyLore', confirm: true });
+    assert.equal(createdByBook.ok, true);
+    assert.equal(createdByBook.saved, true);
+    assert.equal(createdByBook.verified, true);
+    assert.equal(createdByBook.book, 'BookOnlyLore');
+    assert.equal(mock.worldbooks.has('BookOnlyLore'), true);
+
+    // 2. Both `name` and `book` provided and match after trim -> succeeds
+    const createdByBoth = await plane.createWorldbook({
+        name: '  SharedLore  ',
+        book: 'SharedLore',
+        confirm: true,
+    });
+    assert.equal(createdByBoth.ok, true);
+    assert.equal(createdByBoth.saved, true);
+    assert.equal(createdByBoth.book, 'SharedLore');
+    assert.equal(mock.worldbooks.has('SharedLore'), true);
+
+    // 3. Conflicting `name` and `book` -> NORA_WORLDBOOK_INVALID
+    await assert.rejects(
+        plane.createWorldbook({ name: 'AlphaBook', book: 'BetaBook', confirm: true }),
+        { code: 'NORA_WORLDBOOK_INVALID' },
+    );
+    await assert.rejects(
+        plane.createWorldbook({ name: '   ', book: 'GammaBook', confirm: true }),
+        { code: 'NORA_WORLDBOOK_INVALID' },
+    );
+
+    // 4. Missing or blank `name` and `book` -> NORA_WORLDBOOK_INVALID
+    await assert.rejects(
+        plane.createWorldbook({ confirm: true }),
+        { code: 'NORA_WORLDBOOK_INVALID' },
+    );
+    await assert.rejects(
+        plane.createWorldbook({ name: '   ', book: '   ', confirm: true }),
+        { code: 'NORA_WORLDBOOK_INVALID' },
+    );
+
+    // 5. server.ts schema exposes optional name & book for st.worldbook.create and documents auto-placeholder avatar on st.user_persona.upsert
+    const serverSrc = await fs.readFile(new URL('../src/server.ts', import.meta.url), 'utf8');
+    const createBlock = serverSrc.match(/server\.tool\(\s*"st\.worldbook\.create"[\s\S]*?\n\);/);
+    assert.ok(createBlock, 'st.worldbook.create registration block must exist in server.ts');
+    assert.match(createBlock[0], /name:\s*z\.string\(\)\.min\(1\)\.max\(200\)\.optional\(\)/);
+    assert.match(createBlock[0], /book:\s*z\.string\(\)\.min\(1\)\.max\(200\)\.optional\(\)/);
+
+    const personaBlock = serverSrc.match(/server\.tool\(\s*"st\.user_persona\.upsert"[\s\S]*?\n\);/);
+    assert.ok(personaBlock, 'st.user_persona.upsert registration block must exist in server.ts');
+    assert.match(personaBlock[0], /placeholder.*PNG|PNG.*placeholder/i);
+    assert.match(personaBlock[0], /unless the user explicitly/i);
+});
+
 test('character update syncs V1 creatorcomment + V2 creator_notes; listCharacters is compact; listCharacterChats handles missing chat dir', async () => {
     const { StInspectionPlane } = await import('../dist/st/inspection-plane.js');
     const { NoraRequestError } = await import('../dist/errors.js');
