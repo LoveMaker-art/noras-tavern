@@ -338,3 +338,104 @@ test('US-005 Scenes 5.1, 5.2, 5.3: light chat reader handles ambiguity, empty st
     assert.equal(await fs.readFile(userMd, 'utf8'), 'Original user preferences\n');
     assert.equal(await fs.readFile(memoryMd, 'utf8'), 'Original memory\n');
 });
+
+test('US-002: NORA_IMPORT_PATH_DENIED includes allowedRoots hint, and st.preset.apply(importFilePath) strips empty sensitive placeholders while hard-blocking non-empty secrets', async t => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'nora-us002-')));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+
+    const userDataRoot = path.join(root, 'vanilla-st', 'default-user');
+    const uploadRoot = path.join(root, 'imports');
+    const outsideDir = path.join(root, 'vanilla-st', '_uploads');
+    await fs.mkdir(path.join(userDataRoot, 'OpenAI Settings'), { recursive: true });
+    await fs.mkdir(uploadRoot, { recursive: true });
+    await fs.mkdir(outsideDir, { recursive: true });
+
+    const outsidePreset = path.join(outsideDir, 'outside-preset.json');
+    await fs.writeFile(outsidePreset, JSON.stringify({ temperature: 0.8 }));
+
+    // Official ST Default.json derivative with empty sensitive placeholders
+    await fs.writeFile(path.join(uploadRoot, 'official-default-derived.json'), JSON.stringify({
+        temperature: 0.9,
+        top_p: 0.95,
+        proxy_password: '',
+        nested: { api_key: null },
+        prompts: [{ identifier: 'main', name: 'Main', role: 'system', content: 'Keep grounded prose.' }],
+    }));
+
+    // Non-empty sensitive values MUST still be hard-rejected
+    await fs.writeFile(path.join(uploadRoot, 'non-empty-proxy-pass.json'), JSON.stringify({
+        temperature: 0.9,
+        proxy_password: 'real-secret-password',
+    }));
+    await fs.writeFile(path.join(uploadRoot, 'non-empty-api-key.json'), JSON.stringify({
+        temperature: 0.9,
+        api_key: 'sk-12345678',
+    }));
+
+    let settings = {
+        main_api: 'openai',
+        oai_settings: {
+            preset_settings_openai: 'Default',
+            temp_openai: 1.0,
+        },
+    };
+    const savedPresets = [];
+    const http = {
+        get: async () => [],
+        post: async (route, body) => {
+            if (route === '/api/settings/get') return { settings: JSON.stringify(settings), openai_setting_names: ['Default'] };
+            if (route === '/api/settings/save') {
+                settings = structuredClone(body);
+                return { result: 'ok' };
+            }
+            if (route === '/api/presets/save') {
+                savedPresets.push(structuredClone(body));
+                return { name: body.name };
+            }
+            throw new Error(`unexpected POST ${route}`);
+        },
+    };
+    const plane = new VanillaStControlPlane({ stateRoot: root, stRoot: root, userDataRoot, uploadRoot, gitTimeoutMs: 60000 }, http);
+
+    // 1. Outside import path throws NORA_IMPORT_PATH_DENIED with allowedRoots in message & details
+    await assert.rejects(
+        plane.applyPreset({ presetName: 'BadPath', importFilePath: outsidePreset, confirm: true }),
+        (err) => {
+            assert.equal(err?.code, 'NORA_IMPORT_PATH_DENIED');
+            assert.ok(String(err.message).includes(uploadRoot), `Expected message to mention uploadRoot (${uploadRoot}), got: ${err.message}`);
+            assert.ok(Array.isArray(err.details?.allowedRoots), 'Expected details.allowedRoots array');
+            assert.ok(err.details.allowedRoots.includes(uploadRoot), 'Expected details.allowedRoots to contain uploadRoot');
+            return true;
+        },
+    );
+
+    // 2. Credential path still throws NORA_CREDENTIAL_ACCESS_DENIED (unchanged)
+    await assert.rejects(
+        plane.applyPreset({ presetName: 'SecretFile', importFilePath: path.join(userDataRoot, 'secrets.json'), confirm: true }),
+        { code: 'NORA_CREDENTIAL_ACCESS_DENIED' },
+    );
+
+    // 3. Preset JSON with empty sensitive placeholders succeeds & reports strippedEmptySensitiveKeys
+    const applied = await plane.applyPreset({
+        presetName: 'AntiGrease',
+        importFilePath: path.join(uploadRoot, 'official-default-derived.json'),
+        confirm: true,
+    });
+    assert.equal(applied.ok, true);
+    assert.equal(applied.saved, true);
+    assert.deepEqual(applied.strippedEmptySensitiveKeys, ['preset.proxy_password', 'preset.nested.api_key']);
+    assert.equal(savedPresets.length, 1);
+    assert.equal('proxy_password' in savedPresets[0].preset, false);
+    assert.equal('api_key' in savedPresets[0].preset.nested, false);
+    assert.equal(settings.oai_settings.preset_settings_openai, 'AntiGrease');
+    assert.equal(settings.oai_settings.temp_openai, 0.9);
+
+    // 4. Non-empty sensitive values still 100% hard-rejected with zero writes
+    for (const file of ['non-empty-proxy-pass.json', 'non-empty-api-key.json']) {
+        await assert.rejects(
+            plane.applyPreset({ presetName: 'ShouldFail', importFilePath: path.join(uploadRoot, file), confirm: true }),
+            { code: 'NORA_SENSITIVE_FIELD_DENIED' },
+        );
+    }
+    assert.equal(savedPresets.length, 1, 'Non-empty sensitive preset imports must perform zero writes');
+});

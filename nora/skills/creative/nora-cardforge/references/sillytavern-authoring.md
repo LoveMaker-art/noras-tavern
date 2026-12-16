@@ -67,10 +67,12 @@ ST目标检查字段存在与类型，允许规范中的空字符串；内容是
 例如用户要求鲜明人物和开场时，空字段即使格式合法也不能交差。`diagnose --target st`
 用于ST字段检查，不能把NT“整卡Personality／Scenario留空”的约束套在ST上。
 
-用户只要文件时到此交付。用户要求导入时，核对实际ST实例和允许的上传位置：
+用户只要文件时到此交付。用户要求导入时，先通过 `nora.config.locations` 确认当前实例的 `uploadRoot`（默认为 `$HERMES_HOME/tavern-state/imports`，**严禁写入 `vanilla-st/_uploads/` 等未授权目录**）。`prepare-import` 优先采用显式 `--upload-root`，未传时会自动依次从 `ST_MCP_UPLOAD_ROOT` / `NORA_MCP_UPLOAD_ROOT` / `<STATE_ROOT>/imports` / `$HERMES_HOME/tavern-state/imports` 解析合法导入目录：
 
 ```sh
-node scripts/nora-cardforge.js prepare-import --project /创作目录/作品 --upload-root /实际ST上传目录 --output /本次交接.json
+node scripts/nora-cardforge.js prepare-import --project /创作目录/作品 --output /本次交接.json
+# 若需显式指定目录，传 nora.config.locations 返回的 uploadRoot：
+# node scripts/nora-cardforge.js prepare-import --project /创作目录/作品 --upload-root "$HERMES_HOME/tavern-state/imports" --output /本次交接.json
 ```
 
 它核对源／成品摘要并暂存同一文件，返回ST角色导入交接，**不会生成旧版 `nora.world.import` 调用**。

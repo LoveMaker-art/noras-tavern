@@ -171,3 +171,68 @@ test('opaque extensions and scripts survive a build and prepared handoff', t => 
   assert.equal(output.data.extensions.tavern_helper.scripts[0].content, raw.data.extensions.tavern_helper.scripts[0].content);
   assert.equal(crypto.createHash('sha256').update(fs.readFileSync(prepared.stagedPath)).digest('hex'), prepared.artifactSha256);
 });
+
+test('US-002 CLI prepare-import resolves default uploadRoot from standard env vars with explicit --upload-root precedence, and docs align', t => {
+  const { execFileSync } = require('child_process');
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cardforge-cli-env-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  const cliPath = path.join(__dirname, '../src/cli/main.js');
+  const project = path.join(root, 'st-project');
+  ingestProject(path.join(__dirname, '../fixtures/empty-v2.json'), project, { target: 'st' });
+  buildProject(project);
+
+  const runCli = (extraArgs, envOverrides) => {
+    const cleanEnv = { PATH: process.env.PATH };
+    for (const [k, v] of Object.entries(envOverrides || {})) {
+      if (v !== undefined) cleanEnv[k] = v;
+    }
+    const out = execFileSync(process.execPath, [cliPath, 'prepare-import', '--project', project, ...extraArgs], {
+      env: cleanEnv,
+      encoding: 'utf8',
+    });
+    return JSON.parse(out);
+  };
+
+  // 1. ST_MCP_UPLOAD_ROOT fallback
+  const stUpload = path.join(root, 'st-upload');
+  fs.mkdirSync(stUpload, { recursive: true });
+  const r1 = runCli([], { ST_MCP_UPLOAD_ROOT: stUpload });
+  assert.equal(r1.ok, true);
+  assert.equal(path.dirname(r1.stagedPath), stUpload);
+
+  // 2. NORA_MCP_UPLOAD_ROOT fallback
+  const noraUpload = path.join(root, 'nora-upload');
+  fs.mkdirSync(noraUpload, { recursive: true });
+  const r2 = runCli([], { NORA_MCP_UPLOAD_ROOT: noraUpload });
+  assert.equal(r2.ok, true);
+  assert.equal(path.dirname(r2.stagedPath), noraUpload);
+
+  // 3. ST_MCP_STATE_ROOT -> <STATE_ROOT>/imports fallback (auto-created if missing)
+  const stateDir = path.join(root, 'custom-state');
+  fs.mkdirSync(stateDir, { recursive: true });
+  const r3 = runCli([], { ST_MCP_STATE_ROOT: stateDir });
+  assert.equal(r3.ok, true);
+  assert.equal(path.dirname(r3.stagedPath), path.join(stateDir, 'imports'));
+
+  // 4. HERMES_HOME -> <HERMES_HOME>/tavern-state/imports fallback
+  const hermesDir = path.join(root, 'hermes-home');
+  fs.mkdirSync(path.join(hermesDir, 'tavern-state'), { recursive: true });
+  const r4 = runCli([], { HERMES_HOME: hermesDir });
+  assert.equal(r4.ok, true);
+  assert.equal(path.dirname(r4.stagedPath), path.join(hermesDir, 'tavern-state', 'imports'));
+
+  // 5. Explicit --upload-root ALWAYS overrides env vars
+  const explicitUpload = path.join(root, 'explicit-upload');
+  fs.mkdirSync(explicitUpload, { recursive: true });
+  const r5 = runCli(['--upload-root', explicitUpload], { ST_MCP_UPLOAD_ROOT: stUpload, HERMES_HOME: hermesDir });
+  assert.equal(r5.ok, true);
+  assert.equal(path.dirname(r5.stagedPath), explicitUpload);
+
+  // 6. sillytavern-authoring.md removes placeholder and documents uploadRoot rules
+  const doc = fs.readFileSync(path.join(__dirname, '../references/sillytavern-authoring.md'), 'utf8');
+  assert.equal(doc.includes('/实际ST上传目录'), false, 'sillytavern-authoring.md must not contain /实际ST上传目录 placeholder');
+  assert.match(doc, /nora\.config\.locations/);
+  assert.match(doc, /tavern-state\/imports/);
+  assert.match(doc, /vanilla-st\/_uploads/);
+});

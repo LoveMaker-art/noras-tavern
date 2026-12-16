@@ -222,7 +222,13 @@ export async function resolveInsideAllowedRoots(
     }
   }
   if (normalizedRoots.length === 0) {
-    throw new NoraRequestError("No allowed import root directory is configured.", code);
+    throw new NoraRequestError(
+      "No allowed import root directory is configured.",
+      code,
+      null,
+      "rejected",
+      code === "NORA_IMPORT_PATH_DENIED" ? { allowedRoots: [] } : {},
+    );
   }
 
   let specificError: NoraRequestError | null = null;
@@ -243,6 +249,20 @@ export async function resolveInsideAllowedRoots(
         specificError = error;
       }
     }
+  }
+
+  if (code === "NORA_IMPORT_PATH_DENIED") {
+    const baseMsg = specificError ? specificError.message : "Path escapes allowed directory boundary.";
+    throw new NoraRequestError(
+      `${baseMsg} Allowed import directories: ${normalizedRoots.join(", ")}`,
+      code,
+      specificError?.status ?? null,
+      specificError?.outcome ?? "rejected",
+      {
+        ...(specificError?.details ?? {}),
+        allowedRoots: normalizedRoots,
+      },
+    );
   }
 
   if (specificError) {

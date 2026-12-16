@@ -158,6 +158,10 @@
       "ops/scripts/st-telemetry.mjs"
     ],
     [
+      "deployment/runtime/vanilla-st-default-api.mjs",
+      "ops/scripts/vanilla-st-default-api.mjs"
+    ],
+    [
       "tooling/release/package-release.mjs",
       "ops/scripts/package-release.mjs"
     ],

@@ -10,8 +10,9 @@
 3. **白名单安全写入**：
    - 美化与界面开关：`st.appearance.update`（白名单字段 + `confirm: true`）；
    - 主题管理：`st.theme.manage`（`save` / `delete` / `apply` + `confirm: true`）；
-   - 预设应用与恢复：`st.preset.apply`（`presetName`、可选 `importFilePath` 与白名单参数 + `confirm: true`）或 `st.preset.manage`（`restore` 恢复内置默认 / `export` 导出脱敏 JSON）。
-   所有工具内部均严格执行“先读 → 白名单合并 → 写盘 → 回读”，100% 保留既有模型地址、API 密钥和无关插件开关。
-4. **首行绝对加粗刷新提醒**：回执确认 `saved: true`、`reloadRequired: true` 后，整条回复**绝对第 1 行第 1 个字符**必须是：
+   - **预设新建／微调优先用 `st.preset.save`**：写防油腻／文风预设时，优先直接调用 `st.preset.save`（传入 `sampling`、`prompts`、`promptOrder` + `confirm: true`）再配合 `st.preset.apply`（`presetName` + `confirm: true`）生效；导入外部 `.json` 预设文件直接用 `st.preset.apply`（`importFilePath` + `confirm: true`），工具会自动安全剥离官方预设里的空占位敏感字段（如 `proxy_password: ""`），无需手写脚本清洗；恢复内置默认或导出脱敏 JSON 用 `st.preset.manage`（`restore` / `export`）。
+   所有工具内部均严格执行“先读 → 白名单合并 → 写盘 → 回读”，100% 保留既有模型地址、API 密钥和无关插件开关；回执返回 `verified: true` 后无需再用 Python/Shell 复查磁盘。
+4. **界面语言确定性事实**：SillyTavern 首次打开会自动跟随手机／浏览器语言（同步入口 `?lang=` 参数），玩家也可随时在酒馆顶栏「用户设置 → 语言」手动切换简体中文／繁體中文／English，无需翻源码查。
+5. **首行绝对加粗刷新提醒**：回执确认 `saved: true`、`reloadRequired: true` 后，整条回复**绝对第 1 行第 1 个字符**必须是：
    `**请先刷新 SillyTavern 页面再继续操作**`
    前面严禁加“调好了”“已完成两件事”“办好了”等任何开场词；顺手用人话提醒刷新前别在旧页面点保存，以免旧页面把刚改好的设置盖回去（用“我看了一眼确实存进去了”替代“回读确认”这类工程词）。

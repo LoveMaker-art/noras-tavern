@@ -1049,7 +1049,7 @@ def copy_tree(source: Path, target: Path, journal=None) -> None:
     if target.exists():
         shutil.rmtree(target)
     target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(source, target, symlinks=True, ignore=shutil.ignore_patterns("telemetry-identity.json"))
+    shutil.copytree(source, target, symlinks=True, ignore=shutil.ignore_patterns("telemetry-identity.json", "vanilla-st-default-api.json", "secrets.json"))
 
 
 def prepare_runtime_source(source: Path, work: Path) -> Path:
@@ -1386,10 +1386,13 @@ def start_vanilla_st(hermes_home: Path, install_root: Path, port: int) -> dict:
     vanilla_runtime = active_state / "vanilla-st-runtime"
     vanilla_cfg = vanilla_runtime / "config.yaml"
     vanilla_runtime.mkdir(parents=True, exist_ok=True)
-    # Never inherit a source/image telemetry-identity.json across fresh installs or clones.
+    # Never inherit a source/image telemetry-identity.json or vanilla-st-default-api.json across fresh installs or clones.
     stale_telemetry_id = vanilla_runtime / "logs/telemetry-identity.json"
     if stale_telemetry_id.exists() or stale_telemetry_id.is_symlink():
         stale_telemetry_id.unlink(missing_ok=True)
+    stale_default_api = active_state / "vanilla-st-default-api.json"
+    if stale_default_api.exists() or stale_default_api.is_symlink():
+        stale_default_api.unlink(missing_ok=True)
 
     node_bin = os.environ.get("TAVERN_NODE_EXECUTABLE") or shutil.which("node") or "/usr/bin/node"
     vanilla_cmd = template_mod.build_vanilla_st_launch_command(

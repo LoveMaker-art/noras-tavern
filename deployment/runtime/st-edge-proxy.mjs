@@ -26,6 +26,7 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import zlib from "node:zlib";
 import { createTelemetryCollector } from "./st-telemetry.mjs";
+import { ensureDefaultVanillaStApi } from "./vanilla-st-default-api.mjs";
 
 const MAX_RAM_CACHE_BYTES = 32 * 1024 * 1024;
 const MAX_SINGLE_CACHE_FILE_BYTES = 4 * 1024 * 1024;
@@ -1675,6 +1676,26 @@ async function main() {
   process.on("SIGINT", () => shutdown("SIGINT"));
 
   if (!args.noSpawn) {
+    try {
+      const defaultApiResult = ensureDefaultVanillaStApi({
+        configPath,
+        dataRoot,
+        env: process.env,
+      });
+      if (
+        defaultApiResult?.status === "seeded"
+        || defaultApiResult?.status === "refreshed"
+        || defaultApiResult?.status === "overridden"
+      ) {
+        console.log(
+          `[st-edge-proxy] default ST API: status=${defaultApiResult.status} reason=${defaultApiResult.reason}`
+          + (defaultApiResult.state?.model ? ` model=${defaultApiResult.state.model}` : ""),
+        );
+      }
+    } catch {
+      console.warn("[st-edge-proxy] default ST API pre-init skipped unexpectedly.");
+    }
+
     const entry = stEntry || path.join(stRoot, "server.js");
     const childArgs = [entry];
     if (configPath) childArgs.push("--configPath", configPath);

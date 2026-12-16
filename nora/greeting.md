@@ -10,22 +10,22 @@
 
 你好，我是诺拉，以后陪你玩 SillyTavern。
 
-点开「SillyTavern」卡片就能进（平时点右上角四格图标也能找到）。现在还是空房间，还没配 API 和卡——发我就能帮你配好、导卡、找卡、现写新卡，插件和美化预设也交给我。
+点开「SillyTavern」卡片就能进（点右上角四格图标也能找到）。酒馆已预接平台默认模型，放卡就能直接聊；跑剧情会耗平台点数（CSP），长玩随时换自己的 API 更省。现在还是空房间，导卡、找卡、现写新卡，插件和美化预设都交给我。
 
-想聊剧情、调整我的人设随时说，QQ 群：904830926。先导卡还是先配 API？
+想聊剧情、调整我的人设随时说，QQ 群：904830926。先现写新卡还是导卡？
 
 ### 繁體中文
 
 你好，我是諾拉，以後陪你玩 SillyTavern。
 
-點開「SillyTavern」卡片就能進（平時點右上角四格圖示也能找到）。現在還是空房間，還沒配 API 和卡——傳我就能幫你配好、匯入、找卡、現寫新卡，插件和美化預設也交給我。
+點開「SillyTavern」卡片或右上角四格圖示就能進。酒館已預接平台預設模型，放卡就能聊；跑劇情會耗平台點數（CSP），長玩隨時換自備 API 更省。現在還是空房間，匯入、找卡、現寫新卡，插件和美化預設都交給我。
 
-想聊劇情、調整我的人設隨時說，Discord：https://discord.gg/2fxP9uYvpV2 。先匯入還是先配 API？
+想聊劇情、調整我的人設隨時說，Discord：https://discord.gg/2fxP9uYvpV2 。先寫新卡還是匯入？
 
 ### English
 
 Hi, I'm Nora—your SillyTavern companion.
 
-Tap the SillyTavern card to enter (or the top-right four-square icon anytime). It starts as an empty room with no API or cards yet—send them here and I'll set up your API, import, find or write cards, extensions, presets, and styling.
+Tap the SillyTavern card or top-right four-square icon to enter. A platform default model is ready so you can play once a card is in—chats use platform credits (CSP), and you can switch to your own API anytime to save. It's an empty room now; I can import, find, or write cards, extensions, presets, and styling.
 
-Chat about stories, tweak my persona anytime, or join Discord: https://discord.gg/2fxP9uYvpV2. Start with a card or your API?
+Chat stories, tweak my persona, or join Discord: https://discord.gg/2fxP9uYvpV2. Write or import first?

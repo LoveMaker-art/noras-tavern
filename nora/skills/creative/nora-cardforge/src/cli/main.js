@@ -90,13 +90,37 @@ async function commandProjectBuild(args) {
   writeJsonOutput(result, args.output);
 }
 
+function resolvePrepareImportUploadRoot(args, env = process.env) {
+  if (typeof args['upload-root'] === 'string' && args['upload-root'].trim()) {
+    return args['upload-root'].trim();
+  }
+  const directEnv = (env.ST_MCP_UPLOAD_ROOT || env.NORA_MCP_UPLOAD_ROOT || '').trim();
+  if (directEnv) {
+    if (path.isAbsolute(directEnv)) fs.mkdirSync(directEnv, { recursive: true });
+    return directEnv;
+  }
+  const stateRoot = (env.ST_MCP_STATE_ROOT || env.NORA_MCP_STATE_ROOT || env.TAVERN_STATE_ROOT || '').trim();
+  if (stateRoot) {
+    const importsDir = path.join(stateRoot, 'imports');
+    if (path.isAbsolute(importsDir)) fs.mkdirSync(importsDir, { recursive: true });
+    return importsDir;
+  }
+  const hermesHome = (env.HERMES_HOME || '').trim();
+  if (hermesHome) {
+    const importsDir = path.join(hermesHome, 'tavern-state', 'imports');
+    if (path.isAbsolute(importsDir)) fs.mkdirSync(importsDir, { recursive: true });
+    return importsDir;
+  }
+  throw new Error('Missing required --upload-root (or set ST_MCP_UPLOAD_ROOT / ST_MCP_STATE_ROOT / HERMES_HOME)');
+}
+
 async function commandPrepareImport(args) {
   for (const key of ['confirm', 'world-id', 'native-cli', 'url']) {
     if (Object.hasOwn(args, key)) throw new Error(`--${key} is not a prepare-import option; this command only stages a new-World MCP request`);
   }
   const result = prepareImport(requireArg(args, 'project'), {
     dryRun: !!args['dry-run'],
-    uploadRoot: requireArg(args, 'upload-root'),
+    uploadRoot: resolvePrepareImportUploadRoot(args),
     idempotencyKey: args['idempotency-key']
   });
   writeJsonOutput(result, args.output);
@@ -156,7 +180,7 @@ Commands:
   ingest --input card.png|card.json --project DIR [--target nt|st] [--slug SLUG]
   project-inspect --project DIR [--output report.json]
   build --project DIR [--profile release|release-strict] [--score-writing] [--output report.json]
-  prepare-import --project DIR --upload-root DIR [--idempotency-key KEY (required for NT)] [--dry-run] [--output report.json]
+  prepare-import --project DIR [--upload-root DIR] [--idempotency-key KEY (required for NT)] [--dry-run] [--output report.json]
   verify-import --prepared handoff.json --inspection product-readback.json [--output report.json]
   inspect --input card.png|card.json [--output report.json]
   diagnose --input card.png|card.json [--target nt|st] [--profile nora] [--output report.json]

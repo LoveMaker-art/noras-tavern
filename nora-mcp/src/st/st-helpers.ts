@@ -281,6 +281,32 @@ export function assertNoSensitiveFields(value: unknown, currentPath = ""): void 
   }
 }
 
+export function stripEmptySensitivePlaceholders(
+  value: unknown,
+  currentPath = "",
+  strippedKeys: string[] = [],
+): { sanitized: unknown; strippedKeys: string[] } {
+  if (Array.isArray(value)) {
+    const sanitized = value.map(
+      (item, idx) => stripEmptySensitivePlaceholders(item, `${currentPath}[${idx}]`, strippedKeys).sanitized,
+    );
+    return { sanitized, strippedKeys };
+  }
+  if (isRecord(value)) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      const nextPath = currentPath ? `${currentPath}.${k}` : k;
+      if (isSensitiveKeyName(k) && (v === "" || v === null || v === undefined)) {
+        strippedKeys.push(nextPath);
+        continue;
+      }
+      out[k] = stripEmptySensitivePlaceholders(v, nextPath, strippedKeys).sanitized;
+    }
+    return { sanitized: out, strippedKeys };
+  }
+  return { sanitized: value, strippedKeys };
+}
+
 export function stripSensitiveFields(
   value: unknown,
   currentPath = "",

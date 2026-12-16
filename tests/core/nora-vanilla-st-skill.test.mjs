@@ -739,3 +739,75 @@ test('UX polish: personaDescription preset fix, synced responsive ST defaults, w
     assert.match(presetsRef, /Chat Completion/);
     assert.match(presetsRef, /NovelAI.*KoboldAI|KoboldAI.*NovelAI/);
 });
+
+test('onboarding-zero-friction (US-003 & US-004): anti-source-grep guardrails, deterministic ST facts, trilingual CSP greeting (Version B), and unified 3-turn onboarding', () => {
+    const agents = read('nora/AGENTS.md');
+    const greeting = read('nora/greeting.md');
+    const skill = read('nora/skills/creative/tavern/SKILL.md');
+    const apiConfig = read('nora/skills/creative/tavern/references/api-config.md');
+    const cardFinder = read('nora/skills/creative/tavern/references/card-finder-and-import.md');
+    const presetsRef = read('nora/skills/creative/tavern/references/appearance-and-presets.md');
+    const stAuthoring = read('nora/skills/creative/nora-cardforge/references/sillytavern-authoring.md');
+
+    // Zero literal "大白话" or "白话" across AGENTS.md and entire tavern/ tree
+    assert.ok(!agents.includes('白话'), 'nora/AGENTS.md must not contain literal 白话');
+    for (const fullPath of walkFiles(path.join(root, 'nora/skills/creative/tavern'))) {
+        const rel = path.relative(root, fullPath);
+        const content = fs.readFileSync(fullPath, 'utf8');
+        assert.ok(!content.includes('白话'), `${rel} must not contain literal 白话`);
+    }
+
+    // US-003: Global anti-source-grep, anti-full-disk-scan, trust verified: true, tool_describe <= 10
+    assert.match(agents, /apps\/sillytavern-vanilla/);
+    assert.match(agents, /apps\/nora-mcp/);
+    assert.match(agents, /\$HERMES_HOME|\/opt\/data/);
+    assert.match(agents, /grep.*rg.*find.*sed|grep\/rg\/find\/sed/i);
+    assert.match(agents, /verified:\s*true/);
+    assert.match(agents, /tool_describe[\s\S]{0,40}10/);
+
+    // US-003: Deterministic ST 1.19.1 facts across skill & references
+    const stFactsBundle = `${skill}\n${presetsRef}\n${cardFinder}`;
+    assert.match(stFactsBundle, /\?lang=/);
+    assert.match(stFactsBundle, /用户设置.*语言|语言.*手动切换/);
+    assert.match(stFactsBundle, /character_book/);
+    assert.match(stFactsBundle, /st\.character\.import.*自动提取|自动提取并绑定.*character_book/);
+    assert.match(presetsRef, /st\.preset\.save/);
+    assert.match(presetsRef, /sampling/);
+    assert.match(presetsRef, /promptOrder/);
+    assert.match(skill, /tool_describe[\s\S]{0,40}10/);
+    assert.ok(!stAuthoring.includes('/实际ST上传目录'), 'sillytavern-authoring.md must not retain /实际ST上传目录 placeholder');
+
+    // US-004: Trilingual greeting (Version B buddy tone, pre-wired default model + CSP notice + swap own API anytime, length invariants)
+    for (const [language, maxChars, modelRe, cspRe, ownApiRe] of [
+        ['简体中文', 200, /平台默认模型/, /CSP|平台点数/, /自己的\s*API|自备\s*API/],
+        ['繁體中文', 210, /平台預設模型/, /CSP|平台點數/, /自備\s*API|自己的\s*API/],
+        ['English', 460, /platform default model/i, /CSP|platform credits/i, /your own API/i],
+    ]) {
+        const body = greeting.split(`### ${language}`)[1].split('### ')[0].trim();
+        assert.ok(body.length <= maxChars, `${language} greeting exceeds limit: ${body.length} > ${maxChars}`);
+        assert.match(body, modelRe, `${language} greeting must state pre-wired platform default model`);
+        assert.match(body, cspRe, `${language} greeting must clearly disclose CSP credit usage`);
+        assert.match(body, ownApiRe, `${language} greeting must note user can switch to own API anytime`);
+    }
+
+    // US-004: api-config.md removes obsolete "不预绑平台默认模型", enforces restrained 2-time CSP notice,
+    // unified 2 ways to give key from turn 1, low-barrier CN external API options in one turn, and mobile ST entry tip
+    assert.doesNotMatch(apiConfig, /不预绑平台默认模型/);
+    assert.match(apiConfig, /platformDefault/);
+    assert.match(apiConfig, /CSP|平台点数/);
+    assert.match(apiConfig, /开场白[\s\S]{0,60}首次导卡|共\s*2\s*次/);
+    assert.match(apiConfig, /不再每轮|不再反复/);
+    assert.match(apiConfig, /两种等价方式|自己去.*填[\s\S]{0,80}发给诺拉/);
+    assert.match(apiConfig, /DeepSeek/);
+    assert.match(apiConfig, /硅基流动/);
+    assert.match(apiConfig, /阿里云百炼/);
+    assert.match(apiConfig, /以.*官网为准|不宣称免费/);
+    assert.match(apiConfig, /四格图标|SillyTavern.*卡片/);
+
+    // US-004: card-finder-and-import.md Option A + natural fusion for Chinese newcomers without cards, no translationese
+    assert.match(cardFinder, /英文居多|英文为主/);
+    assert.match(cardFinder, /优先推荐.*现写.*中文原创卡|现写一张纯中文原创卡/);
+    assert.match(cardFinder, /3\s*行设定草案/);
+    assert.match(cardFinder, /2[–-]3\s*个轻松问题/);
+    assert.match(cardFinder, /严禁.*隐私内容已关闭|禁用.*机翻腔/);
+});

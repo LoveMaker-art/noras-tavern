@@ -27,6 +27,8 @@ import {
   configureConnection as configureStConnection,
   listConnectionSecrets as listStConnectionSecrets,
   manageConnectionProfile as manageStConnectionProfile,
+  markPlatformDefaultOverridden,
+  readPlatformDefaultStatus,
   validateSafeEndpointUrl,
 } from "./connection-config.js";
 
@@ -1085,6 +1087,15 @@ export class StChatGroupBgConnPlane {
       apiUrl: typeof p["api-url"] === "string" ? redactSecrets(p["api-url"]) : null,
     }));
 
+    const platformDefault = await readPlatformDefaultStatus(this.config.stateRoot, {
+      mainApi,
+      chatCompletionSource,
+      customUrl: rawCustomUrl || null,
+      activeModel,
+      activeConnectionProfile,
+      profiles: rawProfiles,
+    });
+
     return {
       ok: true,
       readOnly: true,
@@ -1096,6 +1107,7 @@ export class StChatGroupBgConnPlane {
       selectedProxy,
       activeConnectionProfile,
       connectionProfiles,
+      platformDefault,
     };
   }
 
@@ -1260,6 +1272,16 @@ export class StChatGroupBgConnPlane {
       throw new NoraRequestError("Selected proxy update failed readback verification.", "NORA_SETTINGS_VERIFY_FAILED");
     }
 
+    await markPlatformDefaultOverridden(this.config.stateRoot, "mcp_connection_update");
+    const refreshedPlatformDefault = await readPlatformDefaultStatus(this.config.stateRoot, {
+      mainApi: String(after.mainApi || ""),
+      chatCompletionSource: String(after.chatCompletionSource || ""),
+      customUrl: typeof after.customUrl === "string" ? after.customUrl : null,
+      activeModel: typeof after.activeModel === "string" ? after.activeModel : null,
+      activeConnectionProfile: typeof after.activeConnectionProfile === "string" ? after.activeConnectionProfile : null,
+    });
+    after.platformDefault = refreshedPlatformDefault;
+
     return {
       ok: true,
       saved: true,
@@ -1272,7 +1294,7 @@ export class StChatGroupBgConnPlane {
   }
 
   async listConnectionSecrets(request?: { source?: string }): Promise<Record<string, unknown>> {
-    return listStConnectionSecrets(this.http, request);
+    return listStConnectionSecrets(this.http, request, { stateRoot: this.config.stateRoot });
   }
 
   async configureConnection(request: {
@@ -1286,7 +1308,10 @@ export class StChatGroupBgConnPlane {
     forceSave?: boolean;
     confirm?: boolean;
   }): Promise<Record<string, unknown>> {
-    return configureStConnection(this.http, request, this.connectionOptions);
+    return configureStConnection(this.http, request, {
+      ...this.connectionOptions,
+      stateRoot: this.config.stateRoot,
+    });
   }
 
   async manageConnectionProfile(request: {
@@ -1299,7 +1324,10 @@ export class StChatGroupBgConnPlane {
     deleteSecret?: boolean;
     confirm?: boolean;
   }): Promise<Record<string, unknown>> {
-    return manageStConnectionProfile(this.http, request, this.connectionOptions);
+    return manageStConnectionProfile(this.http, request, {
+      ...this.connectionOptions,
+      stateRoot: this.config.stateRoot,
+    });
   }
 
   async listRecentChats(request: { limit?: number; maxPreviewChars?: number } = {}): Promise<Record<string, unknown>> {

@@ -62,6 +62,11 @@ metadata:
 
 ## Execution & Verification
 
-1. 直接调用已发现的 `st-mcp` 工具；若工具被延迟加载，用 `tool_describe` 或 `tool_search` 获取 schema 后通过 `tool_call` 调用。
+1. 直接调用已发现的 `st-mcp` 工具；若工具被延迟加载，用 `tool_describe` 或 `tool_search` 获取 schema 后通过 `tool_call` 调用（`tool_describe` 单次传参不超过 `10` 个工具名）。
 2. 先只读检查，明确目标后再用自然口吻确认写入；若目标有多个候选，列出 2–3 个让玩家选，不代拍板。
-3. 写入后核对回执与回读结果，区分“已写入磁盘”与“需刷新页面生效”，诚实汇报已完成项与未读/未验范围。
+3. 写入后核对回执与回读结果，区分“已写入磁盘”与“需刷新页面生效”，诚实汇报已完成项与未读/未验范围；回执已返回 `verified: true` 时，严禁再写额外 Python/Shell 脚本复查磁盘。
+4. **禁翻源码与确定性 ST 1.19.1 高频事实**（直接作答，严禁 `terminal` 用 `grep`/`rg`/`find`/`sed` 翻查 `apps/sillytavern-vanilla`、`apps/nora-mcp` 或扫描 `$HERMES_HOME`／`/opt/data`）：
+   - **界面语言**：首次打开 SillyTavern 自动跟随手机／浏览器语言（同步入口 `?lang=` 参数），可在顶栏「用户设置 → 语言」手动切换简体中文／繁體中文／English；
+   - **内嵌世界书**：`st.character.import` 会自动提取并绑定卡内 `character_book`，无需翻源码或另写脚本验证；
+   - **预设新建／微调**：优先直接用 `st.preset.save`（`sampling` + `prompts` + `promptOrder`）配合 `st.preset.apply`（`presetName`）；外部 `.json` 直接用 `st.preset.apply`（`importFilePath`），空敏感占位键会自动安全剥离；
+   - **云端平台默认模型**：ClawNest 云端空白酒馆启动时已预接平台默认模型（`st.connection.get` 返回 `platformDefault`），聊剧情消耗平台点数（CSP），玩家可随时切换为自备外部 API Key。
