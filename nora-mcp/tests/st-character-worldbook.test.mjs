@@ -371,3 +371,129 @@ test('character update syncs V1 creatorcomment + V2 creator_notes; listCharacter
     assert.equal(chats.count, 0);
     assert.deepEqual(chats.chats, []);
 });
+
+test('listCharacters returns sanitized compact L1 previews and alternateGreetingCount for heavy-frontend, V1 fallback, and empty cards', async () => {
+    const { StInspectionPlane } = await import('../dist/st/inspection-plane.js');
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'st-list-preview-'));
+    try {
+        const heavyCss = `.hud-panel { background-color: #121212; font-family: monospace; ${'padding: 4px; '.repeat(1200)} }`;
+        const heavyJs = `window.__secret = true; const panel = document.querySelector(".hud"); console.log("${'x'.repeat(12000)}");`;
+        const heavyCard = {
+            avatar: 'Lyra.png',
+            name: 'Lyra',
+            description: 'Top-level description fallback should not override data.description',
+            first_mes: 'Top-level first_mes fallback should not override data.first_mes',
+            alternate_greetings: ['Only one top-level greeting'],
+            data: {
+                name: 'Lyra',
+                creator: 'StudioA',
+                character_version: '3.1',
+                description: [
+                    '<!DOCTYPE html>',
+                    '<!-- heavy status card header -->',
+                    `<style>${heavyCss}</style>`,
+                    '<div class="card-bio"><h2>Archmage&nbsp;Lyra</h2>',
+                    '<p>She guards the <b>Astral Tower</b> above the silver sea, recording forgotten constellations, weaving ward-matrices, and guiding lost travelers through midnight storms.</p></div>',
+                    `<script type="module">${heavyJs}</script>`,
+                ].join('\n'),
+                first_mes: [
+                    `<style type="text/css">${heavyCss}</style>`,
+                    '<div class="hud"><span class="badge">Chapter 1</span></div>',
+                    '<p>Lantern light flickers across the observatory floor as Lyra looks up from her star charts, sets down her brass astrolabe, and beckons you closer to the telescope before the eclipse begins.</p>',
+                    `<script>${heavyJs}</script>`,
+                ].join('\n\n'),
+                alternate_greetings: [
+                    'Rain taps against the glass dome.',
+                    '',
+                    '   \t\n  ',
+                    'The astrolabe hums softly.',
+                    'A comet streaks across the zenith.',
+                ],
+                extensions: { world: 'AstralLore', fav: true },
+            },
+        };
+
+        const v1FallbackCard = {
+            avatar: 'Bard.png',
+            name: 'Bard',
+            description: '<div>  Wandering\n\tminstrel   of <b>Oakvale</b>. </div>',
+            first_mes: '<p>Pull up a chair&nbsp;and   listen closely!</p><script>alert("unclosed")',
+            alternate_greetings: ['Evening song', '   ', 'Tavern ballad'],
+            data: {},
+        };
+
+        const emptyCard = {
+            avatar: 'Empty.png',
+            name: 'Empty',
+            data: {},
+        };
+
+        const markupOnlyCard = {
+            avatar: 'MarkupOnly.png',
+            name: 'MarkupOnly',
+            data: {
+                description: '<style>.x{color:red}</style><script>doEvil()</script><div>   </div>',
+                first_mes: '<!-- comment only --><style>body{display:none}</style>',
+                alternate_greetings: ['', '   ', '\n'],
+            },
+        };
+
+        let allCards = [heavyCard];
+        const fakeHttp = {
+            async get() { return []; },
+            async download() { return Buffer.alloc(0); },
+            async post(route) {
+                if (route === '/api/characters/all') return structuredClone(allCards);
+                throw new Error(`Unexpected ${route}`);
+            },
+        };
+
+        const insp = new StInspectionPlane(
+            { baseUrl: 'http://127.0.0.1:8000', configPath: tmp, mcpRoot: tmp, projectRoot: tmp, stRoot: tmp },
+            fakeHttp,
+        );
+
+        // Single heavy-frontend card must stay compact (< 2000 bytes) with clean bounded previews
+        const singleListed = await insp.listCharacters();
+        assert.equal(singleListed.count, 1);
+        const singleSerialized = JSON.stringify(singleListed);
+        assert.ok(singleSerialized.length < 2000, `single heavy-frontend card list must stay < 2000 bytes, got ${singleSerialized.length}`);
+
+        const lyra = singleListed.characters[0];
+        assert.equal(typeof lyra.descriptionPreview, 'string');
+        assert.ok(lyra.descriptionPreview.length > 0 && lyra.descriptionPreview.length <= 100, `descriptionPreview length ${lyra.descriptionPreview.length}`);
+        assert.ok(lyra.descriptionPreview.endsWith('…'), `expected ellipsis in descriptionPreview: ${lyra.descriptionPreview}`);
+        assert.ok(lyra.descriptionPreview.startsWith('Archmage Lyra She guards the Astral Tower'), `unexpected descriptionPreview: ${lyra.descriptionPreview}`);
+        assert.doesNotMatch(lyra.descriptionPreview, /<[^>]*>|script|style|font-family|document\.querySelector|window\.__secret/i);
+        assert.doesNotMatch(lyra.descriptionPreview, /[\r\n\t]|\s{2,}/);
+
+        assert.equal(typeof lyra.firstMesPreview, 'string');
+        assert.ok(lyra.firstMesPreview.length > 0 && lyra.firstMesPreview.length <= 120, `firstMesPreview length ${lyra.firstMesPreview.length}`);
+        assert.ok(lyra.firstMesPreview.endsWith('…'), `expected ellipsis in firstMesPreview: ${lyra.firstMesPreview}`);
+        assert.ok(lyra.firstMesPreview.startsWith('Chapter 1 Lantern light flickers across the observatory floor'), `unexpected firstMesPreview: ${lyra.firstMesPreview}`);
+        assert.doesNotMatch(lyra.firstMesPreview, /<[^>]*>|script|style|background-color|console\.log/i);
+        assert.doesNotMatch(lyra.firstMesPreview, /[\r\n\t]|\s{2,}/);
+
+        assert.equal(lyra.alternateGreetingCount, 3);
+
+        // Multi-card batch covering V1 fallback, empty fields, and markup-only fields
+        allCards = [v1FallbackCard, emptyCard, markupOnlyCard];
+        const multiListed = await insp.listCharacters();
+        assert.equal(multiListed.count, 3);
+
+        const [bard, empty, markupOnly] = multiListed.characters;
+        assert.equal(bard.descriptionPreview, 'Wandering minstrel of Oakvale.');
+        assert.equal(bard.firstMesPreview, 'Pull up a chair and listen closely!');
+        assert.equal(bard.alternateGreetingCount, 2);
+
+        assert.equal(empty.descriptionPreview, '');
+        assert.equal(empty.firstMesPreview, '');
+        assert.equal(empty.alternateGreetingCount, 0);
+
+        assert.equal(markupOnly.descriptionPreview, '');
+        assert.equal(markupOnly.firstMesPreview, '');
+        assert.equal(markupOnly.alternateGreetingCount, 0);
+    } finally {
+        await fs.rm(tmp, { recursive: true, force: true });
+    }
+});
