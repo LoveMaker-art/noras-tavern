@@ -11,7 +11,7 @@
  *   > user persisted preference (`<stateRoot>/telemetry-config.json` with `source === "user"`)
  *   > channel default (`beta` and `stable` both default on; channel tag preserved for segmented reporting).
  * - Low-frequency dirty-only async upload with 3000ms hard timeout and silent backoff; never blocks ST.
- * - 2C2G-safe bounded asset scanner: max 1 scan/day, max 3 newest `.jsonl` files, <= 200KB & <= 51 lines.
+ * - 2C2G-safe bounded asset scanner: max 1 scan/day, max 3 newest `.jsonl` files, <= 200KB & <= 52 lines.
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -29,7 +29,7 @@ export const MAX_BUFFER_DAYS = 7;
 export const MAX_PAYLOAD_BYTES = 8192;
 export const MAX_CHAT_SCAN_FILES = 3;
 export const MAX_CHAT_SCAN_BYTES = 200 * 1024;
-export const MAX_CHAT_SCAN_LINES = 51;
+export const MAX_CHAT_SCAN_LINES = 52;
 
 const CHAT_SCAN_CHUNK_BYTES = 16 * 1024;
 const MAX_PERCENTILE_SAMPLES = 256;
@@ -57,7 +57,6 @@ const PRESET_DIRS = [
 
 const TRACKED_POST_PATHS = new Set([
   "/api/secrets/write",
-  "/api/settings/save",
   "/api/characters/import",
   "/api/characters/create",
   "/api/backends/chat-completions/generate",
@@ -685,12 +684,138 @@ async function countRegularFiles(dirPath, { ext = null, stopAt = Infinity } = {}
   return count;
 }
 
+function hasTopLevelIsUserTrueBeforeMes(text) {
+  const trimmed = text.trimStart();
+  if (!trimmed.startsWith("{")) return false;
+  let i = 1;
+  const len = trimmed.length;
+  const skipWs = () => {
+    while (i < len) {
+      const c = trimmed.charCodeAt(i);
+      if (c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d) i += 1;
+      else break;
+    }
+  };
+  const skipString = () => {
+    if (trimmed.charCodeAt(i) !== 0x22) return false;
+    i += 1;
+    while (i < len) {
+      const c = trimmed.charCodeAt(i);
+      if (c === 0x5c) {
+        if (i + 1 >= len) return false;
+        i += 2;
+        continue;
+      }
+      if (c === 0x22) {
+        i += 1;
+        return true;
+      }
+      i += 1;
+    }
+    return false;
+  };
+  const readKey = () => {
+    const start = i;
+    if (!skipString()) return null;
+    try {
+      return JSON.parse(trimmed.slice(start, i));
+    } catch {
+      return null;
+    }
+  };
+  const skipValue = () => {
+    skipWs();
+    if (i >= len) return false;
+    const ch = trimmed[i];
+    if (ch === '"') return skipString();
+    if (ch === "{" || ch === "[") {
+      let depth = 0;
+      while (i < len) {
+        const c = trimmed[i];
+        if (c === '"') {
+          if (!skipString()) return false;
+          continue;
+        }
+        if (c === "{" || c === "[") depth += 1;
+        else if (c === "}" || c === "]") {
+          depth -= 1;
+          if (depth === 0) {
+            i += 1;
+            return true;
+          }
+        }
+        i += 1;
+      }
+      return false;
+    }
+    const valStart = i;
+    while (i < len && trimmed[i] !== "," && trimmed[i] !== "}") i += 1;
+    return i > valStart;
+  };
+
+  while (i < len) {
+    skipWs();
+    if (i >= len || trimmed[i] === "}") return false;
+    const key = readKey();
+    if (typeof key !== "string") return false;
+    skipWs();
+    if (trimmed[i] !== ":") return false;
+    i += 1;
+    skipWs();
+    if (key === "mes") return false;
+    if (key === "is_user") {
+      if (trimmed.startsWith("true", i)) {
+        const after = trimmed[i + 4];
+        if (
+          after === undefined
+          || after === ","
+          || after === "}"
+          || after === " "
+          || after === "\t"
+          || after === "\r"
+          || after === "\n"
+        ) {
+          return true;
+        }
+      }
+      return false;
+    }
+    if (!skipValue()) return false;
+    skipWs();
+    if (trimmed[i] === ",") {
+      i += 1;
+      continue;
+    }
+    return false;
+  }
+  return false;
+}
+
+function isLine2UserMessage(line2Chunks, isTruncated) {
+  if (line2Chunks.length === 0) return false;
+  const text = Buffer.concat(line2Chunks).toString("utf8").trim();
+  if (!text || !text.startsWith("{")) return false;
+  if (text.endsWith("}")) {
+    try {
+      const parsed = JSON.parse(text);
+      return Boolean(parsed && typeof parsed === "object" && !Array.isArray(parsed) && parsed.is_user === true);
+    } catch {
+      if (!isTruncated) return false;
+    }
+  } else if (!isTruncated) {
+    return false;
+  }
+  return hasTopLevelIsUserTrueBeforeMes(text);
+}
+
 async function countBoundedJsonlTurns(filePath) {
   let fh = null;
   let bytesReadTotal = 0;
   let newlineCount = 0;
-  let lastByte = 0;
+  let hasTrailingBytes = false;
   let reachedEof = false;
+  let line2Complete = false;
+  const line2Chunks = [];
   try {
     fh = await fsp.open(filePath, "r");
     const buf = Buffer.allocUnsafe(CHAT_SCAN_CHUNK_BYTES);
@@ -703,17 +828,30 @@ async function countBoundedJsonlTurns(filePath) {
         break;
       }
       bytesReadTotal += bytesRead;
-      lastByte = buf[bytesRead - 1];
       let offset = 0;
-      while (offset < bytesRead) {
+      while (offset < bytesRead && newlineCount < MAX_CHAT_SCAN_LINES) {
         const nlIdx = buf.indexOf(0x0a, offset);
-        if (nlIdx === -1 || nlIdx >= bytesRead) break;
+        const hasNl = nlIdx !== -1 && nlIdx < bytesRead;
+        if (newlineCount === 1) {
+          const sliceEnd = hasNl ? nlIdx : bytesRead;
+          if (sliceEnd > offset) {
+            line2Chunks.push(Buffer.from(buf.subarray(offset, sliceEnd)));
+          }
+          if (hasNl) {
+            line2Complete = true;
+          }
+        }
+        if (!hasNl) {
+          hasTrailingBytes = true;
+          break;
+        }
         newlineCount += 1;
-        if (newlineCount >= MAX_CHAT_SCAN_LINES) break;
+        hasTrailingBytes = false;
         offset = nlIdx + 1;
       }
     }
   } catch {
+    line2Chunks.length = 0;
     return { turns: 0, bytesRead: bytesReadTotal };
   } finally {
     if (fh) {
@@ -722,18 +860,24 @@ async function countBoundedJsonlTurns(filePath) {
   }
 
   let totalLines = newlineCount;
-  if (reachedEof && bytesReadTotal > 0 && lastByte !== 0x0a) {
+  if (newlineCount < MAX_CHAT_SCAN_LINES && hasTrailingBytes) {
     totalLines += 1;
   }
-  // ST chat .jsonl line 1 is chat metadata header; subsequent lines are dialogue turns.
-  const turns = totalLines > 1 ? totalLines - 1 : 0;
+  // ST chat .jsonl line 1 is chat metadata header; line 2 is usually the character's first_mes
+  // greeting (is_user !== true), which is deducted unless explicitly marked is_user === true.
+  let turns = 0;
+  if (totalLines > 1) {
+    const line2IsUser = isLine2UserMessage(line2Chunks, !line2Complete && !reachedEof);
+    turns = line2IsUser ? totalLines - 1 : Math.max(0, totalLines - 2);
+  }
+  line2Chunks.length = 0;
   return { turns, bytesRead: bytesReadTotal };
 }
 
 /**
  * 2C2G-safe bounded asynchronous asset bucket scanner.
  * Never returns filenames or text content; reads at most 3 newest `.jsonl` files,
- * capping each file at 200KB and 51 lines.
+ * capping each file at 200KB and 52 lines.
  */
 export async function scanAssetBuckets(userDataRoot, options = {}) {
   const started = performance.now();
@@ -1152,6 +1296,7 @@ export function createTelemetryCollector(options = {}) {
     totalMs = 0,
     aborted = false,
     contentType = "",
+    isStream = false,
     headers = null,
   } = {}) {
     if (!isTrackedHttpPath(method, urlPath)) return;
@@ -1159,7 +1304,7 @@ export function createTelemetryCollector(options = {}) {
     const bucket = getOrCreateDayBucket(today);
     const code = Number.isFinite(status) ? Math.trunc(status) : 0;
 
-    if (urlPath === "/api/secrets/write" || urlPath === "/api/settings/save") {
+    if (urlPath === "/api/secrets/write") {
       bucket.st_api_setup.attempts += 1;
       if (!aborted && code >= 200 && code < 400) {
         bucket.st_api_setup.ok_count += 1;
@@ -1217,7 +1362,7 @@ export function createTelemetryCollector(options = {}) {
       }
 
       const ctHeader = String(contentType || "").toLowerCase();
-      if (ctHeader.includes("text/event-stream")) {
+      if (Boolean(isStream) || ctHeader.includes("text/event-stream")) {
         ct.stream_count += 1;
       } else {
         ct.non_stream_count += 1;
