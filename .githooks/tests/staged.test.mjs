@@ -7,7 +7,11 @@ import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { checkStaged } from '../check-staged.mjs';
-import { validateProductSpecs } from '../verify-specs.mjs';
+import {
+    validateProductSpecs,
+    validateProductCodePaths,
+    validateLocalGovernanceLinks,
+} from '../verify-specs.mjs';
 
 function repository(action) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nora-sdd-hook-'));
@@ -190,4 +194,154 @@ test('public frozen-source checks remain effective without private specification
     fs.rmSync(path.join(root, 'docs/history/source.txt'));
     assert.equal(git('add', '-u').status, 0);
     assert.match(checkStaged(root).join('\n'), /Missing preserved source/);
+}));
+
+test('validateProductSpecs no longer hard-locks 1.65 migration-map.json when absent', () => {
+    const emptySnapshot = { files: new Set(['README.md']), read: () => '# README\n' };
+    assert.deepEqual(validateProductSpecs(emptySnapshot), []);
+
+    const specOnly = new Map([
+        ['specs/product/example/spec.md', '# Example\n\n## Purpose\nA behavior contract.\n\n## Requirements\n\n### Requirement: EX-01 Safe result\nThe system SHALL preserve the prior value when an operation fails.\n\n#### Scenario: Failed save\n- **WHEN** saving fails\n- **THEN** the prior saved value remains available\n'],
+    ]);
+    assert.deepEqual(
+        validateProductSpecs({ files: new Set(specOnly.keys()), read: name => specOnly.get(name) }),
+        [],
+    );
+});
+
+test('validateProductCodePaths validates YAML frontmatter code: entries on disk and skips README without frontmatter', () => repository(({ root, write }) => {
+    write('nora/SOUL.md', '# Soul\n');
+    write('nora/plugins/nora-voice-echo/__init__.py', '# plugin\n');
+    write('product/README.md', '# Product overview without YAML frontmatter\n');
+    write('product/companion.md', [
+        '---',
+        'module: companion',
+        'code:',
+        '  - nora/SOUL.md',
+        '  - nora/plugins/nora-voice-echo/',
+        '---',
+        '# Companion',
+        '',
+    ].join('\n'));
+    const read = name => fs.readFileSync(path.join(root, name), 'utf8');
+    const files = new Set(['nora/SOUL.md', 'nora/plugins/nora-voice-echo/__init__.py', 'product/README.md', 'product/companion.md']);
+    assert.deepEqual(validateProductCodePaths({ files, read }, { root }), []);
+
+    // Probe: missing exact file and missing directory prefix must be rejected
+    write('product/companion.md', [
+        '---',
+        'module: companion',
+        'code:',
+        '  - nora/SOUL.md',
+        '  - nora/does-not-exist.md',
+        '  - nora/missing-dir/',
+        '---',
+        '# Companion',
+        '',
+    ].join('\n'));
+    const errors = validateProductCodePaths({ files, read }, { root }).join('\n');
+    assert.match(errors, /product\/companion\.md:.*nora\/does-not-exist\.md/);
+    assert.match(errors, /product\/companion\.md:.*nora\/missing-dir\//);
+
+    // Probe: trailing slash pointing to a regular file instead of directory must be rejected
+    write('product/companion.md', [
+        '---',
+        'module: companion',
+        'code:',
+        '  - nora/SOUL.md/',
+        '---',
+        '# Companion',
+        '',
+    ].join('\n'));
+    const notDirErrors = validateProductCodePaths({ files, read }, { root }).join('\n');
+    assert.match(notDirErrors, /product\/companion\.md:.*nora\/SOUL\.md\//);
+}));
+
+test('validateLocalGovernanceLinks checks local governance docs against tracked and local targets without touching specs/archive', () => repository(({ root, write }) => {
+    write('docs/REPOSITORY.md', '# Repo\n\n## Layout\n');
+    write('AGENTS.md', '# Engineering\nSee [Context](CONTEXT.md) and [Repo](docs/REPOSITORY.md#layout).\n');
+    write('CONTEXT.md', '# Context\nSee [Product](product/README.md) and [Mission](specs/mission.md).\n');
+    write('product/README.md', '# Product\nSee [Companion](companion.md).\n');
+    write('product/companion.md', '# Companion\n');
+    write('specs/mission.md', '# Mission\nSee [Template](templates/prd.md).\n');
+    write('specs/templates/prd.md', '# PRD Template\n');
+    // Broken link inside specs/archive must be ignored
+    write('specs/archive/old/prd.md', '[Broken](missing-archived-target.md)\n');
+
+    const localDocs = new Set([
+        'AGENTS.md',
+        'CONTEXT.md',
+        'product/README.md',
+        'product/companion.md',
+        'specs/mission.md',
+        'specs/templates/prd.md',
+    ]);
+    const allFiles = new Set(['docs/REPOSITORY.md', ...localDocs]);
+    const read = name => fs.readFileSync(path.join(root, name), 'utf8');
+    assert.deepEqual(validateLocalGovernanceLinks({ files: allFiles, read }, localDocs, { root }), []);
+
+    // Probe: broken relative link and broken anchor in local governance docs must fail
+    write('CONTEXT.md', '# Context\nSee [Broken](docs/nonexistent.md) and [BadAnchor](docs/REPOSITORY.md#nope).\n');
+    const errors = validateLocalGovernanceLinks({ files: allFiles, read }, localDocs, { root }).join('\n');
+    assert.match(errors, /CONTEXT\.md:2:.*docs\/nonexistent\.md/);
+    assert.match(errors, /CONTEXT\.md:2:.*docs\/REPOSITORY\.md#nope/);
+}));
+
+test('verify-specs.mjs CLI --if-present exits 0 on clean public clone and validates local governance when present', () => repository(({ root, git, write, stage }) => {
+    const hookScript = fileURLToPath(new URL('../verify-specs.mjs', import.meta.url));
+    const frozen = 'frozen 1.65 archive bytes\n';
+    write('.githooks/policy.json', JSON.stringify({
+        localGovernance: true,
+        localOnlyPaths: ['AGENTS.md', 'CONTEXT.md', 'specs/', 'product/'],
+        frozenSources: [{
+            archivedPath: 'docs/product/history/frozen.txt',
+            sha256: crypto.createHash('sha256').update(frozen).digest('hex'),
+        }],
+    }));
+    write('docs/product/history/frozen.txt', frozen);
+    write('docs/README.md', '# Docs\n');
+    write('nora/SOUL.md', '# Soul\n');
+    stage('.githooks/policy.json', 'docs', 'nora/SOUL.md');
+
+    // 1. Clean public clone (no specs/ or product/) with --if-present returns 0
+    const cleanRun = spawnSync(process.execPath, [hookScript, '--if-present'], { cwd: root, encoding: 'utf8' });
+    assert.equal(cleanRun.status, 0, cleanRun.stderr);
+
+    // 2. Clean public clone with tampered frozen source still fails even under --if-present
+    write('docs/product/history/frozen.txt', 'tampered\n');
+    const tamperedRun = spawnSync(process.execPath, [hookScript, '--if-present'], { cwd: root, encoding: 'utf8' });
+    assert.notEqual(tamperedRun.status, 0);
+    assert.match(tamperedRun.stderr, /Preserved source changed/);
+    write('docs/product/history/frozen.txt', frozen);
+
+    // 3. With local governance files excluded in .git/info/exclude (no migration-map.json!), valid links & code: paths pass
+    write('.git/info/exclude', '/AGENTS.md\n/CONTEXT.md\n/specs/\n/product/\n');
+    write('AGENTS.md', '# Engineering\nSee [Docs](docs/README.md) and [Product](product/README.md).\n');
+    write('CONTEXT.md', '# Context\nSee [Mission](specs/mission.md).\n');
+    write('product/README.md', '# Product\n');
+    write('product/companion.md', '---\nmodule: companion\ncode:\n  - nora/SOUL.md\n  - nora/\n---\n# Companion\n');
+    write('specs/mission.md', '# Mission\n');
+    write('specs/templates/plan.md', '# Plan\n');
+    write('specs/archive/legacy/broken.md', '[Ignored](missing.md)\n');
+    const localPass = spawnSync(process.execPath, [hookScript, '--if-present'], { cwd: root, encoding: 'utf8' });
+    assert.equal(localPass.status, 0, localPass.stderr);
+
+    // 3b. Force-staging a local-only file must still be rejected by CLI
+    assert.equal(git('add', '-f', 'AGENTS.md').status, 0);
+    const forceStagedRun = spawnSync(process.execPath, [hookScript, '--if-present'], { cwd: root, encoding: 'utf8' });
+    assert.notEqual(forceStagedRun.status, 0);
+    assert.match(forceStagedRun.stderr, /Local governance:.*AGENTS\.md/);
+    assert.equal(git('rm', '--cached', 'AGENTS.md').status, 0);
+
+    // 4. Missing code: path in product/*.md fails CLI
+    write('product/companion.md', '---\nmodule: companion\ncode:\n  - nora/missing-file.md\n---\n# Companion\n');
+    const missingCode = spawnSync(process.execPath, [hookScript, '--if-present'], { cwd: root, encoding: 'utf8' });
+    assert.notEqual(missingCode.status, 0);
+    assert.match(missingCode.stderr, /nora\/missing-file\.md/);
+
+    // 5. Broken link in local governance doc fails CLI
+    write('product/companion.md', '---\nmodule: companion\ncode:\n  - nora/SOUL.md\n---\n# Companion\n[Broken](../docs/nope.md)\n');
+    const brokenLink = spawnSync(process.execPath, [hookScript, '--if-present'], { cwd: root, encoding: 'utf8' });
+    assert.notEqual(brokenLink.status, 0);
+    assert.match(brokenLink.stderr, /\.\.\/docs\/nope\.md/);
 }));
