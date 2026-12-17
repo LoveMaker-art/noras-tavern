@@ -2,9 +2,9 @@
 
 <p><img src="story-profile/public/story-profile-icon-v2.png" width="136" height="136" alt="诺拉"></p>
 <h1>诺拉·酒馆</h1>
-<p><strong>Nora Tavern</strong></p>
-<h3>以诺拉为核心的开源角色扮演陪伴项目</h3>
-<p>与专属的诺拉相处、共创，在酒馆中继续你的故事。</p>
+<p><strong>Nora Tavern v3.0</strong></p>
+<h3>面向官方原版 SillyTavern 的开源角色扮演陪伴 Agent</h3>
+<p>与专属的诺拉相处、找卡、写卡与共创，在零魔改原版 SillyTavern 中游玩你的故事。</p>
 <p>
   <a href="CONTRIBUTING.md"><img src="https://img.shields.io/badge/Contributions-welcome-777777" alt="欢迎参与贡献"></a>
 </p>
@@ -16,81 +16,45 @@
 
 ## 项目介绍
 
-Nora Tavern 致力于打造一个专属的角色扮演陪伴型 Agent：**Nora（诺拉）**。自然、连续、可信的陪伴是核心目标；角色扮演、创作、内容管理与维护是她按需使用的能力。
+Nora Tavern 3.0 致力于打造专属的角色扮演陪伴型 Agent **Nora（诺拉）**，并将酒馆底座全面收敛为**零魔改官方原版 SillyTavern `1.19.1`**（参见 [ADR 0015](docs/adr/0015-retire-modded-tavern-and-streamline-v3-release.md)）。
 
-诺拉运行在 **Hermes Agent** 中，通过 **ClawChat** 与你对话。你可以和她闲聊、分享感受、讨论角色和共创故事，也可以直接交办具体事情。
+- **诺拉（Nora）**：运行于 **Hermes Agent**，通过 **ClawChat** 与你日常对话、陪聊读聊、找卡/写卡及授权管理酒馆。v3.0 内置原生上下文瘦身（`hermes_context_hygiene.py`）、动态语感回声插件（`nora-voice-echo`）与 `USER.md` 轻口味记忆。
+- **原版 SillyTavern（3.0 精装底座）**：默认监听 `127.0.0.1:8000` 并经 `st-edge-proxy.mjs` 提供远程隧道静态资源加速与单一私有访问入口，预装 `JS-Slash-Runner`、`ST-Prompt-Template` 与 `Nora Mobile Comfort` 主题，保持 ST 原生干净 `Default` 预设。
+- **`st-mcp`（兼容别名 `nora-mcp`）**：面向官方原版 ST `1.19.1` 的 **12 域 94 工具**受控 MCP 控制面，支持角色卡、世界书、预设、正则、快捷回复、扩展、人设、群聊、背景、连接配置、轻实时只读读聊与写前 5 份零密钥滚动快照。
 
-**Tavern（酒馆）**承载具体的角色扮演游玩。它基于 **SillyTavern 二次开发**，兼容复杂角色卡、世界书、脚本与扩展生态，以**世界（World）**组织角色、会话与剧情状态。诺拉通过 **Nora MCP** 在你的授权下读取和管理酒馆。
-
-| 诺拉 Nora | 酒馆 Tavern |
+| 诺拉 Nora | 原版 SillyTavern |
 | :--- | :--- |
-| 与你日常交流、分享和共创的陪伴 Agent，按需调用创作、管理与维护能力。 | 你进行角色扮演的地方。角色、会话、世界书和剧情状态围绕世界组织。 |
+| 通过 ClawChat 日常陪伴、找卡/写卡、查知识库，并在你确认后经 `st-mcp` 协助管理酒馆。 | 零魔改官方 ST `1.19.1` 游玩界面，完整兼容社区角色卡、世界书、正则、Helper 与 MVU 生态。 |
 
-**诺拉与酒馆各有入口**：日常可以直接与诺拉聊天，想玩故事时再打开酒馆；酒馆也可以单独安装使用。
-
-本仓维护诺拉、酒馆、MCP、故事档案及核心部署工具，主要服务 **Linux 云服务器实例**的核心更新与维护，同时也支持在本机直接安装 Hermes 与酒馆（桌面端由独立仓库维护）。
-
-## 产品预览
-
-### 酒馆 · 电脑端
-
-在同一界面查看世界、角色与设定，继续你的故事。
-
-[![酒馆电脑端：世界列表、对话区与角色设定](docs/images/tavern-desktop.png)](docs/images/tavern-desktop.png)
-
-<table>
-<tr>
-  <th width="50%">酒馆 · 手机端</th>
-  <th width="50%">Story Profile · 故事档案</th>
-</tr>
-<tr>
-  <td valign="top"><a href="docs/images/tavern-mobile.png"><img src="docs/images/tavern-mobile.png" width="420" alt="酒馆手机端：竖屏对话与输入界面"></a></td>
-  <td valign="top"><a href="docs/images/story-profile.png"><img src="docs/images/story-profile.png" width="420" alt="Story Profile：人格设定、故事偏好与故事年表"></a></td>
-</tr>
-<tr>
-  <td>在竖屏中阅读剧情，写下你的行动与对白。</td>
-  <td>记录你的喜好与故事历程，也能调整诺拉的人设。</td>
-</tr>
-</table>
+本仓维护诺拉运行内容、`st-mcp`、原版 ST 精装底座与核心部署维护工具，主要服务 **Linux 云端实例**的核心安装与更新，同时保留本机直装路径（旧 v2.x 魔改酒馆引擎已归档于 Git 标签 `archive/v2-modded-tavern-final`；`story-profile/` 源码保留待 Wave 2 独立回归）。
 
 ## 以开源为核心
 
-我们希望你得到的不只是一个安装包，而是一个**能看懂、能自行部署、也能参与改进的项目**。
+我们希望你得到的不只是一个可运行实例，而是一个**能看懂、能自行部署、也能参与改进的项目**：
 
-- **源码开放**：酒馆、故事档案、MCP，以及诺拉的人格、行为规则、技能与集成代码全部公开。
-- **自行部署**：程序与数据保存在你的服务器或本机，使用你自己配置的模型服务。
-- **共同改进**：欢迎反馈问题、完善文档、改进兼容性和提交代码（遵守对应组件开源许可证）。
+- **源码开放**：诺拉人格、规则、技能与插件、`st-mcp` 全部工具、边车代理、默认 API 引导、遥测与核心部署逻辑全部公开。
+- **数据自主与透明计费**：程序资产与用户数据严格分离。云端 ClawNest 空白酒馆在首次启动前可按本实例 `providers.clawling` 预接平台默认模型（消耗平台 CSP 点数），随时可切换为自备外部 API Key；用户一旦修改或已存在配置即永久让权（参见 [ADR 0016](docs/adr/0016-cloud-default-st-api-seeding-and-user-override.md)）。本机直装完全使用你自备的模型服务。
+- **零正文匿名留存遥测（可随时关闭）**：边车内置 `tavern-telemetry/1` 纯数字聚合遥测，不采集任何聊天正文、角色卡名、路径或密钥，可通过诺拉对话（`nora.telemetry.manage`）或 `NORA_TELEMETRY=0` / `DO_NOT_TRACK=1` 永久关闭。
 
-> **费用与隐私说明**：本项目不提供 API Key。使用外部模型时，对话内容会发送给你配置的模型服务，费用与数据处理以该服务商规则为准。
+## 核心能力
 
-## 项目特色
+### 轻盈专注的诺拉陪伴与语感锚定
 
-### 与诺拉相处与共创
-
-通过 ClawChat 与诺拉闲聊、分享感受，或一起讨论角色、故事与创作方向。你可以自由调整她的人格，Story Profile 会将有证据的故事偏好提供给她，帮助自然接续共创。
+Hermes 上下文瘦身自动收起与角色扮演无关的编程纪律、工具集和内置技能，同时通过受管插件 `nora-voice-echo` 读取当前 `SOUL.md` 动态锚定角色语感，并将你的玩卡口味轻记录到 `USER.md`（零后台静默调用，随时可查改删；参见 [ADR 0017](docs/adr/0017-hermes-native-context-hygiene-and-lossless-soul-upgrade.md)）。
 
 <a id="agent-可管理"></a>
-### 按需创作与授权协助
+### 12 域 94 工具受控酒馆管家
 
-诺拉通过 Hermes 技能进行制卡创作与实例维护，并通过 Nora MCP 在你的授权下读取和管理酒馆里的世界、会话、角色、记忆与应用状态。
+诺拉通过 `st-mcp` 与内置 7 篇 ST `1.19.1` 知识库（`st-kb/`）协助完成日常玩卡操作：
 
-例如，你可以直接告诉她：
+- 免登录公开找卡、CardForge 现写新卡与预检导入；
+- 角色卡、世界书、预设、正则、快捷回复、人设、群聊、主题与背景管理；
+- 安全只写 API 连接配置（密钥零回显、不进长期记忆）与只读轻读聊陪聊；
+- 双写咽喉重前端正则保护（防止误关卡片交互前端）与写前 5 份零密钥滚动快照。
 
-> “帮我准备一个雨夜重逢的故事。”
->
-> “看看这个世界现在有哪些角色。”
+### 完整兼容 SillyTavern 社区生态
 
-### 以世界组织故事
-
-世界不只是一张角色卡。角色设定、会话、世界书和持续变化的剧情状态围绕同一个世界独立保存，让你随时无缝续玩已有故事。
-
-### 延续 SillyTavern 生态
-
-保留复杂角色卡、世界书、Regex、Tavern Helper、MVU 等兼容能力，支持范围见 [插件与扩展说明](docs/product/nora.md#plugins)。
-
-### 支持长线角色扮演
-
-剧情账本自动整理长对话的故事进展；内置 **Story Profile** 记录你的故事偏好，也提供诺拉人格编辑入口，开箱即用，无需另装。
+基于零魔改上游 ST `1.19.1`，预装 `JS-Slash-Runner` 与 `ST-Prompt-Template`，支持范围与安全边界见 [插件与扩展说明](docs/product/nora.md#plugins)。
 
 <a id="安装"></a>
 <a id="使用入口"></a>
@@ -98,49 +62,35 @@ Nora Tavern 致力于打造一个专属的角色扮演陪伴型 Agent：**Nora�
 
 | 你的情况 | 从这里开始 |
 | --- | --- |
-| 使用已部署好的云端实例 | 直接打开该实例的 ClawChat 对话与 Tavern／Story Profile 入口，访问设备无需安装 |
-| 维护已有云端或本机实例 | [核心更新与恢复](docs/operations/maintain-core.md)（旧版技能缺少独立更新入口时看 [旧版本接入](docs/operations/maintain-core.md#legacy-core-entry)） |
-| 在本机安装诺拉＋酒馆 | [本机直装指南](docs/operations/install-core.md) |
-| 只安装酒馆游玩（不含诺拉） | [独立源码酒馆](docs/operations/source-tavern.md) |
+| 使用已部署好的云端实例 | 直接打开该实例的 ClawChat 对话与单一 `SillyTavern` 入口，访问设备无需安装 |
+| 维护或升级已有云端／本机实例（含 1.x 升级至 3.0） | [核心维护与升级指南](docs/operations/maintain-core.md)（旧版技能缺少更新器时见 [旧版接入](docs/operations/maintain-core.md#legacy-core-entry)） |
+| 在本机或 Linux 服务器全新安装 Nora + 原版 ST | [核心首次安装指南](docs/operations/install-core.md) |
+| 仅希望体验官方原版 SillyTavern | 请直接前往 [SillyTavern 官方仓库](https://github.com/SillyTavern/SillyTavern) 安装上游版本 |
 
 ### 已有云端实例：使用与维护
 
-日常直接通过 ClawChat 和浏览器访问即可。需要更新核心时，在诺拉对话中先检查可用版本，确认后授权更新一次并保存任务编号；更新会保留原有配置、世界与会话，不会自动升级整个 Hermes 环境。详见 [更新说明](docs/operations/maintain-core.md)。
+日常直接通过 ClawChat 与浏览器访问即可。需要升级核心时，在诺拉对话中先检查可用版本，确认后授权更新一次并保存任务编号；1.x 老实例升级到 3.0 会保留旧 `tavern-state/native` 只读归档，并在 60 秒健康检查失败时自动回滚。详见 [核心维护指南](docs/operations/maintain-core.md)。
 
-### 本机直装：Nora + Tavern
+### 本机或自建服务器直装
 
-**准备 Hermes 与环境 → 安装核心 → 配置模型 → 配对 ClawChat → 开始对话与游玩。**
+**准备 Hermes、ClawChat 插件与 Node.js 24 → 安装固定核心 → 配置诺拉模型 → 配对 ClawChat → 开始对话与游玩。**
 
-完整核心包含酒馆、诺拉运行内容及 Nora MCP，按 [本机直装说明](docs/operations/install-core.md) 准备独立目录与自己的模型凭据即可。
+完整步骤见 [核心首次安装指南](docs/operations/install-core.md)。
 
-> **运行位置提示**：服务运行在服务器（云端）或你的电脑（本机）上；主机关机、休眠或断网时，手机和浏览器将无法访问。
-
-<details>
-<summary>安装前小贴士</summary>
-
-- 先核对已有安装目录，避免与本机其他 Hermes／酒馆实例冲突。
-- 模型 API Key 仅保存在本机或你的服务器实例中，切勿提交到仓库或公开截图。
-- 程序资产与用户故事数据分开存放；遇到异常先查任务与日志，无需删数据重装。
-
-</details>
-
-### 精简版：只安装 Tavern
-
-仅通过源码运行角色扮演酒馆本体，无需 Hermes 或 ClawChat，适合只想体验酒馆的用户。
-
-**[查看独立源码安装步骤](docs/operations/source-tavern.md)**
+> **运行位置提示**：服务运行在服务器（云端）或你的电脑（本机）上；主机关机、休眠或断网时，手机和浏览器将无法访问。API Key 仅保存在本机或你的服务器实例中，切勿提交到仓库或公开截图。
 
 ## 文档导航
 
 | 我想了解…… | 从这里开始 |
 | :--- | :--- |
-| 如何更新已有云端或本机实例 | [先选择更新方式](docs/operations/maintain-core.md#update-route) |
-| 如何在本机直装 Hermes 与酒馆 | [Nora + Tavern 安装指南](docs/operations/install-core.md) |
-| 运行边界与全部文档目录 | [运行与验证边界](docs/product/README.md) · [分类文档入口](docs/README.md) |
-| 源码目录与模块归属 | [仓库导航](docs/REPOSITORY.md) |
-| 诺拉的人格、规则和技能 | [诺拉系统](nora/README.md) |
-| 如何开发、测试和打包 | [贡献指南](CONTRIBUTING.md) |
-| Agent 可以管理哪些内容 | [Nora MCP 能力与边界](nora-mcp/README.md) |
+| 如何更新或排查已有实例 | [先选择更新方式](docs/operations/maintain-core.md#update-route) · [运行诊断](docs/operations/diagnostics.md) |
+| 如何全新安装 Nora + 原版 ST 3.0 | [核心首次安装指南](docs/operations/install-core.md) |
+| 全部公开文档与运行边界 | [文档入口](docs/README.md) · [运行与验证边界](docs/product/README.md) |
+| 仓库目录结构与作者归属 | [仓库导航](docs/REPOSITORY.md) · [当前架构](docs/architecture/README.md) |
+| 诺拉的人格、规则、技能与插件 | [诺拉系统](nora/README.md) · [Nora 运行边界](docs/product/nora.md) |
+| `st-mcp` 12 域工具与安全契约 | [st-mcp 接口说明](nora-mcp/README.md) |
+| 核心部署与工具脚本状态清册 | [部署清册](deployment/README.md) · [工具清册](tooling/README.md) |
+| 如何开发、测试和构建发布包 | [贡献指南](CONTRIBUTING.md) · [发布流程](docs/release-process.md) |
 
 ## 参与共建
 
@@ -148,8 +98,8 @@ Nora Tavern 致力于打造一个专属的角色扮演陪伴型 Agent：**Nora�
 
 **[反馈问题与建议](https://github.com/LoveMaker-art/noras-tavern/issues)** · **[贡献指南](CONTRIBUTING.md)** · **[Discord](https://discord.gg/2fxP9uYvpV2)** · **QQ 群：904830926**
 
-反馈时请附系统、版本和复现步骤，并先移除 API Key、连接码与其他隐私信息。
+反馈时请附系统、版本和脱敏复现步骤，并先移除 API Key、连接码与其他隐私信息。
 
 ### 致谢与许可
 
-本项目基于 **SillyTavern** 构建，诺拉运行于 **Hermes Agent**。使用、修改或分发代码请遵守各组件开源许可证，包括 [SillyTavern 的 AGPL-3.0 许可证](https://github.com/SillyTavern/SillyTavern/blob/release/LICENSE)。
+本项目面向官方 **SillyTavern** 构建，诺拉运行于 **Hermes Agent**。使用、修改或分发代码请遵守各组件开源许可证，包括 [SillyTavern 的 AGPL-3.0 许可证](https://github.com/SillyTavern/SillyTavern/blob/release/LICENSE)。

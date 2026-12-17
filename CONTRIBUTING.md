@@ -2,10 +2,11 @@
 
 Start with the [source map](docs/REPOSITORY.md) and the commands below. Installation and release guides live under `docs/operations/` and `docs/release-process.md`. Public documentation and checks work in a fresh clone without local planning files.
 
-Maintainer governance files (`AGENTS.md`, `CONTEXT.md`, `.sdd.json`, `specs/`, and root `product/`) stay local via `.git/info/exclude` and must not be force-added. `nora/AGENTS.md` is product runtime content and remains tracked.
+Maintainer governance files (`AGENTS.md`, `CONTEXT.md`, `.sdd.json`, `pm/`, `ops/`, `specs/`, and root `product/`) stay local via `.git/info/exclude` and must not be force-added. `nora/AGENTS.md` is product runtime content and remains tracked.
 
-Edit authored core source only. `tooling/source-layout.json` projects it to the installed layout; generated views are not editable copies. Shared maintenance executors are pinned in `tooling/maintenance-input.lock.json`. This repository prioritizes Linux cloud core instances while preserving direct local Hermes/Tavern installation.
+Edit authored core source only. `tooling/source-layout.json` projects it to the installed `ops/` compatibility layout; generated views are not editable copies. Shared maintenance executors are pinned in `tooling/maintenance-input.lock.json`, and the official unmodified SillyTavern `1.19.1` runtime is pinned in `tooling/vanilla-st-upstream.lock.json` (see [ADR 0015](docs/adr/0015-retire-modded-tavern-and-streamline-v3-release.md)).
 
+<a id="prepare"></a>
 ## Prepare
 
 Requires Node.js 24 (with npm), Python 3.11+, and `tar`. Run from the repository root using an explicit Python 3.11 interpreter (separate from Hermes' runtime).
@@ -15,13 +16,13 @@ macOS / Linux:
 ```sh
 node -v
 python3.11 --version
-npm ci
+npm ci --ignore-scripts
 node tooling/maintenance-input.mjs fetch
+node tooling/vanilla-st-input.mjs fetch
 python3.11 -m venv .cache/test-venv
 .cache/test-venv/bin/python -m pip install -r requirements-core-test.txt
 export NORA_TEST_PYTHON="$PWD/.cache/test-venv/bin/python"
-npm --prefix app/engine/sillytavern ci
-npm --prefix nora-mcp ci
+npm --prefix nora-mcp ci --ignore-scripts
 ```
 
 Windows PowerShell (with Python 3.11 registered in `py`):
@@ -29,57 +30,64 @@ Windows PowerShell (with Python 3.11 registered in `py`):
 ```powershell
 node -v
 py -3.11 --version
-npm.cmd ci
+npm.cmd ci --ignore-scripts
 node tooling/maintenance-input.mjs fetch
+node tooling/vanilla-st-input.mjs fetch
 py -3.11 -m venv .cache/test-venv
 & .\.cache\test-venv\Scripts\python.exe -m pip install -r requirements-core-test.txt
 $env:NORA_TEST_PYTHON = (Resolve-Path .\.cache\test-venv\Scripts\python.exe).Path
-npm.cmd --prefix app/engine/sillytavern ci
-npm.cmd --prefix nora-mcp ci
+npm.cmd --prefix nora-mcp ci --ignore-scripts
 ```
 
-`NORA_TEST_PYTHON` selects the test interpreter; `NORA_MAINTENANCE_CACHE` optionally points to a verified artifact cache (never a source checkout).
+- `NORA_TEST_PYTHON` selects the Python 3.11 test interpreter.
+- `NORA_MAINTENANCE_CACHE` optionally points to a verified maintenance artifact cache (never a source checkout).
+- `NORA_VANILLA_ST_ARCHIVE` or `NORA_VANILLA_ST_CACHE` optionally points to a verified offline `nora-vanilla-st-1.19.1.tar.gz` archive/cache.
 
 ## Local run and debug
 
-Build and run Tavern against an isolated data directory and free port (for example `.cache/dev-tavern-data` on port `18899`; use `npm.cmd` on PowerShell):
+Verify pinned offline inputs and build `st-mcp` (`nora-mcp/`) before local testing:
 
 ```sh
-npm --prefix app/engine/sillytavern run build:nora
-npm --prefix app/engine/sillytavern start -- --dataRoot "$PWD/.cache/dev-tavern-data" --port 18899
+node tooling/vanilla-st-input.mjs verify
+npm --prefix nora-mcp run build
 ```
 
-For Node debugging, replace `start` with `run debug` using the same isolated `--dataRoot` and `--port`. Do not run a second server against live user data. For MCP stdio setup, follow [nora-mcp/README.md](nora-mcp/README.md#实例配置).
+For local edge-proxy or `st-mcp` development, always point at an isolated state directory and a free loopback port rather than live user data. To launch the `st-edge-proxy.mjs` sidecar against an unpacked official SillyTavern `1.19.1` tree, pass `--st-root`, `--data-root`, and `--port` (for example port `18000`); for `st-mcp` stdio configuration, see [nora-mcp/README.md](nora-mcp/README.md#实例配置).
 
+<a id="test-and-run"></a>
 ## Test and run
 
 Pick the suite that matches your change (see [deployment test navigation](tests/deployment/README-nora-acceptance.md) for consumer suites):
 
 1. Extend the existing suite for the owning domain rather than creating per-patch single-case files (unless independent runtime isolation is required).
-2. Engine tests under `app/engine/sillytavern/tests/` must match `nora-*.test.mjs` and register cases via `test()` from `node:test`.
-3. Add static architecture boundary checks to an existing domain contract script instead of spawning new standalone contract subprocesses.
-4. When renaming or merging files referenced by `tooling/checks/verify-backup-safety.mjs` or `tooling/checks/verify-product-workflows.mjs`, update those gate lists in the same commit.
+2. Add static architecture boundary checks to an existing domain contract script instead of spawning new standalone contract subprocesses.
+3. Keep `tooling/checks/verify-backup-safety.mjs` and `tooling/checks/core-source-gate.mjs` updated in the same commit when renaming gate targets.
 
 | Entry | Coverage | Output |
 | --- | --- | --- |
-| `npm test` | Core ownership, fixed-input, and documentation contracts (not full product tests) | Console |
+| `npm test` | Core ownership, fixed-input, skill, edge-proxy, default API, telemetry, and documentation contracts | Console |
+| `npm --prefix nora-mcp test` | `st-mcp` TypeScript build and unit suites (12 domains, guardrails, telemetry, backups) | Console |
+| `npm --prefix nora-mcp run test:integration` | `st-mcp` stdio→loopback-HTTP integration tests against isolated fixtures | Console |
 | `node tooling/checks/verify-core.mjs` | Deployment `.test.cjs`/`.test.mjs` and Python consumer suites on one projected source view | `.cache/core-source-result.json` |
-| `node tooling/checks/core-source-gate.mjs` | Backup safety, release contracts, deployment consumers, MCP unit/integration, Story Profile, and Tavern workflows | `.cache/core-qualification.json` |
-| `node tooling/release/build-core-components.mjs --output NEW_DIRECTORY` | Committed source, fixed legacy inputs, and Linux component packaging | Component acceptance receipt |
+| `node tooling/checks/core-source-gate.mjs` | Full core source qualification: backup safety, core & delivery tests, deployment consumers, MCP unit/integration, Story Profile, and spec/doc checks | `.cache/core-qualification.json` |
+| `node tooling/release/build-core-components.mjs --output NEW_DIRECTORY --require-vanilla-st` | Committed source, fixed inputs, official ST `1.19.1` archive, and Linux cloud component packaging | Component acceptance receipt |
 
 Common commands:
 
 ```sh
 npm test
+npm --prefix nora-mcp test
+npm --prefix nora-mcp run test:integration
 node tooling/checks/verify-core.mjs
 node tooling/checks/core-source-gate.mjs
 node tooling/run.mjs node --test tests/deployment/core_releases.test.cjs
 node tooling/run.mjs python -B -m unittest tests.deployment.test_first_install tests.deployment.test_nora_system
-node tooling/run.mjs npm --prefix app/engine/sillytavern run test:nora
+python3 -m unittest discover -s story-profile/tests
 ```
 
-Deployment suites run inside the disposable layout projected by `tooling/run.mjs`; run process-inspection suites sequentially on a host. For Story Profile changes, edit `story-profile/` and run `sync:story-profile` + `check:story-profile-source` in `app/engine/sillytavern` rather than editing `app/story_profile_runtime/` directly.
+Deployment suites run inside the disposable layout projected by `tooling/run.mjs`; run process-inspection suites sequentially on a host.
 
+<a id="专项验证"></a>
 ## 专项验证
 
 按实际改动选用对应命令（先完成上方环境与固定输入准备）：
@@ -93,7 +101,7 @@ node .githooks/verify-specs.mjs --if-present
 sh .githooks/pre-commit
 ```
 
-`pre-commit` 检查当前暂存快照；公开文档门禁不依赖本机治理文件，冻结原文件哈希由 `.githooks/policy.json` 保护。本机治理者在含 `specs/` 的环境中直接运行 `node .githooks/verify-specs.mjs`。
+`pre-commit` 检查当前暂存快照；公开文档门禁不依赖本机治理文件，冻结原文件哈希由 `.githooks/policy.json` 保护。含本机治理目录的环境同样使用 `node .githooks/verify-specs.mjs --if-present` 校验全部本机文档与 `product/*.md` 源码映射。
 
 ### Liveware 启动与入口投递
 
@@ -105,6 +113,7 @@ node tooling/run.mjs python -B -m unittest discover -s tests/deployment -p 'test
 
 命令中保留字面 `python`，由 `tooling/run.mjs` 自动选择已配置的测试解释器。
 
+<a id="聊天备份"></a>
 ### 聊天备份
 
 ```sh
@@ -112,7 +121,7 @@ node --test tests/backup-safety-gate.test.mjs tests/core/repository.test.mjs
 node tooling/checks/verify-backup-safety.mjs
 ```
 
-使用 Node.js 24 执行。`verify-backup-safety.mjs` 同时覆盖引擎备份／界面／账本回归、MCP 编译与 stdio→HTTP 集成及现行首屏资源预算（详细规则见 [备份维护](docs/operations/chat-backups.md)）。备份回归目标为 2 秒（采集取 P95、大清单读取取三次中位数），并校验 1 秒前台截止与过期任务拦截保护。
+使用 Node.js 24 执行。`verify-backup-safety.mjs` 编译 `nora-mcp` 并运行备份安全与恢复门禁（`nora-mcp/tests/backups.test.mjs` 与 `nora-mcp/tests/integration/backups.test.mjs`），保护 `st-mcp` 写前 5 份零密钥滚动快照与存量 1.x 备份/恢复合同（详细规则见 [备份维护](docs/operations/chat-backups.md)）。
 
 ## 工程门禁配置
 
@@ -137,17 +146,18 @@ node tooling/checks/index-project.mjs
 After committing source and passing `core-source-gate.mjs`, build Linux cloud core components into a new output directory:
 
 ```sh
-node tooling/release/build-core-components.mjs --output "$PWD/.cache/accepted-core-components-new"
+node tooling/vanilla-st-input.mjs fetch
+node tooling/release/build-core-components.mjs --output "$PWD/.cache/accepted-core-components-new" --require-vanilla-st
 ```
 
-This builds core archives/modules, validates fixed legacy inputs, and writes source/package digests (matching GitHub's `core-build.yml` workflow on Ubuntu 24.04).
+This builds `nora-tavern-app.tar.gz`, `nora-tavern-ops.tar.gz`, `nora-tavern-nora-mcp.tar.gz`, embeds `nora-vanilla-st-1.19.1.tar.gz`, and writes source/package digests (matching `.github/workflows/core-build.yml` on Ubuntu 24.04).
 
 ## Build
 
 For local candidate packaging (no tests executed; see [tooling navigation](tooling/README.md)):
 
 ```sh
-node tooling/release/package-release.mjs --candidate --components-only
+node tooling/release/package-release.mjs --candidate --components-only --require-vanilla-st
 ```
 
 Stable builds require a clean committed tree; pushing, tagging, and publishing require explicit authorization. Never commit credentials, runtime homes, dependencies, logs, or release outputs.

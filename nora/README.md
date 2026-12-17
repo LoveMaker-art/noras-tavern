@@ -1,18 +1,17 @@
-# 诺拉定义
+# 诺拉运行内容（`nora/`）
 
-这里是交付给 Hermes 的诺拉内容源，不是开发者工作规则目录。
+本目录是交付给 Hermes 的诺拉产品运行源码，不是仓库工程开发规则目录。
 
-| 文件 | 用途 |
+| 路径 | 用途与托管规则 |
 | --- | --- |
-| [SOUL.md](SOUL.md) | 诺拉人格 |
-| [AGENTS.md](AGENTS.md) | Hermes 操作规则与技能分工，全量受管 |
-| [greeting.md](greeting.md) | ClawChat 首次问候，含简中、繁中与英文 |
-| `skills/creative/` | Tavern、Tavern Ops、Nora CardForge、技能库管理及可选故事样例 |
-| `skills/system/` | 核心更新、模型配置等系统技能；不执行 APP 更新 |
-| `hooks/` | Liveware 注册与卡片通知 |
+| [SOUL.md](SOUL.md) | 7 段知性主理人人格；更新仅命中已知旧官方未改稿或上游默认时先写 `SOUL.md.bak` 无损升级，用户改 1 字即保留 |
+| [AGENTS.md](AGENTS.md) | Hermes 运行指引与 6 技能路由；全文受管，更新前保留 `AGENTS.md.bak` |
+| [greeting.md](greeting.md) | ClawChat 三语首次问候（含云端默认模型与 CSP 说明）；未改官方稿无损升级，自定义保留 |
+| `plugins/nora-voice-echo/` | 零依赖受管 Hermes 插件，在 `after_memory` 读取当前 `SOUL.md` 动态注入 ≤120 字角色语感回声 |
+| `skills/creative/` | `tavern`（含 7 篇 `st-kb/` 知识库）、`tavern-ops`、`nora-cardforge`、`nora-skill-library` |
+| `skills/system/` | `nora-model-config`（诺拉主模型配置）、`nora-updater`（核心检查与升级，不执行 APP 更新） |
+| `hooks/` | Liveware 单一私有 `SillyTavern` 入口注册与卡片通知 |
 
-安装与更新读取这里的同一份内容。AGENTS 替换只保留前一份 `.bak`；SOUL 与问候的自定义保留条件由 [共享部署逻辑](../deployment/README.md) 决定，各调用方复用同一写入规则。
-
-已有云端和本机安装均由用户在诺拉对话中授权核心更新，技能提交独立核心任务。启动器由独立仓库维护；诺拉不通过旧桌面接收器创建联合更新。旧安装技能不会因发布新源码而自动改变，首次接入及同一任务结果查询见[更新说明](../docs/update-nora-tavern.md)。
-
-Tavern 内部开场白不在本目录，而在 `app/engine/sillytavern/src/nora-world-core/builtin/`。两个入口、两种用途，不要混改。
+- 受管写入与 Hermes 上下文瘦身实现见 [部署清册](../deployment/README.md) 与 [ADR 0017](../docs/adr/0017-hermes-native-context-hygiene-and-lossless-soul-upgrade.md)。
+- 已有实例核心升级与旧版技能接入见 [核心维护指南](../docs/operations/maintain-core.md)（历史兼容入口见 [更新说明](../docs/update-nora-tavern.md)）。
+- 原版 SillyTavern 游玩卡片开场白归属各角色卡自身数据，不在本目录维护。

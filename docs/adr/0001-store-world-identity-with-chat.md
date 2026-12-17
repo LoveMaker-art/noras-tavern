@@ -4,7 +4,7 @@
 
 Superseded by [ADR 0007: Make The World Manifest Authoritative](0007-make-world-manifest-authoritative.md).
 
-The decision below is retained as historical context. The World manifest is the canonical World record; chat metadata is a compatibility projection, as recorded in ADR 0007 and the current [World identity and ownership rules](../product/tavern.md#world-and-library). This status note does not change stored data or authorize a migration.
+The decision below is retained as historical context. The World manifest was the canonical World record in v2.x (as recorded in ADR 0007 and archived in [v1.65 Tavern product record](../product/history/20261201-product-1.65/tavern.md.txt)); the in-repo modded World Core has since been retired by [ADR 0015](0015-retire-modded-tavern-and-streamline-v3-release.md). This status note does not change stored data or authorize a migration.
 
 ## Context
 
