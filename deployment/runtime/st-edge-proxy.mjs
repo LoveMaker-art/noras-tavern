@@ -43,7 +43,7 @@ const STREAM_SNIFF_PATHS = new Set([
   "/api/backends/chat-completions/generate",
   "/api/backends/text-completions/generate",
 ]);
-const SSE_FRAME_START_RE = /^(?:data:|event:|:)/;
+const SSE_FRAME_START_RE = /^(?:data:|event:|id:|retry:|:)/;
 const SW_PATH = "/nora-edge-sw.js";
 
 const MIME_TYPES = {

@@ -1376,3 +1376,267 @@ test("regression(c): proxy sniffs headerless SSE streams (fragmented, event:/: f
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("regression(d): real Node fetch() (sec-fetch-mode: cors) and X-Nora-Mcp header on /api/characters/{import,create} never inflate web_ui_ok/fail", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "st-tel-mcp-fetch-"));
+  const receivedReqHeaders = [];
+  const upstream = http.createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      receivedReqHeaders.push({ url: req.url, headers: { ...req.headers } });
+      if (req.headers["x-force-400"] === "1") {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "bad format" }));
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ file_name: "Card.png" }));
+    });
+  });
+  await new Promise((r) => upstream.listen(0, "127.0.0.1", r));
+  const upstreamPort = upstream.address().port;
+
+  let edgeServer;
+  let collector;
+  try {
+    const stDir = path.join(tmp, "apps", "sillytavern-vanilla");
+    const stateRoot = path.join(tmp, "tavern-state");
+    const configPath = path.join(stateRoot, "vanilla-st-runtime", "config.yaml");
+    fs.mkdirSync(path.dirname(configPath), { recursive: true });
+    fs.mkdirSync(path.join(stateRoot, "logs"), { recursive: true });
+    fs.writeFileSync(configPath, "basicAuthMode: false\nenableUserAccounts: false\n");
+    createFakeStTree(stDir, "1.19.1");
+
+    collector = createTelemetryCollector({
+      stateRoot,
+      version: "3.0.0-beta.15",
+      stVersion: "1.19.1",
+      platform: "clawnest",
+      autoStart: false,
+    });
+    const edge = createEdgeProxyServer({
+      stRoot: stDir,
+      upstreamPort,
+      configPath,
+      telemetry: collector,
+    });
+    edgeServer = edge.server;
+    await new Promise((r) => edgeServer.listen(0, "127.0.0.1", r));
+    const edgePort = edgeServer.address().port;
+
+    // 1. Real Node globalThis.fetch() WITHOUT X-Nora-Mcp (reproduces legacy Node 24 undici sec-fetch-mode: cors + user-agent: node)
+    const r1 = await fetch(`http://127.0.0.1:${edgePort}/api/characters/import`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+    assert.equal(r1.status, 200);
+    assert.equal(receivedReqHeaders[0].headers["sec-fetch-mode"], "cors");
+
+    // 2. Real Node globalThis.fetch() WITH X-Nora-Mcp: 1 on /api/characters/create (ok + 400 fail)
+    const r2 = await fetch(`http://127.0.0.1:${edgePort}/api/characters/create`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Nora-Mcp": "1" },
+      body: "{}",
+    });
+    assert.equal(r2.status, 200);
+
+    const r3 = await fetch(`http://127.0.0.1:${edgePort}/api/characters/import`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Nora-Mcp": "1", "x-force-400": "1" },
+      body: "{}",
+    });
+    assert.equal(r3.status, 400);
+
+    // 3. Real browser POST (with Origin + Mozilla UA) MUST still count as web_ui_ok
+    const r4 = await httpRequest({
+      port: edgePort,
+      method: "POST",
+      reqPath: "/api/characters/import",
+      headers: {
+        "Content-Type": "multipart/form-data",
+        "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)",
+        Origin: `http://127.0.0.1:${edgePort}`,
+        "Sec-Fetch-Mode": "cors",
+      },
+      body: "card",
+    });
+    assert.equal(r4.status, 200);
+
+    // Seed matching nora-mcp-stats.json (2 ok, 1 fail, 1 invalid_format) and verify Math.max deduplication (no 2x inflation!)
+    fs.writeFileSync(
+      path.join(stateRoot, "logs", "nora-mcp-stats.json"),
+      JSON.stringify({
+        schema: "nora-mcp-stats/2",
+        cardImportSuccess: 2,
+        cardImportFailure: 1,
+        cardImportInvalidFormat: 1,
+        updatedAt: new Date().toISOString(),
+      }),
+    );
+    await collector.syncMcpStats();
+
+    const payload = collector.buildCurrentDayPayload();
+    assertValidContractPayload(payload);
+    assert.equal(payload.st_card_import.web_ui_ok, 1);
+    assert.equal(payload.st_card_import.web_ui_fail, 0);
+    assert.equal(payload.st_card_import.nora_mcp_ok, 2);
+    assert.equal(payload.st_card_import.nora_mcp_fail, 1);
+    assert.equal(payload.st_card_import.err_invalid_format, 1);
+  } finally {
+    if (collector) collector.stop();
+    if (edgeServer) await new Promise((r) => edgeServer.close(r));
+    await new Promise((r) => upstream.close(r));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("regression(e): same-day asset snapshot refreshes after dirty activity + cooldown without re-scanning on idle flushes", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "st-tel-rescan-"));
+  try {
+    const stateRoot = path.join(tmp, "tavern-state");
+    const userRoot = path.join(stateRoot, "vanilla-st", "default-user");
+    fs.mkdirSync(path.join(userRoot, "characters"), { recursive: true });
+    fs.mkdirSync(path.join(userRoot, "chats", "HanShu"), { recursive: true });
+
+    let nowMs = Date.parse("2026-12-17T04:00:00Z"); // 12:00 Asia/Shanghai
+    let scanCalls = 0;
+    const uploaded = [];
+
+    const collector = createTelemetryCollector({
+      stateRoot,
+      userDataRoot: userRoot,
+      version: "3.0.0-beta.16",
+      stVersion: "1.19.1",
+      platform: "clawnest",
+      autoStart: false,
+      now: () => nowMs,
+      assetRescanCooldownMs: 5 * 60 * 1000,
+      assetScanner: async (dir) => {
+        scanCalls += 1;
+        return await scanAssetBuckets(dir);
+      },
+      fetcher: async (_url, init) => {
+        uploaded.push(JSON.parse(init.body));
+        return { ok: true, status: 202, headers: new Headers(), json: async () => ({ accepted: true }) };
+      },
+    });
+
+    // 12:00 User opens blank room -> first flush at 12:05 scans blank room once
+    collector.recordBootEvent({ sid: "s1", stage: "ready", readyMs: 900 }, "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0)");
+    nowMs += 5 * 60 * 1000;
+    const f1 = await collector.flush({ includeAssetScan: true });
+    assert.equal(f1.sent, 1);
+    assert.equal(scanCalls, 1);
+    assert.deepEqual(uploaded[0].st_asset_snapshot, {
+      char_bucket: "0",
+      worldbook_bucket: "0",
+      preset_bucket: "0",
+      max_turns_bucket: "0",
+    });
+
+    // 12:07 User imports 2 cards & chats 12 turns, but cooldown (5m) hasn't elapsed yet -> no re-scan yet
+    fs.writeFileSync(path.join(userRoot, "characters", "han-shu.png"), "png");
+    fs.writeFileSync(path.join(userRoot, "characters", "partner.png"), "png");
+    const chatLines = [
+      '{"user_name":"Player","character_name":"HanShu"}',
+      '{"name":"HanShu","is_user":false,"mes":"Opening"}',
+      ...Array.from({ length: 12 }, (_, i) => JSON.stringify({ is_user: i % 2 === 0, mes: `turn-${i}` })),
+    ].join("\n") + "\n";
+    fs.writeFileSync(path.join(userRoot, "chats", "HanShu", "session.jsonl"), chatLines);
+    collector.recordHttpEvent({
+      method: "POST",
+      path: "/api/backends/chat-completions/generate",
+      status: 200,
+      ttfbMs: 400,
+      totalMs: 3200,
+      isStream: true,
+    });
+    nowMs += 2 * 60 * 1000; // only +2m since 12:05 scan
+    await collector.maybeScanAssets();
+    assert.equal(scanCalls, 1);
+
+    // 13:05 Hourly flush (+60m >= 5m cooldown, bucket has new activity) -> re-scans and uploads updated buckets!
+    nowMs += 58 * 60 * 1000;
+    const f2 = await collector.flush({ includeAssetScan: true });
+    assert.equal(f2.sent, 1);
+    assert.equal(scanCalls, 2);
+    assert.deepEqual(uploaded[1].st_asset_snapshot, {
+      char_bucket: "2-5",
+      worldbook_bucket: "0",
+      preset_bucket: "0",
+      max_turns_bucket: "10-49",
+    });
+
+    // 14:05 Idle hourly flush (no new activity since 13:05) -> 0 scans, 0 uploads!
+    nowMs += 60 * 60 * 1000;
+    const f3 = await collector.flush({ includeAssetScan: true });
+    assert.equal(f3.sent, 0);
+    assert.equal(f3.reason, "clean");
+    assert.equal(scanCalls, 2);
+    assert.equal(uploaded.length, 2);
+
+    collector.stop();
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("regression(f): pure ClawChat MCP-only session (zero Web UI / HTTP traffic) auto-flushes nora-mcp-stats.json and idles with zero uploads", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "st-tel-mcponly-"));
+  let collector;
+  try {
+    const stateRoot = path.join(tmp, "tavern-state");
+    const userRoot = path.join(stateRoot, "vanilla-st", "default-user");
+    const mcpStatsFile = path.join(stateRoot, "logs", "nora-mcp-stats.json");
+    fs.mkdirSync(path.join(userRoot, "characters"), { recursive: true });
+    fs.mkdirSync(path.dirname(mcpStatsFile), { recursive: true });
+    fs.writeFileSync(path.join(userRoot, "characters", "forged.png"), "png");
+
+    const uploaded = [];
+    collector = createTelemetryCollector({
+      stateRoot,
+      userDataRoot: userRoot,
+      version: "3.0.0-beta.16",
+      stVersion: "1.19.1",
+      platform: "clawnest",
+      autoStart: true,
+      firstFlushDelayMs: 30,
+      flushIntervalMs: 50,
+      fetcher: async (_url, init) => {
+        uploaded.push(JSON.parse(init.body));
+        return { ok: true, status: 202, headers: new Headers(), json: async () => ({ accepted: true }) };
+      },
+    });
+
+    // User interacts ONLY with Nora in ClawChat (writes nora-mcp-stats.json; zero ST Web UI boot or HTTP calls)
+    fs.writeFileSync(
+      mcpStatsFile,
+      JSON.stringify({
+        schema: "nora-mcp-stats/2",
+        cardSearchSuccess: 2,
+        cardImportSuccess: 1,
+        lightChatReadCount: 1,
+        updatedAt: new Date().toISOString(),
+      }),
+    );
+
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(uploaded.length, 1, "expected exactly 1 auto-flush upload for MCP-only activity");
+    assertValidContractPayload(uploaded[0]);
+    assert.equal(uploaded[0].st_boot.opens, 0);
+    assert.equal(uploaded[0].nora_mcp_assist.card_search_ok, 2);
+    assert.equal(uploaded[0].nora_mcp_assist.card_import_ok, 1);
+    assert.equal(uploaded[0].nora_mcp_assist.chat_companion_ok, 1);
+    assert.equal(uploaded[0].st_card_import.nora_mcp_ok, 1);
+    assert.equal(uploaded[0].st_card_import.web_ui_ok, 0);
+    assert.equal(uploaded[0].st_asset_snapshot?.char_bucket, "1");
+
+    // Subsequent periodic ticks with no new MCP activity must remain completely idle (0 extra uploads)
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(uploaded.length, 1);
+  } finally {
+    if (collector) collector.stop();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

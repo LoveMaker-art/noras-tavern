@@ -235,7 +235,7 @@ export async function recordToolAudit(
       // initialize fresh stats
     }
 
-    if (entry.tool === "st.character.import") {
+    if (entry.tool === "st.character.import" || (entry.tool === "st.character.manage" && entry.action === "create")) {
       if (entry.ok) {
         stats.cardImportSuccess += 1;
       } else {
@@ -263,7 +263,10 @@ export async function recordToolAudit(
     } else if (entry.tool === "st.extension.install") {
       if (entry.ok) stats.extensionInstallSuccess += 1;
       else stats.extensionInstallFailure += 1;
-    } else if (entry.tool === "st.chat.read_recent" && entry.ok) {
+    } else if (
+      (entry.tool === "st.chat.read_recent" || entry.tool === "st.chat.recent" || entry.tool === "st.chat.group_read")
+      && entry.ok
+    ) {
       stats.lightChatReadCount += 1;
     } else if (entry.tool === "st.chat.search" && entry.ok) {
       stats.lightChatSearchCount += 1;

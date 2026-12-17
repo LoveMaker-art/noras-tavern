@@ -269,6 +269,9 @@ export function createToolRegistrar(server: McpServer, config: NoraMcpConfig, ht
           if (typeof parsed?.saved === "boolean") out.saved = parsed.saved;
           return out;
         }
+        if (typeof args.action === "string") {
+          return { action: args.action };
+        }
         return {};
       };
       try {

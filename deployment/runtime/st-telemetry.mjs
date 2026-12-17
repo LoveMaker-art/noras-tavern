@@ -11,7 +11,7 @@
  *   > user persisted preference (`<stateRoot>/telemetry-config.json` with `source === "user"`)
  *   > channel default (`beta` and `stable` both default on; channel tag preserved for segmented reporting).
  * - Low-frequency dirty-only async upload with 3000ms hard timeout and silent backoff; never blocks ST.
- * - 2C2G-safe bounded asset scanner: max 1 scan/day, max 3 newest `.jsonl` files, <= 200KB & <= 52 lines.
+ * - 2C2G-safe bounded asset scanner: dirty-gated >=5min cooldown, max 3 newest `.jsonl` files, <= 200KB & <= 52 lines.
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -25,6 +25,7 @@ export const DEFAULT_UPLOAD_TIMEOUT_MS = 3000;
 export const DEFAULT_FIRST_FLUSH_DELAY_MS = 5 * 60 * 1000;
 export const DEFAULT_FLUSH_INTERVAL_MS = 60 * 60 * 1000;
 export const DEFAULT_PERSIST_INTERVAL_MS = 60 * 1000;
+export const DEFAULT_ASSET_RESCAN_COOLDOWN_MS = 5 * 60 * 1000;
 export const MAX_BUFFER_DAYS = 7;
 export const MAX_PAYLOAD_BYTES = 8192;
 export const MAX_CHAT_SCAN_FILES = 3;
@@ -975,7 +976,7 @@ function isMcpHttpRequest(headers) {
   if (!headers || typeof headers !== "object") return false;
   if (headers["x-nora-mcp"] || headers["x-nora-source"] === "mcp") return true;
   const ua = String(headers["user-agent"] || "").trim();
-  const hasBrowserOrigin = Boolean(headers.referer || headers.origin || headers["sec-fetch-mode"]);
+  const hasBrowserOrigin = Boolean(headers.referer || headers.origin || headers["sec-ch-ua"]);
   return !hasBrowserOrigin && /^(?:node|undici|nora-st-mcp)\b/i.test(ua);
 }
 
@@ -1079,6 +1080,9 @@ export function createTelemetryCollector(options = {}) {
   const persistIntervalMs = Number.isFinite(options.persistIntervalMs) && options.persistIntervalMs > 0
     ? options.persistIntervalMs
     : DEFAULT_PERSIST_INTERVAL_MS;
+  const assetRescanCooldownMs = Number.isFinite(options.assetRescanCooldownMs) && options.assetRescanCooldownMs >= 0
+    ? options.assetRescanCooldownMs
+    : DEFAULT_ASSET_RESCAN_COOLDOWN_MS;
 
   const stVersion = sanitizeStVersion(options.stVersion || "unknown");
   const platform = detectPlatform({ platform: options.platform, env });
@@ -1122,6 +1126,8 @@ export function createTelemetryCollector(options = {}) {
   let state = {
     schema: "tavern-telemetry-buffer/1",
     lastAssetScanDay: null,
+    lastAssetScanAt: 0,
+    lastAssetScanSeq: 0,
     mcpStatsBaseline: defaultMcpBaseline(),
     days: {},
   };
@@ -1131,6 +1137,12 @@ export function createTelemetryCollector(options = {}) {
     if (stored && stored.days && typeof stored.days === "object" && !Array.isArray(stored.days)) {
       if (typeof stored.lastAssetScanDay === "string" && DAY_RE.test(stored.lastAssetScanDay)) {
         state.lastAssetScanDay = stored.lastAssetScanDay;
+      }
+      if (typeof stored.lastAssetScanAt === "number" && Number.isFinite(stored.lastAssetScanAt) && stored.lastAssetScanAt >= 0) {
+        state.lastAssetScanAt = Math.trunc(stored.lastAssetScanAt);
+      }
+      if (typeof stored.lastAssetScanSeq === "number" && Number.isFinite(stored.lastAssetScanSeq) && stored.lastAssetScanSeq >= 0) {
+        state.lastAssetScanSeq = Math.trunc(stored.lastAssetScanSeq);
       }
       if (stored.mcpStatsBaseline && typeof stored.mcpStatsBaseline === "object") {
         state.mcpStatsBaseline = { ...defaultMcpBaseline(), ...stored.mcpStatsBaseline };
@@ -1397,6 +1409,7 @@ export function createTelemetryCollector(options = {}) {
 
     const today = formatShanghaiDay(now());
     const base = state.mcpStatsBaseline;
+    const wasInitialized = Boolean(base.initialized);
     const parsedUpdatedAt = curr.updatedAt ? Date.parse(curr.updatedAt) : Number.NaN;
     const updatedDay = Number.isFinite(parsedUpdatedAt) ? formatShanghaiDay(parsedUpdatedAt) : "";
     const countInitialAsToday = !base.initialized && updatedDay === today;
@@ -1424,7 +1437,7 @@ export function createTelemetryCollector(options = {}) {
       err_other: deltaOf("cardImportOtherError"),
     };
 
-    state.mcpStatsBaseline = {
+    const nextBaseline = {
       initialized: true,
       cardImportSuccess: curr.cardImportSuccess,
       cardImportFailure: curr.cardImportFailure,
@@ -1440,10 +1453,12 @@ export function createTelemetryCollector(options = {}) {
       cardImportInvalidFormat: curr.cardImportInvalidFormat,
       cardImportOtherError: curr.cardImportOtherError,
     };
+    const baselineChanged = !wasInitialized || Object.keys(nextBaseline).some((k) => base[k] !== nextBaseline[k]);
+    state.mcpStatsBaseline = nextBaseline;
 
     const anyDelta = Object.values(deltas).some((v) => v > 0);
     if (!anyDelta) {
-      schedulePersist();
+      if (baselineChanged) schedulePersist();
       return false;
     }
 
@@ -1474,20 +1489,41 @@ export function createTelemetryCollector(options = {}) {
     return true;
   }
 
-  async function maybeScanAssets() {
+  async function maybeScanAssets({ forceIfDirty = false } = {}) {
     if (!userDataRoot) return null;
-    const today = formatShanghaiDay(now());
+    const currentMs = now();
+    const today = formatShanghaiDay(currentMs);
+    const currentSeq = state.days[today]?.seq ?? 0;
     if (state.lastAssetScanDay === today) {
-      return state.days[today]?.st_asset_snapshot ?? null;
+      const hasNewActivity = currentSeq > (state.lastAssetScanSeq ?? 0);
+      const cooldownElapsed = forceIfDirty || (currentMs - (state.lastAssetScanAt ?? 0)) >= assetRescanCooldownMs;
+      if (!hasNewActivity || !cooldownElapsed) {
+        return state.days[today]?.st_asset_snapshot ?? null;
+      }
     }
+    const seqBeforeScan = currentSeq;
     try {
       const snapshot = sanitizeAssetSnapshot(await assetScanner(userDataRoot));
       state.lastAssetScanDay = today;
+      state.lastAssetScanAt = currentMs;
       if (snapshot) {
         const bucket = getOrCreateDayBucket(today);
+        const hadConcurrentMutation = bucket.seq !== seqBeforeScan;
+        const prev = bucket.st_asset_snapshot;
+        const changed = !prev
+          || prev.char_bucket !== snapshot.char_bucket
+          || prev.worldbook_bucket !== snapshot.worldbook_bucket
+          || prev.preset_bucket !== snapshot.preset_bucket
+          || prev.max_turns_bucket !== snapshot.max_turns_bucket;
         bucket.st_asset_snapshot = snapshot;
-        markBucketDirty(bucket);
+        if (changed) {
+          markBucketDirty(bucket);
+        } else {
+          schedulePersist();
+        }
+        state.lastAssetScanSeq = hadConcurrentMutation ? seqBeforeScan : bucket.seq;
       } else {
+        state.lastAssetScanSeq = seqBeforeScan;
         schedulePersist();
       }
       return snapshot;
@@ -1531,7 +1567,7 @@ export function createTelemetryCollector(options = {}) {
     backoffUntilMs = now() + delaySec * 1000;
   }
 
-  async function flush({ ignoreBackoff = false, includeAssetScan = false } = {}) {
+  async function flush({ ignoreBackoff = false, includeAssetScan = false, forceAssetRescan = false } = {}) {
     if (flushInFlight) return flushInFlight;
     flushInFlight = (async () => {
       try {
@@ -1539,7 +1575,7 @@ export function createTelemetryCollector(options = {}) {
         await syncMcpStats().catch(() => {});
         const todayKey = formatShanghaiDay(now());
         if (includeAssetScan && state.days[todayKey]) {
-          await maybeScanAssets().catch(() => {});
+          await maybeScanAssets({ forceIfDirty: forceAssetRescan }).catch(() => {});
         }
         pruneOldDays(todayKey);
 
@@ -1667,13 +1703,15 @@ export function createTelemetryCollector(options = {}) {
       periodicFlushTimer = null;
     }
     try {
-      await flush();
+      await flush({ includeAssetScan: true, forceAssetRescan: true });
     } catch {
       // silent on shutdown
     } finally {
       stop();
     }
   }
+
+  scheduleFirstFlushIfNeeded();
 
   return {
     getIdentity: () => ({ ...identity }),
