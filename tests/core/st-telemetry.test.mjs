@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -15,6 +16,7 @@ import {
   classifyDevice,
   computeHostHash,
   createTelemetryCollector,
+  deriveClawNestInstallId,
   formatShanghaiDay,
   resolveTelemetryPolicy,
   scanAssetBuckets,
@@ -1637,6 +1639,105 @@ test("regression(f): pure ClawChat MCP-only session (zero Web UI / HTTP traffic)
     assert.equal(uploaded.length, 1);
   } finally {
     if (collector) collector.stop();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("regression(g): CLAWNEST_INSTANCE_ID deterministically derives RFC4122 UUID v4 install_id on fresh/cloned instances while preserving existing in-place identity and non-ClawNest random UUIDs", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "st-tel-clawnest-id-"));
+  try {
+    const instanceA = "cas-1dc9eef7699189686c0bebe84a63fbaf";
+    const instanceB = "cas-9e7d085e316aaa7e7603ef00b7261b5f";
+    const expectedHashA = crypto.createHash("sha256").update(`nora-clawnest-install-id/1:${instanceA}`, "utf8").digest();
+    const b = Buffer.from(expectedHashA.subarray(0, 16));
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    const h = b.toString("hex");
+    const expectedUuidA = `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
+
+    assert.equal(deriveClawNestInstallId(`  ${instanceA}  `), expectedUuidA);
+    assert.match(expectedUuidA, UUID_V4_RE);
+    assert.equal(deriveClawNestInstallId(""), null);
+    assert.equal(deriveClawNestInstallId(null), null);
+    const expectedUuidB = deriveClawNestInstallId(instanceB);
+    assert.match(expectedUuidB, UUID_V4_RE);
+    assert.notEqual(expectedUuidA, expectedUuidB);
+
+    // Fresh ClawNest container uses deterministic UUID v4 without exposing raw cas-xxx anywhere in payload
+    const stateA = path.join(tmp, "state-a");
+    fs.mkdirSync(stateA, { recursive: true });
+    const colA = createTelemetryCollector({
+      stateRoot: stateA,
+      version: "3.0.0-beta.16",
+      stVersion: "1.19.1",
+      env: { CLAWNEST_INSTANCE_ID: instanceA },
+      autoStart: false,
+    });
+    assert.equal(colA.getIdentity().install_id, expectedUuidA);
+    const pktA = colA.buildCurrentDayPayload();
+    assertValidContractPayload(pktA);
+    assert.equal(JSON.stringify(pktA).includes(instanceA), false);
+    colA.stop();
+
+    // Cloning stateA onto instanceB rotates host hash and deterministically adopts expectedUuidB
+    const colCloneB = createTelemetryCollector({
+      stateRoot: stateA,
+      version: "3.0.0-beta.16",
+      stVersion: "1.19.1",
+      env: { CLAWNEST_INSTANCE_ID: instanceB },
+      autoStart: false,
+    });
+    assert.equal(colCloneB.getIdentity().rotated, true);
+    assert.equal(colCloneB.getIdentity().install_id, expectedUuidB);
+    colCloneB.stop();
+
+    // Existing beta.15 container upgrading in-place (same host hash) preserves its existing random install_id
+    const stateExisting = path.join(tmp, "state-existing");
+    const logsExisting = path.join(stateExisting, "vanilla-st-runtime", "logs");
+    fs.mkdirSync(logsExisting, { recursive: true });
+    const legacyRandomId = crypto.randomUUID();
+    const preCol = createTelemetryCollector({
+      stateRoot: stateExisting,
+      version: "3.0.0-beta.15",
+      stVersion: "1.19.1",
+      env: { CLAWNEST_INSTANCE_ID: instanceA },
+      autoStart: false,
+    });
+    const hostHashA = JSON.parse(fs.readFileSync(path.join(logsExisting, "telemetry-identity.json"), "utf8")).bound_host_hash;
+    preCol.stop();
+    fs.writeFileSync(
+      path.join(logsExisting, "telemetry-identity.json"),
+      JSON.stringify({
+        schema: "tavern-telemetry-identity/1",
+        install_id: legacyRandomId,
+        bound_host_hash: hostHashA,
+        created_at: "2026-12-15T00:00:00.000Z",
+      }),
+    );
+    const upgradedCol = createTelemetryCollector({
+      stateRoot: stateExisting,
+      version: "3.0.0-beta.16",
+      stVersion: "1.19.1",
+      env: { CLAWNEST_INSTANCE_ID: instanceA },
+      autoStart: false,
+    });
+    assert.equal(upgradedCol.getIdentity().rotated, false);
+    assert.equal(upgradedCol.getIdentity().install_id, legacyRandomId);
+    upgradedCol.stop();
+
+    // Local non-ClawNest install (no CLAWNEST_INSTANCE_ID) continues to generate random UUID v4
+    const stateLocal1 = path.join(tmp, "local-1");
+    const stateLocal2 = path.join(tmp, "local-2");
+    fs.mkdirSync(stateLocal1, { recursive: true });
+    fs.mkdirSync(stateLocal2, { recursive: true });
+    const loc1 = createTelemetryCollector({ stateRoot: stateLocal1, env: {}, autoStart: false });
+    const loc2 = createTelemetryCollector({ stateRoot: stateLocal2, env: {}, autoStart: false });
+    assert.match(loc1.getIdentity().install_id, UUID_V4_RE);
+    assert.match(loc2.getIdentity().install_id, UUID_V4_RE);
+    assert.notEqual(loc1.getIdentity().install_id, loc2.getIdentity().install_id);
+    loc1.stop();
+    loc2.stop();
+  } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
