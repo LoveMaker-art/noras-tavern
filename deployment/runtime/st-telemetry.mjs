@@ -244,6 +244,25 @@ export function computeHostHash(signals) {
     .digest("hex");
 }
 
+/**
+ * Deterministically derives a valid RFC 4122 UUID v4 from `CLAWNEST_INSTANCE_ID`
+ * (`SHA-256("nora-clawnest-install-id/1:" + instanceId.trim())[0..15]` with version=4 & variant=10xx).
+ * Returns `null` when `instanceId` is absent or blank (non-ClawNest local installs use random UUID v4).
+ */
+export function deriveClawNestInstallId(instanceId) {
+  const trimmed = typeof instanceId === "string" ? instanceId.trim() : "";
+  if (!trimmed) return null;
+  const digest = crypto
+    .createHash("sha256")
+    .update(`nora-clawnest-install-id/1:${trimmed}`, "utf8")
+    .digest();
+  const b = Buffer.from(digest.subarray(0, 16));
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  const hex = b.toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+
 function detectPlatform({ platform = null, env = process.env } = {}) {
   if (typeof platform === "string" && PLATFORMS.has(platform)) return platform;
   if (
@@ -1110,7 +1129,10 @@ export function createTelemetryCollector(options = {}) {
     identity.install_id = existingIdentity.install_id.toLowerCase();
     identity.rotated = false;
   } else {
-    identity.install_id = crypto.randomUUID();
+    const rawInstanceId = options.hostSignals && !options.env
+      ? (options.hostSignals.clawnestInstanceId ?? "")
+      : env.CLAWNEST_INSTANCE_ID;
+    identity.install_id = deriveClawNestInstallId(rawInstanceId) || crypto.randomUUID();
     identity.rotated = Boolean(existingIdentity);
     if (identityPath) {
       atomicWriteJsonSync(identityPath, {
