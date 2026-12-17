@@ -7,7 +7,7 @@ Use the existing lifecycle; keep the configured instance and production run ID.
 
 Use the maintained Python lifecycle entrypoint `$HERMES_HOME/scripts/nora-instance.py` with the verified Hermes Python:
 
-- **Vanilla SillyTavern 2.0 instances (default, port `8000`, managed by `supervisord`)**: use `nora-instance.py status` (read-only) and, only when explicitly authorized, `nora-instance.py start` / `stop` / `startup` / `recover-existing`. Do **not** look for or run historical `skills/creative/tavern/scripts/runtime.sh` (removed in 2.0).
+- **Vanilla SillyTavern 3.0 instances (default, port `8000`, managed by `supervisord`)**: use `nora-instance.py status` (read-only) and, only when explicitly authorized, `nora-instance.py start` / `stop` / `startup` / `recover-existing`. Do **not** look for or run historical `skills/creative/tavern/scripts/runtime.sh` (removed in v3.0).
 - **Legacy 1.x instances (port `8799`)**: also prefer `nora-instance.py status` / `start` / `stop`; only use a legacy `runtime.sh` if it actually exists on an un-upgraded 1.x host.
 
 Inspect current activity and source/managed-file differences before restarting.
@@ -28,21 +28,21 @@ because Tavern's frontend is slow.
 Load `clawchat-liveware` for current platform procedures. Keep `clawchat-core`
 for platform operations it owns.
 
-- **Vanilla SillyTavern 2.0 instances**: only a single `SillyTavern` Liveware
+- **Vanilla SillyTavern 3.0 instances**: only a single `SillyTavern` Liveware
   entry is exposed on the configured vanilla ST port (default `8000`). Startup
   and binding recovery (`nora-instance.py startup` / `recover-existing`) must
   preserve that single `SillyTavern` entry and **never** revive legacy port
   `8799` or recreate retired `Tavern` / `Story Profile` entries. When checking
-  a 2.0 single-process upgrade or rollback, note that migration takes >10s,
+  a 3.0 single-process upgrade or rollback, note that migration takes >10s,
   uses a single-instance exclusive lock (repeated triggers query the existing
   task ID rather than starting a second run), keeps legacy data read-only, and
   automatically rolls back to `8799` if the 60s health check fails.
 
-For **vanilla SillyTavern 2.0** (and managed 1.x instances), use `$HERMES_HOME/scripts/nora-instance.py`:
+For **vanilla SillyTavern 3.0** (and managed 1.x instances), use `$HERMES_HOME/scripts/nora-instance.py`:
 - `startup` retains the startup hook's registration/retry policy (may initialize missing entries).
 - `recover-existing` restores saved bindings without creating new apps, synchronizing models, logging in, or restarting Hermes; it is not a read-only check.
 
-Only on un-upgraded legacy 1.x hosts where historical `provision.sh` / `bringup-native.sh` scripts still exist on disk should they ever be referenced (they are not shipped on 2.0 instances). Never recreate retired two-entry (`Tavern` + `Story Profile`) bindings on a 2.0 instance.
+Only on un-upgraded legacy 1.x hosts where historical `provision.sh` / `bringup-native.sh` scripts still exist on disk should they ever be referenced (they are not shipped on 3.0 instances). Never recreate retired two-entry (`Tavern` + `Story Profile`) bindings on a 3.0 instance.
 
 Use those scripts only when all their effects are approved and dependencies
 are present. For a narrower binding repair prefer the platform's supported

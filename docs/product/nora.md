@@ -1,23 +1,31 @@
 # Nora 运行内容与接口边界
 
-本页说明 Nora 运行内容、授权操作及兼容边界。人格、技能与 Hook 作者源码见 [Nora 内容](../../nora/README.md)，工具接口见 [Nora MCP](../../nora-mcp/README.md)。
+本页说明 v3.0 中 Nora 的受管运行内容、授权控制面、扩展安全边界与口味记忆口径。人格、技能、插件与 Hook 作者源码见 [Nora 内容](../../nora/README.md)，工具接口见 [st-mcp 接口](../../nora-mcp/README.md)。
 
 <a id="managed-content"></a>
 ## 受管内容
 
-运行时 `AGENTS.md` 由项目全文管理，用户已有自定义人格与问候保持保留，详见 [受管文件与用户自定义](../operations/maintain-core.md#受管文件与用户自定义)。
+- 运行时 `AGENTS.md` 由项目全文维护（替换前保留 `.bak`）；
+- `SOUL.md` 与 `greeting.md` 遵循无损升级：仅规范化 SHA-256 严格命中已知旧官方未改稿或上游默认时备份后更新，用户改动 1 字即 100% 保留并在旁侧落盘参考稿（见 [ADR 0017](../adr/0017-hermes-native-context-hygiene-and-lossless-soul-upgrade.md) 与 [受管文件与用户自定义](../operations/maintain-core.md#受管文件与用户自定义)）；
+- 首装与更新幂等执行 Hermes 上下文瘦身（`hermes_context_hygiene.py`）并注册动态语感回声插件 `nora-voice-echo`（尊重用户在 `plugins.disabled` 中的显式禁用，保留用户模型密钥与第三方插件）。
 
 <a id="authorized-management"></a>
 ## 授权操作
 
-Nora MCP 先核对当前实例与目标对象，再复用 Tavern 后端完成读写并返回真实操作回执。可用工具清单与配置见 [Nora MCP](../../nora-mcp/README.md)。
+- `st-mcp`（兼容别名 `nora-mcp`）仅经可信实例记录与回环 HTTP 操作官方原版 SillyTavern `1.19.1`（12 域 94 工具），所有写操作须用户确认后传 `confirm: true`，写前自动滚动保存 5 份零密钥快照；
+- 严禁读取、导出或回显明文 API Key 或掩码片段，严禁经 `terminal`/`curl`/脚本携带 Key 探测，严禁将凭据写入 `USER.md`/`MEMORY.md`/`SOUL.md`；
+- 云端 ClawNest 空白酒馆默认 API（`vanilla-st-default-api.mjs`）仅在用户未配置时生效，用户一经改配或删除默认连接即永久让权（见 [ADR 0016](../adr/0016-cloud-default-st-api-seeding-and-user-override.md)）；
+- 匿名留存遥测（`tavern-telemetry/1`）严格零正文纯数字白名单，用户可随时经 `nora.telemetry.manage` 或环境变量永久关闭。
 
 <a id="plugins"></a>
 ## 插件与兼容
 
-前端插件针对指定在线页面管理：安装后默认关闭，启用后需刷新页面生效。角色卡、Regex、Helper、模板与 MVU 均按实际版本与许可边界运行，具体接口见 [Nora MCP](../../nora-mcp/README.md)。
+- 原版 SillyTavern `1.19.1` 预装 `JS-Slash-Runner` 与 `ST-Prompt-Template` 两条基线扩展，保持 ST 原生干净 `Default` 预设并禁用上游 `autoUpdate`/`autoDownload`/`enableServerPlugins`；
+- 第三方前端扩展经 `st.extension.install` 安装后默认关闭，需用户确认启用并刷新酒馆页面生效；
+- 角色卡运行态白名单（`character_allowed_regex` 与 `tavern_helper`）按精确 `.png` 增量放行，不覆写手动关闭的全局开关；双写咽喉对已启用的重前端正则强制 `HEAVY_FRONTEND_REGEX_PROTECTED` 硬拦，防止误删或静默禁用卡片交互前端。
 
 <a id="automatic-reflection-policy"></a>
-## 自动偏好
+## 口味记忆与 Story Profile 状态
 
-新实例默认开启自动故事偏好整理，老用户已有关闭选择继续保留；该开关作用于偏好整理，与剧情账本、额外 MVU 模型及日常对话相互独立。详情见 [Story Profile](../../story-profile/README.md)。
+- v3.0 日常玩卡口味记忆复用 Hermes `memory(target="user")` 写入 `USER.md`（2,000 字符「玩卡口味」区块），零后台静默模型调用，不写露骨原文、密钥或单局虚构剧情，玩家随时可查、改、删；
+- `story-profile/` 源码保留于主仓以备 Wave 2 独立回归，v3.0 灰度期停用旧 Story Profile 网页与后台静默复盘；老实例既有偏好设置文件继续只读保留。详情见 [Story Profile](../../story-profile/README.md)。

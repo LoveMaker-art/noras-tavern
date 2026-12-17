@@ -1,30 +1,24 @@
-# 运行诊断
+# 运行诊断（v3.0）
 
-本页说明 **MVU 诊断追踪** 与 **Liveware 启动／入口投递** 的排查方法。开启诊断仅记录运行轨迹，不改变 MVU 的模型选择、协议、校验、重试或持久化策略。
+本页说明 v3.0 原版 SillyTavern 边车、默认 API／遥测状态、**Liveware 启动与入口投递** 以及 **MVU／扩展诊断** 的排查方法。诊断以只读核查为先，不自动扩大为重启、重装或升级。
+
+## v3.0 原版 SillyTavern 与边车排查
+
+1. **进程与端口健康**：通过受管入口检查实例状态（不直接扫描源码目录）：
+   - `"$TAVERN_PYTHON" -B "$HERMES_HOME/scripts/nora-instance.py" status`
+   - 本地回环检查 `http://127.0.0.1:8000/version`（`st-edge-proxy.mjs` 透传至官方原版 ST `1.19.1`）。
+2. **站内日志与配置核验**：在诺拉对话中使用 `st.logs.read` 与 `st.config.inspect` 查看脱敏运行日志和基线配置；`502` 响应表示上游原版 ST 仍在启动或未监听内部端口。
+3. **云端默认 API 状态**：查看 `<stateRoot>/vanilla-st-default-api.json`（仅记录脱敏 `keySha256`、`seededBy`、`userOverridden` 与 `overriddenReason`，绝不含明文密钥；详见 [ADR 0016](../adr/0016-cloud-default-st-api-seeding-and-user-override.md)）。
+4. **匿名留存遥测状态**：通过 `nora.telemetry.manage` 查询或开关状态；检查 `<stateRoot>/telemetry-config.json` 与环境变量 `NORA_TELEMETRY=0` / `DO_NOT_TRACK=1`。
 
 <a id="mvu-tracing"></a>
-## MVU 诊断采集
+## MVU 与卡片脚本诊断
 
-### 开启、停止与容量限制
-
-1. 在目标用户数据根创建 `.nora-mvu-trace.json`，填入待排查的精确 `chatId` 与毫秒时间戳 `expiresAt`（最晚不超过未来 24 小时），随后刷新页面生效。
-2. 删除该文件或将 `expiresAt` 置 `0` 即可停止采集。
-3. 追踪接口：`/api/nora-mvu-diagnostics/trace-config`（读配置）、`/trace`（上报事件）、`/recent`（读近期记录）。
-4. 落盘位置：`<userDataRoot>/nora-telemetry/mvu-diagnostics*.ndjson`（私有权限，活跃文件上限 2 MiB，保留 1 次轮转；单窗口服务端上限 600 条、单页上限 120 条）。
-5. 脱敏与隔离：隐藏推理、请求头、凭据与内联媒体均不落盘；字段截断时显式标记；采集报错绝不中断正常游玩，且仅采集命中目标聊天的 Nora MVU 请求。
-
-### 事件含义对照
-
-| 事件 | 对应排查环节与注意项 |
-| --- | --- |
-| `schema-module-loaded`、`schema-register-start/complete`、`schema-query-received/answered` | 本地 schema 模块加载与注册回调（排查加载阶段，界面渲染另看前端） |
-| `schema-script-start/error/rejection/console` | Helper iframe 前置日志转发的卡片脚本启动、导入、语法与运行错误 |
-| `schema-check` | 当时卡片、脚本开关、角色脚本许可与运行阶段 |
-| `model-request/response` | Tavern 聊天补全 HTTP 边界上按请求 ID 匹配的前端消息、响应／工具调用、取消与状态 |
-| `provider-request` | OpenAI／custom 分支在完成 provider／custom-body 变换后、实际发送前的脱敏请求字段（v2.x 归档采集点见 `app/engine/sillytavern/src/endpoints/backends/chat-completions.js`） |
-| `parser-input/accepted/rejected` | MVU 解析器实际收到的文本及接受／拒绝结果（按页面与聊天身份关联，避免与并发请求混淆） |
-
-v2.x 归档追踪实现见标签 `archive/v2-modded-tavern-final` 下的 `app/engine/sillytavern/src/nora-mvu-trace.js` 与 `app/engine/sillytavern/tests/nora-mvu-trace.test.mjs`（退役说明见 [ADR 0015](../adr/0015-retire-modded-tavern-and-streamline-v3-release.md)）。
+- **v3.0 原版 ST 路径**：原版 ST `1.19.1` 通过预装 `JS-Slash-Runner` 与 `ST-Prompt-Template` 运行 MVU 与卡片前端脚本。排查异常时优先通过 `st-mcp` 只读核验：
+  - `st.mvu.settings.get` / `st.mvu.entries`：检查 MVU 配置与条目；
+  - `st.regex.registry` / `st.extension.registry`：核对角色卡正则白名单与基线／第三方扩展启停状态（已启用重前端正则受 `HEAVY_FRONTEND_REGEX_PROTECTED` 双写保护）；
+  - `st.logs.read`：读取脱敏服务端日志。
+- **历史 v2.x 追踪归档**：早期魔改引擎内置的 `.nora-mvu-trace.json` 与 `/api/nora-mvu-diagnostics/*` 追踪接口已随旧引擎退役，归档实现见 Git 标签 `archive/v2-modded-tavern-final` 下的 `app/engine/sillytavern/src/nora-mvu-trace.js`（参见 [ADR 0015](../adr/0015-retire-modded-tavern-and-streamline-v3-release.md)）。
 
 <a id="liveware-startup"></a>
 ## Liveware 启动与入口投递
@@ -32,8 +26,8 @@ v2.x 归档追踪实现见标签 `archive/v2-modded-tavern-final` 下的 `app/en
 模型问候与 Hook 的 Liveware 注册解耦并行：Hook 后台负责登记并投递应用入口，模型负责文字问候，两者无固定先后顺序。
 
 1. 网关 Hook 派生后台注册 worker 后立即返回，不阻塞对话启动。
-2. worker 按有界重试拉起本地 Tavern（若用户已显式停用则尊重停用状态，不强行重启）。
-3. 认证当前 Liveware 身份并核对 Tavern 与 Story Profile Apps，仅复用经核验的身份。
+2. worker 按有界重试拉起本地原版 SillyTavern（若用户已显式停用则尊重停用状态，不强行重启）。
+3. 认证当前 Liveware 身份并核对单一私有 `SillyTavern` 应用入口（v3.0 默认端口 `8000`，`--policy private`；严禁复活旧 `8799` 端口或已退役的 `Tavern` + `Story Profile` 双入口）。
 4. 校验资源版本、归属、隧道与既有入口 URL。
 5. 向当前所有者活跃会话投递入口（若暂无活跃会话则延迟投递，不阻断注册）。
 6. 发送前持久化消息 ID 供重试复用，待服务端确认后记为投递完成。
@@ -52,4 +46,4 @@ v2.x 归档追踪实现见标签 `archive/v2-modded-tavern-final` 下的 `app/en
 <a id="verification"></a>
 ## 验证入口
 
-Liveware 与 MVU 专项验证命令统一维护于 [CONTRIBUTING 专项验证](../../CONTRIBUTING.md#专项验证)（使用 `tooling/run.mjs` 选择已准备的测试 Python）。离线回归覆盖问候延迟／失败、延迟会话投递、固定消息 ID 重试、停服保护、补丁恢复与 MVU 透传。
+Liveware、边车代理、默认 API 与遥测专项验证命令统一维护于 [CONTRIBUTING 专项验证](../../CONTRIBUTING.md#专项验证)（部署 Python 用例通过 `tooling/run.mjs` 选择已准备的测试解释器）。

@@ -5,7 +5,7 @@
 
 ## Current Applicability
 
-The current [creation rules](../product/tavern.md#story-flow) require stable World identity, a default Story Session and independent runtime resources. New blank Worlds receive World-owned Runtime Cards, as described by the archived v2.x World Core implementation (`app/engine/sillytavern/src/nora-world-core/README.md` and `st-backend-materializer.js` in tag `archive/v2-modded-tavern-final`; see [ADR 0015](0015-retire-modded-tavern-and-streamline-v3-release.md)). The original shared-card choice below does not describe new creation. Existing shared or external bindings retain their protection; this documentation update does not migrate or delete them.
+In v2.x, World creation rules (archived in [v1.65 Tavern product record](../product/history/20261201-product-1.65/tavern.md.txt)) required stable World identity, a default Story Session and independent runtime resources. New blank Worlds received World-owned Runtime Cards, as described by the archived v2.x World Core implementation (`app/engine/sillytavern/src/nora-world-core/README.md` and `st-backend-materializer.js` in tag `archive/v2-modded-tavern-final`; see [ADR 0015](0015-retire-modded-tavern-and-streamline-v3-release.md)). The original shared-card choice below does not describe v2.x creation and the modded World Core is retired in v3.0. Existing shared or external bindings retain their protection; this documentation update does not migrate or delete them.
 
 ## Original Decision (2026-08-29)
 

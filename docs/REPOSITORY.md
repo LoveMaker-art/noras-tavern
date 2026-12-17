@@ -1,36 +1,34 @@
 # 核心仓导航
 
-本仓维护 Nora、Tavern、MCP、Story Profile 及核心部署工具，主要服务 Linux 云端实例并保留本机直装路径（桌面启动器由独立仓库维护；安装见 [安装指南](operations/install-core.md)）。
+本仓维护 Nora 运行内容、`st-mcp`（兼容别名 `nora-mcp`）、原版 SillyTavern `1.19.1` 精装底座资产、Story Profile 源码及核心部署维护工具，主要服务 Linux 云端实例并保留本机直装路径（安装见 [安装指南](operations/install-core.md)）。
 
 | 路径 | 本仓维护职责 |
 | --- | --- |
-| `app/` | 原版 SillyTavern 预装扩展（`JS-Slash-Runner-vanilla`、`ST-Prompt-Template`）及生成的 Story Profile 运行快照（旧 `v2.x` 魔改酒馆前后端已按 [ADR 0015](adr/0015-retire-modded-tavern-and-streamline-v3-release.md) 归档于 `archive/v2-modded-tavern-final`） |
-| `nora/` | 诺拉人格、运行指引、技能、Hook 与内置内容 |
-| `nora-mcp/` | 复用 Tavern 后端的 MCP 工具接口 |
-| `story-profile/` | Story Profile 唯一手写源码与测试 |
-| `deployment/install/` | 核心首装、固定发布身份与事务 |
-| `deployment/update/` | 独立核心更新任务、版本替换、迁移与恢复 |
-| `deployment/shared/` | 实例定位、模型配置、Nora 受管内容、Liveware 与服务实现 |
-| `deployment/runtime/` | 核心运行、技能安装与更新检查 |
-| `tooling/` | 固定维护输入消费、源码投影、构建与校验 |
-| `tests/` | 核心业务、部署、数据保护与共享执行消费者测试 |
-| `docs/` | 运维／架构指南、ADR 与历史主题索引 |
+| `app/` | 原版 ST 预装基线扩展（`JS-Slash-Runner-vanilla`、`ST-Prompt-Template`）、发布版本标识（`.tavern-release-version`）、核心生命周期与 Story Profile 运行快照（旧 v2.x 魔改酒馆引擎已按 [ADR 0015](adr/0015-retire-modded-tavern-and-streamline-v3-release.md) 归档于 `archive/v2-modded-tavern-final`） |
+| `nora/` | 诺拉人格（`SOUL.md`）、运行指引（`AGENTS.md`）、三语问候（`greeting.md`）、受管技能（`skills/`）、Hook（`hooks/`）与动态语感插件（`plugins/nora-voice-echo/`）；详见 [nora/README.md](../nora/README.md) |
+| `nora-mcp/` | 面向官方原版 ST `1.19.1` 的 12 域 94 工具受控 MCP 控制面（逻辑身份 `st-mcp`，保留 `nora-mcp` 兼容别名）；详见 [nora-mcp/README.md](../nora-mcp/README.md) |
+| `deployment/` | 首装模板与事务、核心升级与 1.x→3.0 迁移、边车代理（`st-edge-proxy.mjs`）、云端默认 API（`vanilla-st-default-api.mjs`）、匿名遥测（`st-telemetry.mjs`）、Hermes 上下文瘦身（`hermes_context_hygiene.py`）及受管上下文写入；详见 [deployment/README.md](../deployment/README.md) |
+| `story-profile/` | Story Profile 唯一手写源码与测试（v3.0 灰度期停用旧网页与后台静默复盘，源码留存待 Wave 2 独立回归）；详见 [story-profile/README.md](../story-profile/README.md) |
+| `tooling/` | 固定外部输入消费（`maintenance-input.lock.json`、`vanilla-st-upstream.lock.json`）、`source-layout.json` 源码投影、构建发版与核心门禁；详见 [tooling/README.md](../tooling/README.md) |
+| `tests/` | 核心合同、MCP、部署消费者、数据保护与发布流程测试；详见 [测试导航](../tests/deployment/README-nora-acceptance.md) |
+| `docs/` | 运维／架构指南、ADR（0001–0017）与历史主题索引 |
 
 <a id="shared-implementation-boundaries"></a>
 ## 实现归属
 
-- 世界、会话与资源业务归属 Tavern 后端，HTTP、前端与 MCP 共享同一实现。
-- Story Profile 作者源为 `story-profile/`，修改后显式同步到 `app/story_profile_runtime/`。
+- 官方原版 SillyTavern `1.19.1` 源码不进入本仓修改，唯一通过 `tooling/vanilla-st-upstream.lock.json` 离线摘要校验交付；静态加速、默认 API 引导与匿名遥测均在 `deployment/runtime/` 零改上游源码外置实现。
+- `st-mcp` 仅经回环 HTTP 与可信实例记录操作 ST 后端，不猜测路径、不回显明文密钥，所有写操作前滚动保留 5 份零密钥快照。
 - 共享维护执行源码由外部作者维护，本仓通过 `tooling/maintenance-input.lock.json` 消费固定版本与摘要，不另建可编辑副本。
+- Story Profile 作者源为 `story-profile/`，不得手改 `app/story_profile_runtime/`。
 
 <a id="implementation-owners"></a>
 <a id="instance-contexts"></a>
 <a id="startup-order"></a>
 ## 运行与交付
 
-- 诺拉与酒馆按各自实例身份独立核验健康；ClawChat 负责对话，Liveware 负责应用入口；停启、配置与更新遵守跨语言写锁。
+- 诺拉（Hermes 网关）与原版 ST（默认 `127.0.0.1:8000`，`st-edge-proxy.mjs` 托管上游 `server.js`）按各自实例身份独立核验健康；ClawChat 负责对话，Liveware 负责单一私有 `SillyTavern` 应用入口；停启、配置与更新遵守跨语言写锁。
 - `tooling/source-layout.json` 保留既有部署的 `ops/` 兼容投影布局（含存量核心任务协议路径 `ops/installer/desktop/`），仅作兼容交付投影。
-- 构建与运行入口见 [CONTRIBUTING](../CONTRIBUTING.md)；模型密钥、用户配置、会话、日志与备份禁止进入程序资产。
+- 构建与运行入口见 [CONTRIBUTING](../CONTRIBUTING.md)；模型密钥、用户配置、会话、日志、`vanilla-st-default-api.json`、`telemetry-identity.json` 与备份严禁进入程序资产。
 
 ## 相关入口
 

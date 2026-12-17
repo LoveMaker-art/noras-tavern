@@ -1,12 +1,69 @@
-# 受管内容的部署写者
+# 核心部署、运行边车与脚本状态清册（`deployment/`）
 
-本页供[诺拉运行内容](../nora/README.md)定位部署写入方。受管内容保护的公开说明见[受管内容边界](../docs/product/nora.md#managed-content)，目录归属见[仓库结构](../docs/REPOSITORY.md)。
+本目录维护核心首装、升级与 1.x→3.0 迁移、原版 ST 边车代理／默认 API／遥测、受管上下文写入及 Hermes 上下文瘦身。受管内容边界见 [Nora 运行边界](../docs/product/nora.md#managed-content)，仓库结构见 [仓库地图](../docs/REPOSITORY.md)，共享外部执行输入见 [维护合同](../docs/core-maintenance.md)。
 
-| 写入对象 | 实现入口 | 调用方必须知道的事实 |
+> 请始终编辑本目录作者源码，不要修改已安装实例、解包缓存或 `ops/` 生成投影；标注为「1.x 升级兼容 / 历史待清理」的脚本暂不删除，以免影响存量升级链路或兼容测试。
+
+## 受管上下文核心写入方
+
+| 写入对象 | 实现入口 | 关键不变量 |
 | --- | --- | --- |
-| 完整AGENTS文档 | `shared/managed_context.py::install_agents` | 拒绝空文档/旧片段；内容相同不重写，变化前保存上一份`.bak`；事务快照和恢复由调用方负责 |
-| 首次问候及实例脚本 | `shared/managed_context.py::prepare_greeting` | 根据模板及现有收据准备受管替换；自定义问候保留，模板进入示例；返回准备好的交换项而非声称已提交 |
-| 管理配置与首装证明 | `shared/nora_system.py::prepare_managed`、`configure_managed` | 结合实例、MCP和问候配置；文件准备、实际提交和运行证明是不同阶段 |
-| 首装模板及核心事务 | `install/first_install.py`、`update/` | 按现行保护规则处理SOUL/既有内容，不能因为发布模板变化就覆盖用户人格 |
+| `AGENTS.md` | `shared/managed_context.py::install_agents` | 拒绝空文档／旧片段；变化前原子写 `.bak` |
+| `SOUL.md` / `greeting.md` | `shared/managed_context.py::prepare_soul`、`prepare_greeting` | 规范化 SHA-256 精确命中已知官方稿或上游默认才备份升级；用户改 1 字即 100% 保留并落旁侧参考稿 |
+| `config.yaml` 上下文瘦身 | `shared/hermes_context_hygiene.py::apply_hermes_context_hygiene` | 幂等关编程纪律、6 工具集与 57 技能，条件关 `holographic`（`facts==0`），注册 `nora-voice-echo`（尊重 `plugins.disabled`） |
+| 云端空白 ST 默认 API | `runtime/vanilla-st-default-api.mjs::ensureDefaultVanillaStApi` | 启动 ST 前同步预接 `providers.clawling`；老用户 100% 跳过，改配即永久 `userOverridden: true` |
 
-共享执行输入及投影只从[固定维护合同](../docs/core-maintenance.md)取得；不要修改安装实例、解包缓存或生成视图来替代作者源码。该说明不授权部署、服务启停或用户目录写入。
+## 脚本状态清册（按源码核对）
+
+状态口径：**`v3.0 在役`**（现行 3.0 默认链路）／ **`1.x 升级兼容`**（服务老实例升级、退场或冻结兼容消费者）／ **`历史待清理`**（旧架构遗留，本轮仅明牌登记不删除）。
+
+### `deployment/install/`
+
+| 文件 | 状态 | 职责说明 |
+| --- | --- | --- |
+| `bootstrap.py` | v3.0 在役 | 远端首装引导与清单／SHA-256 校验入口 |
+| `first_install.py` | v3.0 在役 | 核心首装事务（原版 ST、MCP、受管内容、Hermes 瘦身与插件） |
+| `vanilla_st_template.py` | v3.0 在役 | 原版 ST `1.19.1` 软装模板、基线扩展、主题与安全开关落盘 |
+| `install.sh` / `install.ps1` | v3.0 在役 | Linux/macOS 与 Windows PowerShell 首装入口脚本 |
+| `templates/*.json` | v3.0 在役 | `vanilla-st-manifest.json`、默认 `settings.json` 与 `Nora Mobile Comfort` 主题模板 |
+
+### `deployment/runtime/`
+
+| 文件 | 状态 | 职责说明 |
+| --- | --- | --- |
+| `st-edge-proxy.mjs` | v3.0 在役 | 零改上游 ST 边车代理（`127.0.0.1:8000`、静态加速、502 反馈页、串联默认 API 与遥测） |
+| `vanilla-st-default-api.mjs` | v3.0 在役 | ClawNest 云端空白 ST 默认 API 引导、克隆 Key 轮换与永久让权（[ADR 0016](../docs/adr/0016-cloud-default-st-api-seeding-and-user-override.md)） |
+| `st-telemetry.mjs` | v3.0 在役 | `tavern-telemetry/1` 零正文纯数字匿名留存遥测与主机指纹绑定 UUID |
+| `nora-instance.py` | v3.0 在役 | 实例统一生命周期 CLI（`status`/`start`/`stop`/`startup`/`recover-existing`） |
+| `install-hermes-skills.py` | v3.0 在役 | 受管技能与 `nora-voice-echo` 插件同步安装器（清理碰撞旧技能目录） |
+| `nora-tavern-update-check.py` | v3.0 在役 | 核心更新版本检查与提示脚本 |
+| `nora-tavern-card-send.py` | v3.0 在役 | ClawChat 卡片通知与 Liveware 应用入口投递助手 |
+| `nora-tavern-update-check.sh` | 1.x 升级兼容 | 调用 `nora-tavern-update-check.py` 的旧 Shell 包装 |
+| `profile_memory.py` | 1.x 升级兼容 | Story Profile 结构化偏好投影脚本（Wave 2 留存） |
+| `bringup-native.sh` / `provision.sh` / `runtime.sh` | 1.x 升级兼容 | 存量 1.x（`8799`）主机恢复、首配与启动 Shell 入口；3.0 已统一由 `nora-instance.py` 承接 |
+
+### `deployment/shared/`
+
+| 文件 | 状态 | 职责说明 |
+| --- | --- | --- |
+| `managed_context.py` | v3.0 在役 | `AGENTS.md` 全文托管、`SOUL.md`／`greeting.md` 无损升级与 `.bak` 事务 |
+| `hermes_context_hygiene.py` | v3.0 在役 | Hermes `config.yaml` 幂等上下文瘦身与 `nora-voice-echo` 注册（[ADR 0017](../docs/adr/0017-hermes-native-context-hygiene-and-lossless-soul-upgrade.md)） |
+| `nora_system.py` | v3.0 在役 | 实例配置、MCP、插件与受管内容编排及健康核验 |
+| `liveware_integration.py` / `liveware_notice.py` | v3.0 在役 | 单一私有 `SillyTavern` Liveware 注册、核验与通知构造 |
+| `service_manager.py` / `runtime_process.py` | v3.0 在役 | `supervisord`/本机服务启停、进程身份与文件锁 |
+| `mcp_probe.mjs` | v3.0 在役 | `st-mcp` stdio 启动与健康探针 |
+| `hermes_model_config.py` / `hermes_model_probe.py` / `hermes_model_state.py` / `model_config.py` | v3.0 在役 | 诺拉主模型交互配置、连通性探活与安全写盘 |
+| `clawchat_greeting_patch.py` / `clawchat-greeting-order.patch` | 1.x 升级兼容 | 存量旧版 ClawChat 问候排序补丁检测与上游恢复 |
+| `nora_profile.py` | 1.x 升级兼容 | 旧版 Nora Profile 读写与兼容配置迁移 |
+| `services.py` | 1.x 升级兼容 | 托管 Hermes 网关控制（投影为 `ops/installer/launcher_services.py`，保留兼容消费者） |
+
+### `deployment/update/`
+
+| 文件 | 状态 | 职责说明 |
+| --- | --- | --- |
+| `update.py` | v3.0 在役 | 核心就地更新、1.x→3.0 单进程替换、60s 健康复验与自动回滚主执行器 |
+| `vanilla_st_migration.py` | v3.0 在役 | 1.x `tavern-state/native` 只读迁入原版 ST、`archive-legacy-state` 与 `cleanup-legacy-runtime` |
+| `bootstrap.py` / `bundle.py` / `install.sh` / `task.py` / `task_backend.py` / `recovery.py` | v3.0 在役 | 独立核心更新引导、解包校验、独立任务队列与失败恢复事务 |
+| `releases.js` / `system-update.js` | 1.x 升级兼容 | 存量核心版本选择策略与历史 schema-1 更新证据读取（服务冻结 2.1.1/2.2.8 消费者合同） |
+| `prepare-state.mjs` / `python-state.mjs` / `python-assets.mjs` / `python-import-plan.mjs` / `python-lore.mjs` / `python_model.py` | 1.x 升级兼容 | 早期 Python 版酒馆数据离线迁入转换与旧模型配置读取 |
+| `verify-worlds.mjs` | 历史待清理 | 针对已退役 `World Core` 清单的世界完整性核验脚本（暂留供存量增量更新兼容用例） |

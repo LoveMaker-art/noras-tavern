@@ -1,10 +1,10 @@
-# 首次安装 Hermes 与诺拉酒馆核心
+# 首次安装 Hermes 与诺拉酒馆核心（v3.0）
 
-本页用于新建完整核心实例：准备 Hermes，安装 Tavern、诺拉运行内容、技能和 MCP，然后配置模型并配对 ClawChat。
+本页用于新建完整核心实例：准备 Hermes，安装官方原版 SillyTavern `1.19.1` 精装底座、诺拉运行内容（含 `nora-voice-echo` 与上下文瘦身）和 `st-mcp`，然后配置模型并配对 ClawChat。
 
-- 已有实例升级或排查，请看 [核心维护指南](maintain-core.md)。
-- 只想安装酒馆游玩（不含诺拉），请看 [独立源码酒馆](source-tavern.md)。
-- 仅使用他人已部署好的云端实例，直接打开对话与网页入口即可，无需本地安装。
+- 已有实例升级（含 1.x → 3.0 替换）或排查，请看 [核心维护指南](maintain-core.md)。
+- 仅想体验官方原版 SillyTavern（不含诺拉），请直接前往 [SillyTavern 上游仓库](https://github.com/SillyTavern/SillyTavern)。
+- 仅使用已部署好的云端实例，直接打开对话与单一 `SillyTavern` 入口即可，无需本地安装。
 
 <a id="scope"></a>
 ## 确认安装场景与版本
@@ -16,12 +16,14 @@
 | Windows x64 / macOS（Apple 芯片或 Intel） | 参考下方对应平台的 PowerShell / Shell 命令 |
 | 已有诺拉、酒馆和故事数据 | 改走 [核心更新指南](maintain-core.md#update-route)，避免覆盖原数据 |
 
-下文以已发布的稳定版本 **v2.6.5** 为例（若你实例当前版本更高，请勿降级；安装其他版本请使用对应版本的官方清单与 SHA256）。
+- v3.0 核心默认监听端口为 **`8000`**（经 `st-edge-proxy.mjs` 托管官方原版 SillyTavern `1.19.1`），程序根目录部署 `apps/sillytavern-vanilla`、`apps/tavern-ops`、`apps/nora-mcp`，数据默认位于 `<stateRoot>/vanilla-st`。
+- 首装同时自动执行 Hermes 上下文瘦身（`hermes_context_hygiene.py`）并注册 `nora-voice-echo` 插件；本机直装不预填云端平台默认 API，需自备模型凭据。
+- 下方固定命令以已发布并校验过的稳定版本 **v2.6.5** 为示例模板（安装 v3.0 正式/测试版时，请将版本号、清单链接与 bootstrap SHA-256 替换为对应 GitHub Release 发布的 `first-install-manifest.json` 校验值，且勿对更高版本实例降级）。
 
 <a id="prerequisites"></a>
 ## 准备环境与本实例
 
-1. 按 [Hermes 官方安装说明](https://github.com/NousResearch/hermes-agent/blob/2237be355906fbe6065ce1815711eee52b2d646e/README.md#quick-install) 安装 Hermes（项目参考基线为 Hermes 0.21.1 + Python 3.11，见 [hermes-bootstrap.lock.json](../../tooling/runtime/hermes-bootstrap.lock.json)）。
+1. 按 [Hermes 官方安装说明](https://github.com/NousResearch/hermes-agent/blob/2237be355906fbe6065ce1815711eee52b2d646e/README.md#quick-install) 安装 Hermes（项目参考基线见 [hermes-bootstrap.lock.json](../../tooling/runtime/hermes-bootstrap.lock.json)）。
 2. 按 [ClawChat 插件说明](https://github.com/clawling/clawchat-plugin-hermes-agent/blob/8651f7078916e60ed1da9f78ec4d1278fef49dd9/docs/install.md) 安装插件（参考版本见 [clawchat-bundle.lock.json](../../tooling/runtime/clawchat-bundle.lock.json)，已有兼容插件无需重装）。
 3. 准备 **Node.js 24**（运行 `node -v` 确认）。
 4. 使用日常运行账户操作即可，不需要额外 `sudo` 或管理员权限。
@@ -30,11 +32,11 @@
 
 | 路径 | 说明 |
 | --- | --- |
-| `HERMES_HOME` | 本实例的配置、凭据、人格与技能目录（不是 Hermes 源码目录） |
+| `HERMES_HOME` | 本实例的配置、凭据、人格、插件与技能目录（不是 Hermes 源码目录） |
 | `TAVERN_PYTHON` | 能导入本实例 `hermes_cli` 的虚拟环境 Python 可执行文件 |
-| 酒馆程序根目录 | 首装会建立 `apps/tavern-runtime`、`apps/tavern-ops`、`apps/nora-mcp`，请选用独立新目录 |
+| 酒馆程序根目录 | v3.0 首装建立 `apps/sillytavern-vanilla`、`apps/tavern-ops`、`apps/nora-mcp`，请选用独立新目录 |
 
-故事数据默认位于程序根下的 `tavern-state`（可通过 `stateRoot` 自定义）；示例端口为 `8799`，确保未被本机其他实例占用。运行时 `AGENTS.md` 由项目托管，自定义人格与问候会保留（详见 [受管文件说明](maintain-core.md#受管文件与用户自定义)）。
+故事数据默认位于程序根下的 `tavern-state`（可通过 `stateRoot` 自定义）；v3.0 默认端口为 `8000`（旧 1.x 实例为 `8799`），确保端口未被本机其他实例占用。运行时 `AGENTS.md` 由项目托管，自定义人格与问候会保留（详见 [受管文件说明](maintain-core.md#受管文件与用户自定义)）。
 
 <a id="paths-profile"></a>
 ## 核对路径、解释器与 profile
@@ -70,7 +72,7 @@ node -v
 <a id="fixed-release-install"></a>
 ## 下载、核验并安装固定核心
 
-[v2.6.5 首装清单](https://github.com/LoveMaker-art/noras-tavern/releases/download/v2.6.5/first-install-manifest.json) 对应的 bootstrap SHA256 为 `6ddd7f6c076dd831ce7765a0a59406e72fab627e4218ba3db1872b49131d78bb`（对应源码提交 `4a0e17866131674c1ff03e29c5791f703a0e3957`）。在刚才的同一终端执行：
+以下示例使用已发布稳定版 [v2.6.5 首装清单](https://github.com/LoveMaker-art/noras-tavern/releases/download/v2.6.5/first-install-manifest.json)（bootstrap SHA-256：`6ddd7f6c076dd831ce7765a0a59406e72fab627e4218ba3db1872b49131d78bb`）；若安装 v3.0 正式／测试版本，请将 `--tag`、下载 URL、期望 SHA-256 与 `--port 8000` 替换为目标发行版官方清单值。
 
 macOS／Linux：
 
@@ -82,7 +84,7 @@ if curl -fL 'https://github.com/LoveMaker-art/noras-tavern/releases/download/v2.
 then
     "$TAVERN_PYTHON" -u -B "$nora_bootstrap" --tag v2.6.5 \
       --nora-home "$HERMES_HOME" --hermes-home "$HERMES_HOME" \
-      --install-root "$nora_install_root" --port 8799 --skip-liveware --apply --confirm
+      --install-root "$nora_install_root" --port 8000 --skip-liveware --apply --confirm
 fi
 ```
 
@@ -98,7 +100,7 @@ Windows PowerShell：
     if ((Get-FileHash -LiteralPath $noraBootstrap -Algorithm SHA256).Hash.ToLowerInvariant() -cne '6ddd7f6c076dd831ce7765a0a59406e72fab627e4218ba3db1872b49131d78bb') {
         throw '首装入口摘要不一致，停止。'
     }
-    & $env:TAVERN_PYTHON -u -B $noraBootstrap --tag v2.6.5 --nora-home $env:HERMES_HOME --hermes-home $env:HERMES_HOME --install-root $noraInstallRoot --port 8799 --skip-liveware --apply --confirm
+    & $env:TAVERN_PYTHON -u -B $noraBootstrap --tag v2.6.5 --nora-home $env:HERMES_HOME --hermes-home $env:HERMES_HOME --install-root $noraInstallRoot --port 8000 --skip-liveware --apply --confirm
     if ($LASTEXITCODE -ne 0) { throw '核心安装未成功，保留原错误及恢复记录。' }
 }
 ```
@@ -117,16 +119,17 @@ nora_tavern:
   stateRoot: /mnt/stories/nora-state
   hermesInstallDir: /opt/hermes
   python: /opt/hermes/.venv/bin/python
-  port: 8799
+  port: 8000
   serviceOwner: external
 ```
 
-若 Linux 云端已由 `systemd`、容器或其他 supervisor 管理服务，请继续由原管理器启停，无需重复手动拉起网关。
+- 若 Linux 云端已由 `supervisord`、`systemd` 或容器管理服务，请继续由原管理器启停，无需重复手动拉起网关。
+- 若在非 ClawNest 环境下部署，云端默认 API 引导脚本（`vanilla-st-default-api.mjs`）会自动静默跳过；如需在任何环境下显式禁用默认 API 或遥测，可设置 `NORA_SKIP_DEFAULT_ST_API=1` 与 `NORA_TELEMETRY=0`（或 `DO_NOT_TRACK=1`）。
 
 <a id="model-configuration"></a>
 ## 配置并验证诺拉模型
 
-安装完成后，运行交互式模型向导配置诺拉使用的模型（复用本实例 Hermes 认证与服务配置，密钥通过交互安全输入）：
+安装完成后，运行交互式模型向导配置诺拉使用的主模型（复用本实例 Hermes 认证与服务配置，密钥通过交互安全输入）：
 
 macOS／Linux：
 
@@ -140,7 +143,7 @@ Windows PowerShell：
 & $env:TAVERN_PYTHON -B (Join-Path $env:HERMES_HOME 'skills\system\nora-model-config\scripts\configure_provider.py') --wizard
 ```
 
-按提示选择服务商、认证方式与模型，并同意执行一次 API 连通性验证（会产生极少量测试调用）。看到 `ok: true`、`verified: true` 与 `validation: api-response` 即表示保存成功；酒馆内写故事用的文本模型可在打开酒馆后再按需配置。更多说明见 [模型配置技能](../../nora/skills/system/nora-model-config/SKILL.md)。
+按提示选择服务商、认证方式与模型，并同意执行一次 API 连通性验证（会产生极少量测试调用）。看到 `ok: true`、`verified: true` 与 `validation: api-response` 即表示保存成功；酒馆内写故事用的文本模型可在打开 SillyTavern 后填写，或在 ClawChat 对话中交由诺拉经安全只写通道配置。更多说明见 [模型配置技能](../../nora/skills/system/nora-model-config/SKILL.md)。
 
 <a id="connection"></a>
 ## 连接 ClawChat 与应用入口
@@ -150,10 +153,10 @@ Windows PowerShell：
    - macOS／Linux：`"$TAVERN_PYTHON" -m hermes_cli.main -p "$nora_profile" gateway setup`
    - Windows PowerShell：`& $env:TAVERN_PYTHON -m hermes_cli.main -p $noraProfile gateway setup`
 3. 在 ClawChat 中向诺拉发送“你好”，确认能正常收到回复。
-4. 如需初始化远程应用入口，可在对话中告诉诺拉：“帮我初始化当前实例的 Tavern 和 Story Profile 应用入口（优先复用已有入口）。”
-5. 分别打开 Tavern 与 Story Profile 确认正常进入。
+4. 如需初始化远程私有应用入口，可在对话中告诉诺拉初始化当前实例的单一 `SillyTavern` 应用入口（优先复用已有入口）。
+5. 打开 `SillyTavern` 页面确认正常进入。
 
 <a id="installation-acceptance"></a>
 ## 安装完成后
 
-确认诺拉对话、酒馆模型配置与应用入口均正常即可开始使用。日常启停、日志排查与后续更新见 [核心维护指南](maintain-core.md#runtime-services)。
+确认诺拉对话、酒馆模型配置与单一 `SillyTavern` 入口均正常即可开始使用。日常启停、日志排查与后续更新见 [核心维护指南](maintain-core.md#runtime-services)。

@@ -24,9 +24,11 @@ The content-addressed HTTP asset namespace is the sole persistent browser cache
 authority. The native ESM graph may remain in the manifest where its cycle
 semantics require it, but already-built legacy and `lib-core` assets remain
 standalone and immutable. The critical manifest is high priority and retains a
-bounded Brotli contract budget. The initial decision used 550 KB; subsequent
-user-approved limits are maintained in the
-[current Tavern design](../product/tavern.md#interface).
+bounded Brotli contract budget. The initial decision used 550 KB; the v2.x
+historical interface budgets are archived in
+[v1.65 Tavern product record](../product/history/20261201-product-1.65/tavern.md.txt)
+and superseded for the modded frontend by
+[ADR 0015](0015-retire-modded-tavern-and-streamline-v3-release.md).
 
 `nora:usable` is an outcome signal. It is emitted only when the active World,
 message view, and composer are usable.
