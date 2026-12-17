@@ -31,7 +31,7 @@ export class NoraHttpClient {
     if (!route.startsWith("/") || route.startsWith("//")) throw new NoraRequestError("Invalid relative route", "NORA_INVALID_ROUTE");
     const writes = method !== "GET";
     const token = writes ? await this.csrf() : "";
-    const headers = new Headers({ Accept: "application/json" });
+    const headers = new Headers({ Accept: "application/json", "X-Nora-Mcp": "1" });
     if (this.cookies.size) headers.set("Cookie", [...this.cookies].map(([k,v]) => `${k}=${v}`).join("; "));
     if (token) headers.set("X-CSRF-Token", token);
     let payload: BodyInit | undefined;

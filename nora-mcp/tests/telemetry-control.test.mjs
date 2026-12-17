@@ -346,3 +346,60 @@ test('telemetry-control: installed.json overrides stale 2.x .tavern-release-vers
     assert.equal(policy.enabled, true);
     assert.equal(policy.source, 'channel_default_beta');
 });
+
+test('audit-log counts st.character.manage(action="create") as card import and st.chat.recent/group_read as light chat reads', async t => {
+    const { stateRoot } = await createTempEnv(t);
+    const logsDir = path.join(stateRoot, 'logs');
+    const statsPath = path.join(logsDir, 'nora-mcp-stats.json');
+    const cfg = { stateRoot, logDirs: [logsDir] };
+
+    await recordToolAudit(cfg, {
+        ts: '2026-12-17T08:00:00.000Z',
+        tool: 'st.character.manage',
+        action: 'create',
+        ok: true,
+        durationMs: 35,
+        reloadRequired: true,
+        errorCode: null,
+    });
+    await recordToolAudit(cfg, {
+        ts: '2026-12-17T08:00:01.000Z',
+        tool: 'st.character.manage',
+        action: 'favorite',
+        ok: true,
+        durationMs: 10,
+        reloadRequired: false,
+        errorCode: null,
+    });
+    await recordToolAudit(cfg, {
+        ts: '2026-12-17T08:00:02.000Z',
+        tool: 'st.character.manage',
+        action: 'create',
+        ok: false,
+        durationMs: 20,
+        reloadRequired: false,
+        errorCode: 'NORA_HTTP_FAILED',
+    });
+    await recordToolAudit(cfg, {
+        ts: '2026-12-17T08:00:03.000Z',
+        tool: 'st.chat.recent',
+        ok: true,
+        durationMs: 12,
+        reloadRequired: false,
+        errorCode: null,
+    });
+    await recordToolAudit(cfg, {
+        ts: '2026-12-17T08:00:04.000Z',
+        tool: 'st.chat.group_read',
+        ok: true,
+        durationMs: 15,
+        reloadRequired: false,
+        errorCode: null,
+    });
+
+    const stats = JSON.parse(await fs.readFile(statsPath, 'utf8'));
+    assert.equal(stats.cardImportSuccess, 1);
+    assert.equal(stats.cardImportFailure, 1);
+    assert.equal(stats.cardImportOtherError, 1);
+    assert.equal(stats.lightChatReadCount, 2);
+});

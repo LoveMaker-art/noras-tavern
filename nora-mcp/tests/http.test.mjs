@@ -120,3 +120,22 @@ test('acceptTextOk accepts Express plain text strings sent as text/html while st
         await assert.rejects(client.post('/api/backgrounds/login', {}, { acceptTextOk: true }), { code: 'NORA_INVALID_RESPONSE' });
     } finally { globalThis.fetch = original; }
 });
+
+test('NoraHttpClient sends X-Nora-Mcp: 1 on all GET and POST requests for deterministic edge-proxy telemetry attribution', async () => {
+    const original = globalThis.fetch;
+    const seenHeaders = [];
+    globalThis.fetch = async (url, options) => {
+        seenHeaders.push({ url, mcpHeader: options.headers.get('X-Nora-Mcp') });
+        if (url.endsWith('/csrf-token')) return new Response('{"token":"t-mcp"}');
+        return new Response('{"ok":true}');
+    };
+    try {
+        const client = new NoraHttpClient('http://127.0.0.1:8000', 1000);
+        await client.get('/api/characters/all');
+        await client.post('/api/characters/import', new FormData());
+        assert.equal(seenHeaders.length, 3);
+        for (const call of seenHeaders) {
+            assert.equal(call.mcpHeader, '1', `missing X-Nora-Mcp on ${call.url}`);
+        }
+    } finally { globalThis.fetch = original; }
+});

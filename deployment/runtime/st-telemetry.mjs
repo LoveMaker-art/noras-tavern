@@ -11,7 +11,7 @@
  *   > user persisted preference (`<stateRoot>/telemetry-config.json` with `source === "user"`)
  *   > channel default (`beta` and `stable` both default on; channel tag preserved for segmented reporting).
  * - Low-frequency dirty-only async upload with 3000ms hard timeout and silent backoff; never blocks ST.
- * - 2C2G-safe bounded asset scanner: max 1 scan/day, max 3 newest `.jsonl` files, <= 200KB & <= 51 lines.
+ * - 2C2G-safe bounded asset scanner: dirty-gated >=5min cooldown, max 3 newest `.jsonl` files, <= 200KB & <= 52 lines.
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -25,11 +25,12 @@ export const DEFAULT_UPLOAD_TIMEOUT_MS = 3000;
 export const DEFAULT_FIRST_FLUSH_DELAY_MS = 5 * 60 * 1000;
 export const DEFAULT_FLUSH_INTERVAL_MS = 60 * 60 * 1000;
 export const DEFAULT_PERSIST_INTERVAL_MS = 60 * 1000;
+export const DEFAULT_ASSET_RESCAN_COOLDOWN_MS = 5 * 60 * 1000;
 export const MAX_BUFFER_DAYS = 7;
 export const MAX_PAYLOAD_BYTES = 8192;
 export const MAX_CHAT_SCAN_FILES = 3;
 export const MAX_CHAT_SCAN_BYTES = 200 * 1024;
-export const MAX_CHAT_SCAN_LINES = 51;
+export const MAX_CHAT_SCAN_LINES = 52;
 
 const CHAT_SCAN_CHUNK_BYTES = 16 * 1024;
 const MAX_PERCENTILE_SAMPLES = 256;
@@ -57,7 +58,6 @@ const PRESET_DIRS = [
 
 const TRACKED_POST_PATHS = new Set([
   "/api/secrets/write",
-  "/api/settings/save",
   "/api/characters/import",
   "/api/characters/create",
   "/api/backends/chat-completions/generate",
@@ -685,12 +685,138 @@ async function countRegularFiles(dirPath, { ext = null, stopAt = Infinity } = {}
   return count;
 }
 
+function hasTopLevelIsUserTrueBeforeMes(text) {
+  const trimmed = text.trimStart();
+  if (!trimmed.startsWith("{")) return false;
+  let i = 1;
+  const len = trimmed.length;
+  const skipWs = () => {
+    while (i < len) {
+      const c = trimmed.charCodeAt(i);
+      if (c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d) i += 1;
+      else break;
+    }
+  };
+  const skipString = () => {
+    if (trimmed.charCodeAt(i) !== 0x22) return false;
+    i += 1;
+    while (i < len) {
+      const c = trimmed.charCodeAt(i);
+      if (c === 0x5c) {
+        if (i + 1 >= len) return false;
+        i += 2;
+        continue;
+      }
+      if (c === 0x22) {
+        i += 1;
+        return true;
+      }
+      i += 1;
+    }
+    return false;
+  };
+  const readKey = () => {
+    const start = i;
+    if (!skipString()) return null;
+    try {
+      return JSON.parse(trimmed.slice(start, i));
+    } catch {
+      return null;
+    }
+  };
+  const skipValue = () => {
+    skipWs();
+    if (i >= len) return false;
+    const ch = trimmed[i];
+    if (ch === '"') return skipString();
+    if (ch === "{" || ch === "[") {
+      let depth = 0;
+      while (i < len) {
+        const c = trimmed[i];
+        if (c === '"') {
+          if (!skipString()) return false;
+          continue;
+        }
+        if (c === "{" || c === "[") depth += 1;
+        else if (c === "}" || c === "]") {
+          depth -= 1;
+          if (depth === 0) {
+            i += 1;
+            return true;
+          }
+        }
+        i += 1;
+      }
+      return false;
+    }
+    const valStart = i;
+    while (i < len && trimmed[i] !== "," && trimmed[i] !== "}") i += 1;
+    return i > valStart;
+  };
+
+  while (i < len) {
+    skipWs();
+    if (i >= len || trimmed[i] === "}") return false;
+    const key = readKey();
+    if (typeof key !== "string") return false;
+    skipWs();
+    if (trimmed[i] !== ":") return false;
+    i += 1;
+    skipWs();
+    if (key === "mes") return false;
+    if (key === "is_user") {
+      if (trimmed.startsWith("true", i)) {
+        const after = trimmed[i + 4];
+        if (
+          after === undefined
+          || after === ","
+          || after === "}"
+          || after === " "
+          || after === "\t"
+          || after === "\r"
+          || after === "\n"
+        ) {
+          return true;
+        }
+      }
+      return false;
+    }
+    if (!skipValue()) return false;
+    skipWs();
+    if (trimmed[i] === ",") {
+      i += 1;
+      continue;
+    }
+    return false;
+  }
+  return false;
+}
+
+function isLine2UserMessage(line2Chunks, isTruncated) {
+  if (line2Chunks.length === 0) return false;
+  const text = Buffer.concat(line2Chunks).toString("utf8").trim();
+  if (!text || !text.startsWith("{")) return false;
+  if (text.endsWith("}")) {
+    try {
+      const parsed = JSON.parse(text);
+      return Boolean(parsed && typeof parsed === "object" && !Array.isArray(parsed) && parsed.is_user === true);
+    } catch {
+      if (!isTruncated) return false;
+    }
+  } else if (!isTruncated) {
+    return false;
+  }
+  return hasTopLevelIsUserTrueBeforeMes(text);
+}
+
 async function countBoundedJsonlTurns(filePath) {
   let fh = null;
   let bytesReadTotal = 0;
   let newlineCount = 0;
-  let lastByte = 0;
+  let hasTrailingBytes = false;
   let reachedEof = false;
+  let line2Complete = false;
+  const line2Chunks = [];
   try {
     fh = await fsp.open(filePath, "r");
     const buf = Buffer.allocUnsafe(CHAT_SCAN_CHUNK_BYTES);
@@ -703,17 +829,30 @@ async function countBoundedJsonlTurns(filePath) {
         break;
       }
       bytesReadTotal += bytesRead;
-      lastByte = buf[bytesRead - 1];
       let offset = 0;
-      while (offset < bytesRead) {
+      while (offset < bytesRead && newlineCount < MAX_CHAT_SCAN_LINES) {
         const nlIdx = buf.indexOf(0x0a, offset);
-        if (nlIdx === -1 || nlIdx >= bytesRead) break;
+        const hasNl = nlIdx !== -1 && nlIdx < bytesRead;
+        if (newlineCount === 1) {
+          const sliceEnd = hasNl ? nlIdx : bytesRead;
+          if (sliceEnd > offset) {
+            line2Chunks.push(Buffer.from(buf.subarray(offset, sliceEnd)));
+          }
+          if (hasNl) {
+            line2Complete = true;
+          }
+        }
+        if (!hasNl) {
+          hasTrailingBytes = true;
+          break;
+        }
         newlineCount += 1;
-        if (newlineCount >= MAX_CHAT_SCAN_LINES) break;
+        hasTrailingBytes = false;
         offset = nlIdx + 1;
       }
     }
   } catch {
+    line2Chunks.length = 0;
     return { turns: 0, bytesRead: bytesReadTotal };
   } finally {
     if (fh) {
@@ -722,18 +861,24 @@ async function countBoundedJsonlTurns(filePath) {
   }
 
   let totalLines = newlineCount;
-  if (reachedEof && bytesReadTotal > 0 && lastByte !== 0x0a) {
+  if (newlineCount < MAX_CHAT_SCAN_LINES && hasTrailingBytes) {
     totalLines += 1;
   }
-  // ST chat .jsonl line 1 is chat metadata header; subsequent lines are dialogue turns.
-  const turns = totalLines > 1 ? totalLines - 1 : 0;
+  // ST chat .jsonl line 1 is chat metadata header; line 2 is usually the character's first_mes
+  // greeting (is_user !== true), which is deducted unless explicitly marked is_user === true.
+  let turns = 0;
+  if (totalLines > 1) {
+    const line2IsUser = isLine2UserMessage(line2Chunks, !line2Complete && !reachedEof);
+    turns = line2IsUser ? totalLines - 1 : Math.max(0, totalLines - 2);
+  }
+  line2Chunks.length = 0;
   return { turns, bytesRead: bytesReadTotal };
 }
 
 /**
  * 2C2G-safe bounded asynchronous asset bucket scanner.
  * Never returns filenames or text content; reads at most 3 newest `.jsonl` files,
- * capping each file at 200KB and 51 lines.
+ * capping each file at 200KB and 52 lines.
  */
 export async function scanAssetBuckets(userDataRoot, options = {}) {
   const started = performance.now();
@@ -831,7 +976,7 @@ function isMcpHttpRequest(headers) {
   if (!headers || typeof headers !== "object") return false;
   if (headers["x-nora-mcp"] || headers["x-nora-source"] === "mcp") return true;
   const ua = String(headers["user-agent"] || "").trim();
-  const hasBrowserOrigin = Boolean(headers.referer || headers.origin || headers["sec-fetch-mode"]);
+  const hasBrowserOrigin = Boolean(headers.referer || headers.origin || headers["sec-ch-ua"]);
   return !hasBrowserOrigin && /^(?:node|undici|nora-st-mcp)\b/i.test(ua);
 }
 
@@ -935,6 +1080,9 @@ export function createTelemetryCollector(options = {}) {
   const persistIntervalMs = Number.isFinite(options.persistIntervalMs) && options.persistIntervalMs > 0
     ? options.persistIntervalMs
     : DEFAULT_PERSIST_INTERVAL_MS;
+  const assetRescanCooldownMs = Number.isFinite(options.assetRescanCooldownMs) && options.assetRescanCooldownMs >= 0
+    ? options.assetRescanCooldownMs
+    : DEFAULT_ASSET_RESCAN_COOLDOWN_MS;
 
   const stVersion = sanitizeStVersion(options.stVersion || "unknown");
   const platform = detectPlatform({ platform: options.platform, env });
@@ -978,6 +1126,8 @@ export function createTelemetryCollector(options = {}) {
   let state = {
     schema: "tavern-telemetry-buffer/1",
     lastAssetScanDay: null,
+    lastAssetScanAt: 0,
+    lastAssetScanSeq: 0,
     mcpStatsBaseline: defaultMcpBaseline(),
     days: {},
   };
@@ -987,6 +1137,12 @@ export function createTelemetryCollector(options = {}) {
     if (stored && stored.days && typeof stored.days === "object" && !Array.isArray(stored.days)) {
       if (typeof stored.lastAssetScanDay === "string" && DAY_RE.test(stored.lastAssetScanDay)) {
         state.lastAssetScanDay = stored.lastAssetScanDay;
+      }
+      if (typeof stored.lastAssetScanAt === "number" && Number.isFinite(stored.lastAssetScanAt) && stored.lastAssetScanAt >= 0) {
+        state.lastAssetScanAt = Math.trunc(stored.lastAssetScanAt);
+      }
+      if (typeof stored.lastAssetScanSeq === "number" && Number.isFinite(stored.lastAssetScanSeq) && stored.lastAssetScanSeq >= 0) {
+        state.lastAssetScanSeq = Math.trunc(stored.lastAssetScanSeq);
       }
       if (stored.mcpStatsBaseline && typeof stored.mcpStatsBaseline === "object") {
         state.mcpStatsBaseline = { ...defaultMcpBaseline(), ...stored.mcpStatsBaseline };
@@ -1152,6 +1308,7 @@ export function createTelemetryCollector(options = {}) {
     totalMs = 0,
     aborted = false,
     contentType = "",
+    isStream = false,
     headers = null,
   } = {}) {
     if (!isTrackedHttpPath(method, urlPath)) return;
@@ -1159,7 +1316,7 @@ export function createTelemetryCollector(options = {}) {
     const bucket = getOrCreateDayBucket(today);
     const code = Number.isFinite(status) ? Math.trunc(status) : 0;
 
-    if (urlPath === "/api/secrets/write" || urlPath === "/api/settings/save") {
+    if (urlPath === "/api/secrets/write") {
       bucket.st_api_setup.attempts += 1;
       if (!aborted && code >= 200 && code < 400) {
         bucket.st_api_setup.ok_count += 1;
@@ -1217,7 +1374,7 @@ export function createTelemetryCollector(options = {}) {
       }
 
       const ctHeader = String(contentType || "").toLowerCase();
-      if (ctHeader.includes("text/event-stream")) {
+      if (Boolean(isStream) || ctHeader.includes("text/event-stream")) {
         ct.stream_count += 1;
       } else {
         ct.non_stream_count += 1;
@@ -1252,6 +1409,7 @@ export function createTelemetryCollector(options = {}) {
 
     const today = formatShanghaiDay(now());
     const base = state.mcpStatsBaseline;
+    const wasInitialized = Boolean(base.initialized);
     const parsedUpdatedAt = curr.updatedAt ? Date.parse(curr.updatedAt) : Number.NaN;
     const updatedDay = Number.isFinite(parsedUpdatedAt) ? formatShanghaiDay(parsedUpdatedAt) : "";
     const countInitialAsToday = !base.initialized && updatedDay === today;
@@ -1279,7 +1437,7 @@ export function createTelemetryCollector(options = {}) {
       err_other: deltaOf("cardImportOtherError"),
     };
 
-    state.mcpStatsBaseline = {
+    const nextBaseline = {
       initialized: true,
       cardImportSuccess: curr.cardImportSuccess,
       cardImportFailure: curr.cardImportFailure,
@@ -1295,10 +1453,12 @@ export function createTelemetryCollector(options = {}) {
       cardImportInvalidFormat: curr.cardImportInvalidFormat,
       cardImportOtherError: curr.cardImportOtherError,
     };
+    const baselineChanged = !wasInitialized || Object.keys(nextBaseline).some((k) => base[k] !== nextBaseline[k]);
+    state.mcpStatsBaseline = nextBaseline;
 
     const anyDelta = Object.values(deltas).some((v) => v > 0);
     if (!anyDelta) {
-      schedulePersist();
+      if (baselineChanged) schedulePersist();
       return false;
     }
 
@@ -1329,20 +1489,41 @@ export function createTelemetryCollector(options = {}) {
     return true;
   }
 
-  async function maybeScanAssets() {
+  async function maybeScanAssets({ forceIfDirty = false } = {}) {
     if (!userDataRoot) return null;
-    const today = formatShanghaiDay(now());
+    const currentMs = now();
+    const today = formatShanghaiDay(currentMs);
+    const currentSeq = state.days[today]?.seq ?? 0;
     if (state.lastAssetScanDay === today) {
-      return state.days[today]?.st_asset_snapshot ?? null;
+      const hasNewActivity = currentSeq > (state.lastAssetScanSeq ?? 0);
+      const cooldownElapsed = forceIfDirty || (currentMs - (state.lastAssetScanAt ?? 0)) >= assetRescanCooldownMs;
+      if (!hasNewActivity || !cooldownElapsed) {
+        return state.days[today]?.st_asset_snapshot ?? null;
+      }
     }
+    const seqBeforeScan = currentSeq;
     try {
       const snapshot = sanitizeAssetSnapshot(await assetScanner(userDataRoot));
       state.lastAssetScanDay = today;
+      state.lastAssetScanAt = currentMs;
       if (snapshot) {
         const bucket = getOrCreateDayBucket(today);
+        const hadConcurrentMutation = bucket.seq !== seqBeforeScan;
+        const prev = bucket.st_asset_snapshot;
+        const changed = !prev
+          || prev.char_bucket !== snapshot.char_bucket
+          || prev.worldbook_bucket !== snapshot.worldbook_bucket
+          || prev.preset_bucket !== snapshot.preset_bucket
+          || prev.max_turns_bucket !== snapshot.max_turns_bucket;
         bucket.st_asset_snapshot = snapshot;
-        markBucketDirty(bucket);
+        if (changed) {
+          markBucketDirty(bucket);
+        } else {
+          schedulePersist();
+        }
+        state.lastAssetScanSeq = hadConcurrentMutation ? seqBeforeScan : bucket.seq;
       } else {
+        state.lastAssetScanSeq = seqBeforeScan;
         schedulePersist();
       }
       return snapshot;
@@ -1386,7 +1567,7 @@ export function createTelemetryCollector(options = {}) {
     backoffUntilMs = now() + delaySec * 1000;
   }
 
-  async function flush({ ignoreBackoff = false, includeAssetScan = false } = {}) {
+  async function flush({ ignoreBackoff = false, includeAssetScan = false, forceAssetRescan = false } = {}) {
     if (flushInFlight) return flushInFlight;
     flushInFlight = (async () => {
       try {
@@ -1394,7 +1575,7 @@ export function createTelemetryCollector(options = {}) {
         await syncMcpStats().catch(() => {});
         const todayKey = formatShanghaiDay(now());
         if (includeAssetScan && state.days[todayKey]) {
-          await maybeScanAssets().catch(() => {});
+          await maybeScanAssets({ forceIfDirty: forceAssetRescan }).catch(() => {});
         }
         pruneOldDays(todayKey);
 
@@ -1522,13 +1703,15 @@ export function createTelemetryCollector(options = {}) {
       periodicFlushTimer = null;
     }
     try {
-      await flush();
+      await flush({ includeAssetScan: true, forceAssetRescan: true });
     } catch {
       // silent on shutdown
     } finally {
       stop();
     }
   }
+
+  scheduleFirstFlushIfNeeded();
 
   return {
     getIdentity: () => ({ ...identity }),

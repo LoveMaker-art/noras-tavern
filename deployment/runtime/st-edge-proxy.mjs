@@ -38,6 +38,12 @@ const MAX_MODULE_PRELOADS = 16;
 const MAX_IMPORT_DEPTH = 2;
 const MAX_TELEMETRY_BODY_BYTES = 64 * 1024;
 const MAX_TELEMETRY_LOG_BYTES = 2 * 1024 * 1024;
+const MAX_STREAM_SNIFF_BYTES = 32;
+const STREAM_SNIFF_PATHS = new Set([
+  "/api/backends/chat-completions/generate",
+  "/api/backends/text-completions/generate",
+]);
+const SSE_FRAME_START_RE = /^(?:data:|event:|id:|retry:|:)/;
 const SW_PATH = "/nora-edge-sw.js";
 
 const MIME_TYPES = {
@@ -1245,13 +1251,19 @@ export function createEdgeProxyServer({
     const started = performance.now();
     const reqMethod = req.method || "GET";
     const isTrackedTelemetry = telemetryCollector?.isTrackedHttpPath?.(reqMethod, urlPath) ?? false;
+    const shouldSniffStream = isTrackedTelemetry && STREAM_SNIFF_PATHS.has(urlPath);
     let ttfbMs = null;
     let resBytes = 0;
     let upstreamStatus = 0;
     let upstreamContentType = "";
+    let isStream = false;
+    let sniffBuf = null;
+    let sniffDone = true;
     let upstreamEnded = false;
     let telemetryRecorded = false;
     const recordProxyTelemetry = (aborted) => {
+      sniffDone = true;
+      sniffBuf = null;
       if (!isTrackedTelemetry || telemetryRecorded) return;
       telemetryRecorded = true;
       try {
@@ -1263,6 +1275,7 @@ export function createEdgeProxyServer({
           totalMs: Math.max(0, Math.round(performance.now() - started)),
           aborted,
           contentType: upstreamContentType,
+          isStream,
           headers: req.headers,
         });
       } catch {
@@ -1282,12 +1295,42 @@ export function createEdgeProxyServer({
         ttfbMs = Math.round(performance.now() - started);
         upstreamStatus = upstreamRes.statusCode || 502;
         upstreamContentType = String(upstreamRes.headers["content-type"] || "");
+        const ctLower = upstreamContentType.toLowerCase();
+        isStream = ctLower.includes("text/event-stream");
+        const canSniffBody = shouldSniffStream
+          && !isStream
+          && upstreamStatus >= 200
+          && upstreamStatus < 300
+          && !ctLower.includes("application/json");
+        sniffDone = !canSniffBody;
+        sniffBuf = canSniffBody ? Buffer.alloc(0) : null;
         const outHeaders = { ...upstreamRes.headers };
         if (urlPath.startsWith("/scripts/extensions/third-party/")) {
           outHeaders["cache-control"] = "private, no-cache, must-revalidate";
         }
         res.writeHead(upstreamStatus, outHeaders);
-        upstreamRes.on("data", (chunk) => { resBytes += chunk.length; });
+        upstreamRes.on("data", (chunk) => {
+          resBytes += chunk.length;
+          if (!sniffDone && chunk.length > 0) {
+            const needed = MAX_STREAM_SNIFF_BYTES - sniffBuf.length;
+            if (needed > 0) {
+              const slice = chunk.length > needed ? chunk.subarray(0, needed) : chunk;
+              sniffBuf = sniffBuf.length === 0 ? Buffer.from(slice) : Buffer.concat([sniffBuf, slice]);
+            }
+            const trimmed = sniffBuf.toString("utf8").trimStart();
+            if (SSE_FRAME_START_RE.test(trimmed)) {
+              isStream = true;
+              sniffDone = true;
+              sniffBuf = null;
+            } else if (
+              sniffBuf.length >= MAX_STREAM_SNIFF_BYTES
+              || (trimmed.length > 0 && !"data:".startsWith(trimmed) && !"event:".startsWith(trimmed))
+            ) {
+              sniffDone = true;
+              sniffBuf = null;
+            }
+          }
+        });
         upstreamRes.on("end", () => {
           upstreamEnded = true;
           recordProxyTelemetry(false);
