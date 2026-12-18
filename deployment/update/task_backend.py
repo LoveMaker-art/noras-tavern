@@ -150,6 +150,59 @@ def verify_closed_history(args, update, root, file, previous, expected_version):
         raise failure('历史事务与当前真实安装不一致，未修改文件。')
 
 
+def verify_prior_landed_installation(args, update, home, root, file, previous, *, helper=None):
+    """Verify all 6 positive proofs that an unclosed 2.x standalone transaction landed intact.
+
+    Returns (outcome, detail):
+    - ('verified', full_journal) when all 6 proofs hold;
+    - ('unrecoverable', reason) when Criterion 1 (full recovery.load) fails;
+    - ('recovery-required', reason) when backup/journal is valid and recoverable,
+      but any of Criteria 2-6 failed.
+    """
+    helper = helper or update.recovery_module()
+    try:
+        before_raw = file.read_bytes()
+    except OSError as error:
+        return 'unrecoverable', str(error)
+    # 1. Historical transaction passes full recovery.load (with consistent device_map + backup SHA-256).
+    try:
+        full_journal = helper.load(home, root, full=True)
+    except Exception as error:
+        return 'unrecoverable', str(error)
+    if full_journal.plan.get('before', {}).get('scope') != 'standalone-tavern':
+        return 'unrecoverable', 'transaction_scope_mismatch'
+    # 4. All targets reached phase=='applied', metadataPhase != 'restored', and state is not mid-swap/restored.
+    targets = full_journal.plan.get('targets')
+    state = full_journal.plan.get('state')
+    if (not isinstance(targets, list)
+            or not all(isinstance(item, dict) and item.get('phase') == 'applied' for item in targets)
+            or full_journal.plan.get('metadataPhase') == 'restored'
+            or (isinstance(state, dict) and state.get('phase') not in ('applied', 'untouched'))):
+        return 'recovery-required', 'prior_transaction_incomplete_phase'
+    # 2 & 3. Full installed_identity(verify_contents=True) and version matches prior target version.
+    try:
+        receipt, _ = installed_identity(update, root, verify_contents=True)
+    except Exception as error:
+        return 'recovery-required', str(error)
+    expected_version = previous.get('version')
+    if not isinstance(expected_version, str) or not expected_version or receipt.get('version') != expected_version:
+        return 'recovery-required', 'prior_transaction_version_mismatch'
+    # 5. Live status(verify=True) has no inspection_error and valid port/runtime state.
+    try:
+        current = status(args, update, verify=True)
+    except Exception as error:
+        return 'recovery-required', str(error)
+    if current.get('version') != receipt['version'] or current.get('commit') != receipt['commit']:
+        return 'recovery-required', 'prior_transaction_status_mismatch'
+    # 6. Original transaction.json was not concurrently modified during verification.
+    try:
+        if read(file) != previous or file.read_bytes() != before_raw:
+            return 'recovery-required', 'prior_transaction_changed_during_verification'
+    except Exception as error:
+        return 'recovery-required', str(error)
+    return 'verified', full_journal
+
+
 def effects(args, update):
     home, root, _ = roots(args, update)
     file = root / 'tavern-updates/transaction.json'
@@ -203,6 +256,20 @@ def effects(args, update):
             'canResume': False, 'reason': 'transaction_scope_mismatch'}
     same_operation = args.operation_id is None or journal.record.get('operationId') == args.operation_id
     if not same_operation:
+        if journal.record.get('status') not in ('committed', 'restored'):
+            outcome, detail = verify_prior_landed_installation(
+                args, update, home, root, file, previous, helper=helper)
+            if outcome == 'verified':
+                return {'effectState': 'untouched', 'recoveryOutcome': 'not-required', 'canRecover': False,
+                    'canResume': False, 'status': previous.get('status'), 'operationId': previous.get('operationId'),
+                    'reason': 'prior_landed_installation_verified'}
+            if outcome == 'unrecoverable':
+                return {'effectState': 'unknown', 'recoveryOutcome': 'recovery-required', 'canRecover': False,
+                    'canResume': False, 'reason': detail}
+            if observed.get('effectState') != 'untouched':
+                return {**observed, 'effectState': 'changed', 'recoveryOutcome': 'recovery-required',
+                    'canRecover': bool(observed.get('canRecover')), 'canResume': False,
+                    'reason': detail}
         return {**observed, 'canRecover': False, 'canResume': False, 'reason': 'other_operation'}
     if journal.record.get('status') == 'committed':
         current = status(args, update)

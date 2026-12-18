@@ -2806,20 +2806,53 @@ def install(args):
         closure_refs=recovery_module().effect_closure_refs(hermes_home,install_root) if instance else []
         if transaction_file.exists():
             previous = json.loads(transaction_file.read_text(encoding="utf-8"))
-            if (_standalone_execution is not None and previous.get('status') not in ('committed', 'restored')
-                    and previous.get('recoveryPlan', {}).get('before', {}).get('scope') == 'standalone-tavern'):
-                result = recover_standalone(hermes_home, install_root)
-                print(json.dumps(result, ensure_ascii=False, indent=2))
-                return
-            if instance:recovery_module().require_partial_history_before_replace(hermes_home,install_root,previous,closure_refs)
-            if previous.get("status") not in ("committed", "restored"):
-                previous_effects=recovery_module().effects(hermes_home,install_root)
-                if previous_effects['effectState']!='untouched':
-                    raise RuntimeError("上次更新事务未完成，禁止覆盖恢复现场；请保留备份：" + str(previous.get("backup", "")))
-                recovery_module().load(hermes_home,install_root,full=False).discard_program_stages()
-                # A trusted preparation with no remaining write effect is
-                # historical evidence, not a permanent lock on later updates.
-                json_write(Path(previous['backup'])/'transaction-retired.json',previous)
+            superseded_prior = False
+            if (not instance and previous.get("status") not in ("committed", "restored")
+                    and previous.get("schema") == 1
+                    and previous.get("recoveryPlan", {}).get("before", {}).get("scope") == "standalone-tavern"):
+                active_op = (getattr(getattr(sys, "_nora_operation_delegate", None), "operation_id", None)
+                             or os.environ.get("NORA_OPERATION_ID"))
+                if active_op is not None and active_op != previous.get("operationId"):
+                    backend = module_at("nora_update_task_backend", HERE / "task_backend.py")
+                    check_args = argparse.Namespace(
+                        nora_home=install_root,
+                        hermes_home=hermes_home,
+                        install_root=install_root,
+                        port=port,
+                        operation_id=active_op,
+                    )
+                    self_module = sys.modules.get(__name__)
+                    if self_module is None:
+                        class _UpdaterModuleView:
+                            def __getattr__(self, name):
+                                try:
+                                    return globals()[name]
+                                except KeyError as attr_err:
+                                    raise AttributeError(name) from attr_err
+                        self_module = _UpdaterModuleView()
+                    outcome, detail = backend.verify_prior_landed_installation(
+                        check_args, self_module, hermes_home, install_root, transaction_file, previous)
+                    if outcome == "verified":
+                        detail.discard_program_stages()
+                        archive_path = recovery_module().safe_path(
+                            Path(previous["backup"]), "transaction-superseded.json")
+                        json_write(archive_path, previous)
+                        superseded_prior = True
+            if not superseded_prior:
+                if (_standalone_execution is not None and previous.get('status') not in ('committed', 'restored')
+                        and previous.get('recoveryPlan', {}).get('before', {}).get('scope') == 'standalone-tavern'):
+                    result = recover_standalone(hermes_home, install_root)
+                    print(json.dumps(result, ensure_ascii=False, indent=2))
+                    return
+                if instance:recovery_module().require_partial_history_before_replace(hermes_home,install_root,previous,closure_refs)
+                if previous.get("status") not in ("committed", "restored"):
+                    previous_effects=recovery_module().effects(hermes_home,install_root)
+                    if previous_effects['effectState']!='untouched':
+                        raise RuntimeError("上次更新事务未完成，禁止覆盖恢复现场；请保留备份：" + str(previous.get("backup", "")))
+                    recovery_module().load(hermes_home,install_root,full=False).discard_program_stages()
+                    # A trusted preparation with no remaining write effect is
+                    # historical evidence, not a permanent lock on later updates.
+                    json_write(Path(previous['backup'])/'transaction-retired.json',previous)
         with tempfile.TemporaryDirectory(prefix="direct-", dir=filesystem_path(update_root)) as temporary:
             work = Path(temporary)
             source = work / "source"

@@ -357,6 +357,219 @@ class UpdaterTaskBackendTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, '仍有'):
                 self.update.stop_unmanaged(app)
 
+    def _setup_landed_2x_failed_transaction(self, *, tx_status='failed', drift_st_dev=True,
+                                            installed_version='2.7.3', old_op_id='11111111-1111-4111-8111-111111111111'):
+        helper = self.update.recovery_module()
+        (self.home / 'skills').mkdir(parents=True, exist_ok=True)
+        (self.home / 'config.yaml').write_text('model: old\n')
+        (self.home / 'AGENTS.md').write_text('old agents\n')
+        app = self.root / 'apps/tavern-runtime'
+        ops = self.root / 'apps/tavern-ops'
+        mcp = self.root / 'apps/nora-mcp'
+        skill = self.home / 'skills/system/tavern-updater'
+        for folder, filename, old_text in (
+            (app, 'program.js', 'old app 2.7.2'),
+            (ops, 'runner.py', 'old ops 2.7.2'),
+            (mcp, 'server.js', 'old mcp 2.7.2'),
+            (skill, 'SKILL.md', 'old skill 2.7.2'),
+        ):
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / filename).write_text(old_text)
+        metadata = self.root / 'tavern-updates'
+        metadata.mkdir(parents=True, exist_ok=True)
+        (metadata / 'installed.json').write_text(json.dumps({'schema': 2, 'version': '2.7.2', 'commit': '0' * 40}))
+        backup = self.root / 'tavern-backups/20261124-2.7.3-deadbeef'
+        backup.mkdir(parents=True)
+        self.update.record_backup(self.root, backup, 'prepared')
+        self.update.copy_host_backup(self.home, self.root, backup, None)
+        self.update.snapshot_agents(self.home, backup / 'agents-rollback')
+        stage = self.root / 'staged-273'
+        swaps = []
+        for name, target, filename, new_text in (
+            ('app', app, 'program.js', 'new app 2.7.3'),
+            ('ops', ops, 'runner.py', 'new ops 2.7.3'),
+            ('nora-mcp', mcp, 'server.js', 'new mcp 2.7.3'),
+            ('skill-system-tavern-updater', skill, 'SKILL.md', 'new skill 2.7.3'),
+        ):
+            src = stage / name
+            src.mkdir(parents=True, exist_ok=True)
+            (src / filename).write_text(new_text)
+            swaps.append((name, src, target))
+        gate = SimpleNamespace(operation_id=old_op_id, owner_epoch=3, assert_active=lambda: None)
+        with patch.object(sys, '_nora_operation_delegate', gate, create=True):
+            journal = helper.Journal.create(
+                self.home, self.root, backup, swaps, version='2.7.3',
+                before={'scope': 'standalone-tavern', 'version': '2.7.2', 'running': False})
+            for name, _, _ in swaps:
+                journal.swap(name)
+            journal.save(tx_status)
+        if drift_st_dev:
+            record = json.loads(journal.file.read_text(encoding='utf-8'))
+            real_dev = (backup / 'trees/app').lstat().st_dev
+            old_dev = 11113 if real_dev != 11113 else 11114
+            for item in record['recoveryPlan']['targets']:
+                item['oldIdentity'] = [old_dev, item['oldIdentity'][1]]
+                item['newIdentity'] = [old_dev, item['newIdentity'][1]]
+            helper.atomic_json(journal.file, record)
+        # Write matching installed-manifest.json and installed.json for the landed version.
+        manifest = {
+            'schema': 'tavern-release/v2',
+            'commit': 'b' * 40,
+            'versions': {'tavern': installed_version},
+            'artifacts': {
+                'app/program.js': self.update.file_sha(app / 'program.js'),
+                'ops/runner.py': self.update.file_sha(ops / 'runner.py'),
+                'nora-mcp/server.js': self.update.file_sha(mcp / 'server.js'),
+            },
+        }
+        (metadata / 'installed-manifest.json').write_text(json.dumps(manifest))
+        receipt = {
+            'schema': 2,
+            'version': installed_version,
+            'commit': 'b' * 40,
+            'releaseManifestSha256': self.update.file_sha(metadata / 'installed-manifest.json'),
+        }
+        (metadata / 'installed.json').write_text(json.dumps(receipt))
+        return app, metadata, backup, journal.file
+
+    def test_prior_landed_failed_2x_transaction_with_st_dev_drift_admits_new_task(self):
+        _, _, _, tx_file = self._setup_landed_2x_failed_transaction(tx_status='failed', drift_st_dev=True)
+        before_bytes = tx_file.read_bytes()
+        runtime = SimpleNamespace(
+            verify_install=lambda: {'dependencies': 'ready'},
+            status=lambda: {'port': 18999, 'processes': {'native': True}, 'health': {'ok': True}},
+        )
+        with patch.object(self.backend, 'roots', return_value=(self.home, self.root, self.root)), \
+                patch.object(self.update, 'standalone_runtime', return_value=runtime):
+            observed = self.backend.effects(self.args, self.update)
+        self.assertEqual(observed['effectState'], 'untouched', observed)
+        self.assertEqual(observed['recoveryOutcome'], 'not-required', observed)
+        self.assertFalse(observed['canRecover'])
+        self.assertFalse(observed['canResume'])
+        self.assertEqual(observed['reason'], 'prior_landed_installation_verified')
+        self.assertEqual(tx_file.read_bytes(), before_bytes)
+
+    def test_prior_landed_failed_transaction_missing_any_evidence_blocks_with_can_recover_true(self):
+        runtime_ok = SimpleNamespace(
+            verify_install=lambda: {'dependencies': 'ready'},
+            status=lambda: {'port': 18999, 'processes': {'native': True}, 'health': {'ok': True}},
+        )
+        runtime_err = SimpleNamespace(
+            verify_install=lambda: {'dependencies': 'ready'},
+            status=lambda: {'port': 18999, 'inspection_error': 'process owner mismatch'},
+        )
+        for case in ('moving-old', 'metadata-restored', 'old-receipt-version', 'damaged-program', 'inspection-error', 'concurrent-tx-change'):
+            with self.subTest(case=case):
+                self.setUp()
+                app, metadata, _, tx_file = self._setup_landed_2x_failed_transaction(
+                    tx_status='failed',
+                    drift_st_dev=True,
+                    installed_version='2.7.2' if case == 'old-receipt-version' else '2.7.3',
+                )
+                if case == 'moving-old':
+                    record = json.loads(tx_file.read_text(encoding='utf-8'))
+                    record['recoveryPlan']['targets'][0]['phase'] = 'moving-old'
+                    tx_file.write_text(json.dumps(record))
+                elif case == 'metadata-restored':
+                    record = json.loads(tx_file.read_text(encoding='utf-8'))
+                    record['recoveryPlan']['metadataPhase'] = 'restored'
+                    tx_file.write_text(json.dumps(record))
+                elif case == 'damaged-program':
+                    (app / 'program.js').write_text('corrupted partial file')
+
+                active_runtime = runtime_err if case == 'inspection-error' else runtime_ok
+                real_status = self.backend.status
+
+                def mutating_status(args, upd, *, verify=True):
+                    result = real_status(args, upd, verify=verify)
+                    record = json.loads(tx_file.read_text(encoding='utf-8'))
+                    record['concurrentProbe'] = True
+                    tx_file.write_text(json.dumps(record))
+                    return result
+
+                with patch.object(self.backend, 'roots', return_value=(self.home, self.root, self.root)), \
+                        patch.object(self.update, 'standalone_runtime', return_value=active_runtime):
+                    if case == 'concurrent-tx-change':
+                        with patch.object(self.backend, 'status', side_effect=mutating_status):
+                            observed = self.backend.effects(self.args, self.update)
+                    else:
+                        observed = self.backend.effects(self.args, self.update)
+                self.assertEqual(observed['effectState'], 'changed', observed)
+                self.assertEqual(observed['recoveryOutcome'], 'recovery-required', observed)
+                self.assertTrue(observed['canRecover'], observed)
+                self.assertFalse(observed['canResume'])
+
+        # Criterion 1 failure (tampered backup under st_dev drift) must remain fail-closed unknown.
+        self.setUp()
+        _, _, backup, _ = self._setup_landed_2x_failed_transaction(tx_status='failed', drift_st_dev=True)
+        (backup / 'trees/app/program.js').write_text('tampered backup bytes')
+        with patch.object(self.backend, 'roots', return_value=(self.home, self.root, self.root)), \
+                patch.object(self.update, 'standalone_runtime', return_value=runtime_ok):
+            observed = self.backend.effects(self.args, self.update)
+        self.assertEqual(observed['effectState'], 'unknown', observed)
+        self.assertEqual(observed['recoveryOutcome'], 'recovery-required', observed)
+        self.assertFalse(observed['canRecover'], observed)
+        self.assertFalse(observed['canResume'])
+
+    def test_update_install_archives_verified_landed_prior_transaction_to_superseded(self):
+        _, _, backup, tx_file = self._setup_landed_2x_failed_transaction(tx_status='failed', drift_st_dev=True)
+        old_tx = json.loads(tx_file.read_text(encoding='utf-8'))
+        release_dir = self.root / 'release-300'
+        release_dir.mkdir()
+        vanilla_manifest = {'versions': {'tavern': '3.0.0-beta.17'}, 'commit': 'c' * 40, 'vanillaSt': {'version': '1.19.1'}}
+        runtime_ok = SimpleNamespace(
+            verify_install=lambda: {'dependencies': 'ready'},
+            status=lambda: {'port': 18999, 'processes': {'native': True}, 'health': {'ok': True}},
+        )
+        new_gate = SimpleNamespace(operation_id=self.args.operation_id, owner_epoch=4, assert_active=lambda: None)
+        bundle_mod = load('task_backend_bundle_test', 'ops/updater/bundle.py')
+        with patch.object(sys, '_nora_operation_delegate', new_gate, create=True), \
+                patch.dict(sys.modules, {'bundle': bundle_mod}), \
+                patch.object(self.update, '_standalone_execution', {'home': self.home, 'root': self.root, 'lock': None, 'guarded': True}), \
+                patch.object(self.update, 'resolve_update_target', return_value=(self.home, self.root)), \
+                patch.object(self.update, 'instance_paths', return_value=None), \
+                patch.object(self.update, 'standalone_port', return_value=18999), \
+                patch.object(self.update, 'standalone_runtime', return_value=runtime_ok), \
+                patch.object(bundle_mod, 'read_bundle', return_value=vanilla_manifest), \
+                patch.object(self.update, 'recover_standalone', side_effect=AssertionError('must not rollback verified landed 2.x')) as rec_mock, \
+                patch.object(self.update, '_install_vanilla_st') as install_v3:
+            self.update.install(SimpleNamespace(
+                home=self.home, install_root=self.root, managed_home=None,
+                release_dir=release_dir, manifest_sha256='d' * 64, allow_candidate=False))
+        rec_mock.assert_not_called()
+        install_v3.assert_called_once()
+        archived = backup / 'transaction-superseded.json'
+        self.assertTrue(archived.is_file())
+        self.assertEqual(json.loads(archived.read_text(encoding='utf-8')), old_tx)
+        self.assertTrue((backup / 'trees/app/program.js').is_file())
+
+    def test_update_install_does_not_supersede_incomplete_prior_transaction(self):
+        _, _, backup, tx_file = self._setup_landed_2x_failed_transaction(
+            tx_status='failed', drift_st_dev=True, installed_version='2.7.2')
+        release_dir = self.root / 'release-300'
+        release_dir.mkdir()
+        vanilla_manifest = {'versions': {'tavern': '3.0.0-beta.17'}, 'commit': 'c' * 40, 'vanillaSt': {'version': '1.19.1'}}
+        runtime_ok = SimpleNamespace(
+            verify_install=lambda: {'dependencies': 'ready'},
+            status=lambda: {'port': 18999, 'processes': {'native': True}, 'health': {'ok': True}},
+        )
+        new_gate = SimpleNamespace(operation_id=self.args.operation_id, owner_epoch=4, assert_active=lambda: None)
+        bundle_mod = load('task_backend_bundle_test_neg', 'ops/updater/bundle.py')
+        with patch.object(sys, '_nora_operation_delegate', new_gate, create=True), \
+                patch.dict(sys.modules, {'bundle': bundle_mod}), \
+                patch.object(self.update, '_standalone_execution', {'home': self.home, 'root': self.root, 'lock': None, 'guarded': True}), \
+                patch.object(self.update, 'resolve_update_target', return_value=(self.home, self.root)), \
+                patch.object(self.update, 'instance_paths', return_value=None), \
+                patch.object(self.update, 'standalone_port', return_value=18999), \
+                patch.object(self.update, 'standalone_runtime', return_value=runtime_ok), \
+                patch.object(bundle_mod, 'read_bundle', return_value=vanilla_manifest), \
+                patch.object(self.update, '_install_vanilla_st', side_effect=AssertionError('must not proceed to v3')):
+            with self.assertRaisesRegex(RuntimeError, '另一次操作|未完成'):
+                self.update.install(SimpleNamespace(
+                    home=self.home, install_root=self.root, managed_home=None,
+                    release_dir=release_dir, manifest_sha256='d' * 64, allow_candidate=False))
+        self.assertFalse((backup / 'transaction-superseded.json').exists())
+
 
 if __name__ == '__main__':
     unittest.main()
