@@ -260,7 +260,18 @@ async function latest(fetcher = fetch, signal, channel = 'stable', tag, options 
   } else {
     release = await read(API);
   }
-  if (!release || !accepts(release, channel)) throw new Error(channel === 'beta' ? '尚未发布可用的 Beta 测试版本。' : '没有找到有效的正式发布版本。');
+  if (!release || !accepts(release, channel)) {
+    if (tag && release && !release.draft && version(release.tag_name)) {
+      const pre = semver.prerelease(release.tag_name);
+      if (channel === 'stable' && (release.prerelease === true || pre?.[0] === 'beta')) {
+        throw new Error(`目标版本 ${release.tag_name} 属于 beta 渠道，与当前正式发布渠道（stable）不匹配。`);
+      }
+      if (channel === 'beta' && !release.prerelease && !pre) {
+        throw new Error(`目标版本 ${release.tag_name} 属于正式发布渠道（stable），与当前 beta 渠道不匹配。`);
+      }
+    }
+    throw new Error(channel === 'beta' ? '尚未发布可用的 Beta 测试版本。' : '没有找到有效的正式发布版本。');
+  }
   if (tag && release.tag_name !== tag) throw new Error('目标发布与所选版本不一致。');
   options.networkPolicy.sourceContext.bindTarget(release.tag_name);
   release = await withAssetReferences(release,fetcher,signal,{...options,channel},evidence);

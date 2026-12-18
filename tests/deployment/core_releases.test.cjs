@@ -745,3 +745,29 @@ for(const githubOnly of [false,true])test(`core producer protects an existing in
   assert.ok(after.requests.some(url=>url.includes('launcher-stable')));assert.ok(after.requests.some(url=>url.includes('api.github.com')));
  }
 });
+
+test('US-006: explicit tag rejected by channel reports exact channel mismatch instead of generic missing release', async t => {
+  const f = fixture(t);
+  const beta = { ...f.release, tag_name: 'v3.0.0-beta.16', prerelease: true, draft: false };
+  await assert.rejects(
+    releases.latest(async url => fixtureResponse(JSON.stringify(beta), url), undefined, 'stable', beta.tag_name),
+    err => {
+      assert.match(err.message, /v3\.0\.0-beta\.16/);
+      assert.match(err.message, /beta/);
+      assert.match(err.message, /正式|stable/);
+      assert.match(err.message, /不匹配/);
+      return true;
+    },
+  );
+  const stable = { ...f.release, tag_name: 'v3.0.0', prerelease: false, draft: false };
+  await assert.rejects(
+    releases.latest(async url => fixtureResponse(JSON.stringify(stable), url), undefined, 'beta', stable.tag_name),
+    err => {
+      assert.match(err.message, /v3\.0\.0/);
+      assert.match(err.message, /stable|正式/);
+      assert.match(err.message, /beta/);
+      assert.match(err.message, /不匹配/);
+      return true;
+    },
+  );
+});

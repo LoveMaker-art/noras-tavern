@@ -180,8 +180,47 @@ def installed_data_root():
     return Path(os.environ.get("TAVERN_DATA_ROOT") or HERMES_HOME).expanduser().resolve()
 
 
+def _resolve_channel(hermes_home: Path, data_root: Path) -> str:
+    here = Path(__file__).resolve()
+    candidates = [
+        here.parents[1] / "updater/release_channel.py",
+        data_root / "apps/tavern-ops/updater/release_channel.py",
+        here.parents[1] / "shared/release_channel.py",
+    ]
+    for entry in candidates:
+        if entry.is_file():
+            spec = importlib.util.spec_from_file_location("update_check_release_channel", entry)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module.resolve_release_channel(hermes_home=hermes_home, install_root=data_root)
+    # Isolated script-only copy fallback (e.g. standalone --help test without apps/tavern-ops).
+    raw_env = os.environ.get("NORA_RELEASE_CHANNEL")
+    if raw_env is not None and raw_env.strip() != "":
+        channel = raw_env.strip()
+        if channel not in ("stable", "beta"):
+            raise ValueError(f"NORA_RELEASE_CHANNEL 渠道值无效：{raw_env!r}（仅支持 'stable' 或 'beta'）。")
+        return channel
+    instance_file = hermes_home / "nora-instance.json"
+    if instance_file.is_file() and not instance_file.is_symlink():
+        try:
+            saved = json.loads(instance_file.read_text(encoding="utf-8")).get("releaseChannel")
+            if isinstance(saved, str) and saved.strip() in ("stable", "beta"):
+                return saved.strip()
+        except (OSError, ValueError):
+            pass
+    receipt_file = data_root / "tavern-updates/installed.json"
+    if receipt_file.is_file() and not receipt_file.is_symlink():
+        try:
+            ver = json.loads(receipt_file.read_text(encoding="utf-8")).get("version")
+            if isinstance(ver, str) and re.fullmatch(r"v?\d+\.\d+\.\d+-beta\.\d+", ver.strip()):
+                return "beta"
+        except (OSError, ValueError):
+            pass
+    return "stable"
+
+
 DATA_ROOT = installed_data_root()
-CHANNEL = json.loads(INSTANCE.read_text(encoding="utf-8")).get("releaseChannel", "stable") if INSTANCE.is_file() else "stable"
+CHANNEL = _resolve_channel(HERMES_HOME, DATA_ROOT)
 API_URL = (f"https://api.github.com/repos/{REPO}/releases?per_page=10&page=1" if CHANNEL == 'beta'
     else f"https://api.github.com/repos/{REPO}/releases/latest")
 SOURCEFORGE_ROOT = "https://downloads.sourceforge.net/project/nora-tavern/"
