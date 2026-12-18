@@ -48,7 +48,6 @@ REAL_PLAYER_BENCHMARK = (
     ("角色表情28个情绪立绘和聊天翻译TTS", ("16-media.md",)),
     ("Token计数器和帐户设置快照下载备份", ("17-maintenance.md",)),
     ("手机竖屏抽屉怎么收起和快捷键", ("01-ui.md",)),
-    ("CSP 是什么 在哪看余额充值", ("02-api.md",)),
 )
 
 
@@ -265,22 +264,6 @@ class NoraStWikiPluginTests(unittest.TestCase):
                         f"Expected one of {expected_files} in Top 3 for {query!r}, got:\n{result[:600]}",
                     )
                     self.assertLess(elapsed_ms, 200.0, f"Query {query!r} unexpectedly slow: {elapsed_ms:.1f}ms")
-
-    def test_csp_credits_wallet_queries_hit_02_api_top3(self):
-        _, tool = self._register_handler("test_nora_st_wiki_csp_wallet")
-        with mock.patch.dict(os.environ, {"NORA_ST_WIKI_DIR": str(self.real_st_kb)}):
-            for query in (
-                "CSP 是什么 在哪看余额充值",
-                "你刚说的 CSP 是啥，在哪看还剩多少点数",
-                "换了自己的 API 之后还会扣平台点数吗",
-                "ClawNest 个人钱包在哪充值",
-            ):
-                with self.subTest(query=query):
-                    result = tool["handler"]({"query": query, "top_k": 3})
-                    self.assertIn("references/st-kb/02-api.md", result)
-                    self.assertIn("个人钱包（Wallet）", result)
-                    self.assertIn("ClawNest 平台默认（消耗 CSP）", result)
-                    self.assertLessEqual(len(result), 4500)
 
     def test_multi_query_cross_module_aggregation(self):
         _, tool = self._register_handler("test_nora_st_wiki_multi")

@@ -864,7 +864,7 @@ test('onboarding-zero-friction (US-003 & US-004): anti-source-grep guardrails, d
     }
 
     // US-004 + immersive-tavern-greeting US-002: api-config.md enforces single upfront CSP disclosure in greeting only,
-    // 3 ClawNest Wallet Q&A facts, self-explanatory profile label, unified 2 ways to give key from turn 1, low-barrier CN external API options
+    // Milo guidance for ClawNest platform questions, self-explanatory profile label, unified 2 ways to give key from turn 1, low-barrier CN external API options
     assert.doesNotMatch(apiConfig, /不预绑平台默认模型/);
     assert.doesNotMatch(apiConfig, /共\s*2\s*次/);
     assert.match(apiConfig, /platformDefault/);
@@ -1167,7 +1167,7 @@ test('st-complete-ui-kb (Stage 1 / US-001): ST 1.19.1 4-zone UI map, 9-drawer re
         '更新 API连接配置',
         '编辑 API连接配置',
         '重载 API连接配置',
-        'ClawNest 平台默认',
+        '原有配置档',
         '文件带加号',
     ]) {
         assert.ok(kbApi.includes(token), `02-api.md missing UI token: ${token}`);
@@ -1429,7 +1429,7 @@ test('st-wiki-18mod-rebuild (Stage 1 / US-001): orthogonal Modules 01-09 structu
         '单一用户消息（无工具）',
         '附加参数', '自动连接到上次的服务器', '绕过 API 状态检查', '发送测试消息',
         'API 连接配置', '查看 API 连接配置详情', '新建一个 API连接配置', '更新 API连接配置',
-        '编辑 API连接配置', '重载 API连接配置', '删除 API连接配置', 'ClawNest 平台默认',
+        '编辑 API连接配置', '重载 API连接配置', '删除 API连接配置', '原有配置档',
         'st.connection.get', 'st.connection.update', 'st.connection.secrets_list',
         'st.connection.configure', 'st.connection.profile_manage', 'forceSave',
     ]) {
@@ -2097,8 +2097,11 @@ test('st-wiki-18mod-rebuild (Stage 2 / US-002): nora/AGENTS.md zero-filename dec
     }
 });
 
-test('immersive-tavern-greeting (US-001 & US-002): verbatim CN tavern-host greeting, zero repeat CSP reminder on card import, 3 Wallet Q&A facts, self-explanatory profile label & ADR 0016 sync', () => {
+test('immersive-tavern-greeting (US-001 & US-002): verbatim CN tavern-host greeting, zero repeat CSP reminder on card import, pure ST Wiki (zero ClawNest/CSP/Wallet), Milo guidance for platform Q&A, self-explanatory profile label & ADR 0016 sync', () => {
     const greeting = read('nora/greeting.md');
+    const agents = read('nora/AGENTS.md');
+    const soul = read('nora/SOUL.md');
+    const tavernSkill = read('nora/skills/creative/tavern/SKILL.md');
     const cardFinder = read('nora/skills/creative/tavern/references/card-finder-and-import.md');
     const apiConfig = read('nora/skills/creative/tavern/references/api-config.md');
     const kbApi = read('nora/skills/creative/tavern/references/st-kb/02-api.md');
@@ -2120,23 +2123,50 @@ test('immersive-tavern-greeting (US-001 & US-002): verbatim CN tavern-host greet
     assert.ok(cardFinderBytes <= 8192 - 300, `card-finder-and-import.md should stay <= 7892 bytes (>=300B margin), got ${cardFinderBytes}`);
     assert.doesNotMatch(cardFinder, /platformDefault\.active|消耗平台点数|首次导卡.*CSP|CSP/);
 
-    // 3. US-002: api-config.md (<= 8192B) and st-kb/02-api.md converge to single upfront CSP notice, 3 Wallet Q&A items, and new+legacy default profile label
+    // 3. US-002: Pure ST 1.19.1 Wiki boundary — all 19 st-kb/ files and nora-st-wiki plugin must contain ZERO ClawNest/CSP/Wallet/钱包 terms
+    const kbFiles = fs.readdirSync(path.join(root, 'nora/skills/creative/tavern/references/st-kb')).sort();
+    assert.equal(kbFiles.length, 19, `Expected 19 files in st-kb/, got ${kbFiles.length}`);
+    const platformForbiddenRe = /clawnest|\bcsp\b|wallet|钱包/i;
+    for (const file of kbFiles) {
+        const rel = `nora/skills/creative/tavern/references/st-kb/${file}`;
+        const text = read(rel);
+        assert.doesNotMatch(text, platformForbiddenRe, `${rel} must remain pure ST 1.19.1 Wiki with zero ClawNest/CSP/Wallet/钱包 terms`);
+    }
+    for (const pluginFile of ['nora/plugins/nora-st-wiki/__init__.py', 'nora/plugins/nora-st-wiki/plugin.yaml']) {
+        const text = read(pluginFile);
+        assert.doesNotMatch(text, platformForbiddenRe, `${pluginFile} must remain pure ST 1.19.1 Wiki with zero ClawNest/CSP/Wallet/钱包 terms`);
+    }
+    assert.doesNotMatch(kbApi, /^###\s*5\.3\b/m, 'st-kb/02-api.md must remove §5.3 platform/wallet section');
+    assert.match(kbApi, /覆盖.*原有配置档/, 'st-kb/02-api.md §5.2 step 5 must use platform-neutral ST 1.19.1 profile warning');
+
+    // 4. US-002: tavern/SKILL.md and api-config.md (<= 8192B) remove Wallet Wiki, enforce single upfront CSP notice, and route any ClawNest platform questions to Milo in ClawChat
     const apiConfigBytes = Buffer.byteLength(apiConfig, 'utf8');
     assert.ok(apiConfigBytes <= 8192, `api-config.md must stay <= 8192 bytes, got ${apiConfigBytes}`);
     for (const [label, text] of [
+        ['tavern/SKILL.md', tavernSkill],
         ['api-config.md', apiConfig],
-        ['st-kb/02-api.md', kbApi],
     ]) {
+        assert.doesNotMatch(text, /个人钱包|Wallet/i, `${label} must remove ClawNest Wallet Wiki wording`);
         assert.doesNotMatch(text, /共\s*2\s*次/, `${label} must not retain 2-time CSP reminder rule`);
         assert.match(text, /首次开场白[\s\S]{0,20}1\s*次/, `${label} must state single upfront CSP notice in greeting`);
-        assert.match(text, /ClawNest 平台默认（消耗 CSP）/, `${label} must reference self-explanatory default profile label`);
-        assert.match(text, /旧实例[\s\S]{0,20}ClawNest 平台默认/, `${label} must note legacy profile label on un-restarted old instances`);
-        assert.match(text, /不再消耗平台模型|不再扣平台模型/, `${label} must explain own external API stops consuming platform model CSP`);
-        assert.match(text, /个人钱包（Wallet）/, `${label} must direct balance/recharge inquiries to ClawNest Wallet page`);
-        assert.match(text, /无需在容器内登录命令行工具/, `${label} must clarify no CLI login is needed inside container`);
+        assert.match(text, /导卡[\s\S]{0,20}绝不重复追念/, `${label} must forbid repeating CSP reminders during card import/play`);
+        assert.match(text, /不维护平台\s*Wiki|不编造/, `${label} must forbid maintaining platform Wiki or fabricating platform rules`);
+        assert.match(text, /ClawChat[\s\S]{0,20}Milo/, `${label} must direct ClawNest platform questions to Milo in ClawChat`);
+    }
+    assert.match(apiConfig, /ClawNest 平台默认（消耗 CSP）/, 'api-config.md must reference self-explanatory default profile label');
+    assert.match(apiConfig, /旧实例[\s\S]{0,20}ClawNest 平台默认/, 'api-config.md must note legacy profile label on un-restarted old instances');
+    assert.match(apiConfig, /不再消耗平台模型/, 'api-config.md must explain own external API stops consuming platform model CSP');
+
+    // 5. Strict non-intrusion: zero Milo mentions in nora/greeting.md, nora/AGENTS.md, nora/SOUL.md
+    for (const [label, text] of [
+        ['nora/greeting.md', greeting],
+        ['nora/AGENTS.md', agents],
+        ['nora/SOUL.md', soul],
+    ]) {
+        assert.doesNotMatch(text, /Milo/i, `${label} must not mention Milo`);
     }
 
-    // 4. ADR 0016 documents label evolution and legacy label compatibility
+    // 6. ADR 0016 documents label evolution and legacy label compatibility
     assert.match(adr0016, /ClawNest 平台默认（消耗 CSP）/);
     assert.match(adr0016, /KNOWN_DEFAULT_PROFILE_LABELS/);
     assert.match(adr0016, /ClawNest 平台默认/);
