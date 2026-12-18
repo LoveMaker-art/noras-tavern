@@ -1605,6 +1605,13 @@ class UpdateVanillaStLifecycleTests(unittest.TestCase):
 class VanillaStStateMachineTests(unittest.TestCase):
     """US-003: 3.0 vanilla-st schema:2 state machine, schema:1/2 compatibility, and recover_vanilla_st."""
 
+    def setUp(self):
+        env_patcher = mock.patch.dict(os.environ, {}, clear=False)
+        env_patcher.start()
+        self.addCleanup(env_patcher.stop)
+        for key in ("HERMES_HOME", "NORA_HERMES_HOME", "TAVERN_DATA_ROOT", "TAVERN_STATE_DIR", "NORA_OPERATION_ID"):
+            os.environ.pop(key, None)
+
     def _seed_vanilla_20_instance(self, base: Path, *, version: str = "3.0.0-beta.16", commit: str = "a" * 40) -> dict:
         home = base / "opt/data"
         (home / "skills/system/nora-updater").mkdir(parents=True)
@@ -2017,6 +2024,185 @@ class VanillaStStateMachineTests(unittest.TestCase):
             retired_file = b_prep / "transaction-retired.json"
             self.assertTrue(retired_file.is_file())
             self.assertEqual(json.loads(retired_file.read_text(encoding="utf-8")), prep_tx)
+
+    def test_us004_plugin_and_soul_only_updates_trigger_gateway_reload(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            fx = self._seed_vanilla_20_instance(base)
+            home = fx["home"]
+            release = base / "release-plugin"
+            manifest, manifest_sha = build_release_bundle(
+                release,
+                version="3.0.0-beta.17",
+                commit="d" * 40,
+                candidate=True,
+                include_vanilla_st=True,
+                vanilla_st_kwargs={"bundle_node_modules": True},
+                ops_marker=b"# ops-v1\n",
+                mcp_marker=b"// mcp-v1\n",
+                agents_content=b"# Old AGENTS\n",
+                skill_content=b"# v3 skill\n",
+            )
+            # Make ops, nora-mcp, skills, AGENTS, config all unchanged — only plugin-nora-st-wiki changes!
+            # First run a baseline install so everything matches the bundle.
+            fake_service = FakeService(conf_path=base / "sillytavern-vanilla.conf")
+            with (
+                mock.patch.dict(os.environ, {"NORA_OPERATION_ID": "op-base-1"}, clear=False),
+                mock.patch.object(UPDATER, "discover_vanilla_st_service", return_value=fake_service),
+                mock.patch.object(UPDATER, "verify_vanilla_st_health", return_value={"ok": True, "version": "1.19.1", "csrf": True}),
+                mock.patch.object(UPDATER, "install_update_check", return_value={"status": "installed"}),
+                mock.patch.object(UPDATER, "refresh_liveware", return_value={"status": "updated"}),
+                mock.patch.object(UPDATER, "restart_hermes_gateway_if_safe", return_value={"status": "restarted", "previousPid": 1}),
+                mock.patch.object(UPDATER, "log"),
+                mock.patch("sys.stdout", io.StringIO()),
+            ):
+                UPDATER.install(SimpleNamespace(
+                    home=home, install_root=home, managed_home=None,
+                    release_dir=release, manifest_sha256=manifest_sha, allow_candidate=True,
+                ))
+
+            # Now mutate only the installed plugin-nora-st-wiki so the next run ONLY swaps plugin-nora-st-wiki.
+            wiki_init = home / "plugins/nora-st-wiki/__init__.py"
+            self.assertTrue(wiki_init.is_file())
+            wiki_init.write_text("# older plugin\n", encoding="utf-8")
+
+            reload_calls = []
+            stdout = io.StringIO()
+            with (
+                mock.patch.dict(os.environ, {"NORA_OPERATION_ID": "op-plugin-only"}, clear=False),
+                mock.patch.object(UPDATER, "discover_vanilla_st_service", return_value=fake_service),
+                mock.patch.object(UPDATER, "verify_vanilla_st_health", return_value={"ok": True, "version": "1.19.1", "csrf": True}),
+                mock.patch.object(UPDATER, "install_update_check", return_value={"status": "installed"}),
+                mock.patch.object(UPDATER, "refresh_liveware", return_value={"status": "unchanged"}),
+                mock.patch.object(UPDATER, "restart_hermes_gateway_if_safe", side_effect=lambda *a, **kw: (reload_calls.append(True) or {"status": "restarted", "previousPid": 2})),
+                mock.patch.object(UPDATER, "log"),
+                mock.patch("sys.stdout", stdout),
+            ):
+                UPDATER.install(SimpleNamespace(
+                    home=home, install_root=home, managed_home=None,
+                    release_dir=release, manifest_sha256=manifest_sha, allow_candidate=True,
+                ))
+            output = json.loads(stdout.getvalue())
+            self.assertEqual(output["status"], "installed")
+            self.assertEqual(len(reload_calls), 1, f"plugin-only update must trigger gateway reload: {output}")
+            self.assertEqual(output["gatewayReload"]["status"], "restarted")
+
+    def test_us004_pure_version_bump_commits_receipt_and_passes_verify_committed(self):
+        tb = load_module("nora_vst_tb_us004_bump", "ops/updater/task_backend.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            fx = self._seed_vanilla_20_instance(base)
+            home = fx["home"]
+            rel1 = base / "release-b17"
+            m1, sha1 = build_release_bundle(
+                rel1, version="3.0.0-beta.17", commit="c" * 40, candidate=True,
+                include_vanilla_st=True, vanilla_st_kwargs={"bundle_node_modules": True},
+            )
+            fake_service = FakeService(conf_path=base / "sillytavern-vanilla.conf")
+            with (
+                mock.patch.dict(os.environ, {"NORA_OPERATION_ID": "op-b17"}, clear=False),
+                mock.patch.object(UPDATER, "discover_vanilla_st_service", return_value=fake_service),
+                mock.patch.object(UPDATER, "verify_vanilla_st_health", return_value={"ok": True, "version": "1.19.1", "csrf": True}),
+                mock.patch.object(UPDATER, "install_update_check", return_value={"status": "installed"}),
+                mock.patch.object(UPDATER, "refresh_liveware", return_value={"status": "updated"}),
+                mock.patch.object(UPDATER, "restart_hermes_gateway_if_safe", return_value={"status": "skipped"}),
+                mock.patch.object(UPDATER, "log"),
+                mock.patch("sys.stdout", io.StringIO()),
+            ):
+                UPDATER.install(SimpleNamespace(
+                    home=home, install_root=home, managed_home=None,
+                    release_dir=rel1, manifest_sha256=sha1, allow_candidate=True,
+                ))
+
+            # Pure version + commit bump release with 100% identical file bytes!
+            rel2 = base / "release-b18"
+            m2, sha2 = build_release_bundle(
+                rel2, version="3.0.0-beta.18", commit="e" * 40, candidate=True,
+                include_vanilla_st=True, vanilla_st_kwargs={"bundle_node_modules": True},
+            )
+            stdout = io.StringIO()
+            with (
+                mock.patch.dict(os.environ, {"NORA_OPERATION_ID": "op-b18-bump"}, clear=False),
+                mock.patch.object(UPDATER, "discover_vanilla_st_service", return_value=fake_service),
+                mock.patch.object(UPDATER, "verify_vanilla_st_health", return_value={"ok": True, "version": "1.19.1", "csrf": True}),
+                mock.patch.object(UPDATER, "install_update_check", return_value={"status": "installed"}),
+                mock.patch.object(UPDATER, "refresh_liveware", return_value={"status": "unchanged"}),
+                mock.patch.object(UPDATER, "restart_hermes_gateway_if_safe", return_value={"status": "not-required"}),
+                mock.patch.object(UPDATER, "log"),
+                mock.patch("sys.stdout", stdout),
+            ):
+                UPDATER.install(SimpleNamespace(
+                    home=home, install_root=home, managed_home=None,
+                    release_dir=rel2, manifest_sha256=sha2, allow_candidate=True,
+                ))
+            output = json.loads(stdout.getvalue())
+            self.assertEqual(output["status"], "installed", output)
+            installed = json.loads((home / "tavern-updates/installed.json").read_text(encoding="utf-8"))
+            self.assertEqual(installed["version"], "3.0.0-beta.18")
+            self.assertEqual(installed["commit"], "e" * 40)
+            tx = json.loads((home / "tavern-updates/transaction.json").read_text(encoding="utf-8"))
+            self.assertEqual(tx["operationId"], "op-b18-bump")
+            self.assertEqual(tx["status"], "committed")
+
+            # verify_committed passes for the bump operation!
+            fake_gate = SimpleNamespace(operation_id="op-b18-bump", assert_active=lambda: None)
+            args_b18 = SimpleNamespace(
+                nora_home=home, hermes_home=home, install_root=home, port=8000, operation_id="op-b18-bump"
+            )
+            with (
+                mock.patch.object(UPDATER._operation_control, "require_operation", return_value=fake_gate),
+                mock.patch.object(sys, "_nora_operation_delegate", fake_gate, create=True),
+                mock.patch.object(UPDATER, "verify_vanilla_st_health", return_value={"ok": True, "version": "1.19.1"}),
+                mock.patch.object(UPDATER, "standalone_port", return_value=8000),
+            ):
+                verified = tb.verify_committed(args_b18, UPDATER)
+            self.assertTrue(verified["updateVerified"])
+            self.assertEqual(verified["version"], "3.0.0-beta.18")
+
+    def test_us004_verify_committed_respects_action_and_uses_10s_health_timeout(self):
+        tb = load_module("nora_vst_tb_us004_verify", "ops/updater/task_backend.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            fx = self._seed_vanilla_20_instance(base, version="3.0.0-beta.17", commit="c" * 40)
+            home = fx["home"]
+            tx_file = home / "tavern-updates/transaction.json"
+            fake_gate = SimpleNamespace(operation_id="op-mcp-only", assert_active=lambda: None)
+            args = SimpleNamespace(
+                nora_home=home, hermes_home=home, install_root=home, port=8000, operation_id="op-mcp-only"
+            )
+
+            # Case 1: runtimeChanged=False, beforeRunning=False, isSunsetMigration=False -> ST stopped is OK!
+            tx_file.write_text(json.dumps({
+                "schema": 2, "runtimeMode": "vanilla-st", "status": "committed", "phase": "committed",
+                "isSunsetMigration": False, "runtimeChanged": False, "beforeRunning": False,
+                "version": "3.0.0-beta.17", "backup": str(home / "tavern-backups/b1"), "operationId": "op-mcp-only",
+            }), encoding="utf-8")
+            seen_timeouts = []
+            with (
+                mock.patch.object(UPDATER._operation_control, "require_operation", return_value=fake_gate),
+                mock.patch.object(sys, "_nora_operation_delegate", fake_gate, create=True),
+                mock.patch.object(UPDATER, "verify_vanilla_st_health", side_effect=lambda _p, timeout_seconds=3.0: (seen_timeouts.append(timeout_seconds) or {"ok": False})),
+                mock.patch.object(UPDATER, "standalone_port", return_value=8000),
+            ):
+                verified = tb.verify_committed(args, UPDATER)
+            self.assertTrue(verified["updateVerified"])
+            self.assertFalse(verified["running"])
+            self.assertEqual(seen_timeouts, [10.0])
+
+            # Case 2: runtimeChanged=True -> ST stopped MUST still fail verification!
+            tx_file.write_text(json.dumps({
+                "schema": 2, "runtimeMode": "vanilla-st", "status": "committed", "phase": "committed",
+                "isSunsetMigration": False, "runtimeChanged": True, "beforeRunning": False,
+                "version": "3.0.0-beta.17", "backup": str(home / "tavern-backups/b2"), "operationId": "op-mcp-only",
+            }), encoding="utf-8")
+            with (
+                mock.patch.object(UPDATER._operation_control, "require_operation", return_value=fake_gate),
+                mock.patch.object(sys, "_nora_operation_delegate", fake_gate, create=True),
+                mock.patch.object(UPDATER, "verify_vanilla_st_health", return_value={"ok": False}),
+                mock.patch.object(UPDATER, "standalone_port", return_value=8000),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "尚未通过验收"):
+                    tb.verify_committed(args, UPDATER)
 
 
 if __name__ == "__main__":

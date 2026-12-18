@@ -2,6 +2,7 @@
 """Direct Tavern updater: backup, replace, start."""
 import argparse
 from contextlib import contextmanager
+from dataclasses import dataclass
 import errno
 import hashlib
 import importlib.util
@@ -69,6 +70,19 @@ VOICE_ECHO_PLUGIN = Path("plugins/nora-voice-echo")
 ST_WIKI_PLUGIN = Path("plugins/nora-st-wiki")
 MANAGED_BACKUP_FILES = ("SOUL.md", "SOUL.md.bak", "SOUL.nora-tavern.example.md",
                         "nora-installation.json", "cron/jobs.json", "clawchat-skills")
+
+
+@dataclass(frozen=True)
+class SwapItem:
+    """Declarative file/tree swap descriptor with explicit Hermes gateway reload intent."""
+
+    name: str
+    prepared: object
+    target: Path
+    reload_gateway: bool = False
+
+    def as_triple(self):
+        return (self.name, self.prepared, self.target)
 
 
 def log(message):
@@ -244,7 +258,8 @@ def update_space_tasks(hermes_home, install_root, backup, work, *, managed, stan
     tasks = []
     recovery = recovery_module()
     device = recovery.filesystem_device
-    for name, source, target in swaps:
+    for item in swaps:
+        name, source, target = item.as_triple() if isinstance(item, SwapItem) else item
         publish = recovery.needs_program_publication(name)
         if source is not None and (publish or device(source) != device(Path(target).parent)):
             tasks.append({'source': source, 'destination': Path(target).parent / '.nora-space-stage',
@@ -2573,41 +2588,54 @@ def _install_vanilla_st(
     swaps = []
     context = module_at("release_managed_context", source / "ops/updater/managed_context.py")
     context_swaps, greeting_report = context.prepare_greeting(hermes_home, source, work / "greeting")
-    swaps.extend(context_swaps)
+    swaps.extend(SwapItem(n, p, t, reload_gateway=True) for n, p, t in context_swaps)
     if (source / "ops/installer/templates/SOUL.md").is_file() and hasattr(context, "prepare_soul"):
         soul_swaps, _soul_report = context.prepare_soul(hermes_home, source, work / "soul")
-        swaps.extend(soul_swaps)
+        swaps.extend(SwapItem(n, p, t, reload_gateway=True) for n, p, t in soul_swaps)
     if ops_changed:
-        swaps.append(("ops", source / "ops", roots["ops"]))
+        swaps.append(SwapItem("ops", source / "ops", roots["ops"], reload_gateway=False))
     if mcp_changed:
-        swaps.append(("nora-mcp", source / "nora-mcp", roots["nora-mcp"]))
+        swaps.append(SwapItem("nora-mcp", source / "nora-mcp", roots["nora-mcp"], reload_gateway=True))
     if vanilla_candidate is not None:
-        swaps.append(("vanilla-st", vanilla_candidate, install_root / "apps/sillytavern-vanilla"))
+        swaps.append(SwapItem("vanilla-st", vanilla_candidate, install_root / "apps/sillytavern-vanilla", reload_gateway=False))
     host_hook = prepare_host_hook_swap(hermes_home, source, work / "host-hooks")
     if host_hook:
-        swaps.append(host_hook)
+        swaps.append(SwapItem(*host_hook, reload_gateway=True))
     voice_echo_plugin = prepare_voice_echo_plugin_swap(hermes_home, source, work / "managed-plugins")
     if voice_echo_plugin:
-        swaps.append(voice_echo_plugin)
+        swaps.append(SwapItem(*voice_echo_plugin, reload_gateway=True))
     st_wiki_plugin = prepare_st_wiki_plugin_swap(hermes_home, source, work / "managed-plugins")
     if st_wiki_plugin:
-        swaps.append(st_wiki_plugin)
+        swaps.append(SwapItem(*st_wiki_plugin, reload_gateway=True))
     gateway_patch = module_at("release_clawchat_greeting_patch", source / "ops/updater/clawchat_greeting_patch.py")
     gateway_swaps, gateway_report = gateway_patch.prepare(hermes_home, work / "clawchat-greeting")
-    swaps.extend(gateway_swaps)
+    swaps.extend(SwapItem(n, p, t, reload_gateway=True) for n, p, t in gateway_swaps)
     if gateway_report.get("status") == "pending":
         log("ClawChat 欢迎消息顺序补丁未应用，插件保留原状：" + "; ".join(gateway_report.get("warnings", [])))
     for relative, prepared in skills.items():
         target = hermes_home / "skills" / relative
         if not trees_equal(prepared, target):
-            swaps.append(("skill-" + relative.replace("/", "-"), prepared, target))
+            swaps.append(SwapItem("skill-" + relative.replace("/", "-"), prepared, target, reload_gateway=True))
     for retired in getattr(module_at("simple_skill_names", source / "ops/scripts/install-hermes-skills.py"), "RETIRED"):
         target = (hermes_home / "skills" / retired) if "/" in retired else (hermes_home / "skills/creative" / retired)
         if target.exists():
-            swaps.append(("retired-" + retired.replace("/", "-"), None, target))
+            swaps.append(SwapItem("retired-" + retired.replace("/", "-"), None, target, reload_gateway=True))
+
+    before_version = None
+    before_commit = None
+    installed_file = update_root / "installed.json"
+    if installed_file.is_file() and not installed_file.is_symlink():
+        try:
+            prev_receipt = json.loads(installed_file.read_text(encoding="utf-8"))
+            if isinstance(prev_receipt, dict):
+                before_version = prev_receipt.get("version")
+                before_commit = prev_receipt.get("commit")
+        except (OSError, ValueError):
+            pass
+    receipt_matches = (before_version == version and before_commit == manifest["commit"])
 
     host_changed = agents_changed or config_changed
-    if not is_sunset_migration and not swaps and not host_changed:
+    if not is_sunset_migration and not swaps and not host_changed and receipt_matches:
         result = {
             "status": "up-to-date",
             "runtimeMode": "vanilla-st",
@@ -2643,17 +2671,6 @@ def _install_vanilla_st(
     vanilla_committed = False
     gate = getattr(sys, "_nora_operation_delegate", None)
     active_operation_id = getattr(gate, "operation_id", None) or os.environ.get("NORA_OPERATION_ID")
-    before_version = None
-    before_commit = None
-    installed_file = update_root / "installed.json"
-    if installed_file.is_file() and not installed_file.is_symlink():
-        try:
-            prev_receipt = json.loads(installed_file.read_text(encoding="utf-8"))
-            if isinstance(prev_receipt, dict):
-                before_version = prev_receipt.get("version")
-                before_commit = prev_receipt.get("commit")
-        except (OSError, ValueError):
-            pass
     if service is not None and hasattr(service, "running"):
         before_running = bool(service.running)
     elif service is not None and hasattr(service, "info"):
@@ -2694,7 +2711,8 @@ def _install_vanilla_st(
                 log("停止原版 SillyTavern 以应用 2.0 就地升级")
                 service.stop()
                 runtime_stopped = True
-            for name, prepared, target in swaps:
+            for item in swaps:
+                name, prepared, target = item.as_triple()
                 saved = backup / "trees" / name
                 if prepared is None:
                     saved.parent.mkdir(parents=True, exist_ok=True)
@@ -2782,7 +2800,8 @@ def _install_vanilla_st(
             migration = {"status": "not-required"}
         else:
             # Branch A: Legacy 1.x -> 2.0 unified sunset replacement
-            for name, prepared, target in swaps:
+            for item in swaps:
+                name, prepared, target = item.as_triple()
                 saved = backup / "trees" / name
                 if prepared is None:
                     saved.parent.mkdir(parents=True, exist_ok=True)
@@ -2883,9 +2902,10 @@ def _install_vanilla_st(
             }
             log(f"旧备份清理未完成，当前备份仍保留：{retention_error}")
         reload_required = (
-            mcp_changed or agents_changed or config_changed or is_sunset_migration
-            or bool(gateway_swaps) or bool(context_swaps)
-            or any(name.startswith(("skill-", "host-hook-")) for name, _, _ in swaps)
+            any(item.reload_gateway for item in swaps)
+            or agents_changed
+            or config_changed
+            or is_sunset_migration
         )
         if reload_required:
             try:

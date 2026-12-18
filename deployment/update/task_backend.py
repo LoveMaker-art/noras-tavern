@@ -110,14 +110,14 @@ def installed_identity(update, root, *, verify_contents=True):
     return receipt, manifest
 
 
-def status(args, update, *, verify=True):
+def status(args, update, *, verify=True, health_timeout=3.0):
     home, root, nora = roots(args, update)
     # Admission proves ownership without requiring bytes that this transaction
     # is about to repair. Final/current/recovery verification remains strict.
     receipt, manifest = installed_identity(update, root, verify_contents=verify)
     if receipt.get('runtimeMode') == 'vanilla-st' or update.detect_runtime_mode(home, root) == 'vanilla-st':
         active_port = update.standalone_port(home, root)
-        health = update.verify_vanilla_st_health(active_port, timeout_seconds=3.0)
+        health = update.verify_vanilla_st_health(active_port, timeout_seconds=health_timeout)
         running = bool(isinstance(health, dict) and health.get('ok') is True)
         return {'standalone': True, 'installed': True, 'hermesInstalled': True, 'noraInstalled': True,
             'systemReady': True, 'setupCompleted': None, 'version': receipt['version'], 'commit': manifest['commit'],
@@ -413,10 +413,18 @@ def verify_committed(args, update):
                 and tx_record.get('status') == 'committed'):
             if tx_record.get('operationId') != gate.operation_id:
                 raise failure('未找到属于当前任务的已提交独立更新，禁止重复更新。')
-            current = status(args, update)
+            current = status(args, update, health_timeout=10.0)
+            if tx_record.get('schema') == 2:
+                require_running = bool(
+                    tx_record.get('isSunsetMigration')
+                    or tx_record.get('runtimeChanged')
+                    or tx_record.get('beforeRunning') is not False
+                )
+            else:
+                require_running = True
             if (current['version'] != tx_record['version']
                     or current.get('runtimeMode') != 'vanilla-st'
-                    or current.get('running') is not True):
+                    or (require_running and current.get('running') is not True)):
                 raise failure('新版原版 SillyTavern 文件或服务状态尚未通过验收。')
             return {**current, 'updateVerified': True, 'operationVerified': True}
     helper = update.recovery_module()
