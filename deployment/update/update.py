@@ -1908,6 +1908,42 @@ def recover_vanilla_st(home, root, *, helper=None):
     if backup_receipt(root, backup) is None:
         raise RuntimeError("3.0 恢复备份归属无法确认，已保留现场。")
 
+    def _mark_recovery_failed(phase_name, error_message):
+        try:
+            json_write(tx_file, {
+                **tx,
+                "status": "recovery-failed",
+                "phase": phase_name,
+                "recovery": "incomplete",
+                "error": error_message,
+            })
+            record_backup(root, backup, "recovery-failed")
+        except Exception:
+            pass
+
+    validated = []
+    if is_applying:
+        applied_swaps = tx.get("appliedSwaps")
+        if not isinstance(applied_swaps, list):
+            raise RuntimeError("3.0 事务缺少已替换目标记录，已保留现场。")
+        for entry in applied_swaps:
+            if not isinstance(entry, dict):
+                raise RuntimeError("3.0 事务替换条目格式无效，已保留现场。")
+            name = entry.get("name")
+            namespace = entry.get("namespace")
+            relative = entry.get("relative")
+            if not helper.allowed_target(name, namespace, relative):
+                raise RuntimeError(f"3.0 恢复目标不在受管范围：{name}")
+            owner = root if namespace == "install" else home
+            target = helper.safe_path(owner, relative)
+            saved = helper.safe_path(backup, "trees/" + name)
+            failed = helper.safe_path(backup, "failed-new/" + name)
+            if entry.get("hadOriginal") is True and not saved.exists():
+                msg = f"3.0 恢复备份树缺失，拒绝覆盖活安装目录：{name} ({saved})"
+                _mark_recovery_failed("restoring", msg)
+                raise RuntimeError(f"{msg}; backup={backup}")
+            validated.append((name, target, saved, failed))
+
     saved_service = backup / "host/service.json"
     service_snapshot = json.loads(saved_service.read_text(encoding="utf-8")) if saved_service.is_file() else None
     service_mod_path = HERE / "service_manager.py"
@@ -1921,23 +1957,6 @@ def recover_vanilla_st(home, root, *, helper=None):
         service.stop()
 
     if is_applying:
-        applied_swaps = tx.get("appliedSwaps")
-        if not isinstance(applied_swaps, list):
-            raise RuntimeError("3.0 事务缺少已替换目标记录，已保留现场。")
-        validated = []
-        for entry in applied_swaps:
-            if not isinstance(entry, dict):
-                raise RuntimeError("3.0 事务替换条目格式无效，已保留现场。")
-            name = entry.get("name")
-            namespace = entry.get("namespace")
-            relative = entry.get("relative")
-            if not helper.allowed_target(name, namespace, relative):
-                raise RuntimeError(f"3.0 恢复目标不在受管范围：{name}")
-            owner = root if namespace == "install" else home
-            target = helper.safe_path(owner, relative)
-            saved = helper.safe_path(backup, "trees/" + name)
-            failed = helper.safe_path(backup, "failed-new/" + name)
-            validated.append((name, target, saved, failed))
         try:
             for _name, target, saved, failed in reversed(validated):
                 restore_tree(target, saved, failed)
@@ -1946,17 +1965,7 @@ def recover_vanilla_st(home, root, *, helper=None):
             if agents_backup.is_dir():
                 restore_agents(home, agents_backup)
         except BaseException as restore_error:
-            try:
-                json_write(tx_file, {
-                    **tx,
-                    "status": "recovery-failed",
-                    "phase": "restoring",
-                    "recovery": "incomplete",
-                    "error": str(restore_error),
-                })
-                record_backup(root, backup, "recovery-failed")
-            except Exception:
-                pass
+            _mark_recovery_failed("restoring", str(restore_error))
             raise RuntimeError(f"3.0 文件恢复失败：{restore_error}; backup={backup}") from restore_error
 
     before_mode = tx.get("beforeRuntimeMode") or "vanilla-st"
@@ -1984,10 +1993,19 @@ def recover_vanilla_st(home, root, *, helper=None):
     except Exception as start_err:
         service_error = start_err
 
-    backend = module_at("nora_update_task_backend", HERE / "task_backend.py")
-    receipt, _ = backend.installed_identity(_self_updater_module(), root, verify_contents=True)
-    if tx.get("schema") == 2 and tx.get("beforeVersion") is not None and receipt.get("version") != tx["beforeVersion"]:
-        raise RuntimeError("3.0 恢复后版本收据与更新前版本不一致，已保留现场。")
+    try:
+        backend = module_at("nora_update_task_backend", HERE / "task_backend.py")
+        receipt, _ = backend.installed_identity(_self_updater_module(), root, verify_contents=True)
+        if tx.get("schema") == 2 and tx.get("beforeVersion") is not None and receipt.get("version") != tx["beforeVersion"]:
+            raise RuntimeError(
+                f"3.0 恢复后版本收据与更新前版本不一致（expected={tx['beforeVersion']}, actual={receipt.get('version')}），已保留现场。"
+            )
+    except BaseException as verify_error:
+        detail = str(verify_error)
+        if service_error is not None:
+            detail = f"{detail}; service_error={service_error}"
+        _mark_recovery_failed("verifying", detail)
+        raise RuntimeError(f"3.0 恢复后核验失败：{detail}; backup={backup}") from verify_error
 
     if service_error is not None:
         recovery_msg = "files-restored-start-failed: " + str(service_error)

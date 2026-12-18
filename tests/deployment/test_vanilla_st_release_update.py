@@ -2290,6 +2290,204 @@ class VanillaStStateMachineTests(unittest.TestCase):
                 else:
                     self.assertEqual(tx["status"], "recovery-failed")
 
+    def test_recover_vanilla_st_applying_post_verify_failure_marks_recovery_failed_and_blocks_reentry(self):
+        tb = load_module("nora_vst_tb_sm_reentry_a", "ops/updater/task_backend.py")
+        for failure_mode in ("before_version_mismatch", "manifest_digest_mismatch"):
+            with self.subTest(failure_mode=failure_mode), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp).resolve()
+                fx = self._seed_vanilla_20_instance(base, version="3.0.0-beta.16")
+                home = fx["home"]
+                fake_service = FakeService(conf_path=base / "sillytavern-vanilla.conf")
+
+                backup = home / "tavern-backups/20261218-3.0.0-beta.17-reentry01"
+                backup.mkdir(parents=True)
+                UPDATER.record_backup(home, backup, "prepared")
+                UPDATER.copy_host_backup(home, home, backup, fake_service.snapshot())
+                UPDATER.snapshot_agents(home, backup / "agents-rollback")
+
+                saved_ops = backup / "trees/ops"
+                saved_ops.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(home / "apps/tavern-ops", saved_ops)
+                expected_restored_marker = "# ops-v1\n"
+                if failure_mode == "manifest_digest_mismatch":
+                    expected_restored_marker = "# tampered-ops-backup\n"
+                    (saved_ops / "marker.txt").write_text(expected_restored_marker, encoding="utf-8")
+
+                (home / "apps/tavern-ops").mkdir(parents=True)
+                (home / "apps/tavern-ops/marker.txt").write_text("# corrupted new ops\n", encoding="utf-8")
+
+                tx_file = home / "tavern-updates/transaction.json"
+                tx_file.write_text(json.dumps({
+                    "schema": 2,
+                    "runtimeMode": "vanilla-st",
+                    "status": "applying",
+                    "phase": "swapping",
+                    "isSunsetMigration": False,
+                    "beforeVersion": "3.0.0-beta.15" if failure_mode == "before_version_mismatch" else "3.0.0-beta.16",
+                    "beforeCommit": "a" * 40,
+                    "beforeRuntimeMode": "vanilla-st",
+                    "beforeRunning": True,
+                    "runtimeChanged": True,
+                    "version": "3.0.0-beta.17",
+                    "targetCommit": "c" * 40,
+                    "backup": str(backup),
+                    "operationId": "op-reentry-1111",
+                    "appliedSwaps": [
+                        {"name": "ops", "namespace": "install", "relative": "apps/tavern-ops", "hadOriginal": True},
+                    ],
+                }), encoding="utf-8")
+
+                with (
+                    mock.patch.object(UPDATER, "discover_vanilla_st_service", return_value=fake_service),
+                    mock.patch.object(UPDATER, "verify_vanilla_st_health", return_value={"ok": True, "version": "1.19.1"}),
+                    mock.patch.object(UPDATER, "standalone_port", return_value=8000),
+                ):
+                    with self.assertRaises(RuntimeError) as ctx:
+                        UPDATER.recover_vanilla_st(home, home)
+                    self.assertIn(str(backup), str(ctx.exception))
+
+                # 1. Live ops tree was restored and backup/trees/ops was consumed
+                self.assertFalse(saved_ops.exists())
+                self.assertEqual((home / "apps/tavern-ops/marker.txt").read_text(encoding="utf-8"), expected_restored_marker)
+
+                # 2. transaction.json MUST transition fail-closed to status='recovery-failed' + backup receipt updated
+                tx_after = json.loads(tx_file.read_text(encoding="utf-8"))
+                self.assertEqual(tx_after["status"], "recovery-failed", tx_after)
+                self.assertEqual(tx_after["phase"], "verifying", tx_after)
+                self.assertEqual(tx_after["recovery"], "incomplete", tx_after)
+                self.assertTrue(tx_after.get("error"), tx_after)
+                b_receipt = UPDATER.backup_receipt(home, backup)
+                self.assertIsNotNone(b_receipt)
+                self.assertEqual(b_receipt["status"], "recovery-failed", b_receipt)
+
+                # 3. task_backend.effects() MUST report effectState='unknown' and canRecover=False
+                args = SimpleNamespace(
+                    nora_home=home, hermes_home=home, install_root=home, port=8000, operation_id="op-reentry-1111"
+                )
+                obs = tb.effects(args, UPDATER)
+                self.assertEqual(obs["effectState"], "unknown", obs)
+                self.assertEqual(obs["recoveryOutcome"], "recovery-required", obs)
+                self.assertFalse(obs["canRecover"], obs)
+                self.assertEqual(obs["status"], "recovery-failed", obs)
+
+                # 4. Re-invoking recover_vanilla_st MUST be rejected AND MUST NOT delete the restored live directory
+                with (
+                    mock.patch.object(UPDATER, "discover_vanilla_st_service", return_value=fake_service),
+                    mock.patch.object(UPDATER, "verify_vanilla_st_health", return_value={"ok": True, "version": "1.19.1"}),
+                    mock.patch.object(UPDATER, "standalone_port", return_value=8000),
+                ):
+                    with self.assertRaisesRegex(RuntimeError, "不支持自动恢复"):
+                        UPDATER.recover_vanilla_st(home, home)
+
+                self.assertTrue((home / "apps/tavern-ops").is_dir())
+                self.assertEqual((home / "apps/tavern-ops/marker.txt").read_text(encoding="utf-8"), expected_restored_marker)
+
+    def test_recover_vanilla_st_start_failed_verify_failure_and_missing_had_original_backup_fail_closed(self):
+        tb = load_module("nora_vst_tb_sm_reentry_b", "ops/updater/task_backend.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+
+            # Sub-case 1: is_start_failed branch with both service_error and post-verify failure
+            fx1 = self._seed_vanilla_20_instance(base / "case-sf", version="3.0.0-beta.16")
+            home1 = fx1["home"]
+            fake_service1 = FakeService(conf_path=base / "sf.conf")
+            backup1 = home1 / "tavern-backups/20261218-3.0.0-beta.17-sfverify"
+            backup1.mkdir(parents=True)
+            UPDATER.record_backup(home1, backup1, "restored")
+            UPDATER.copy_host_backup(home1, home1, backup1, fake_service1.snapshot())
+            tx_file1 = home1 / "tavern-updates/transaction.json"
+            tx_file1.write_text(json.dumps({
+                "schema": 2,
+                "runtimeMode": "vanilla-st",
+                "status": "restored",
+                "phase": "restored",
+                "beforeVersion": "3.0.0-beta.15",
+                "beforeRuntimeMode": "vanilla-st",
+                "beforeRunning": True,
+                "version": "3.0.0-beta.17",
+                "backup": str(backup1),
+                "recovery": "files-restored-start-failed: initial supervisor error",
+                "operationId": "op-sf-verify-1111",
+                "appliedSwaps": [],
+            }), encoding="utf-8")
+
+            with (
+                mock.patch.object(UPDATER, "discover_vanilla_st_service", return_value=fake_service1),
+                mock.patch.object(UPDATER, "verify_vanilla_st_health", return_value={"ok": False, "error": "still down"}),
+                mock.patch.object(UPDATER, "standalone_port", return_value=8000),
+            ):
+                with self.assertRaises(RuntimeError) as ctx1:
+                    UPDATER.recover_vanilla_st(home1, home1)
+                self.assertIn(str(backup1), str(ctx1.exception))
+
+            tx1_after = json.loads(tx_file1.read_text(encoding="utf-8"))
+            self.assertEqual(tx1_after["status"], "recovery-failed", tx1_after)
+            self.assertEqual(tx1_after["phase"], "verifying", tx1_after)
+            self.assertEqual(tx1_after["recovery"], "incomplete", tx1_after)
+            self.assertIn("still down", tx1_after.get("error", ""), tx1_after)
+            self.assertEqual(UPDATER.backup_receipt(home1, backup1)["status"], "recovery-failed")
+
+            obs1 = tb.effects(SimpleNamespace(
+                nora_home=home1, hermes_home=home1, install_root=home1, port=8000, operation_id="op-sf-verify-1111"
+            ), UPDATER)
+            self.assertEqual(obs1["effectState"], "unknown", obs1)
+            self.assertFalse(obs1["canRecover"], obs1)
+            with self.assertRaisesRegex(RuntimeError, "不支持自动恢复"):
+                UPDATER.recover_vanilla_st(home1, home1)
+
+            # Sub-case 2: is_applying with hadOriginal=True but missing backup/trees/<name>
+            # MUST reject BEFORE touching any live target directory (including other swaps that DO have backups)
+            fx2 = self._seed_vanilla_20_instance(base / "case-missing-saved", version="3.0.0-beta.16")
+            home2 = fx2["home"]
+            fake_service2 = FakeService(conf_path=base / "ms.conf")
+            backup2 = home2 / "tavern-backups/20261218-3.0.0-beta.17-missingsaved"
+            backup2.mkdir(parents=True)
+            UPDATER.record_backup(home2, backup2, "prepared")
+            UPDATER.copy_host_backup(home2, home2, backup2, fake_service2.snapshot())
+            # Provide backup for nora-mcp, but omit backup/trees/ops even though hadOriginal=True
+            (backup2 / "trees/nora-mcp/dist").mkdir(parents=True)
+            (backup2 / "trees/nora-mcp/dist/server.js").write_text("// old-mcp-backup\n", encoding="utf-8")
+            (home2 / "apps/tavern-ops/marker.txt").write_text("# live-ops-must-stay\n", encoding="utf-8")
+            (home2 / "apps/nora-mcp/dist/server.js").write_text("// live-mcp-must-stay\n", encoding="utf-8")
+
+            tx_file2 = home2 / "tavern-updates/transaction.json"
+            tx_file2.write_text(json.dumps({
+                "schema": 2,
+                "runtimeMode": "vanilla-st",
+                "status": "applying",
+                "phase": "swapping",
+                "beforeVersion": "3.0.0-beta.16",
+                "beforeRuntimeMode": "vanilla-st",
+                "beforeRunning": True,
+                "version": "3.0.0-beta.17",
+                "backup": str(backup2),
+                "operationId": "op-missing-saved-2222",
+                "appliedSwaps": [
+                    {"name": "ops", "namespace": "install", "relative": "apps/tavern-ops", "hadOriginal": True},
+                    {"name": "nora-mcp", "namespace": "install", "relative": "apps/nora-mcp", "hadOriginal": True},
+                ],
+            }), encoding="utf-8")
+
+            with (
+                mock.patch.object(UPDATER, "discover_vanilla_st_service", return_value=fake_service2),
+                mock.patch.object(UPDATER, "restore_tree", side_effect=AssertionError("must not call restore_tree when saved backup is missing")),
+            ):
+                with self.assertRaises(RuntimeError) as ctx2:
+                    UPDATER.recover_vanilla_st(home2, home2)
+                self.assertIn(str(backup2), str(ctx2.exception))
+
+            # Neither live target was touched or emptied
+            self.assertEqual((home2 / "apps/tavern-ops/marker.txt").read_text(encoding="utf-8"), "# live-ops-must-stay\n")
+            self.assertEqual((home2 / "apps/nora-mcp/dist/server.js").read_text(encoding="utf-8"), "// live-mcp-must-stay\n")
+            tx2_after = json.loads(tx_file2.read_text(encoding="utf-8"))
+            self.assertEqual(tx2_after["status"], "recovery-failed", tx2_after)
+            self.assertEqual(UPDATER.backup_receipt(home2, backup2)["status"], "recovery-failed")
+            obs2 = tb.effects(SimpleNamespace(
+                nora_home=home2, hermes_home=home2, install_root=home2, port=8000, operation_id="op-missing-saved-2222"
+            ), UPDATER)
+            self.assertEqual(obs2["effectState"], "unknown", obs2)
+            self.assertFalse(obs2["canRecover"], obs2)
+
 
 if __name__ == "__main__":
     unittest.main()
