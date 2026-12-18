@@ -2072,4 +2072,352 @@ class InterruptedRecoveryTests(unittest.TestCase):
                 self.assertEqual(self.stop_calls,[])
 
 
+class CrossRestartIdentityTests(unittest.TestCase):
+    """US-001: Cross-restart persistent identity contract (device_map + st_ino + SHA-256)."""
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix='nora-cross-restart-id-')
+        self.addCleanup(self.temporary.cleanup)
+        self.base = Path(self.temporary.name).resolve()
+        self.home = self.base / 'hermes'
+        self.root = self.base / 'tavern'
+        self.home.mkdir()
+        self.root.mkdir()
+        (self.root / 'tavern-updates').mkdir()
+        self.backup = self.root / 'tavern-backups/20261124-2.7.3-abcd1234'
+        self.backup.mkdir(parents=True)
+        self.before = {'scope': 'standalone-tavern', 'version': '2.7.2', 'running': False}
+        self._init_backup_metadata()
+
+    def _init_backup_metadata(self):
+        receipt = {
+            'schema': 'nora-update-backup/1',
+            'owner': 'nora-tavern-updater',
+            'installRoot': str(self.root),
+            'backupId': self.backup.name,
+            'status': 'prepared',
+        }
+        (self.backup / recovery.RECEIPT).write_text(json.dumps(receipt))
+        (self.backup / 'host/update-receipts').mkdir(parents=True)
+        (self.backup / 'host/update-receipts/installed.json').write_text(json.dumps({'version': '2.7.2'}))
+        (self.backup / 'host/config.yaml').write_text('model: old\n')
+        (self.home / 'config.yaml').write_text('model: old\n')
+        (self.backup / 'agents-rollback').mkdir(parents=True)
+        (self.backup / 'agents-rollback/AGENTS.md').write_text('old agents\n')
+        (self.home / 'AGENTS.md').write_text('old agents\n')
+
+    def _four_target_journal(self, *, include_npm_bin_symlink=False, status='prepared'):
+        targets_spec = [
+            ('app', self.root / 'apps/tavern-runtime', 'program.txt', 'old app 2.7.2', 'new app 2.7.3'),
+            ('ops', self.root / 'apps/tavern-ops', 'runner.py', 'old ops 2.7.2', 'new ops 2.7.3'),
+            ('nora-mcp', self.root / 'apps/nora-mcp', 'server.js', 'old mcp 2.7.2', 'new mcp 2.7.3'),
+            ('skill-system-tavern-updater', self.home / 'skills/system/tavern-updater', 'SKILL.md', 'old skill', 'new skill'),
+        ]
+        swaps = []
+        stage_root = self.base / 'staged'
+        for name, target, filename, old_text, new_text in targets_spec:
+            target.mkdir(parents=True, exist_ok=True)
+            (target / filename).write_text(old_text)
+            if include_npm_bin_symlink and name == 'nora-mcp' and os.name != 'nt':
+                bin_dir = target / 'node_modules/.bin'
+                bin_dir.mkdir(parents=True, exist_ok=True)
+                (target / 'node_modules/yaml').mkdir(parents=True, exist_ok=True)
+                (target / 'node_modules/yaml/bin.mjs').write_text('console.log(1)\n')
+                (bin_dir / 'yaml').symlink_to('../yaml/bin.mjs')
+            staged = stage_root / name
+            staged.mkdir(parents=True, exist_ok=True)
+            (staged / filename).write_text(new_text)
+            swaps.append((name, staged, target))
+        journal = recovery.Journal.create(
+            self.home, self.root, self.backup, swaps, version='2.7.3', before=self.before)
+        for name, _, _ in swaps:
+            journal.swap(name)
+        journal.save(status)
+        return journal, targets_spec
+
+    def _rewrite_recorded_device(self, journal, old_dev=11113, *, overrides=None):
+        overrides = overrides or {}
+        record = json.loads(journal.file.read_text(encoding='utf-8'))
+        for item in record['recoveryPlan']['targets']:
+            dev = overrides.get(item['name'], old_dev)
+            if item.get('oldIdentity') is not None:
+                item['oldIdentity'] = [dev, item['oldIdentity'][1]]
+            if item.get('newIdentity') is not None:
+                item['newIdentity'] = [dev, item['newIdentity'][1]]
+        recovery.atomic_json(journal.file, record)
+
+    def test_uniform_st_dev_drift_across_four_backups_allows_effects_and_recover(self):
+        journal, targets_spec = self._four_target_journal(include_npm_bin_symlink=True)
+        real_dev = (self.backup / 'trees/app').lstat().st_dev
+        recorded_dev = 11113 if real_dev != 11113 else 11114
+        self._rewrite_recorded_device(journal, old_dev=recorded_dev)
+
+        observed = recovery.effects(self.home, self.root)
+        self.assertEqual(observed['effectState'], 'changed', observed)
+        self.assertEqual(observed['recoveryOutcome'], 'recovery-required', observed)
+        self.assertTrue(observed['canRecover'], observed)
+
+        loaded = recovery.load(self.home, self.root, full=True)
+        self.assertEqual(len(loaded.plan['targets']), 4)
+
+        restored = recovery.recover(
+            self.home, self.root,
+            stop=lambda *_: {'offline': True},
+            resume=lambda *_: None,
+            verify=lambda *_: {'version': '2.7.2', 'running': False},
+        )
+        self.assertEqual(restored['status'], 'restored')
+        for _, target, filename, old_text, _ in targets_spec:
+            self.assertEqual((target / filename).read_text(), old_text)
+
+    def test_st_dev_drift_rejects_single_byte_tampering_in_backup(self):
+        journal, _ = self._four_target_journal()
+        real_dev = (self.backup / 'trees/app').lstat().st_dev
+        recorded_dev = 11113 if real_dev != 11113 else 11114
+        self._rewrite_recorded_device(journal, old_dev=recorded_dev)
+
+        (self.backup / 'trees/app/program.txt').write_text('old app 2.7.X')
+        observed = recovery.effects(self.home, self.root)
+        self.assertEqual(observed['effectState'], 'unknown')
+        self.assertFalse(observed['canRecover'])
+        with self.assertRaises(RuntimeError):
+            recovery.load(self.home, self.root, full=True)
+
+    def test_st_dev_drift_rejects_inode_change_even_with_identical_bytes(self):
+        journal, _ = self._four_target_journal()
+        real_dev = (self.backup / 'trees/app').lstat().st_dev
+        recorded_dev = 11113 if real_dev != 11113 else 11114
+        self._rewrite_recorded_device(journal, old_dev=recorded_dev)
+
+        saved_app = self.backup / 'trees/app'
+        clone = self.base / 'cloned-app'
+        shutil.copytree(saved_app, clone)
+        shutil.rmtree(saved_app)
+        os.replace(clone, saved_app)
+
+        observed = recovery.effects(self.home, self.root)
+        self.assertEqual(observed['effectState'], 'unknown')
+        self.assertFalse(observed['canRecover'])
+        with self.assertRaises(RuntimeError):
+            recovery.load(self.home, self.root, full=True)
+
+    @unittest.skipIf(os.name == 'nt', 'POSIX symlink test')
+    def test_st_dev_drift_rejects_symlink_substitution_for_backup_dir_or_file(self):
+        for mode in ('dir', 'file'):
+            with self.subTest(mode=mode):
+                self.setUp()
+                journal, _ = self._four_target_journal()
+                real_dev = (self.backup / 'trees/app').lstat().st_dev
+                recorded_dev = 11113 if real_dev != 11113 else 11114
+                self._rewrite_recorded_device(journal, old_dev=recorded_dev)
+
+                if mode == 'dir':
+                    outside = self.base / 'outside-app'
+                    shutil.move(str(self.backup / 'trees/app'), str(outside))
+                    (self.backup / 'trees/app').symlink_to(outside, target_is_directory=True)
+                else:
+                    outside_file = self.base / 'outside-program.txt'
+                    outside_file.write_text('old app 2.7.2')
+                    (self.backup / 'trees/app/program.txt').unlink()
+                    (self.backup / 'trees/app/program.txt').symlink_to(outside_file)
+
+                observed = recovery.effects(self.home, self.root)
+                self.assertEqual(observed['effectState'], 'unknown')
+                self.assertFalse(observed['canRecover'])
+                with self.assertRaises(RuntimeError):
+                    recovery.load(self.home, self.root, full=True)
+
+    def test_st_dev_drift_rejects_conflicting_device_mappings(self):
+        # Forward conflict: same old_dev=11113 observed on two different new_devs (11122 and 11123).
+        journal, _ = self._four_target_journal()
+        self._rewrite_recorded_device(journal, old_dev=11113)
+        original_identity = recovery.identity
+
+        def split_dev_identity(path):
+            value = original_identity(path)
+            if value is None:
+                return None
+            if Path(path).name == 'ops':
+                return [11123, value[1]]
+            return [11122, value[1]]
+
+        with patch.object(recovery, 'identity', side_effect=split_dev_identity):
+            observed = recovery.effects(self.home, self.root)
+            self.assertEqual(observed['effectState'], 'unknown')
+            self.assertFalse(observed['canRecover'])
+            with self.assertRaises(RuntimeError):
+                recovery.load(self.home, self.root, full=True)
+
+        # Injectivity conflict: two distinct old_devs (11113 and 11114) mapped to same new_dev.
+        self.setUp()
+        journal, _ = self._four_target_journal()
+        real_dev = (self.backup / 'trees/app').lstat().st_dev
+        dev_a = 11113 if real_dev != 11113 else 11115
+        dev_b = 11114 if real_dev != 11114 else 11116
+        self._rewrite_recorded_device(journal, old_dev=dev_a, overrides={'ops': dev_b})
+        observed = recovery.effects(self.home, self.root)
+        self.assertEqual(observed['effectState'], 'unknown')
+        self.assertFalse(observed['canRecover'])
+        with self.assertRaises(RuntimeError):
+            recovery.load(self.home, self.root, full=True)
+
+        # Hybrid conflict: 3 backups unchanged (real_dev -> real_dev), 1 backup drifted (real_dev -> other_dev).
+        self.setUp()
+        journal, _ = self._four_target_journal()
+        real_dev = (self.backup / 'trees/app').lstat().st_dev
+        drifted_dev = 11123 if real_dev != 11123 else 11124
+
+        def hybrid_identity(path):
+            value = original_identity(path)
+            if value is None:
+                return None
+            if Path(path).name == 'ops':
+                return [drifted_dev, value[1]]
+            return value
+
+        with patch.object(recovery, 'identity', side_effect=hybrid_identity):
+            observed = recovery.effects(self.home, self.root)
+            self.assertEqual(observed['effectState'], 'unknown')
+            self.assertFalse(observed['canRecover'])
+            with self.assertRaises(RuntimeError):
+                recovery.load(self.home, self.root, full=True)
+
+    def test_unattested_digestless_target_rejected_under_st_dev_drift(self):
+        # Only a newly created target (oldIdentity=None, no SHA-256 backup) cannot self-attest st_dev drift.
+        target = self.home / 'skills/system/tavern-updater'
+        staged = self.base / 'staged-new-skill'
+        staged.mkdir(parents=True)
+        (staged / 'SKILL.md').write_text('brand new skill')
+        journal = recovery.Journal.create(
+            self.home, self.root, self.backup,
+            [('skill-system-tavern-updater', staged, target)],
+            version='2.7.3', before=self.before)
+        journal.swap('skill-system-tavern-updater')
+        real_dev = target.lstat().st_dev
+        recorded_dev = 11113 if real_dev != 11113 else 11114
+        self._rewrite_recorded_device(journal, old_dev=recorded_dev)
+
+        observed = recovery.effects(self.home, self.root)
+        self.assertEqual(observed['effectState'], 'unknown')
+        self.assertFalse(observed['canRecover'])
+        with self.assertRaises(RuntimeError):
+            recovery.load(self.home, self.root, full=True)
+
+    def test_retire_volume_backups_accepts_consistent_st_dev_drift_and_rejects_conflict(self):
+        app = self.root / 'apps/tavern-runtime'
+        ops = self.root / 'apps/tavern-ops'
+        app.mkdir(parents=True)
+        ops.mkdir(parents=True)
+        folder_app = recovery._volume_workspace(self.root, self.backup, app, create=True)
+        folder_ops = recovery._volume_workspace(self.root, self.backup, ops, create=True)
+        (folder_app / 'saved').write_text('app-v1')
+        (folder_ops / 'saved').write_text('ops-v1')
+        id_app = recovery.identity(folder_app)
+        id_ops = recovery.identity(folder_ops)
+        old_dev = 11113 if id_app[0] != 11113 else 11114
+        index = {
+            'schema': 1,
+            'entries': [
+                {'state': False, 'name': 'app', 'namespace': 'install', 'relative': 'apps/tavern-runtime',
+                 'identity': [old_dev, id_app[1]], 'digest': recovery.digest(folder_app)},
+                {'state': False, 'name': 'ops', 'namespace': 'install', 'relative': 'apps/tavern-ops',
+                 'identity': [old_dev, id_ops[1]], 'digest': recovery.digest(folder_ops)},
+            ],
+        }
+        recovery.atomic_json(self.backup / 'target-volume-backups.json', index)
+        recovery.retire_volume_backups(self.home, self.root, self.backup, self.root / 'tavern-state')
+        self.assertFalse(folder_app.exists())
+        self.assertFalse(folder_ops.exists())
+
+        # Conflicting old_dev -> same new_dev must fail and retain folders.
+        folder_app = recovery._volume_workspace(self.root, self.backup, app, create=True)
+        folder_ops = recovery._volume_workspace(self.root, self.backup, ops, create=True)
+        (folder_app / 'saved').write_text('app-v2')
+        (folder_ops / 'saved').write_text('ops-v2')
+        id_app = recovery.identity(folder_app)
+        id_ops = recovery.identity(folder_ops)
+        index['entries'][0].update(identity=[old_dev, id_app[1]], digest=recovery.digest(folder_app))
+        index['entries'][1].update(identity=[old_dev + 1, id_ops[1]], digest=recovery.digest(folder_ops))
+        recovery.atomic_json(self.backup / 'target-volume-backups.json', index)
+        with self.assertRaisesRegex(RuntimeError, '目标卷备份已变化'):
+            recovery.retire_volume_backups(self.home, self.root, self.backup, self.root / 'tavern-state')
+        self.assertTrue(folder_app.exists())
+        self.assertTrue(folder_ops.exists())
+
+    def test_digestless_new_target_succeeds_when_same_device_attested_by_later_target(self):
+        # Put a newly created target BEFORE an existing digest-backed target in targets list.
+        new_skill = self.home / 'skills/system/tavern-updater'
+        staged_skill = self.base / 'staged-skill'
+        staged_skill.mkdir(parents=True)
+        (staged_skill / 'SKILL.md').write_text('new skill')
+        app = self.root / 'apps/tavern-runtime'
+        app.mkdir(parents=True)
+        (app / 'program.txt').write_text('old app')
+        staged_app = self.base / 'staged-app'
+        staged_app.mkdir(parents=True)
+        (staged_app / 'program.txt').write_text('new app')
+        swaps = [
+            ('skill-system-tavern-updater', staged_skill, new_skill),
+            ('app', staged_app, app),
+        ]
+        journal = recovery.Journal.create(
+            self.home, self.root, self.backup, swaps, version='2.7.3', before=self.before)
+        for name, _, _ in swaps:
+            journal.swap(name)
+        real_dev = (self.backup / 'trees/app').lstat().st_dev
+        recorded_dev = 11113 if real_dev != 11113 else 11114
+        self._rewrite_recorded_device(journal, old_dev=recorded_dev)
+
+        observed = recovery.effects(self.home, self.root)
+        self.assertEqual(observed['effectState'], 'changed', observed)
+        self.assertTrue(observed['canRecover'], observed)
+        restored = recovery.recover(
+            self.home, self.root,
+            stop=lambda *_: {'offline': True},
+            resume=lambda *_: None,
+            verify=lambda *_: {'version': '2.7.2', 'running': False},
+        )
+        self.assertEqual(restored['status'], 'restored')
+        self.assertEqual((app / 'program.txt').read_text(), 'old app')
+        self.assertFalse(new_skill.exists())
+
+    def test_metadata_restore_entry_accepts_consistent_st_dev_drift(self):
+        journal, _ = self._four_target_journal()
+        config = self.home / 'config.yaml'
+        journal.mark_metadata([config])
+        config.write_text('model: new\n')
+        journal.finish_metadata([config])
+        # Simulate an interrupted metadata restore that already moved config.yaml to archive.
+        archive_rel = 'failed-new/metadata/' + ('a' * 32) + '/0'
+        archive_path = self.backup / archive_rel
+        archive_path.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(config, archive_path)
+        archive_id = recovery.identity(archive_path)
+        archive_digest = recovery.digest(archive_path)
+        saved_digest = recovery.digest(self.backup / 'host/config.yaml')
+        real_dev = archive_id[0]
+        recorded_dev = 11113 if real_dev != 11113 else 11114
+        self._rewrite_recorded_device(journal, old_dev=recorded_dev)
+        record = json.loads(journal.file.read_text(encoding='utf-8'))
+        record['recoveryPlan']['metadataRestores'] = {
+            'hermes:config.yaml': {
+                'archive': archive_rel,
+                'currentDigest': archive_digest,
+                'currentIdentity': [recorded_dev, archive_id[1]],
+                'savedDigest': saved_digest,
+                'phase': 'archived',
+            }
+        }
+        recovery.atomic_json(journal.file, record)
+
+        restored = recovery.recover(
+            self.home, self.root,
+            stop=lambda *_: {'offline': True},
+            resume=lambda *_: None,
+            verify=lambda *_: {'version': '2.7.2', 'running': False},
+        )
+        self.assertEqual(restored['status'], 'restored')
+        self.assertEqual(config.read_text(), 'model: old\n')
+
+
 if __name__=='__main__':unittest.main()
