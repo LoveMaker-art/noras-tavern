@@ -475,7 +475,10 @@ function collectTextCorpus(rawCard: Record<string, unknown>, data: Record<string
   return parts.join("\n");
 }
 
-export async function parseCardForPreflight(resolvedFilePath: string): Promise<ParsedCardSummary> {
+export async function readCardPayload(resolvedFilePath: string): Promise<{
+  ext: string;
+  rawCard: Record<string, unknown>;
+}> {
   const ext = path.extname(resolvedFilePath).toLowerCase();
   if (![".png", ".json", ".charx", ".yaml", ".yml", ".byaf"].includes(ext)) {
     const compressedHint = [".jpg", ".jpeg", ".webp", ".heic", ".heif"].includes(ext)
@@ -510,6 +513,11 @@ export async function parseCardForPreflight(resolvedFilePath: string): Promise<P
     if (error instanceof NoraRequestError) throw error;
     throw new NoraRequestError("Failed to parse character card metadata.", "NORA_CARD_INVALID");
   }
+  return { ext, rawCard };
+}
+
+export async function parseCardForPreflight(resolvedFilePath: string): Promise<ParsedCardSummary> {
+  const { ext, rawCard } = await readCardPayload(resolvedFilePath);
 
   const data = isRecord(rawCard.data) ? rawCard.data : rawCard;
   const spec = typeof rawCard.spec === "string" ? rawCard.spec : "chara_card_v1";
