@@ -58,5 +58,4 @@
 
 1. 获玩家明确同意后，调用 `st.character.import({ filePath, preservedName?, confirm: true })`（外部拉取的卡传 `stagedFilePath`）。`st.character.import` 会自动提取并绑定卡内 `character_book`，若卡内含角色正则或酒馆助手脚本也会单次原子放行许可（绝不覆写玩家手动关闭的全局总开关，并在回执如实标明）。
 2. 回执返回 `verified: true` 即确认入库，无需翻源码或另写 Python/Shell 脚本复查磁盘（必要时只读调用 `st.character.list` 核对）；若玩家是自己在酒馆网页手动导入的重前端卡且脚本未放行，确认后用 `st.character.manage({ action: "enable_card_runtime", avatar, confirm: true })` 补授权。
-3. 首次导卡／现写卡交房开玩时，若当前使用云端平台默认模型（`st.connection.get` 返回 `platformDefault.active === true`），顺口温和提醒 1 次酒馆聊剧情会消耗平台点数（CSP）、长玩随时可换自备外部 API Key（之后日常不再反复提及）。
-4. 若本流程返回 `reloadRequired: true`（如导卡或同时变动了扩展/开关），用自然熟人口吻在正文或结尾提醒玩家刷新一下酒馆页面生效（如同时改了连接、美化或预设，顺带提醒刷新前别在旧页面点保存）。
+3. 若本流程返回 `reloadRequired: true`（如导卡或同时变动了扩展/开关），用自然熟人口吻在正文或结尾提醒玩家刷新一下酒馆页面生效（如同时改了连接、美化或预设，顺带提醒刷新前别在旧页面点保存）。

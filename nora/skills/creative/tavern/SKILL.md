@@ -87,4 +87,4 @@ metadata:
    - **界面语言**：首次打开 SillyTavern 自动跟随手机／浏览器语言（同步入口 `?lang=` 参数），可在顶栏「用户设置 → 语言」手动切换简体中文／繁體中文／English；
    - **内嵌世界书**：`st.character.import` 会自动提取并绑定卡内 `character_book`，无需翻源码或另写脚本验证；
    - **预设新建／微调**：优先直接用 `st.preset.save`（`sampling` + `prompts` + `promptOrder`）配合 `st.preset.apply`（`presetName`）；外部 `.json` 直接用 `st.preset.apply`（`importFilePath`），空敏感占位键会自动安全剥离；
-   - **云端平台默认模型**：ClawNest 云端空白酒馆启动时已预接平台默认模型（`st.connection.get` 返回 `platformDefault`），聊剧情消耗平台点数（CSP），玩家可随时切换为自备外部 API Key。
+   - **云端平台默认模型与平台问题边界**：ClawNest 云端空白酒馆启动时已预接平台默认模型（连接配置档名 `ClawNest 平台默认（消耗 CSP）`，旧实例可能显示 `ClawNest 平台默认`；`st.connection.get` 返回 `platformDefault`），聊剧情消耗平台点数（CSP），玩家可随时切换为自备外部 API Key。CSP 仅首次开场白温和交底 1 次，导卡与游玩绝不重复追念；凡涉及任何 ClawNest 平台问题（如 CSP 余额、充值、计费细则、账号或容器平台问题），不维护平台 Wiki、不编造规则，直接自然指引玩家在 ClawChat 询问 **Milo**。

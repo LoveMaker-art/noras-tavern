@@ -30,7 +30,12 @@ export const DEFAULT_API_STATE_FILENAME = "vanilla-st-default-api.json";
 export const DEFAULT_API_STATE_SCHEMA = "nora-vanilla-st-default-api/1";
 export const SEEDED_BY_CLAWLING = "clawling-platform-default";
 export const DEFAULT_PROVIDER_NAME = "clawling";
-export const DEFAULT_PROFILE_LABEL = "ClawNest 平台默认";
+export const DEFAULT_PROFILE_LABEL = "ClawNest 平台默认（消耗 CSP）";
+export const LEGACY_DEFAULT_PROFILE_LABELS = Object.freeze(["ClawNest 平台默认"]);
+export const KNOWN_DEFAULT_PROFILE_LABELS = Object.freeze([
+  DEFAULT_PROFILE_LABEL,
+  ...LEGACY_DEFAULT_PROFILE_LABELS,
+]);
 export const DEFAULT_BILLING_SCOPE = "clawnest_csp";
 export const DEFAULT_BILLING_NOTICE =
   "当前使用 ClawNest 平台默认模型，酒馆对话会消耗平台点数（CSP）；随时可通过诺拉或 SillyTavern 设置切换为自备外部 API Key。";
@@ -69,6 +74,23 @@ const PLACEHOLDER_VALUE_RE =
 
 function isRecord(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function isKnownDefaultProfileLabel(label) {
+  return typeof label === "string" && KNOWN_DEFAULT_PROFILE_LABELS.includes(label);
+}
+
+function isLegacyDefaultProfileLabel(label) {
+  return typeof label === "string" && LEGACY_DEFAULT_PROFILE_LABELS.includes(label);
+}
+
+function seededProfileHasLegacyLabel(settingsObj, seededProfileId) {
+  if (!seededProfileId || !isRecord(settingsObj)) return false;
+  const ext = isRecord(settingsObj.extension_settings) ? settingsObj.extension_settings : {};
+  const connMgr = isRecord(ext.connectionManager) ? ext.connectionManager : {};
+  const profiles = Array.isArray(connMgr.profiles) ? connMgr.profiles.filter(isRecord) : [];
+  const seededProfile = profiles.find((p) => p.id === seededProfileId);
+  return Boolean(seededProfile && isLegacyDefaultProfileLabel(seededProfile.name));
 }
 
 function sha256Hex(value) {
@@ -448,7 +470,7 @@ function hasExistingChatCompletionSecret(secretsObj) {
       const val = typeof entry.value === "string" ? entry.value.trim() : "";
       if (val.length > 0) return true;
       const id = typeof entry.id === "string" ? entry.id.trim() : "";
-      return id.length > 0 && entry.label !== DEFAULT_PROFILE_LABEL;
+      return id.length > 0 && !isKnownDefaultProfileLabel(entry.label);
     });
   }
   return false;
@@ -509,7 +531,7 @@ function evaluateFirstTimeSettings(settingsObj, clawlingApi) {
   }
 
   const profile = profiles[0];
-  if (profile.name !== DEFAULT_PROFILE_LABEL) {
+  if (!isKnownDefaultProfileLabel(profile.name)) {
     return { isVeteranConfig: true, reusableDefaultProfile: null };
   }
   if (profile.api && profile.api !== "custom") {
@@ -546,9 +568,20 @@ function detectSettingsOrOtherSecretOverride(state, settingsObj, secretsObj) {
     const ext = isRecord(settingsObj.extension_settings) ? settingsObj.extension_settings : {};
     const connMgr = isRecord(ext.connectionManager) ? ext.connectionManager : {};
     const profiles = Array.isArray(connMgr.profiles) ? connMgr.profiles.filter(isRecord) : [];
-    const hasSeededProfile = profiles.some((p) => p.id === state.seededProfileId);
-    if (!hasSeededProfile || connMgr.selectedProfile !== state.seededProfileId) {
+    if (
+      profiles.length !== 1
+      || profiles[0].id !== state.seededProfileId
+      || connMgr.selectedProfile !== state.seededProfileId
+    ) {
       return "profile_changed";
+    }
+    const seededProfile = profiles[0];
+    if (
+      typeof seededProfile.name === "string"
+      && seededProfile.name.trim()
+      && !isKnownDefaultProfileLabel(seededProfile.name)
+    ) {
+      return "profile_renamed";
     }
   }
 
@@ -566,6 +599,13 @@ function detectCustomSecretOverride(state, secretsObj, currentKeySha256) {
   }
   const entryVal = typeof seededEntry.value === "string" ? seededEntry.value : "";
   if (!entryVal) return "custom_secret_empty";
+  if (
+    typeof seededEntry.label === "string"
+    && seededEntry.label.trim()
+    && !isKnownDefaultProfileLabel(seededEntry.label)
+  ) {
+    return "custom_secret_renamed";
+  }
 
   // If config.yaml key did NOT rotate, yet secrets.json value changed, user edited the key directly.
   if (state.keySha256 && currentKeySha256 === state.keySha256 && sha256Hex(entryVal) !== state.keySha256) {
@@ -590,6 +630,7 @@ function updateSeededSettings(settingsObj, state, clawling, seededSecretId) {
         if (!isRecord(entry) || entry.id !== state.seededProfileId) return entry;
         return {
           ...entry,
+          ...(isLegacyDefaultProfileLabel(entry.name) ? { name: DEFAULT_PROFILE_LABEL } : {}),
           model: clawling.defaultModel,
           "api-url": clawling.api,
           ...(seededSecretId ? { "secret-id": seededSecretId } : {}),
@@ -754,15 +795,20 @@ export function ensureDefaultVanillaStApi(options = {}) {
           {
             id: seededSecretId,
             value: clawling.apiKey,
-            label: activeState.profileName || DEFAULT_PROFILE_LABEL,
+            label: DEFAULT_PROFILE_LABEL,
             active: true,
           },
         ];
 
+        const profileLabelNeedsRefresh = seededProfileHasLegacyLabel(
+          settingsFile.data,
+          activeState.seededProfileId,
+        );
         const settingsChanged =
           clawling.api !== activeState.apiUrl
           || clawling.defaultModel !== activeState.model
-          || seededSecretId !== activeState.seededSecretId;
+          || seededSecretId !== activeState.seededSecretId
+          || profileLabelNeedsRefresh;
         const nextSettings = settingsChanged
           ? updateSeededSettings(settingsFile.data, activeState, clawling, seededSecretId)
           : null;
@@ -775,6 +821,7 @@ export function ensureDefaultVanillaStApi(options = {}) {
           apiUrl: clawling.api,
           model: clawling.defaultModel,
           seededSecretId,
+          profileName: DEFAULT_PROFILE_LABEL,
           keySha256: currentKeySha256,
           boundInstanceHash: nextBoundInstanceHash,
           userOverridden: false,
@@ -807,21 +854,37 @@ export function ensureDefaultVanillaStApi(options = {}) {
         return { status: "overridden", reason: secretDivergence, state: overriddenState };
       }
 
-      // Refresh only changed files (key rotation, endpoint/model update, or instance fingerprint binding)
+      // Refresh only changed files (key rotation, endpoint/model update, legacy label upgrade, or instance fingerprint binding)
       const seededEntry = secretsFile.data.api_key_custom[0];
       const secretValueChanged = sha256Hex(seededEntry.value) !== currentKeySha256;
+      const secretLabelNeedsRefresh = isLegacyDefaultProfileLabel(seededEntry.label);
       const keyHashChanged = activeState.keySha256 !== currentKeySha256;
-      const settingsChanged =
+      const profileLabelNeedsRefresh = seededProfileHasLegacyLabel(
+        settingsFile.data,
+        activeState.seededProfileId,
+      );
+      const stateProfileNameNeedsRefresh = isLegacyDefaultProfileLabel(activeState.profileName);
+      const configChanged =
         clawling.api !== activeState.apiUrl || clawling.defaultModel !== activeState.model;
+      const settingsChanged = configChanged || profileLabelNeedsRefresh;
+      const labelNeedsRefresh =
+        secretLabelNeedsRefresh || profileLabelNeedsRefresh || stateProfileNameNeedsRefresh;
       const boundInstanceChanged = nextBoundInstanceHash !== existingBoundHash;
 
-      if (secretValueChanged || keyHashChanged || settingsChanged || boundInstanceChanged) {
+      if (
+        secretValueChanged
+        || keyHashChanged
+        || settingsChanged
+        || labelNeedsRefresh
+        || boundInstanceChanged
+      ) {
         let nextSecrets = null;
-        if (secretValueChanged) {
+        if (secretValueChanged || secretLabelNeedsRefresh) {
           nextSecrets = structuredClone(secretsFile.data);
           nextSecrets.api_key_custom[0] = {
             ...nextSecrets.api_key_custom[0],
             value: clawling.apiKey,
+            ...(secretLabelNeedsRefresh ? { label: DEFAULT_PROFILE_LABEL } : {}),
           };
         }
         const nextSettings = settingsChanged
@@ -835,6 +898,7 @@ export function ensureDefaultVanillaStApi(options = {}) {
           schema: DEFAULT_API_STATE_SCHEMA,
           apiUrl: clawling.api,
           model: clawling.defaultModel,
+          ...(labelNeedsRefresh ? { profileName: DEFAULT_PROFILE_LABEL } : {}),
           keySha256: currentKeySha256,
           boundInstanceHash: nextBoundInstanceHash,
           updatedAt: nowIso,
@@ -842,9 +906,11 @@ export function ensureDefaultVanillaStApi(options = {}) {
         atomicWriteJsonSync(paths.statePath, nextState, 0o600);
         return {
           status: "refreshed",
-          reason: settingsChanged
+          reason: configChanged
             ? "clawling_config_refreshed"
-            : (secretValueChanged || keyHashChanged ? "clawling_key_rotated" : "instance_binding_refreshed"),
+            : (secretValueChanged || keyHashChanged
+              ? "clawling_key_rotated"
+              : (labelNeedsRefresh ? "profile_label_refreshed" : "instance_binding_refreshed")),
           state: nextState,
         };
       }

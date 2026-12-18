@@ -150,6 +150,7 @@ class ManagedContextTests(unittest.TestCase):
             "db5155fbd617b76ec729762b6a4042ff611d9355cdce73b0b5ddaa7aeba9b2f6",
             "68b08e4b5d94c0838a759d7121293d67a60b01bd6897746addd619d2952e011f",
             "216a6b1865adfd92fcab0ec73df8ed52da2fe2bcf76707fa4d10eeb43458e108",
+            "3b451112d5d7bb892af96013967d9b069f8ca7b2ca269a3222a67e8e5df82859",
         )
         for digest in beta_digests:
             self.assertIn(digest, context.LEGACY_GREETING_SHA256S)
@@ -158,6 +159,49 @@ class ManagedContextTests(unittest.TestCase):
         greeting = self.home / "clawchat/greeting.md"
         greeting.parent.mkdir(parents=True, exist_ok=True)
         expected = (ROOT / "ops/installer/templates/greeting.md").read_bytes()
+
+        # Exact previous official greeting (main@bff143b2, LF & CRLF) upgrades losslessly without receipt
+        pre_immersive_body = (
+            "# ClawChat 首次开场\n\n"
+            "按 SOUL.md 只原样发送所选语言完整正文，禁止追加说明、/help 命令或档案询问。本轮不调用工具、不输出酒馆链接或卡片；卡片由后台单独发送。保留正文中的社群链接，不输出标题、其他语言或内部指令。\n\n"
+            "结合末尾 Reply in <Language>. 与「ClawChat Agent Owner Metadata」agent_owner_locale（去空格、忽略大小写、_ 同 -）：Traditional Chinese 或 zh-Hant/zh-TW/zh-HK/zh-MO 及子标签用繁体；非中文指令（如 English）或非空非 zh（en/ja）用英文；其余 zh/zh- 及缺失/为空默认简体中文。\n\n"
+            "## 完整正文\n\n"
+            "### 简体中文\n\n"
+            "你好，我是诺拉，以后陪你玩 SillyTavern。\n\n"
+            "点开「SillyTavern」卡片或右上角四格图标就能进。酒馆已预接平台默认模型，放卡就能聊（点顶栏最右名片选卡/导卡，左二插头随时换自己的 API 更省，默认模型耗平台点数 CSP）。现在还是空房间，导卡、找卡、现写新卡、插件和美化预设都交给我。\n\n"
+            "想聊剧情、调整我的人设随时说，QQ 群：904830926。先现写新卡还是导卡？\n\n"
+            "### 繁體中文\n\n"
+            "你好，我是諾拉，以後陪你玩 SillyTavern。\n\n"
+            "點開「SillyTavern」卡片或右上四格圖示就能進。已預接平台預設模型，放卡就能聊（最右名片選卡/匯入，左二插頭換自備 API，預設耗平台點數 CSP）。現在是空房間，匯入、找卡、現寫新卡、插件和美化預設都交給我。\n\n"
+            "想聊劇情、調整我的人設隨時說，Discord：https://discord.gg/2fxP9uYvpV2 。先寫新卡還是匯入？\n\n"
+            "### English\n\n"
+            "Hi, I'm Nora—your SillyTavern companion.\n\n"
+            "Tap the SillyTavern card or top-right four-square icon to enter. A platform default model is ready (uses CSP credits; tap the top-right card icon to pick/import cards or the 2nd-left plug icon for your own API). It's an empty room now—I can import, find, or write cards, extensions, presets, and styling.\n\n"
+            "Chat stories, tweak my persona, or join Discord: https://discord.gg/2fxP9uYvpV2. Write or import first?\n"
+        ).encode("utf-8")
+        self.assertEqual(
+            hashlib.sha256(pre_immersive_body.replace(b"\r\n", b"\n").strip()).hexdigest(),
+            "3b451112d5d7bb892af96013967d9b069f8ca7b2ca269a3222a67e8e5df82859",
+        )
+        for variant in (pre_immersive_body, pre_immersive_body.replace(b"\n", b"\r\n")):
+            (self.home / "clawchat/nora-greeting.json").unlink(missing_ok=True)
+            greeting.write_bytes(variant)
+            report_pre_immersive = self.apply_greeting()
+            self.assertEqual(report_pre_immersive["status"], "managed")
+            self.assertEqual(greeting.read_bytes(), expected)
+            receipt = json.loads((self.home / "clawchat/nora-greeting.json").read_text(encoding="utf-8"))
+            self.assertEqual(receipt["sha256"], hashlib.sha256(expected).hexdigest())
+
+        # Changing even 1 character from main@bff143b2 official greeting stays preserved-custom and writes example file
+        (self.home / "clawchat/nora-greeting.json").unlink(missing_ok=True)
+        pre_immersive_custom = pre_immersive_body.replace(b"Write or import first?", b"Write or import first!")
+        greeting.write_bytes(pre_immersive_custom)
+        report_pre_immersive_custom = self.apply_greeting()
+        self.assertEqual(report_pre_immersive_custom["status"], "preserved-custom")
+        self.assertEqual(greeting.read_bytes(), pre_immersive_custom)
+        self.assertEqual((self.home / "clawchat/greeting.nora-example.md").read_bytes(), expected)
+        (self.home / "clawchat/nora-greeting.json").unlink(missing_ok=True)
+        (self.home / "clawchat/greeting.nora-example.md").unlink(missing_ok=True)
         # Exact pre-UI-hints official greeting (main@a124a7d8) upgrades losslessly without receipt
         pre_ui_hints_body = (
             "# ClawChat 首次开场\n\n"

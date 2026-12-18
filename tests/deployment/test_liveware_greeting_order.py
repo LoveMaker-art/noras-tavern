@@ -310,7 +310,7 @@ class EntryNoticeTests(unittest.TestCase):
 
 # Managed multilingual, text-only first greeting (formerly test_greeting_template.py).
 class GreetingTemplateTests(unittest.TestCase):
-    def test_language_bodies_keep_current_content_and_community_links(self):
+    def test_language_bodies_keep_immersive_host_copy_without_ui_coords_or_community_links(self):
         prompt = (ROOT / "ops/installer/templates/greeting.md").read_text(encoding="utf-8")
         routing = prompt.split("## 完整正文", 1)[0]
         self.assertIn("agent_owner_locale", routing)
@@ -320,38 +320,45 @@ class GreetingTemplateTests(unittest.TestCase):
         self.assertIn("简体中文", routing)
         self.assertIn("/help", routing)
         self.assertIn("本轮不调用工具、不输出酒馆链接或卡片", routing)
-        self.assertIn("保留正文中的社群链接", routing)
+        self.assertNotIn("保留正文中的社群链接", routing)
+        self.assertIn("社群链接", routing)
         self.assertIn("卡片由后台单独发送", prompt)
         self.assertLessEqual(len(routing.splitlines()), 9)
         self.assertLess(len(routing), 330)
         for locale in ("zh-Hant", "zh-TW", "zh-HK", "zh-MO"):
             self.assertIn(locale, routing)
         for obsolete in ("app-link", "Python", "python", "HERMES_HOME", "## 用户选择之后", ".apps.clawling.io",
-                         "消息下方", "```", "references/starter-stories.md"):
+                         "消息下方", "```", "references/starter-stories.md", "904830926", "discord.gg", "零魔改"):
             self.assertNotIn(obsolete, prompt)
         for language in ("简体中文", "繁體中文", "English"):
             heading = "### " + language
             self.assertEqual(prompt.count(heading), 1)
-            body = prompt.split(heading, 1)[1].split("### ", 1)[0]
+            body = prompt.split(heading, 1)[1].split("### ", 1)[0].strip()
             self.assertIn("SillyTavern", body)
             self.assertNotIn("Story Profile", body)
+            for forbidden_coord in ("最右名片", "左二插头", "左二插頭", "四格图标", "四格圖示", "top-right card icon", "2nd-left plug icon", "four-square"):
+                self.assertNotIn(forbidden_coord.lower(), body.lower())
             if language == "简体中文":
-                self.assertIn("904830926", body)
-                self.assertNotIn("discord.gg", body)
-                self.assertIn("四格图标", body)
-                self.assertIn("调整我的人设", body)
+                self.assertLessEqual(len(body), 330)
+                self.assertIn("故事酒馆的主理人", body)
+                self.assertIn("对面的座位还空着", body)
+                self.assertIn("平台点数（CSP）", body)
                 self.assertIn("API", body)
-                self.assertIn("找卡", body)
+                self.assertTrue(body.endswith("？"))
             elif language == "繁體中文":
-                self.assertIn("https://discord.gg/2fxP9uYvpV2", body)
-                self.assertNotIn("904830926", body)
+                self.assertLessEqual(len(body), 330)
+                self.assertIn("故事酒館的主理人", body)
+                self.assertIn("對面的座位還空著", body)
+                self.assertIn("平台點數（CSP）", body)
                 self.assertIn("API", body)
-                self.assertIn("找卡", body)
+                self.assertTrue(body.endswith("？"))
             else:
-                self.assertIn("https://discord.gg/2fxP9uYvpV2", body)
-                self.assertNotIn("904830926", body)
+                self.assertLessEqual(len(body), 920)
+                self.assertIn("story tavern", body.lower())
+                self.assertIn("empty", body.lower())
+                self.assertIn("CSP", body)
                 self.assertIn("API", body)
-                self.assertIn("import", body.lower())
+                self.assertTrue(body.endswith("?"))
         for retired in (
             "陈屿的苏州雨巷",
             "许清禾的厦门海风",
