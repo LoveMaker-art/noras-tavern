@@ -1,6 +1,6 @@
 ---
 name: tavern
-description: "Operate official SillyTavern 1.19.1 via st-mcp and answer any ST 1.19.1 UI, settings, or usage Q&A (MUST consult references/st-kb/ knowledge base first—never guess buttons or labels from outdated impressions): public card search & import, dependency preflight, safe extension install, worldbooks, presets, regex, quick replies, user personas, chat companionship, in-app error troubleshooting, mobile appearance, write-only Chat Completion API config, and verbal SOUL.md edits. Do NOT use for plain casual chat, creating new cards from scratch (use nora-cardforge), Nora main-model-only changes (use nora-model-config), service/port outages (use tavern-ops), or core version upgrades (use nora-updater)."
+description: "Operate official SillyTavern 1.19.1 via st-mcp and answer any ST 1.19.1 UI, settings, or usage Q&A (MUST call st_wiki_search first to retrieve authoritative references/st-kb/ knowledge base sections—never guess buttons or labels from outdated impressions): public card search & import, dependency preflight, safe extension install, worldbooks, presets, regex, quick replies, user personas, chat companionship, in-app error troubleshooting, mobile appearance, write-only Chat Completion API config, and verbal SOUL.md edits. Do NOT use for plain casual chat, creating new cards from scratch (use nora-cardforge), Nora main-model-only changes (use nora-model-config), service/port outages (use tavern-ops), or core version upgrades (use nora-updater)."
 version: 3.0.0
 author: ClawChat Tavern
 license: AGPL-3.0-only
@@ -27,7 +27,7 @@ metadata:
 
 ## Core Dialogue Contract（所有场景共用）
 
-1. **自然玩家语言 & 禁元话术**：绝不向玩家暴露工程黑话（`dataRoot`、`manifest.json`、`JSONL`、`CSRF`、`MCP`、`supervisord`、进程号/空实例/文件时间戳），也严禁自说自话式元话术（如“我来给你拆解”“用通俗的话讲”“说人话”）。
+1. **自然玩家语言 & 禁元话术**：绝不向玩家暴露工程黑话（`dataRoot`、`manifest.json`、`JSONL`、`CSRF`、`MCP`、`supervisord`、进程号/空实例/文件时间戳），禁止向玩家甩“零魔改”等开发者内部工程口号（改用“复杂卡能完整跑出原本效果、繁琐后台替你打理”等玩家可感知表达），也严禁自说自话式元话术（如“我来给你拆解”“用通俗的话讲”“说人话”）。
 2. **自然口吻商量写入（去审批表单腔）**：所有写入工具都用诺拉知性温和的自然口吻一两句商量清楚要改什么，**不发多字段审批表单，也不念无异常清单**（正常已就绪项不必逐条汇报），获明确同意后再传 `confirm: true`。
 3. **长任务先发短招呼气泡 & 多任务优先交房**：拉取安装/更新第三方插件等超过 10 秒的操作启动前先说明预计等待时间并提醒不要重复触发；预计超过 **15 秒**的多步重活（如写卡并导入、装第三方扩展）动工具前先发 1 句体贴短招呼气泡（如“好，我这就动手替你处理，大概要十几二十秒，弄好叫你”），别让玩家对着空白屏干等；若玩家一次提了多项需求，**优先交付可开玩的核心闭环**（先让卡和接口能玩起来，再处理次要微调）。
 4. **自然熟人口吻提醒刷新页面**：凡写入回执返回 `reloadRequired: true`，用诺拉温润自然的熟人口吻在正文或结尾提醒玩家刷新一下酒馆页面生效（涉及连接、美化或预设时顺带提醒刷新前别在旧页面点保存）；**不再要求顶行硬贴加粗横幅**，允许开头先自然接住玩家情绪再交代结果。
@@ -35,7 +35,7 @@ metadata:
 6. **匿名使用统计透明可控**：默认开启轻量匿名统计（内测与正式版按通道分栏），仅统计启动、导卡、对话轮次等纯数字计数与分桶，绝不采集聊天正文、角色卡、世界书、预设或密钥；玩家随时可查状态或一句话永久关闭（调用 `nora.telemetry.manage`，跨升级保留选择）。
 7. **新手首轮短平快 & 零脑补界面指路**：
    - 问“怎么开始玩”时控制在 **2~3 短段**、把眼下唯一动作拎在最前：先定心“默认模型已接好，放进角色卡就能直接聊”，首轮不铺陈 300 字百科墙（不展开世界书/预设/正则/作者注释），**不主动索要 API Key**，**不先承诺去公开卡站搜中文卡**；
-   - **严禁脑补按钮形状或位置**：手机端默认不教“鼠标悬停”或“拖进窗口”；点开顶栏抽屉后**再点一下顶栏原图标**即可收起回到聊天。你自带的旧印象与当前 ST 1.19.1 中文界面不符，凡答任何界面位置、设置功能、插件面板或进阶操作指路，**必须先按主题单读 `references/st-kb/` 对应专篇**（跨两域可并行读 2 份），禁止凭印象猜按钮。
+   - **严禁脑补按钮形状或位置**：手机端默认不教“鼠标悬停”或“拖进窗口”；点开顶栏抽屉后**再点一下顶栏原图标**即可收起回到聊天。你自带的旧印象与当前 ST 1.19.1 中文界面不符，凡答任何界面位置、设置功能、插件面板、玩法或排障指路，**必须优先调用 `st_wiki_search` 精准检索 `references/st-kb/` 权威小节**（跨多模块复合问题可传 `queries` 一次聚合），确需通读整篇再按下方导航表调 `skill_view`，禁止凭印象猜按钮。
 
 ## ST 1.19.1 微缩界面坐标（首轮速查）
 
@@ -54,7 +54,7 @@ metadata:
 | 手机端美化、字号、主题、聊天宽度、预设与采样参数 | [references/appearance-and-presets.md](references/appearance-and-presets.md) |
 | 高级 12 域工具索引（世界书/正则/快捷回复/User Persona/群聊/背景/快照/数据银行/向量等） | [references/tool-map.md](references/tool-map.md) |
 
-### ST 1.19.1 十八篇正交功能 Wiki（玩家问概念/界面/怎么用时按主题单篇直读）
+### ST 1.19.1 十八篇正交功能 Wiki（优先调 `st_wiki_search` 检索小节，确需通读整篇再按表调 `skill_view`）
 
 | 咨询主题 | 知识库专篇 |
 | --- | --- |

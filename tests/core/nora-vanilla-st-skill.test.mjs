@@ -682,10 +682,10 @@ test('L2 live-audit prompt tightening (E-01, E-07, E-21, E-23) is enforced acros
     const agents = read('nora/AGENTS.md');
     const skillBundle = read('nora/skills/creative/tavern/SKILL.md') + '\n' + readAllTavernModularRefs();
 
-    // Keep nora/AGENTS.md slim under the US-002 context budget (<= 30 lines / <= 2,800 chars, including 18-module + 5-ref pure functional index)
+    // Keep nora/AGENTS.md slim under the US-002 context budget (<= 30 lines / <= 2,200 chars, zero hardcoded st-kb filenames)
     const agentsLines = agents.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n');
     assert.ok(agentsLines.length <= 30, `nora/AGENTS.md has ${agentsLines.length} lines (>30)`);
-    assert.ok(agents.length <= 2800, `nora/AGENTS.md has ${agents.length} chars (>2800)`);
+    assert.ok(agents.length <= 2200, `nora/AGENTS.md has ${agents.length} chars (>2200)`);
 
     // E-01, E-07, E-21 core security & dialogue redlines stay enforced directly in nora/AGENTS.md
     assert.match(agents, /已接收（不回显）/, 'nora/AGENTS.md must require「已接收（不回显）」for API keys');
@@ -924,10 +924,10 @@ test('hermes-context-persona-overhaul (US-002 & US-003): SOUL 7-section voice, s
     assert.match(soul, /打破“每轮固定两行对联”的节拍/);
     assert.match(soul, /戒掉常见 AI 腔与说教/);
 
-    // 3. AGENTS.md slim budget (<= 30 lines / <= 2,800 chars) with zero security weakening
+    // 3. AGENTS.md slim budget (<= 30 lines / <= 2,200 chars) with zero security weakening
     const agentsLines = agents.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n');
     assert.ok(agentsLines.length <= 30, `nora/AGENTS.md exceeds 30 lines (${agentsLines.length})`);
-    assert.ok(agents.length <= 2800, `nora/AGENTS.md exceeds 2,800 chars (${agents.length})`);
+    assert.ok(agents.length <= 2200, `nora/AGENTS.md exceeds 2,200 chars (${agents.length})`);
 
     // 4. nora-cardforge SKILL.md description length must not regress past baseline (253 chars)
     const cardforgeDescMatch = cardforgeSkill.match(/^description:\s*"([^"\n]+)"$/m);
@@ -1926,7 +1926,7 @@ test('st-wiki-18mod-rebuild (Stage 1 / US-001): 18 orthogonal single-module guid
     }
 });
 
-test('st-wiki-18mod-rebuild (Stage 2 / US-002): nora/AGENTS.md pure functional 18-module + 5-ref index, anti-old-impression rule, zero patch fragments, budget <=30 lines / <=2800 chars, and tavern/SKILL.md sync', () => {
+test('st-wiki-18mod-rebuild (Stage 2 / US-002): nora/AGENTS.md zero-filename decoupling (<=30 lines / <=2200 chars), mandatory st_wiki_search rule, no player-facing "零魔改" slogan, SKILL/ADR 0018/public docs sync', () => {
     const agents = read('nora/AGENTS.md');
     const skill = read('nora/skills/creative/tavern/SKILL.md');
 
@@ -1950,7 +1950,7 @@ test('st-wiki-18mod-rebuild (Stage 2 / US-002): nora/AGENTS.md pure functional 1
         '17-maintenance.md',
         '18-extensions.md',
     ];
-    const expectedActionRefs = [
+    const actionRefFiles = [
         'card-finder-and-import.md',
         'api-config.md',
         'companionship-and-troubleshoot.md',
@@ -1975,10 +1975,10 @@ test('st-wiki-18mod-rebuild (Stage 2 / US-002): nora/AGENTS.md pure functional 1
         '09-extensions-and-troubleshooting.md',
     ];
 
-    // 1. Strict line & character budgets for nora/AGENTS.md (<= 30 lines, <= 2,800 chars)
+    // 1. Strict line & character budgets for nora/AGENTS.md (<= 30 lines, <= 2,200 chars)
     const agentsLines = agents.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n');
     assert.ok(agentsLines.length <= 30, `nora/AGENTS.md exceeds 30 lines: ${agentsLines.length}`);
-    assert.ok(agents.length <= 2800, `nora/AGENTS.md exceeds 2,800 chars: ${agents.length}`);
+    assert.ok(agents.length <= 2200, `nora/AGENTS.md exceeds 2,200 chars: ${agents.length}`);
 
     // 2. Exact 6 top-level skill routes preserved with zero regression
     const routes = [...agents.matchAll(/^- `([^`]+)`：/gm)].map((m) => m[1]).sort();
@@ -1991,30 +1991,36 @@ test('st-wiki-18mod-rebuild (Stage 2 / US-002): nora/AGENTS.md pure functional 1
         'tavern-ops',
     ]);
 
-    // 3. Remove "需操作时才加载" loophole; enforce plain anti-old-impression must-check rule
+    // 3. Mandatory st_wiki_search lookup rule & anti-old-impression guardrail in nora/AGENTS.md
     assert.doesNotMatch(agents, /需操作时按最小必要原则|需操作时才加载/);
     assert.match(agents, /纯闲聊不加载/);
     assert.match(agents, /旧印象[\s\S]{0,40}1\.19\.1/);
+    assert.match(agents, /st_wiki_search/);
+    assert.match(agents, /queries/);
     assert.match(agents, /skill_view/);
-    assert.match(agents, /并行读\s*2\s*份/);
     assert.match(agents, /不准凭印象猜按钮|禁止凭印象猜按钮/);
 
-    // 4. Complete 18 st-kb short filenames + 5 references/ action files under ## 技能分工
+    // 4. Zero hardcoded dead filenames (01-ui.md..18-extensions.md, 5 action refs, or retired KB files) in nora/AGENTS.md
     const routingSection = agents.split('## 技能分工')[1].split('## 全局安全与执行红线')[0];
-    assert.ok(routingSection.includes('references/st-kb/'), 'nora/AGENTS.md must index references/st-kb/');
-    assert.ok(routingSection.includes('references/'), 'nora/AGENTS.md must index references/');
+    assert.ok(!agents.includes('references/st-kb/'), 'nora/AGENTS.md must not hardcode references/st-kb/ path list');
     for (const modFile of expectedModules) {
-        assert.ok(routingSection.includes(modFile), `nora/AGENTS.md missing st-kb module in index: ${modFile}`);
+        assert.ok(!agents.includes(modFile), `nora/AGENTS.md must not hardcode st-kb filename: ${modFile}`);
     }
-    for (const refFile of expectedActionRefs) {
-        assert.ok(routingSection.includes(refFile), `nora/AGENTS.md missing action reference in index: ${refFile}`);
+    for (const refFile of actionRefFiles) {
+        assert.ok(!agents.includes(refFile), `nora/AGENTS.md must not hardcode action reference filename: ${refFile}`);
     }
     for (const retired of retiredKbFiles) {
         const retiredRe = new RegExp(`(?<![A-Za-z0-9_-])${retired.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`);
         assert.doesNotMatch(agents, retiredRe, `nora/AGENTS.md must not reference retired KB file: ${retired}`);
     }
 
-    // 5. Pure functional index: zero single-point bug-patch fragments or forbidden wording
+    // 5. Prohibit player-facing developer engineering slogans like "零魔改" while retaining "原版 SillyTavern" identity
+    assert.match(agents, /原版 SillyTavern/);
+    assert.match(agents, /禁止向玩家|严禁向玩家/);
+    assert.match(agents, /(?:禁止|严禁)向玩家[\s\S]{0,30}零魔改/);
+    assert.match(skill, /(?:禁止|严禁)向玩家[\s\S]{0,30}零魔改/);
+
+    // 6. Zero single-point bug-patch fragments or forbidden wording in routing section
     for (const patchFragment of [
         '插头5步',
         '插头 5 步',
@@ -2036,19 +2042,49 @@ test('st-wiki-18mod-rebuild (Stage 2 / US-002): nora/AGENTS.md pure functional 1
         '大白话',
         '**请先刷新 SillyTavern 页面再继续操作**',
     ]) {
-        assert.ok(!routingSection.includes(patchFragment), `nora/AGENTS.md routing index must not contain patch fragment or forbidden token: ${patchFragment}`);
+        assert.ok(!routingSection.includes(patchFragment), `nora/AGENTS.md routing section must not contain patch fragment or forbidden token: ${patchFragment}`);
     }
 
-    // 6. tavern/SKILL.md single-line quoted YAML description enforces ST 1.19.1 KB lookup & anti-old-impression rule
+    // 7. tavern/SKILL.md enforces st_wiki_search first (with queries support), skill_view on-demand, and preserves 18-module table
     const fmMatch = skill.match(/^---\n([\s\S]*?)\n---/);
     assert.ok(fmMatch, 'tavern/SKILL.md must have YAML frontmatter');
     const descMatch = fmMatch[1].match(/^description:\s*"([^"\n]+)"$/m);
     assert.ok(descMatch, 'tavern/SKILL.md description must be a quoted single-line YAML string');
     assert.match(descMatch[1], /1\.19\.1/);
+    assert.match(descMatch[1], /st_wiki_search/);
     assert.match(descMatch[1], /st-kb|knowledge base/i);
     assert.match(descMatch[1], /never guess|do not guess|outdated/i);
+    assert.match(skill, /优先调用\s*`st_wiki_search`|优先调\s*`st_wiki_search`/);
+    assert.match(skill, /queries/);
+    assert.match(skill, /skill_view/);
 
-    // 7. Zero literal 白话 / 大白话 and zero hard top-line refresh banner across entire nora/ tree
+    // 8. ADR 0018 & public docs synchronized
+    const adrPath = 'docs/adr/0018-section-level-bm25-st-wiki-search-plugin.md';
+    assert.ok(fs.existsSync(path.join(root, adrPath)), `Missing ADR 0018: ${adrPath}`);
+    const adr0018 = read(adrPath);
+    assert.match(adr0018, /# ADR 0018:/);
+    assert.match(adr0018, /状态：Accepted/);
+    assert.match(adr0018, /nora-st-wiki/);
+    assert.match(adr0018, /st_wiki_search/);
+    assert.match(adr0018, /toolset="project"/);
+    assert.match(adr0018, /BM25/);
+
+    const adrReadme = read('docs/adr/README.md');
+    assert.ok(adrReadme.includes('0018-section-level-bm25-st-wiki-search-plugin.md'), 'docs/adr/README.md must index ADR 0018');
+
+    const rootReadme = read('README.md');
+    const noraReadme = read('nora/README.md');
+    const deployReadme = read('deployment/README.md');
+    const productNora = read('docs/product/nora.md');
+    assert.match(rootReadme, /nora-st-wiki/);
+    assert.match(rootReadme, /st_wiki_search/);
+    assert.match(noraReadme, /plugins\/nora-st-wiki\//);
+    assert.match(noraReadme, /st_wiki_search/);
+    assert.match(deployReadme, /nora-st-wiki/);
+    assert.match(productNora, /nora-st-wiki/);
+    assert.match(productNora, /st_wiki_search/);
+
+    // 9. Zero literal 白话 / 大白话 and zero hard top-line refresh banner across entire nora/ tree
     for (const fullPath of walkFiles(path.join(root, 'nora'))) {
         const rel = path.relative(root, fullPath);
         if (!rel.endsWith('.md')) continue;

@@ -23,6 +23,7 @@ ADR 保留作出决策时的背景、备选项和取舍。当前适用范围同�
 | [ADR 0015: 退役仓内魔改酒馆引擎并精简 3.0 核心发布流水线](0015-retire-modded-tavern-and-streamline-v3-release.md) | Accepted；剥离 v2.x 魔改引擎与 4 个旧扩展（归档于 `archive/v2-modded-tavern-final`），收敛云端核心发布并保留 `tavern-release/v2` 与 3.0 原版 ST 兼容迁移。 |
 | [ADR 0016: 云端空白酒馆默认 API 同步预接与永久用户让权](0016-cloud-default-st-api-seeding-and-user-override.md) | Accepted；ClawNest 空白 ST 启动前同步预接 `providers.clawling`，老用户 100% 跳过，改配／删 Key 永久置 `userOverridden: true` 让权，克隆换 Key 原地防串线。 |
 | [ADR 0017: Hermes 原生上下文瘦身、动态语感回声与无损人格升级](0017-hermes-native-context-hygiene-and-lossless-soul-upgrade.md) | Accepted；幂等收敛 Hermes `config.yaml`（关 3 编程纪律、禁 6 工具集与 57 内置技能、条件关 `holographic`）、注册零依赖 `nora-voice-echo` 与 SHA-256 白名单无损升级 `SOUL.md`/`greeting.md`。 |
+| [ADR 0018: 基于零依赖小节级加权 BM25 插件的 SillyTavern 1.19.1 Wiki 自动检索与 AGENTS.md 零文件名解耦](0018-section-level-bm25-st-wiki-search-plugin.md) | Accepted；新增零依赖受管插件 `nora-st-wiki`（首轮直出 `st_wiki_search`，`mtime_ns` 热刷新 + 加权 BM25 + 俗称同义词 + `queries` 跨篇聚合 + 宽泛保底），彻底清除 `nora/AGENTS.md` 死文件名列表并收敛回 `<= 30` 行 / `<= 2,200` 字符。 |
 
 <a id="core-scope"></a>
 ## 核心适用范围与来源
