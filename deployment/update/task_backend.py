@@ -56,7 +56,7 @@ def roots(args, update):
             try:
                 tx_record = read(tx_file)
                 active_op = args.operation_id or getattr(getattr(sys, '_nora_operation_delegate', None), 'operation_id', None)
-                if (tx_record.get('schema') == 1
+                if (tx_record.get('schema') in (1, 2)
                         and tx_record.get('runtimeMode') == 'vanilla-st'
                         and tx_record.get('status') == 'committed'
                         and (active_op is None or tx_record.get('operationId') == active_op)
@@ -203,6 +203,133 @@ def verify_prior_landed_installation(args, update, home, root, file, previous, *
     return 'verified', full_journal
 
 
+def _vanilla_st_effects(args, update, home, root, file, previous):
+    """Self-contained state machine for all 3.0 vanilla-st transactions (schema 1 & 2).
+
+    Never falls back to legacy 1.x recovery.py.
+    """
+    schema = previous.get('schema')
+    backup_str = previous.get('backup')
+    if (type(schema) is not int or schema not in (1, 2)
+            or not isinstance(backup_str, str) or not backup_str
+            or not Path(backup_str).is_absolute()):
+        return {'effectState': 'unknown', 'recoveryOutcome': 'recovery-required',
+            'canRecover': False, 'canResume': False, 'reason': 'vanilla_st_transaction_invalid'}
+    backup_dir = Path(backup_str)
+    tx_status = previous.get('status')
+    tx_op = previous.get('operationId')
+    same_op = args.operation_id is not None and tx_op == args.operation_id
+
+    def _backup_owned_dir():
+        if backup_dir.parent != root / 'tavern-backups':
+            return False
+        if any(part.is_symlink() for part in (backup_dir, *backup_dir.parents)):
+            return False
+        return backup_dir.is_dir()
+
+    if tx_status == 'committed':
+        if same_op:
+            current = status(args, update)
+            if current['version'] != previous.get('version'):
+                raise failure('已提交事务与当前已安装版本不一致。')
+            return {'effectState': 'changed', 'recoveryOutcome': 'not-required', 'canRecover': False,
+                'canResume': True, 'status': 'committed', 'operationId': args.operation_id,
+                'version': current['version'], 'commit': current['commit']}
+        verify_closed_history(args, update, root, file, previous, previous.get('version'))
+        return {'effectState': 'untouched', 'recoveryOutcome': 'not-required', 'canRecover': False,
+            'canResume': False, 'status': 'committed', 'operationId': tx_op,
+            'reason': 'vanilla_st_committed_verified'}
+
+    if tx_status == 'restored':
+        recovery_val = previous.get('recovery')
+        if isinstance(recovery_val, str) and recovery_val.startswith('files-restored-start-failed'):
+            return {'effectState': 'restored', 'recoveryOutcome': 'files-restored-start-failed',
+                'canRecover': True, 'canResume': False, 'status': 'restored', 'operationId': tx_op,
+                'reason': 'vanilla_st_start_failed'}
+        if recovery_val == 'restored' or (schema == 1 and recovery_val is None):
+            try:
+                receipt, _ = installed_identity(update, root, verify_contents=True)
+            except Exception as error:
+                return {'effectState': 'unknown', 'recoveryOutcome': 'recovery-required',
+                    'canRecover': False, 'canResume': False, 'status': 'restored', 'operationId': tx_op,
+                    'reason': str(error)}
+            if schema == 2:
+                before_ver = previous.get('beforeVersion')
+                if before_ver is not None and receipt.get('version') != before_ver:
+                    return {'effectState': 'unknown', 'recoveryOutcome': 'recovery-required',
+                        'canRecover': False, 'canResume': False, 'status': 'restored', 'operationId': tx_op,
+                        'reason': 'vanilla_st_restored_version_mismatch'}
+            b_receipt = update.backup_receipt(root, backup_dir) if _backup_owned_dir() else None
+            if not b_receipt or b_receipt.get('status') != 'restored':
+                return {'effectState': 'unknown', 'recoveryOutcome': 'recovery-required',
+                    'canRecover': False, 'canResume': False, 'status': 'restored', 'operationId': tx_op,
+                    'reason': 'vanilla_st_backup_receipt_unverified'}
+            try:
+                if read(file) != previous:
+                    return {'effectState': 'unknown', 'recoveryOutcome': 'recovery-required',
+                        'canRecover': False, 'canResume': False, 'status': 'restored', 'operationId': tx_op,
+                        'reason': 'vanilla_st_transaction_changed'}
+            except Exception as error:
+                return {'effectState': 'unknown', 'recoveryOutcome': 'recovery-required',
+                    'canRecover': False, 'canResume': False, 'status': 'restored', 'operationId': tx_op,
+                    'reason': str(error)}
+            if same_op:
+                return {'effectState': 'restored', 'recoveryOutcome': 'restored-and-verified',
+                    'canRecover': False, 'canResume': False, 'status': 'restored', 'operationId': tx_op,
+                    'reason': 'vanilla_st_restored_verified'}
+            return {'effectState': 'untouched', 'recoveryOutcome': 'not-required',
+                'canRecover': False, 'canResume': False, 'status': 'restored', 'operationId': tx_op,
+                'reason': 'vanilla_st_restored_verified'}
+        return {'effectState': 'unknown', 'recoveryOutcome': 'recovery-required',
+            'canRecover': False, 'canResume': False, 'status': 'restored', 'operationId': tx_op,
+            'backup': backup_str, 'reason': f'vanilla_st_restored_unrecognized: {recovery_val}; backup={backup_str}'}
+
+    if tx_status == 'prepared':
+        trees_dir = backup_dir / 'trees'
+        if not _backup_owned_dir() or trees_dir.is_symlink():
+            return {'effectState': 'unknown', 'recoveryOutcome': 'recovery-required',
+                'canRecover': False, 'canResume': False, 'status': 'prepared', 'operationId': tx_op,
+                'backup': backup_str, 'reason': f'vanilla_st_prepared_backup_invalid: {backup_str}'}
+        has_trees = trees_dir.exists() and (not trees_dir.is_dir() or any(trees_dir.iterdir()))
+        has_swaps = bool(previous.get('appliedSwaps'))
+        phase_ok = (previous.get('phase') == 'prepared') if schema == 2 else (previous.get('phase') in (None, 'prepared'))
+        if phase_ok and not has_swaps and not has_trees:
+            try:
+                installed_identity(update, root, verify_contents=True)
+                if read(file) != previous:
+                    raise failure('事务记录在核验期间变化')
+            except Exception as error:
+                return {'effectState': 'unknown', 'recoveryOutcome': 'recovery-required',
+                    'canRecover': False, 'canResume': False, 'status': 'prepared', 'operationId': tx_op,
+                    'backup': backup_str, 'reason': str(error)}
+            return {'effectState': 'untouched', 'recoveryOutcome': 'not-required',
+                'canRecover': False, 'canResume': False, 'status': 'prepared', 'operationId': tx_op,
+                'reason': 'vanilla_st_prepared_untouched'}
+        return {'effectState': 'unknown', 'recoveryOutcome': 'recovery-required',
+            'canRecover': False, 'canResume': False, 'status': 'prepared', 'operationId': tx_op,
+            'backup': backup_str, 'reason': f'vanilla_st_prepared_with_backup_trees: {backup_str}'}
+
+    if tx_status == 'applying':
+        if (schema == 2 and isinstance(previous.get('appliedSwaps'), list)
+                and _backup_owned_dir() and update.backup_receipt(root, backup_dir) is not None):
+            return {'effectState': 'changed', 'recoveryOutcome': 'recovery-required',
+                'canRecover': True, 'canResume': False, 'status': 'applying', 'operationId': tx_op,
+                'reason': 'vanilla_st_interrupted'}
+        return {'effectState': 'unknown', 'recoveryOutcome': 'recovery-required',
+            'canRecover': False, 'canResume': False, 'status': 'applying', 'operationId': tx_op,
+            'backup': backup_str, 'reason': f'vanilla_st_applying_unrecoverable: {backup_str}'}
+
+    if tx_status == 'recovery-failed':
+        return {'effectState': 'unknown', 'recoveryOutcome': 'recovery-required',
+            'canRecover': False, 'canResume': False, 'status': 'recovery-failed', 'operationId': tx_op,
+            'backup': backup_str,
+            'reason': f'vanilla_st_recovery_failed: {previous.get("error") or ""}; backup={backup_str}'}
+
+    return {'effectState': 'unknown', 'recoveryOutcome': 'recovery-required',
+        'canRecover': False, 'canResume': False, 'status': tx_status, 'operationId': tx_op,
+        'backup': backup_str, 'reason': f'vanilla_st_unknown_status: {tx_status}; backup={backup_str}'}
+
+
 def effects(args, update):
     home, root, _ = roots(args, update)
     file = root / 'tavern-updates/transaction.json'
@@ -220,21 +347,8 @@ def effects(args, update):
         return {'effectState': 'untouched', 'recoveryOutcome': 'not-required', 'canRecover': False,
             'canResume': False, 'status': 'committed', 'operationId': None,
             'reason': 'legacy_committed_verified'}
-    if (previous.get('schema') == 1 and previous.get('runtimeMode') == 'vanilla-st'
-            and previous.get('status') == 'committed'
-            and set(previous).issubset({'schema', 'status', 'version', 'runtimeMode', 'backup', 'operationId'})
-            and isinstance(previous.get('backup'), str) and Path(previous['backup']).is_absolute()):
-        if args.operation_id is not None and previous.get('operationId') == args.operation_id:
-            current = status(args, update)
-            if current['version'] != previous['version']:
-                raise failure('已提交事务与当前已安装版本不一致。')
-            return {'effectState': 'changed', 'recoveryOutcome': 'not-required', 'canRecover': False,
-                'canResume': True, 'status': 'committed', 'operationId': args.operation_id,
-                'version': current['version'], 'commit': current['commit']}
-        verify_closed_history(args, update, root, file, previous, previous['version'])
-        return {'effectState': 'untouched', 'recoveryOutcome': 'not-required', 'canRecover': False,
-            'canResume': False, 'status': 'committed', 'operationId': previous.get('operationId'),
-            'reason': 'vanilla_st_committed_verified'}
+    if previous.get('runtimeMode') == 'vanilla-st':
+        return _vanilla_st_effects(args, update, home, root, file, previous)
     plan = previous.get('recoveryPlan')
     if (args.operation_id is not None and previous.get('operationId') != args.operation_id
             and previous.get('schema') == 1 and previous.get('status') in ('committed', 'restored')
@@ -295,7 +409,7 @@ def verify_committed(args, update):
     tx_file = root / 'tavern-updates/transaction.json'
     if tx_file.exists():
         tx_record = read(tx_file)
-        if (tx_record.get('schema') == 1 and tx_record.get('runtimeMode') == 'vanilla-st'
+        if (tx_record.get('schema') in (1, 2) and tx_record.get('runtimeMode') == 'vanilla-st'
                 and tx_record.get('status') == 'committed'):
             if tx_record.get('operationId') != gate.operation_id:
                 raise failure('未找到属于当前任务的已提交独立更新，禁止重复更新。')

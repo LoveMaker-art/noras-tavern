@@ -1602,5 +1602,422 @@ class UpdateVanillaStLifecycleTests(unittest.TestCase):
             self.assertIn("permission denied", res_fail["error"])
 
 
+class VanillaStStateMachineTests(unittest.TestCase):
+    """US-003: 3.0 vanilla-st schema:2 state machine, schema:1/2 compatibility, and recover_vanilla_st."""
+
+    def _seed_vanilla_20_instance(self, base: Path, *, version: str = "3.0.0-beta.16", commit: str = "a" * 40) -> dict:
+        home = base / "opt/data"
+        (home / "skills/system/nora-updater").mkdir(parents=True)
+        (home / "skills/system/nora-updater/SKILL.md").write_text("# v3 skill\n", encoding="utf-8")
+        (home / "tavern-state/vanilla-st/default-user").mkdir(parents=True)
+        (home / "tavern-state/vanilla-st-runtime").mkdir(parents=True)
+        (home / "tavern-updates").mkdir(parents=True)
+        (home / "apps/tavern-ops").mkdir(parents=True)
+        (home / "apps/tavern-ops/marker.txt").write_text("# ops-v1\n", encoding="utf-8")
+        (home / "apps/tavern-ops/skills/system/nora-updater").mkdir(parents=True)
+        (home / "apps/tavern-ops/skills/system/nora-updater/SKILL.md").write_text("# v3 skill\n", encoding="utf-8")
+        (home / "apps/nora-mcp/dist").mkdir(parents=True)
+        (home / "apps/nora-mcp/dist/server.js").write_text("// mcp-v1\n", encoding="utf-8")
+        (home / "apps/nora-mcp/package.json").write_text(json.dumps({"name": "nora-mcp", "version": "1.0.0", "dependencies": {}}), encoding="utf-8")
+        (home / "apps/nora-mcp/npm-shrinkwrap.json").write_text(json.dumps({"name": "nora-mcp", "lockfileVersion": 3, "packages": {}}), encoding="utf-8")
+        (home / "apps/nora-mcp/node_modules").mkdir(parents=True)
+        (home / "apps/nora-mcp/node_modules/.package-lock.json").write_text("{}\n", encoding="utf-8")
+
+        vst_rel = base / "seed-vst-rel"
+        vst_desc = build_vanilla_st_archive(vst_rel, bundle_node_modules=True)
+        vst_root = home / "apps/sillytavern-vanilla"
+        BUNDLE.extract_vanilla_st(vst_rel, vst_root, {"vanillaSt": vst_desc})
+        BUNDLE.write_vanilla_st_receipt(vst_root, {"vanillaSt": vst_desc})
+
+        (home / "AGENTS.md").write_text("# Old AGENTS\n", encoding="utf-8")
+        (home / "config.yaml").write_text(yaml.safe_dump({
+            "nora_tavern": {
+                "installRoot": str(home),
+                "stateRoot": str(home / "tavern-state"),
+                "appRoot": str(vst_root),
+                "port": 8000,
+                "runtimeMode": "vanilla-st",
+            },
+            "mcp_servers": {
+                "nora": {
+                    "command": "node",
+                    "args": [str(home / "apps/nora-mcp/dist/server.js")],
+                    "env": {
+                        "NORA_MCP_BASE_URL": "http://127.0.0.1:8000",
+                        "NORA_MCP_RUNTIME_MODE": "vanilla-st",
+                        "NORA_MCP_HERMES_HOME": str(home),
+                    },
+                }
+            },
+        }), encoding="utf-8")
+        (home / "nora-instance.json").write_text(json.dumps({
+            "schema": 1,
+            "deployment": "core",
+            "noraHome": str(home),
+            "hermesHome": str(home),
+            "installRoot": str(home),
+            "port": 8000,
+            "runtimeMode": "vanilla-st",
+            "appRoot": str(vst_root),
+        }), encoding="utf-8")
+
+        manifest = {
+            "schema": "tavern-release/v2",
+            "commit": commit,
+            "versions": {"tavern": version},
+            "vanillaSt": vst_desc,
+            "artifacts": {
+                "ops/marker.txt": UPDATER.file_sha(home / "apps/tavern-ops/marker.txt"),
+                "ops/skills/system/nora-updater/SKILL.md": UPDATER.file_sha(home / "skills/system/nora-updater/SKILL.md"),
+                "nora-mcp/dist/server.js": UPDATER.file_sha(home / "apps/nora-mcp/dist/server.js"),
+            },
+        }
+        manifest_file = home / "tavern-updates/installed-manifest.json"
+        manifest_file.write_text(json.dumps(manifest), encoding="utf-8")
+        receipt = {
+            "schema": 2,
+            "version": version,
+            "commit": commit,
+            "runtimeMode": "vanilla-st",
+            "vanillaSt": vst_desc,
+            "releaseManifestSha256": UPDATER.file_sha(manifest_file),
+        }
+        (home / "tavern-updates/installed.json").write_text(json.dumps(receipt), encoding="utf-8")
+        return {"home": home, "manifest": manifest, "vst_desc": vst_desc}
+
+    def test_effects_closes_all_six_vanilla_st_states_without_falling_into_legacy_recovery(self):
+        tb = load_module("nora_vst_tb_sm_all6", "ops/updater/task_backend.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            fx = self._seed_vanilla_20_instance(base)
+            home = fx["home"]
+            tx_file = home / "tavern-updates/transaction.json"
+
+            def make_backup(name: str, status: str) -> Path:
+                b = home / "tavern-backups" / name
+                b.mkdir(parents=True, exist_ok=True)
+                UPDATER.record_backup(home, b, status)
+                return b
+
+            fake_args_new = SimpleNamespace(
+                nora_home=home, hermes_home=home, install_root=home, port=8000, operation_id="op-new-2222"
+            )
+            fake_args_same = SimpleNamespace(
+                nora_home=home, hermes_home=home, install_root=home, port=8000, operation_id="op-old-1111"
+            )
+
+            with (
+                mock.patch.object(UPDATER, "recovery_module", side_effect=AssertionError("must never fall into legacy recovery.py")),
+                mock.patch.object(UPDATER, "verify_vanilla_st_health", return_value={"ok": True}),
+                mock.patch.object(UPDATER, "standalone_port", return_value=8000),
+            ):
+                # 1. restored (schema:1 & schema:2) -> new op admitted, same op restored-and-verified
+                for schema in (1, 2):
+                    b = make_backup(f"b-restored-s{schema}", "restored")
+                    tx = {
+                        "schema": schema,
+                        "runtimeMode": "vanilla-st",
+                        "status": "restored",
+                        "version": "3.0.0-beta.17",
+                        "backup": str(b),
+                        "operationId": "op-old-1111",
+                    }
+                    if schema == 2:
+                        tx.update({"phase": "restored", "beforeVersion": "3.0.0-beta.16", "recovery": "restored"})
+                    tx_file.write_text(json.dumps(tx), encoding="utf-8")
+                    obs_new = tb.effects(fake_args_new, UPDATER)
+                    self.assertEqual(obs_new["effectState"], "untouched", (schema, obs_new))
+                    self.assertEqual(obs_new["recoveryOutcome"], "not-required", (schema, obs_new))
+                    self.assertFalse(obs_new["canRecover"])
+                    obs_same = tb.effects(fake_args_same, UPDATER)
+                    self.assertEqual(obs_same["effectState"], "restored", (schema, obs_same))
+                    self.assertEqual(obs_same["recoveryOutcome"], "restored-and-verified", (schema, obs_same))
+
+                # 2. restored with files-restored-start-failed -> canRecover=True
+                b_sf = make_backup("b-start-failed", "restored")
+                tx_file.write_text(json.dumps({
+                    "schema": 2, "runtimeMode": "vanilla-st", "status": "restored", "phase": "restored",
+                    "beforeVersion": "3.0.0-beta.16", "version": "3.0.0-beta.17", "backup": str(b_sf),
+                    "recovery": "files-restored-start-failed: supervisor timeout", "operationId": "op-old-1111",
+                }), encoding="utf-8")
+                obs_sf = tb.effects(fake_args_new, UPDATER)
+                self.assertEqual(obs_sf["effectState"], "restored", obs_sf)
+                self.assertEqual(obs_sf["recoveryOutcome"], "files-restored-start-failed", obs_sf)
+                self.assertTrue(obs_sf["canRecover"], obs_sf)
+
+                # 3. prepared (empty trees/) -> untouched / not-required
+                b_prep_empty = make_backup("b-prep-empty", "prepared")
+                tx_file.write_text(json.dumps({
+                    "schema": 2, "runtimeMode": "vanilla-st", "status": "prepared", "phase": "prepared",
+                    "beforeVersion": "3.0.0-beta.16", "version": "3.0.0-beta.17", "backup": str(b_prep_empty),
+                    "appliedSwaps": [], "operationId": "op-old-1111",
+                }), encoding="utf-8")
+                obs_pe = tb.effects(fake_args_new, UPDATER)
+                self.assertEqual(obs_pe["effectState"], "untouched", obs_pe)
+                self.assertEqual(obs_pe["recoveryOutcome"], "not-required", obs_pe)
+
+                # 4. schema:1 prepared with non-empty backup/trees/ -> fail-closed unknown with backup path
+                b_prep_dirty = make_backup("b-prep-dirty", "prepared")
+                (b_prep_dirty / "trees/ops").mkdir(parents=True)
+                (b_prep_dirty / "trees/ops/marker.txt").write_text("old", encoding="utf-8")
+                tx_file.write_text(json.dumps({
+                    "schema": 1, "runtimeMode": "vanilla-st", "status": "prepared",
+                    "version": "3.0.0-beta.17", "backup": str(b_prep_dirty), "operationId": "op-old-1111",
+                }), encoding="utf-8")
+                obs_pd = tb.effects(fake_args_new, UPDATER)
+                self.assertEqual(obs_pd["effectState"], "unknown", obs_pd)
+                self.assertEqual(obs_pd["recoveryOutcome"], "recovery-required", obs_pd)
+                self.assertFalse(obs_pd["canRecover"])
+                self.assertIn(str(b_prep_dirty), obs_pd["reason"])
+
+                # 5. schema:2 applying (killed mid-swap) -> changed / recovery-required / canRecover=True
+                b_app = make_backup("b-applying", "prepared")
+                tx_file.write_text(json.dumps({
+                    "schema": 2, "runtimeMode": "vanilla-st", "status": "applying", "phase": "swapping",
+                    "beforeVersion": "3.0.0-beta.16", "version": "3.0.0-beta.17", "backup": str(b_app),
+                    "appliedSwaps": [{"name": "ops", "namespace": "install", "relative": "apps/tavern-ops", "hadOriginal": True}],
+                    "operationId": "op-old-1111",
+                }), encoding="utf-8")
+                obs_app = tb.effects(fake_args_new, UPDATER)
+                self.assertEqual(obs_app["effectState"], "changed", obs_app)
+                self.assertEqual(obs_app["recoveryOutcome"], "recovery-required", obs_app)
+                self.assertTrue(obs_app["canRecover"])
+                self.assertEqual(obs_app["reason"], "vanilla_st_interrupted")
+
+                # 6. recovery-failed -> fail-closed unknown / canRecover=False
+                b_rf = make_backup("b-rec-failed", "recovery-failed")
+                tx_file.write_text(json.dumps({
+                    "schema": 2, "runtimeMode": "vanilla-st", "status": "recovery-failed", "phase": "restoring",
+                    "version": "3.0.0-beta.17", "backup": str(b_rf), "error": "disk full", "operationId": "op-old-1111",
+                }), encoding="utf-8")
+                obs_rf = tb.effects(fake_args_new, UPDATER)
+                self.assertEqual(obs_rf["effectState"], "unknown", obs_rf)
+                self.assertEqual(obs_rf["recoveryOutcome"], "recovery-required", obs_rf)
+                self.assertFalse(obs_rf["canRecover"])
+                self.assertIn(str(b_rf), obs_rf["reason"])
+
+    def test_failed_health_rollback_allows_immediate_retry_and_writes_schema_2(self):
+        tb = load_module("nora_vst_tb_sm_retry", "ops/updater/task_backend.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            fx = self._seed_vanilla_20_instance(base)
+            home = fx["home"]
+            release = base / "release-beta17"
+            manifest, manifest_sha = build_release_bundle(
+                release,
+                version="3.0.0-beta.17",
+                commit="c" * 40,
+                candidate=True,
+                include_vanilla_st=True,
+                vanilla_st_kwargs={"bundle_node_modules": True},
+                ops_marker=b"# ops-v2-beta17\n",
+            )
+            fake_service = FakeService(conf_path=base / "sillytavern-vanilla.conf")
+
+            # First attempt fails health check -> auto rollback sets status=restored (schema:2)
+            with (
+                mock.patch.dict(os.environ, {"NORA_OPERATION_ID": "op-attempt-1"}, clear=False),
+                mock.patch.object(UPDATER, "discover_vanilla_st_service", return_value=fake_service),
+                mock.patch.object(UPDATER, "verify_vanilla_st_health", return_value={"ok": False, "error": "timeout"}),
+                mock.patch.object(UPDATER, "install_update_check", return_value={"status": "installed"}),
+                mock.patch.object(UPDATER, "refresh_liveware", return_value={"status": "updated"}),
+                mock.patch.object(UPDATER, "restart_hermes_gateway_if_safe", return_value={"status": "skipped"}),
+                mock.patch.object(UPDATER, "log"),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "recovery=restored"):
+                    UPDATER.install(SimpleNamespace(
+                        home=home, install_root=home, managed_home=None,
+                        release_dir=release, manifest_sha256=manifest_sha, allow_candidate=True,
+                    ))
+
+            tx1 = json.loads((home / "tavern-updates/transaction.json").read_text(encoding="utf-8"))
+            self.assertEqual(tx1["schema"], 2)
+            self.assertEqual(tx1["runtimeMode"], "vanilla-st")
+            self.assertEqual(tx1["status"], "restored")
+            self.assertEqual(tx1["beforeVersion"], "3.0.0-beta.16")
+            self.assertEqual(tx1["beforeCommit"], "a" * 40)
+            self.assertEqual(tx1["beforeRuntimeMode"], "vanilla-st")
+            self.assertEqual(tx1["targetCommit"], "c" * 40)
+            self.assertEqual((home / "apps/tavern-ops/marker.txt").read_text(encoding="utf-8"), "# ops-v1\n")
+
+            # effects() for a brand-new operation MUST admit immediately!
+            new_args = SimpleNamespace(
+                nora_home=home, hermes_home=home, install_root=home, port=8000, operation_id="op-attempt-2"
+            )
+            with (
+                mock.patch.object(UPDATER, "verify_vanilla_st_health", return_value={"ok": True}),
+                mock.patch.object(UPDATER, "standalone_port", return_value=8000),
+            ):
+                obs = tb.effects(new_args, UPDATER)
+            self.assertEqual(obs["effectState"], "untouched", obs)
+            self.assertEqual(obs["recoveryOutcome"], "not-required", obs)
+
+            # Second attempt succeeds!
+            stdout = io.StringIO()
+            with (
+                mock.patch.dict(os.environ, {"NORA_OPERATION_ID": "op-attempt-2"}, clear=False),
+                mock.patch.object(UPDATER, "discover_vanilla_st_service", return_value=fake_service),
+                mock.patch.object(UPDATER, "verify_vanilla_st_health", return_value={"ok": True, "version": "1.19.1", "csrf": True}),
+                mock.patch.object(UPDATER, "install_update_check", return_value={"status": "installed"}),
+                mock.patch.object(UPDATER, "refresh_liveware", return_value={"status": "updated"}),
+                mock.patch.object(UPDATER, "restart_hermes_gateway_if_safe", return_value={"status": "skipped"}),
+                mock.patch.object(UPDATER, "log"),
+                mock.patch("sys.stdout", stdout),
+            ):
+                UPDATER.install(SimpleNamespace(
+                    home=home, install_root=home, managed_home=None,
+                    release_dir=release, manifest_sha256=manifest_sha, allow_candidate=True,
+                ))
+            tx2 = json.loads((home / "tavern-updates/transaction.json").read_text(encoding="utf-8"))
+            self.assertEqual(tx2["schema"], 2)
+            self.assertEqual(tx2["status"], "committed")
+            self.assertEqual(tx2["phase"], "committed")
+            self.assertEqual(tx2["operationId"], "op-attempt-2")
+            self.assertEqual((home / "apps/tavern-ops/marker.txt").read_text(encoding="utf-8"), "# ops-v2-beta17\n")
+
+    def test_recover_vanilla_st_restores_interrupted_applying_transaction_and_unlocks_next_upgrade(self):
+        tb = load_module("nora_vst_tb_sm_recover", "ops/updater/task_backend.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            fx = self._seed_vanilla_20_instance(base)
+            home = fx["home"]
+            fake_service = FakeService(conf_path=base / "sillytavern-vanilla.conf")
+
+            # Simulate a process killed mid-swap after swapping apps/tavern-ops and modifying config.yaml
+            backup = home / "tavern-backups/20261218-3.0.0-beta.17-deadbeef"
+            backup.mkdir(parents=True)
+            UPDATER.record_backup(home, backup, "prepared")
+            UPDATER.copy_host_backup(home, home, backup, fake_service.snapshot())
+            UPDATER.snapshot_agents(home, backup / "agents-rollback")
+            saved_ops = backup / "trees/ops"
+            saved_ops.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(home / "apps/tavern-ops", saved_ops)
+            (home / "apps/tavern-ops").mkdir(parents=True)
+            (home / "apps/tavern-ops/marker.txt").write_text("# corrupted new ops\n", encoding="utf-8")
+            (home / "AGENTS.md").write_text("# corrupted new agents\n", encoding="utf-8")
+
+            tx_file = home / "tavern-updates/transaction.json"
+            tx_file.write_text(json.dumps({
+                "schema": 2,
+                "runtimeMode": "vanilla-st",
+                "status": "applying",
+                "phase": "swapping",
+                "isSunsetMigration": False,
+                "beforeVersion": "3.0.0-beta.16",
+                "beforeCommit": "a" * 40,
+                "beforeRuntimeMode": "vanilla-st",
+                "beforeRunning": True,
+                "runtimeChanged": True,
+                "version": "3.0.0-beta.17",
+                "targetCommit": "c" * 40,
+                "backup": str(backup),
+                "operationId": "op-killed-1111",
+                "appliedSwaps": [
+                    {"name": "ops", "namespace": "install", "relative": "apps/tavern-ops", "hadOriginal": True},
+                ],
+            }), encoding="utf-8")
+
+            # effects reports interrupted & recoverable
+            args_same = SimpleNamespace(
+                nora_home=home, hermes_home=home, install_root=home, port=8000, operation_id="op-killed-1111"
+            )
+            obs_before = tb.effects(args_same, UPDATER)
+            self.assertEqual(obs_before["effectState"], "changed")
+            self.assertTrue(obs_before["canRecover"])
+            self.assertEqual(obs_before["reason"], "vanilla_st_interrupted")
+
+            # recover_standalone routes to recover_vanilla_st and restores everything cleanly
+            with (
+                mock.patch.object(UPDATER, "discover_vanilla_st_service", return_value=fake_service),
+                mock.patch.object(UPDATER, "verify_vanilla_st_health", return_value={"ok": True, "version": "1.19.1"}),
+                mock.patch.object(UPDATER, "standalone_port", return_value=8000),
+            ):
+                rec = UPDATER.recover_standalone(home, home)
+                self.assertEqual(rec["status"], "restored")
+                self.assertEqual((home / "apps/tavern-ops/marker.txt").read_text(encoding="utf-8"), "# ops-v1\n")
+                self.assertEqual((home / "AGENTS.md").read_text(encoding="utf-8"), "# Old AGENTS\n")
+                self.assertIn("stop", fake_service.events)
+                self.assertIn("restore", fake_service.events)
+                self.assertIn("start", fake_service.events)
+
+                obs_after_same = tb.effects(args_same, UPDATER)
+                self.assertEqual(obs_after_same["effectState"], "restored", obs_after_same)
+                self.assertEqual(obs_after_same["recoveryOutcome"], "restored-and-verified", obs_after_same)
+
+                args_next = SimpleNamespace(
+                    nora_home=home, hermes_home=home, install_root=home, port=8000, operation_id="op-next-2222"
+                )
+                obs_after_next = tb.effects(args_next, UPDATER)
+                self.assertEqual(obs_after_next["effectState"], "untouched", obs_after_next)
+                self.assertEqual(obs_after_next["recoveryOutcome"], "not-required", obs_after_next)
+
+    def test_recover_vanilla_st_retries_files_restored_start_failed_and_install_handles_prepared_and_recovery_failed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            fx = self._seed_vanilla_20_instance(base)
+            home = fx["home"]
+            fake_service = FakeService(conf_path=base / "sillytavern-vanilla.conf")
+            backup = home / "tavern-backups/20261218-3.0.0-beta.17-cafebabe"
+            backup.mkdir(parents=True)
+            UPDATER.record_backup(home, backup, "restored")
+            UPDATER.copy_host_backup(home, home, backup, fake_service.snapshot())
+
+            tx_file = home / "tavern-updates/transaction.json"
+            tx_file.write_text(json.dumps({
+                "schema": 2, "runtimeMode": "vanilla-st", "status": "restored", "phase": "restored",
+                "beforeVersion": "3.0.0-beta.16", "beforeRuntimeMode": "vanilla-st", "beforeRunning": True,
+                "version": "3.0.0-beta.17", "backup": str(backup),
+                "recovery": "files-restored-start-failed: initial supervisor error",
+                "operationId": "op-sf-1111", "appliedSwaps": [],
+            }), encoding="utf-8")
+
+            with (
+                mock.patch.object(UPDATER, "discover_vanilla_st_service", return_value=fake_service),
+                mock.patch.object(UPDATER, "verify_vanilla_st_health", return_value={"ok": True, "version": "1.19.1"}),
+                mock.patch.object(UPDATER, "standalone_port", return_value=8000),
+            ):
+                res = UPDATER.recover_standalone(home, home)
+            self.assertEqual(res["status"], "restored")
+            tx_after = json.loads(tx_file.read_text(encoding="utf-8"))
+            self.assertEqual(tx_after["recovery"], "restored")
+            self.assertIn("start", fake_service.events)
+
+            # recovery-failed MUST block install() and keep backup path in error
+            b_rf = home / "tavern-backups/20261218-3.0.0-beta.17-fail0001"
+            b_rf.mkdir(parents=True)
+            UPDATER.record_backup(home, b_rf, "recovery-failed")
+            tx_file.write_text(json.dumps({
+                "schema": 2, "runtimeMode": "vanilla-st", "status": "recovery-failed", "phase": "restoring",
+                "version": "3.0.0-beta.17", "backup": str(b_rf), "error": "disk error",
+            }), encoding="utf-8")
+            release = base / "rel-dummy"
+            manifest, manifest_sha = build_release_bundle(release, version="3.0.0-beta.17", include_vanilla_st=True,
+                                                          vanilla_st_kwargs={"bundle_node_modules": True})
+            with self.assertRaisesRegex(RuntimeError, "禁止覆盖恢复现场"):
+                UPDATER.install(SimpleNamespace(
+                    home=home, install_root=home, managed_home=None,
+                    release_dir=release, manifest_sha256=manifest_sha, allow_candidate=True,
+                ))
+
+            # prepared (empty trees/) is archived to transaction-retired.json before next install
+            b_prep = home / "tavern-backups/20261218-3.0.0-beta.17-prep0001"
+            b_prep.mkdir(parents=True)
+            UPDATER.record_backup(home, b_prep, "prepared")
+            prep_tx = {
+                "schema": 2, "runtimeMode": "vanilla-st", "status": "prepared", "phase": "prepared",
+                "version": "3.0.0-beta.17", "backup": str(b_prep), "appliedSwaps": [],
+            }
+            tx_file.write_text(json.dumps(prep_tx), encoding="utf-8")
+            with mock.patch.object(UPDATER, "_install_vanilla_st") as install_v3:
+                UPDATER.install(SimpleNamespace(
+                    home=home, install_root=home, managed_home=None,
+                    release_dir=release, manifest_sha256=manifest_sha, allow_candidate=True,
+                ))
+            install_v3.assert_called_once()
+            retired_file = b_prep / "transaction-retired.json"
+            self.assertTrue(retired_file.is_file())
+            self.assertEqual(json.loads(retired_file.read_text(encoding="utf-8")), prep_tx)
+
+
 if __name__ == "__main__":
     unittest.main()
