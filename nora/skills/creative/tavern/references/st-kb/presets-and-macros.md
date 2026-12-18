@@ -1,10 +1,27 @@
-# 预设、Prompt Manager 与常用宏速查（ST 1.19.1）
+# 预设、高级格式化与常用宏指南（ST 1.19.1）
 
-## 1. Chat Completion vs Text Completion 的区别
+本文采用「网页/手机手把手按钮路径 + `st-mcp` 后台代办工具 + 踩坑防呆」双轨结构，严格对齐官方 SillyTavern `1.19.1` 中文界面。
 
-- **Chat Completion（主流，默认推荐）**：面向 OpenAI、Claude、Gemini、DeepSeek、OpenRouter、中转站等现代对话 API。核心配置都在顶栏第 1 个图标的 **Chat Completion Presets**（存在 `OpenAI Settings/`），使用 **Prompt Manager** 以积木块形式编排发送给模型的 `system / user / assistant` 消息序列。
-- **Text Completion**：面向本地 KoboldCPP / llama.cpp / TextGenWebUI 等补全模型。需配合顶栏第 3 个图标（A）里的 **Context Template**（上下文拼装模板）、**Instruct Mode**（ChatML/Llama3 等对话标记）和 **System Prompt** 共同工作。
-- **常见误区**：玩家用着 DeepSeek / Claude / OpenAI（Chat Completion），却去改顶栏第 3 个图标里的 Instruct 模板——**在 Chat Completion 下 Instruct / Context 模板不生效**，真正生效的是顶栏第 1 个图标里的 Prompt Manager 预设。
+---
+
+## 1. 网页 / 手机手把手入口：顶栏左 1（滑块）vs 顶栏左 3（大写字母 A）
+
+### 顶栏左 1 · 三条横滑块（`fa-sliders` · `AI 响应配置`）— 聊天补全预设主阵地
+
+1. **顶部预设栏**：下拉框选择当前启用的聊天补全预设（默认 `Default`）；右上角一排按钮依次为：
+   - **带右箭头的文件（`fa-file-import` · `导入预设`）**：点这里选本地社区 `.json` 预设文件直接导入（手机端直接选文件，无需拖拽）；
+   - **`导出预设`**（`fa-file-export`）与 **`删除预设`**（`fa-trash-can`）；
+   - 下拉框右侧另有更新当前预设（软盘）、重命名（铅笔）、另存为新预设（文件带加号）。
+2. **采样与推理控制**：调整上下文长度、最大回复长度、温度、Top P、流式输出，以及 **`请求模型推理`**（Reasoning 强度开关：低/中/高或自动，用于控制带思考链模型的推理深度与出字速度）。
+3. **下方 Prompt Manager（提示词管理器）**：可展开每一块提示词积木，单独勾选开关、点击铅笔编辑内容，或拖拽调整发送顺序。手机端调完后**再点一下顶栏左 1 滑块图标**收起抽屉。
+
+### 顶栏左 3 · 大写字母 A（`fa-font` · `AI 回复格式化` / 面板标题 `高级格式化设置`）
+
+- **重要防呆（聊天补全灰显提示）**：点开该抽屉后顶部会明确写着**“灰色选项在使用聊天补全 API 时无效”**。
+  - 当玩家使用 DeepSeek / Claude / OpenAI / Gemini / OpenRouter / 中转站（即**聊天补全 Chat Completion**）时，里面的`上下文模板`与`指令模板`都是灰显无效的——想换文风预设或调提示词，必须去**顶栏左 1【三条横滑块 · `AI 响应配置`】**。
+  - 只有使用本地 KoboldCPP / llama.cpp / TextGenWebUI 等**文本补全（Text Completion）**模型时，上下文模板与指令模板才生效。
+- **聊天补全下照样生效的核心项 — Reasoning 思考链解析与 `<think>` 折叠**：
+  - 在本面板的推理/思考链格式设置里，可配置 `<think>` / `</think>` 自动解析与默认折叠显示，避免深度思考模型的内心草稿直接裸露混进正文。
 
 ---
 
@@ -20,11 +37,11 @@ Prompt Manager 列表从上到下决定发给模型的最终顺序，常见积�
    - `Chat History`：实际聊天记录（`At Depth` 世界书与 Author's Note 会按深度插在聊天记录内部）。
 2. **自定义提示词块（Prompts）**：
    - 如 `Main Prompt`（主文风/视角要求）、`Auxiliary / Jailbreak`（文风强化或防敷衍指令）、`NSFW / Plot Rules`、`Prefill`（以 `assistant` 角色垫底引导输出开头）。
-   - 每个提示词块都可在 `prompt_order` 里独立开关（`enabled`）和拖拽排序，也可设 `injection_position: 1`（In-chat @ Depth）将其插到聊天记录倒数第 N 层，增强执行力。
+   - 每个提示词块都可在 `prompt_order` 里独立开关（`enabled`）和调整排序，也可设 `injection_position: 1`（In-chat @ Depth）将其插到聊天记录倒数第 N 层，增强执行力。
 
 ---
 
-## 3. 采样参数通俗调优指南
+## 3. 采样参数调优指南
 
 | 参数 | 作用说明 | 常见建议值 |
 | --- | --- | --- |
@@ -51,6 +68,7 @@ Prompt Manager 列表从上到下决定发给模型的最终顺序，常见积�
   - `{{// 注释文本}}`（纯注释，发给模型前会被静默剔除，不占 Token）。
 
 ### 对应 `st-mcp` 工具
+
 - 只读：`st.preset.list`（列出 Chat/Text/Instruct/Context/Sysprompt/Reasoning 全 8 类预设）、`st.preset.inspect`。
 - 写入（均需 `confirm: true`，自动落盘改前滚动快照）：
   - `st.preset.apply`（快速切换 Chat Completion 预设与白名单采样/思考链参数，含 `reasoningEffort`、`showThoughts`、`customPromptPostProcessing`、`stream`，或从上传目录导入预设 JSON）；
