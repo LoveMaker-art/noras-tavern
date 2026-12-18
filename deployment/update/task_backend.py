@@ -174,7 +174,7 @@ def verify_prior_landed_installation(args, update, home, root, file, previous, *
     # 4. All targets reached phase=='applied', metadataPhase != 'restored', and state is not mid-swap/restored.
     targets = full_journal.plan.get('targets')
     state = full_journal.plan.get('state')
-    if (not isinstance(targets, list)
+    if (not isinstance(targets, list) or not targets
             or not all(isinstance(item, dict) and item.get('phase') == 'applied' for item in targets)
             or full_journal.plan.get('metadataPhase') == 'restored'
             or (isinstance(state, dict) and state.get('phase') not in ('applied', 'untouched'))):

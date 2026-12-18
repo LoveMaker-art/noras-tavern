@@ -458,7 +458,7 @@ class UpdaterTaskBackendTests(unittest.TestCase):
             verify_install=lambda: {'dependencies': 'ready'},
             status=lambda: {'port': 18999, 'inspection_error': 'process owner mismatch'},
         )
-        for case in ('moving-old', 'metadata-restored', 'old-receipt-version', 'damaged-program', 'inspection-error', 'concurrent-tx-change'):
+        for case in ('moving-old', 'empty-targets', 'metadata-restored', 'old-receipt-version', 'damaged-program', 'inspection-error', 'concurrent-tx-change'):
             with self.subTest(case=case):
                 self.setUp()
                 app, metadata, _, tx_file = self._setup_landed_2x_failed_transaction(
@@ -469,6 +469,11 @@ class UpdaterTaskBackendTests(unittest.TestCase):
                 if case == 'moving-old':
                     record = json.loads(tx_file.read_text(encoding='utf-8'))
                     record['recoveryPlan']['targets'][0]['phase'] = 'moving-old'
+                    tx_file.write_text(json.dumps(record))
+                elif case == 'empty-targets':
+                    record = json.loads(tx_file.read_text(encoding='utf-8'))
+                    record['recoveryPlan']['targets'] = []
+                    record['recoveryPlan']['metadataPhase'] = 'applying'
                     tx_file.write_text(json.dumps(record))
                 elif case == 'metadata-restored':
                     record = json.loads(tx_file.read_text(encoding='utf-8'))
