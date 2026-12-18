@@ -54,17 +54,20 @@ metadata:
 | 手机端美化、字号、主题、聊天宽度、预设与采样参数 | [references/appearance-and-presets.md](references/appearance-and-presets.md) |
 | 高级 12 域工具索引（世界书/正则/快捷回复/User Persona/群聊/背景/快照/数据银行/向量等） | [references/tool-map.md](references/tool-map.md) |
 
-### ST 1.19.1 玩法知识库（玩家问概念/怎么用时按主题单读）
+### ST 1.19.1 九卷正交功能 Wiki（玩家问概念/界面/怎么用时按主题单卷读取）
 
-| 咨询主题 | 知识库文件 |
+| 咨询主题 | 知识库分册 |
 | --- | --- |
-| 知识库总索引与顶栏 9 图标导航 | [references/st-kb/README.md](references/st-kb/README.md) |
-| 角色卡结构、备用开场、User Persona、群聊 | [references/st-kb/characters-and-personas.md](references/st-kb/characters-and-personas.md) |
-| 世界书蓝绿灯、关键词、深度 `@D`、递归与触发排查 | [references/st-kb/world-info.md](references/st-kb/world-info.md) |
-| Prompt Manager 排序、采样参数与 ST 1.19 宏 | [references/st-kb/presets-and-macros.md](references/st-kb/presets-and-macros.md) |
-| 全局/角色正则、快捷回复与斜杠命令 | [references/st-kb/regex-and-quick-replies.md](references/st-kb/regex-and-quick-replies.md) |
-| 第三方插件、JS-Slash-Runner / ST-Prompt-Template / MVU 与 1.19.1 样式安全 | [references/st-kb/extensions-and-community-cards.md](references/st-kb/extensions-and-community-cards.md) |
-| 连接配置、手机端布局、Author's Note 与常见报错速查 | [references/st-kb/connections-mobile-and-troubleshooting.md](references/st-kb/connections-mobile-and-troubleshooting.md) |
+| 九卷正交功能总目录与玩家术语对照 | [references/st-kb/README.md](references/st-kb/README.md) |
+| 卷 01 · 界面全局布局、欢迎页、顶栏 9 抽屉、底栏 14 项、MovingUI 与手机触屏规范 | [references/st-kb/01-ui-and-navigation.md](references/st-kb/01-ui-and-navigation.md) |
+| 卷 02 · 5 大 API 类型、全聊天/文本补全源、密钥管理、代理预设、提示词后处理与连接配置档 | [references/st-kb/02-api-and-connections.md](references/st-kb/02-api-and-connections.md) |
+| 卷 03 · 流式与备选回复、消息编辑/推理块/`...` 全 12 项、作者注释、检查点与分支、聊天文件 | [references/st-kb/03-chat-and-sessions.md](references/st-kb/03-chat-and-sessions.md) |
+| 卷 04 · 角色管理/标签/批量编辑、角色高级定义、用户设定管理（玩家马甲）与群聊 | [references/st-kb/04-characters-personas-groups.md](references/st-kb/04-characters-personas-groups.md) |
+| 卷 05 · 对话补全预设、推理强度/函数调用、全采样器、Prompt Manager 与高级格式化 | [references/st-kb/05-presets-sampling-formatting.md](references/st-kb/05-presets-sampling-formatting.md) |
+| 卷 06 · 世界书（全局/角色/聊天/锚点/递归/时序/包含组）、总结、数据库与向量存储 | [references/st-kb/06-world-info-and-memory.md](references/st-kb/06-world-info-and-memory.md) |
+| 卷 07 · ST 1.19.1 宏大全、三层正则与调试工具、三层快速回复与 STscript 斜杠脚本 | [references/st-kb/07-macros-regex-automation.md](references/st-kb/07-macros-regex-automation.md) |
+| 卷 08 · 用户设置/主题配色、背景图、表情/画廊/翻译/生图与 TTS 边界、Token 计数器、快照与数据女仆 | [references/st-kb/08-appearance-media-system.md](references/st-kb/08-appearance-media-system.md) |
+| 卷 09 · 扩展管理、预装酒馆助手/提示词模板中文开关、社区卡 MVU 协同、1.19.1 安全边界与故障诊断 | [references/st-kb/09-extensions-and-troubleshooting.md](references/st-kb/09-extensions-and-troubleshooting.md) |
 
 ## Execution & Verification
 

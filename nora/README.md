@@ -8,7 +8,7 @@
 | [AGENTS.md](AGENTS.md) | Hermes 运行指引与 6 技能路由；全文受管，更新前保留 `AGENTS.md.bak` |
 | [greeting.md](greeting.md) | ClawChat 三语首次问候（含云端默认模型与 CSP 说明）；未改官方稿无损升级，自定义保留 |
 | `plugins/nora-voice-echo/` | 零依赖受管 Hermes 插件，在 `after_memory` 读取当前 `SOUL.md` 动态注入 ≤120 字角色语感回声 |
-| `skills/creative/` | `tavern`（含 7 篇 `st-kb/` 知识库）、`tavern-ops`、`nora-cardforge`、`nora-skill-library` |
+| `skills/creative/` | `tavern`（含 9 卷正交 `st-kb/` 功能知识库 + 总目录）、`tavern-ops`、`nora-cardforge`、`nora-skill-library` |
 | `skills/system/` | `nora-model-config`（诺拉主模型配置）、`nora-updater`（核心检查与升级，不执行 APP 更新） |
 | `hooks/` | Liveware 单一私有 `SillyTavern` 入口注册与卡片通知 |
 

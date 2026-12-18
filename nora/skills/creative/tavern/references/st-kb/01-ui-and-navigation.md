@@ -32,10 +32,10 @@
 | **左 1** | 三条横滑块（`fa-sliders`） | `AI 响应配置` | 聊天/文本补全预设、上下文与回复长度、采样器、思维链/推理强度、Prompt Manager 积木编排 | [05-presets-sampling-formatting.md](05-presets-sampling-formatting.md) |
 | **左 2** | 插头（`fa-plug-circle-exclamation`） | `API 连接` | 5 大 API 类型、聊天/文本补全来源、密钥管理、代理预设、提示词后处理、API 连接配置档与连通状态绿点 | [02-api-and-connections.md](02-api-and-connections.md) |
 | **左 3** | 大写字母 A（`fa-font`） | `AI 回复格式化` | 面板标题 **`高级格式化设置`**：文本补全上下文/格式指引/系统提示词模板（聊天补全下灰显），以及通用的自定义停止字符串、分词器与**推理块解析** | [05-presets-sampling-formatting.md](05-presets-sampling-formatting.md) |
-| **左 4** | 带地球纹的书本（`fa-book-atlas`） | `世界书` | 全局世界书多选、全局激活参数、条目蓝/绿/向量化/灰灯策略、10 种插入位置、递归、时序与包含组 | `06-world-info-and-memory.md` |
-| **左 5** | 小人半身带齿轮（`fa-user-cog`） | `用户设置` | 界面`语言`、`搜索设置`、`UI 主题`与颜色、头像/聊天/媒体样式、字号宽度、性能与聊天偏好、MovingUI、`自定义 CSS`、`帐户`与数据女仆 | `08-appearance-media-system.md` |
-| **左 6** | 风景画框（`fa-panorama`） | `更改背景图片` | 面板标题 **`背景`**：全局/当前聊天背景图上传、锁定、文件夹管理、5 种适配模式与自动选择 | `08-appearance-media-system.md` |
-| **左 7** | 三个立体小方块（`fa-cubes`） | `扩展程序` | 顶部下载/安装/管理扩展，内置扩展（正则、快速回复、总结、数据库、向量存储、翻译、表情、画廊、Token 计数器、生图、图片描述、TTS）与预装`酒馆助手`/`提示词模板` | `06`～`09` 对应分册 |
+| **左 4** | 带地球纹的书本（`fa-book-atlas`） | `世界书` | 全局世界书多选、全局激活参数、条目蓝/绿/向量化/灰灯策略、10 种插入位置、递归、时序与包含组 | [06-world-info-and-memory.md](06-world-info-and-memory.md) |
+| **左 5** | 小人半身带齿轮（`fa-user-cog`） | `用户设置` | 界面`语言`、`搜索设置`、`UI 主题`与颜色、头像/聊天/媒体样式、字号宽度、性能与聊天偏好、MovingUI、`自定义 CSS`、`帐户`与数据女仆 | [08-appearance-media-system.md](08-appearance-media-system.md) |
+| **左 6** | 风景画框（`fa-panorama`） | `更改背景图片` | 面板标题 **`背景`**：全局/当前聊天背景图上传、锁定、文件夹管理、5 种适配模式与自动选择 | [08-appearance-media-system.md](08-appearance-media-system.md) |
+| **左 7** | 三个立体小方块（`fa-cubes`） | `扩展程序` | 顶部下载/安装/管理扩展，内置扩展（正则、快速回复、总结、数据库、向量存储、翻译、表情、画廊、Token 计数器、生图、图片描述、TTS）与预装`酒馆助手`/`提示词模板` | [06](06-world-info-and-memory.md) / [07](07-macros-regex-automation.md) / [08](08-appearance-media-system.md) / [09](09-extensions-and-troubleshooting.md) |
 | **左 8** | 圆笑脸（`fa-face-smile`） | `用户设定管理` | 玩家扮演马甲档案创建/备份/恢复、人设世界书、5 种插入位置、默认/角色/聊天绑定锁定与全局防串戏设置 | [04-characters-personas-groups.md](04-characters-personas-groups.md) |
 | **最右 9** | 带头像名片（`fa-address-card`） | `角色管理` | 角色列表搜索/11 种排序/网格切换/批量编辑、`标签管理`与`快速热切换区`、新建/导卡/外部 URL 导入/建群、角色详情与`高级定义` | [04-characters-personas-groups.md](04-characters-personas-groups.md) |
 
@@ -65,7 +65,7 @@
 ### 3.2 中间输入区与上方扩展栏
 
 - **附件预览条**（`#file_form`）：附加图片或文件后显示文件名、大小与右侧 `删除文件`（`fa-times`）按钮。
-- **快速回复栏**：在扩展中启用`快速回复`后，按钮栏自动停靠在聊天输入框上方（详见 `07-macros-regex-automation.md`）。
+- **快速回复栏**：在扩展中启用`快速回复`后，按钮栏自动停靠在聊天输入框上方（详见 [07-macros-regex-automation.md](07-macros-regex-automation.md)）。
 - **消息输入框**（`#send_textarea`）：未连接 API 时占位提示为 `未连接到 API！`，接通后显示 `输入想发送的消息，或输入 /? 获取帮助`；支持 Markdown 快捷键与 `/斜杠命令`、`{{宏}}` 自动补全。
 
 ### 3.3 右侧控制与发送区
@@ -109,7 +109,7 @@
   - 拖拽聊天区、左右抽屉、表情立绘等面板标题栏自由调整大小与停靠位置；
   - 在下方下拉框切换预置/保存的 **`可移动UI 预设`**，点右侧软盘图标（`fa-save`）将当前布局另存为新预设；
   - 若拖拽错位或面板跑到屏幕外，点击 **`重置`**（`重置 可移动UI 面板大小/位置。`）或在聊天框输入 `/resetpanels` 一键复原。
-- **对应 `st-mcp` 工具**：`st.advanced_ui.manage`（`action: "get"` 只读查看当前 MovingUI 配置；`action: "update_moving_ui"` 需 `confirm: true` 修改或重置 MovingUI 状态；外观偏好工具 `st.appearance.get` / `st.appearance.update` 详见 `08-appearance-media-system.md`）。
+- **对应 `st-mcp` 工具**：`st.advanced_ui.manage`（`action: "get"` 只读查看当前 MovingUI 配置；`action: "update_moving_ui"` 需 `confirm: true` 修改或重置 MovingUI 状态；外观偏好工具 `st.appearance.get` / `st.appearance.update` 详见 [08-appearance-media-system.md](08-appearance-media-system.md)）。
 
 ---
 
