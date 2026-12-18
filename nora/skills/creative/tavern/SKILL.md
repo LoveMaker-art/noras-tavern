@@ -54,20 +54,29 @@ metadata:
 | 手机端美化、字号、主题、聊天宽度、预设与采样参数 | [references/appearance-and-presets.md](references/appearance-and-presets.md) |
 | 高级 12 域工具索引（世界书/正则/快捷回复/User Persona/群聊/背景/快照/数据银行/向量等） | [references/tool-map.md](references/tool-map.md) |
 
-### ST 1.19.1 九卷正交功能 Wiki（玩家问概念/界面/怎么用时按主题单卷读取）
+### ST 1.19.1 十八篇正交功能 Wiki（玩家问概念/界面/怎么用时按主题单篇直读）
 
-| 咨询主题 | 知识库分册 |
+| 咨询主题 | 知识库专篇 |
 | --- | --- |
-| 九卷正交功能总目录与玩家术语对照 | [references/st-kb/README.md](references/st-kb/README.md) |
-| 卷 01 · 界面全局布局、欢迎页、顶栏 9 抽屉、底栏 14 项、MovingUI 与手机触屏规范 | [references/st-kb/01-ui-and-navigation.md](references/st-kb/01-ui-and-navigation.md) |
-| 卷 02 · 5 大 API 类型、全聊天/文本补全源、密钥管理、代理预设、提示词后处理与连接配置档 | [references/st-kb/02-api-and-connections.md](references/st-kb/02-api-and-connections.md) |
-| 卷 03 · 流式与备选回复、消息编辑/推理块/`...` 全 12 项、作者注释、检查点与分支、聊天文件 | [references/st-kb/03-chat-and-sessions.md](references/st-kb/03-chat-and-sessions.md) |
-| 卷 04 · 角色管理/标签/批量编辑、角色高级定义、用户设定管理（玩家马甲）与群聊 | [references/st-kb/04-characters-personas-groups.md](references/st-kb/04-characters-personas-groups.md) |
-| 卷 05 · 对话补全预设、推理强度/函数调用、全采样器、Prompt Manager 与高级格式化 | [references/st-kb/05-presets-sampling-formatting.md](references/st-kb/05-presets-sampling-formatting.md) |
-| 卷 06 · 世界书（全局/角色/聊天/锚点/递归/时序/包含组）、总结、数据库与向量存储 | [references/st-kb/06-world-info-and-memory.md](references/st-kb/06-world-info-and-memory.md) |
-| 卷 07 · ST 1.19.1 宏大全、三层正则与调试工具、三层快速回复与 STscript 斜杠脚本 | [references/st-kb/07-macros-regex-automation.md](references/st-kb/07-macros-regex-automation.md) |
-| 卷 08 · 用户设置/主题配色、背景图、表情/画廊/翻译/生图与 TTS 边界、Token 计数器、快照与数据女仆 | [references/st-kb/08-appearance-media-system.md](references/st-kb/08-appearance-media-system.md) |
-| 卷 09 · 扩展管理、预装酒馆助手/提示词模板中文开关、社区卡 MVU 协同、1.19.1 安全边界与故障诊断 | [references/st-kb/09-extensions-and-troubleshooting.md](references/st-kb/09-extensions-and-troubleshooting.md) |
+| 十八篇正交功能总目录与玩家术语对照 | [references/st-kb/README.md](references/st-kb/README.md) |
+| 01 · 界面全局布局、欢迎页、顶栏 9 抽屉、底栏 14 项、MovingUI 与手机触屏规范 | [references/st-kb/01-ui.md](references/st-kb/01-ui.md) |
+| 02 · 5 大 API 类型、全聊天/文本补全源、密钥管理、代理预设、提示词后处理与连接配置档 | [references/st-kb/02-api.md](references/st-kb/02-api.md) |
+| 03 · 流式与备选回复、底栏发消息控制、消息编辑/推理块与 `...` 全 12 项（含提示词拆分与幽灵隐藏） | [references/st-kb/03-chat.md](references/st-kb/03-chat.md) |
+| 04 · 底栏会话切换、作者注释、检查点与分支（含返回父级聊天）、聊天文件管理与临时聊天 | [references/st-kb/04-sessions.md](references/st-kb/04-sessions.md) |
+| 05 · 角色管理（顶部 4 图标/11 排序/热切换）、标签文件夹与批量编辑、角色详情与高级定义 | [references/st-kb/05-characters.md](references/st-kb/05-characters.md) |
+| 06 · 用户设定管理（玩家扮演马甲）：三方术语隔离、人设世界书、5 种插入位置与防串戏绑定 | [references/st-kb/06-personas.md](references/st-kb/06-personas.md) |
+| 07 · 群聊管理：4 种发言顺序、3 种生成处理模式（含合并前后缀）、成员禁言/强制发言与自动模式 | [references/st-kb/07-groups.md](references/st-kb/07-groups.md) |
+| 08 · 对话补全预设、上下文与现代模型开关、Prompt Manager 积木编排与辅助格式模板 | [references/st-kb/08-presets.md](references/st-kb/08-presets.md) |
+| 09 · 采样参数全表、请求思维链/推理强度（6 档）、词级偏置/CFG/Logprobs 与高级格式化（`<think>` 解析） | [references/st-kb/09-sampling.md](references/st-kb/09-sampling.md) |
+| 10 · 世界书全机制（四层作用域/全局激活/4 策略/次关键词/10 位置含锚点/递归/时序/包含组）与 6 步排查 | [references/st-kb/10-world-info.md](references/st-kb/10-world-info.md) |
+| 11 · 对话总结（Summarize）、数据库（Data Bank 三层附件与网页抓取）与向量存储（Vector Storage） | [references/st-kb/11-memory.md](references/st-kb/11-memory.md) |
+| 12 · 正则表达式（全局/预设/局部三层、表层替换边界、测试模式与逐步转换调试工具） | [references/st-kb/12-regex.md](references/st-kb/12-regex.md) |
+| 13 · 快速回复（全局/角色/聊天三层集、输入联动、上下文菜单与 8 类自动执行事件） | [references/st-kb/13-quick-replies.md](references/st-kb/13-quick-replies.md) |
+| 14 · ST 1.19.1 宏系统、自动补全/ST 脚本设置与 STscript 斜杠脚本（管道/闭包/流程控制/核心命令） | [references/st-kb/14-macros.md](references/st-kb/14-macros.md) |
+| 15 · 用户设置（语言/主题/配色/字号宽度/性能与聊天偏好/自定义 CSS）与背景图管理 | [references/st-kb/15-appearance.md](references/st-kb/15-appearance.md) |
+| 16 · 角色表情（28 情绪立绘）、画廊/展示图库、聊天翻译、图像生成、图片描述与 TTS 语音边界 | [references/st-kb/16-media.md](references/st-kb/16-media.md) |
+| 17 · Token 计数器、帐户设置快照/下载备份/危险重置边界与数据女仆（清理） | [references/st-kb/17-maintenance.md](references/st-kb/17-maintenance.md) |
+| 18 · 扩展管理、预装酒馆助手/提示词模板中文开关、社区卡 MVU 协同、1.19.1 安全边界与故障诊断 | [references/st-kb/18-extensions.md](references/st-kb/18-extensions.md) |
 
 ## Execution & Verification
 

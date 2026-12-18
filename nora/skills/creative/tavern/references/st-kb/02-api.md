@@ -1,6 +1,6 @@
-# 卷 02：模型接入与连接配置（ST 1.19.1）
+# 02：API 模型接入与连接配置（ST 1.19.1）
 
-> **定位与职责**：本卷唯一承载顶栏左 2【插头 `fa-plug-circle-exclamation` · `API 连接`】的完整功能，包括 5 大 API 类型、26 种 `聊天补全来源` 与自定义端点、15 种本地/云端文本补全后端、`管理 API 密钥`、`代理预设`、`提示词后处理` 8 档模式、`附加参数`、状态检测与测试消息、`API 连接配置`（Connection Profiles）及 5 步亮绿灯流程，并给出 `st.connection.*` 只写安全通道与零明文铁律。
+> **定位与职责**：本篇唯一承载顶栏左 2【插头 `fa-plug-circle-exclamation` · `API 连接`】的完整功能，包括 5 大 API 类型、26 种 `聊天补全来源` 与自定义端点、15 种本地/云端文本补全后端、`管理 API 密钥`、`代理预设`、`提示词后处理` 8 档模式、`附加参数`、状态检测与测试消息、`API 连接配置`（Connection Profiles）及 5 步亮绿灯流程，并给出 `st.connection.*` 只写安全通道与零明文铁律。
 
 ---
 
@@ -10,8 +10,8 @@
 
 | `API` 大类（中文译名） | 适用场景与典型模型 | 关键注意点 |
 | --- | --- | --- |
-| **`聊天补全`**（`Chat Completion`） | **99% 云端与主流商业/中转模型首选**（DeepSeek、OpenAI、Claude、Gemini、OpenRouter、硅基流动、月之暗面、智谱 Z.AI、MiniMax 及各类 OpenAI 兼容中转站） | 配合顶栏左 1 `AI 响应配置` 的 `对话补全预设` 与 Prompt Manager 使用；顶栏左 3 的文本模板灰显无效 |
-| **`文本补全`**（`Text Completion`） | 本机或自建服务器跑开源权重（llama.cpp、KoboldCpp、Ollama、vLLM、TabbyAPI、Oobabooga 等）或 OpenRouter 原始补全接口 | 需在顶栏左 3 `高级格式化设置` 选对 `上下文模板` 与 `格式指引模板`（详见 [05-presets-sampling-formatting.md](05-presets-sampling-formatting.md)） |
+| **`聊天补全`**（`Chat Completion`） | **99% 云端与主流商业/中转模型首选**（DeepSeek、OpenAI、Claude、Gemini、OpenRouter、硅基流动、月之暗面、智谱 Z.AI、MiniMax 及各类 OpenAI 兼容中转站） | 配合顶栏左 1 `AI 响应配置` 的 `对话补全预设` 与 Prompt Manager 使用（详见 [08-presets.md](08-presets.md)）；顶栏左 3 的文本模板灰显无效 |
+| **`文本补全`**（`Text Completion`） | 本机或自建服务器跑开源权重（llama.cpp、KoboldCpp、Ollama、vLLM、TabbyAPI、Oobabooga 等）或 OpenRouter 原始补全接口 | 需在顶栏左 3 `高级格式化设置` 选对 `上下文模板` 与 `格式指引模板`（详见 [09-sampling.md](09-sampling.md)） |
 | **`NovelAI`** | NovelAI 官方订阅写作模型 | 填写 `Novel AI API 密钥` 并选择 `Novel AI 模型` |
 | **`KoboldAI`** | 经典版 KoboldAI Classic / United 接口 | 输入经典后端 `API 地址` 并连接 |
 | **`AI Horde`** | 免费分布式社区算力网络（支持匿名密钥或注册账户攒 Kudos） | 可勾选 `仅信任的工作单元`、`根据工作单元能力调整上下文长度`/`响应长度`；**注意隐私提示：避免向 Horde 发送敏感信息** |

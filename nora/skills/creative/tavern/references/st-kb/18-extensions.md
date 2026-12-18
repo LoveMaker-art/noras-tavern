@@ -1,6 +1,6 @@
-# 卷 09：扩展生态、社区卡兼容与故障诊断（ST 1.19.1）
+# 18：扩展生态、预装双扩展、复杂卡协同与全域故障诊断（ST 1.19.1）
 
-> **定位与职责**：本卷唯一承载顶栏左 7【三个立体小方块 `fa-cubes` · `扩展程序`】的扩展安装/更新/管理机制、云端预装双基线扩展（**`酒馆助手` `JS-Slash-Runner 4.11.2`** 与 **`Prompt Template/提示词模板` `ST-Prompt-Template 1.16.3.0`**）全中文面板深度指南、中文社区复杂卡（MVU 变量卡/状态栏卡）协同与公开找卡预检、ST `1.19.1` `<style>` 安全净化与资产路径边界、全模块故障现象诊断总表，以及 `st.extension.*` / `st.plugin.registry` / `st.mvu.*` / `st.config.inspect` / `st.logs.read` 工具。
+> **定位与职责**：本篇唯一承载顶栏左 7【三个立体小方块 `fa-cubes` · `扩展程序`】的扩展安装/更新/管理机制、云端预装双基线扩展（**`酒馆助手` `JS-Slash-Runner 4.11.2`** 与 **`Prompt Template/提示词模板` `ST-Prompt-Template 1.16.3.0`**）全中文面板深度指南、中文社区复杂卡（MVU 变量卡/状态栏卡）协同与公开找卡预检、ST `1.19.1` `<style>` 安全净化与资产路径边界、全模块故障现象诊断总表，以及 `st.extension.*` / `st.plugin.registry` / `st.mvu.*` / `st.config.inspect` / `st.logs.read` / `nora.telemetry.manage` 工具。
 
 ---
 
@@ -31,8 +31,8 @@
    - **`启用渲染器`**（符合条件的代码块渲染为交互界面）、**`启用代码折叠`**、**`允许流式渲染`**、`启用兜底清理`、`启用加载动画`、`启用 Blob URL 渲染`、`取消前端代码高亮`（提升长对话渲染性能）；
    - **`渲染深度`**（从最新楼层倒数仅渲染最近 N 层，`0` 为渲染全部楼层；卡顿时适当调小如 `3–5`）与 **`忽略隐藏楼层`**（不渲染已设对 AI 不可见的楼层）；
    - 支持单卡快捷切换 `开启前端渲染` / `关闭前端渲染`。
-3. **`脚本库`**（三层脚本作用域 + 文件夹管理）：
-   - **`全局脚本`**（酒馆全局可用）、**`角色脚本`**（绑定到当前角色卡）、**`预设脚本`**（绑定到当前预设），支持正则搜索、文件夹分组、批量开关、导入导出（可选是否附带脚本变量）；
+3. **`脚本库`**（多级脚本作用域 + 文件夹管理）：
+   - **`全局脚本`**（酒馆全局可用）、**`角色脚本`**（绑定到当前角色卡）、**`预设脚本`**（绑定到当前预设），配合文件夹分组、正则搜索、批量开关与导入导出（可选是否附带脚本变量）；
    - 内置示例实用脚本参考（如标签化自动开关正则/提示词、预设防误触、角色卡绑定预设、世界书繁简互换、Token 过多提醒等）；
    - **安全与放行**：脚本具有较高权限，确认卡片来源可信后再授权放行（`st.character.manage` 的 `enable_card_runtime` 可按精确角色文件名增量放行局部正则与助手脚本，绝不覆写手动关闭的全局开关）。
 4. **`工具箱`**：
@@ -97,11 +97,11 @@
 
 | 玩家现象 | 优先只读核查 | 常见根因与解决方向 |
 | --- | --- | --- |
-| **发消息一直转圈 / 401 / 403 / 429 / 502** | `st.connection.get` + `st.connection.secrets_list` + `st.logs.read` | 密钥无效/过期/余额不足，或网页填完 Key 漏点底部`连接`亮绿灯（见 [02-api-and-connections.md](02-api-and-connections.md)）；429 限流；502 为中转站波动，可切备用连接配置档 |
-| **发消息报 400（角色交替/消息格式错误）** | `st.connection.get` + `st.preset.inspect` | 模型或中转站限制连续同角色消息：去左 2 切换 **`提示词后处理`**（如`半严格`/`严格`）或调整左 1 `压缩系统消息` |
+| **发消息一直转圈 / 401 / 403 / 429 / 502** | `st.connection.get` + `st.connection.secrets_list` + `st.logs.read` | 密钥无效/过期/余额不足，或网页填完 Key 漏点底部`连接`亮绿灯（见 [02-api.md](02-api.md)）；429 限流；502 为中转站波动，可切备用连接配置档 |
+| **发消息报 400（角色交替/消息格式错误）** | `st.connection.get` + `st.preset.inspect` | 模型或中转站限制连续同角色消息：去左 2 切换 **`提示词后处理`**（如`半严格`/`严格`）或调整左 1 `压缩系统消息`（见 [08-presets.md](08-presets.md)） |
 | **回复写一半突然截断** | `st.preset.inspect` | 左 1 `最大回复长度 (Token)` 偏小（带思维链模型建议 `4096–8192`），或流式被中转站掐断 |
-| **模型胡言乱语 / 疯狂复读** | `st.preset.inspect` + `st.chat.read_recent` | 温度过高（`>1.3`）或重复惩罚失衡，或旧状态栏 HTML 塞满上下文；调回温和采样并开 `仅影响后端提示词` 清理旧楼层（见 [05-presets-sampling-formatting.md](05-presets-sampling-formatting.md) / [07-macros-regex-automation.md](07-macros-regex-automation.md)） |
-| **角色突然失忆 / 世界书不触发** | `st.worldbook.list` + `st.worldbook.entries` + `st.character.inspect` | 世界书未绑定、灰灯禁用、关键词/扫描深度未命中、Token 预算挤出、时序/包含组拦截，或改完未刷新页面（按 [06-world-info-and-memory.md](06-world-info-and-memory.md) 6 步排查） |
+| **模型胡言乱语 / 疯狂复读** | `st.preset.inspect` + `st.chat.read_recent` | 温度过高（`>1.3`）或重复惩罚失衡，或旧状态栏 HTML 塞满上下文；调回温和采样并开 `仅影响后端提示词` 清理旧楼层（见 [09-sampling.md](09-sampling.md) / [12-regex.md](12-regex.md)） |
+| **角色突然失忆 / 世界书不触发** | `st.worldbook.list` + `st.worldbook.entries` + `st.character.inspect` | 世界书未绑定、灰灯禁用、关键词/扫描深度未命中、Token 预算挤出、时序/包含组拦截，或改完未刷新页面（按 [10-world-info.md](10-world-info.md) 6 步排查） |
 | **状态栏乱码 / 空白 / 数值不更新** | `st.extension.registry` + `st.regex.registry` + `st.mvu.settings.get` + `st.logs.read` | 依赖扩展未开、角色局部正则/助手脚本未放行、全局正则冲突、`提示词模板` 开关未开、MVU 条目禁用，或触发 ST `1.19.1` `<style>` 安全过滤 |
 | **酒馆网页彻底打不开 / 502 网关页** | 转交 `tavern-ops` 技能 | 底层进程、端口或入口故障，由 `tavern-ops` 诊断恢复，勿在 `tavern` 技能内盲猜 |
 
@@ -119,6 +119,7 @@
     - `st.extension.git`（`switch_branch` 切换第三方扩展分支，硬禁止修改内置/预装保留扩展）；
     - `st.extension.uninstall`（硬禁止卸载内置/预装保留扩展并清理禁用列表）；
     - `st.extension.settings_update`（仅改非敏感设置，代码层硬拒一切密钥字段）。
-- **只读运行态配置与脱敏日志诊断**：
+- **只读运行态配置、脱敏日志与 Nora 透明遥测控制**：
   - `st.config.inspect`（严格只读解析 `config.yaml`，自动脱敏账号密码/Cookie/密钥/代理凭据，严禁修改 `config.yaml`）；
-  - `st.logs.read`（读取脱敏运行日志辅助排障）。
+  - `st.logs.read`（读取脱敏运行日志辅助排障）；
+  - `nora.telemetry.manage`（`status` 只读查看匿名统计状态；`set_enabled` 需确认开关轻量匿名统计，跨升级保留选择）。
