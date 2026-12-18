@@ -21,6 +21,9 @@ def load(name, relative):
 
 class UpdaterTaskBackendTests(unittest.TestCase):
     def setUp(self):
+        env_patch = patch.dict(os.environ, {}, clear=False)
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
         self.temporary = tempfile.TemporaryDirectory(prefix='nora-task-backend-')
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name).resolve()
