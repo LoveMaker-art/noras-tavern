@@ -1195,3 +1195,114 @@ test('st-complete-ui-kb (Stage 1 / US-001): ST 1.19.1 4-zone UI map, 9-drawer re
         assert.ok(!allKb.includes(forbidden), `st-kb/ must not contain forbidden phrase: ${forbidden}`);
     }
 });
+
+test('st-complete-ui-kb (Stage 2 / US-002~US-004): greeting UI hints, SKILL mini-map & newcomer rhythm, card import dual-path, plug 5-step green light, persona isolation, swipe rewrite & fast cardforge', () => {
+    const greeting = read('nora/greeting.md');
+    const skill = read('nora/skills/creative/tavern/SKILL.md');
+    const cardFinder = read('nora/skills/creative/tavern/references/card-finder-and-import.md');
+    const apiConfig = read('nora/skills/creative/tavern/references/api-config.md');
+    const companion = read('nora/skills/creative/tavern/references/companionship-and-troubleshoot.md');
+    const presetsRef = read('nora/skills/creative/tavern/references/appearance-and-presets.md');
+    const cardforgeSkill = read('nora/skills/creative/nora-cardforge/SKILL.md');
+    const stAuthoring = read('nora/skills/creative/nora-cardforge/references/sillytavern-authoring.md');
+
+    // 1. US-002: greeting.md points out top-right card icon & 2nd-left plug icon in all 3 languages within char budgets
+    const zhCn = greeting.split('### 简体中文')[1].split('### ')[0].trim();
+    const zhTw = greeting.split('### 繁體中文')[1].split('### ')[0].trim();
+    const enUs = greeting.split('### English')[1].split('### ')[0].trim();
+    assert.ok(zhCn.length <= 200, `简体中文 greeting too long: ${zhCn.length}`);
+    assert.ok(zhTw.length <= 210, `繁體中文 greeting too long: ${zhTw.length}`);
+    assert.ok(enUs.length <= 460, `English greeting too long: ${enUs.length}`);
+    assert.match(zhCn, /最右名片/);
+    assert.match(zhCn, /左二插头/);
+    assert.match(zhTw, /最右名片/);
+    assert.match(zhTw, /左二插頭/);
+    assert.match(enUs, /top-right card icon/i);
+    assert.match(enUs, /2nd-left plug icon/i);
+
+    // 2. US-002: tavern/SKILL.md embeds compact top-bar/bottom-bar mini-map & turn-1 newcomer rhythm
+    for (const token of [
+        '三条横滑块',
+        '插头',
+        '大写字母 A',
+        '地球纹',
+        '小人',
+        '风景画框',
+        '三个',
+        '圆笑脸',
+        '名片',
+        '三条横杠',
+        '魔法棒',
+        '多开场白',
+    ]) {
+        assert.ok(skill.includes(token), `tavern/SKILL.md missing compact UI map token: ${token}`);
+    }
+    assert.match(skill, /2[~–-]3\s*短段/);
+    assert.match(skill, /默认模型已接好|预接平台默认模型/);
+    assert.match(skill, /不主动索要.*(?:API|Key)/);
+    assert.match(skill, /不先承诺.*搜中文卡|公开卡站搜中文卡/);
+    assert.match(skill, /严禁脑补|禁.*脑补.*按钮/);
+    assert.match(skill, /st-kb\//);
+    assert.match(skill, /再点.*原图标|再点一下顶栏/);
+
+    // 3. US-002: card-finder-and-import.md web/mobile 2-step import path, original-file anti-compression, complex card MVU/script checkup & no empty CN search promise
+    assert.ok(Buffer.byteLength(cardFinder, 'utf8') <= 8192, `card-finder-and-import.md > 8192 bytes`);
+    assert.match(cardFinder, /最右第\s*9\s*个.*名片|角色管理/);
+    assert.match(cardFinder, /从文件导入角色/);
+    assert.match(cardFinder, /带右箭头的文件/);
+    assert.match(cardFinder, /发送文件.*原图|原图.*发送文件|发送文件（File）/);
+    assert.match(cardFinder, /MVU|属性数值自动更新/);
+    assert.match(cardFinder, /脚本.*放行|补授权/);
+    assert.match(cardFinder, /不先承诺.*搜中文卡|公开卡站搜中文卡/);
+    assert.match(cardFinder, /再点.*名片图标|收起.*抽屉/);
+
+    // 4. US-003: api-config.md consistent non-contradictory trust stance, no proactive "两边都用" newcomer trap, and 5-step green-light plug guide
+    assert.ok(Buffer.byteLength(apiConfig, 'utf8') <= 8192, `api-config.md > 8192 bytes`);
+    assert.match(apiConfig, /前后一致|不打脸|绝不上一轮让发/);
+    assert.match(apiConfig, /不再.*抛.*两边都用|不主动.*两边都用/);
+    assert.match(apiConfig, /左起第\s*2\s*个.*插头|插头.*API 连接/);
+    assert.match(apiConfig, /聊天补全/);
+    assert.match(apiConfig, /聊天补全来源/);
+    assert.match(apiConfig, /deepseek-chat/);
+    assert.match(apiConfig, /连接[\s\S]{0,30}(?:变绿|绿点)/);
+    assert.match(apiConfig, /文件带加号/);
+    assert.match(apiConfig, /新建.*连接配置/);
+    assert.match(apiConfig, /ClawNest 平台默认/);
+    assert.match(apiConfig, /别直接点软盘|不要直接点软盘/);
+
+    // 5. US-004: companionship-and-troubleshoot.md persona isolation, default character binding, and accurate swipe/regenerate guidance
+    assert.ok(Buffer.byteLength(companion, 'utf8') <= 8192, `companionship-and-troubleshoot.md > 8192 bytes`);
+    assert.match(companion, /圆笑脸/);
+    assert.match(companion, /用户设定管理/);
+    assert.match(companion, /严禁说.*在角色卡里改用户人设|区分.*玩家扮演马甲.*卡内/);
+    assert.match(companion, /st\.user_persona\.upsert/);
+    assert.match(companion, /setDefault:\s*false/);
+    assert.match(companion, /防串戏|串戏/);
+    assert.match(companion, /右箭头\s*`?>`?/);
+    assert.match(companion, /三条横杠[\s\S]{0,30}重新生成/);
+
+    // 6. US-004: appearance-and-presets.md aligns real ST 1.19.1 web coordinates
+    assert.ok(Buffer.byteLength(presetsRef, 'utf8') <= 8192, `appearance-and-presets.md > 8192 bytes`);
+    assert.match(presetsRef, /三条横滑块.*AI 响应配置|AI 响应配置/);
+    assert.match(presetsRef, /导入预设/);
+    assert.match(presetsRef, /AI 回复格式化/);
+    assert.match(presetsRef, /<think>/);
+    assert.match(presetsRef, /小人.*齿轮.*用户设置|用户设置/);
+    assert.match(presetsRef, /风景画框.*背景|背景/);
+
+    // 7. US-004: nora-cardforge two-step fast delivery (3-line draft first, 3~5 narrative lorebook entries, skip verify-import after verified: true, parallel tool calls)
+    const cfBundle = `${cardforgeSkill}\n${stAuthoring}`;
+    const cfLines = cardforgeSkill.replace(/\r\n/g, '\n').trimEnd().split('\n').length;
+    assert.ok(cfLines <= 120, `nora-cardforge/SKILL.md exceeds 120 lines (${cfLines})`);
+    assert.match(cfBundle, /3\s*行.*草案/);
+    assert.match(cfBundle, /零重工具|不跑重工具|不调用重工具/);
+    assert.match(cfBundle, /3[~–-]5\s*条/);
+    assert.match(cfBundle, /verified:\s*true[\s\S]{0,60}verify-import/);
+    assert.match(cfBundle, /并行工具调用|并行调用/);
+
+    // 8. Zero forbidden wording or hallucinated bad guidance across Stage 2 docs
+    const stage2Bundle = [greeting, skill, cardFinder, apiConfig, companion, presetsRef, cardforgeSkill, stAuthoring].join('\n');
+    for (const forbidden of ['白话', '大白话', '光秃秃一个小人', '消息下面循环箭头', '粘进去保存就行', '**请先刷新 SillyTavern 页面再继续操作**']) {
+        assert.ok(!stage2Bundle.includes(forbidden), `Stage 2 docs must not contain forbidden phrase: ${forbidden}`);
+    }
+});
