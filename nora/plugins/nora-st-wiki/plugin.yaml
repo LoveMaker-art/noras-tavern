@@ -1,0 +1,3 @@
+name: nora-st-wiki
+version: "1.0.0"
+description: Section-level weighted BM25 search over SillyTavern 1.19.1 Wiki (st-kb)

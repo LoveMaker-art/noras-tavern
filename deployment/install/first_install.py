@@ -28,6 +28,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 HOST_HOOK = Path("hooks/tavern-liveware-register")
 VOICE_ECHO_PLUGIN = Path("plugins/nora-voice-echo")
+ST_WIKI_PLUGIN = Path("plugins/nora-st-wiki")
 _installation_state = None
 
 
@@ -161,7 +162,7 @@ class FirstInstallJournal:
     STATE = {name.removeprefix('tavern-state/') for name in TAVERN if name.startswith('tavern-state/')}
     LEGACY_STATE = STATE - VANILLA_STATE
     HERMES = _recovery.MANAGED | {'config.yaml', 'AGENTS.md', 'AGENTS.md.bak', 'nora-instance.json',
-        'hooks/tavern-liveware-register', 'plugins/nora-voice-echo', 'clawchat/greeting.md', 'clawchat/nora-greeting.json',
+        'hooks/tavern-liveware-register', 'plugins/nora-voice-echo', 'plugins/nora-st-wiki', 'clawchat/greeting.md', 'clawchat/nora-greeting.json',
         'clawchat/greeting.nora-example.md', 'plugins/clawchat/clawchat_gateway/adapter.py',
         'plugins/clawchat/clawchat_gateway/storage.py'} | {'skills/' + name for name in _recovery.SKILLS}
 
@@ -1081,14 +1082,26 @@ def install_host_hook(home: Path, source: Path, journal=None) -> str:
 
 
 def install_managed_plugins(home: Path, source: Path, journal=None) -> list[str]:
-    origin = source / "ops" / VOICE_ECHO_PLUGIN
     required = ("plugin.yaml", "__init__.py")
+    installed: list[str] = []
+    origin = source / "ops" / VOICE_ECHO_PLUGIN
     missing = [name for name in required if not (origin / name).is_file()]
     if missing:
         raise RuntimeError("发布包缺少受管回声插件：" + ", ".join(missing))
     target = home / VOICE_ECHO_PLUGIN
     copy_tree(origin, target, journal)
-    return [VOICE_ECHO_PLUGIN.name]
+    installed.append(VOICE_ECHO_PLUGIN.name)
+
+    wiki_origin = source / "ops" / ST_WIKI_PLUGIN
+    if wiki_origin.exists() or wiki_origin.is_symlink():
+        if not wiki_origin.is_dir() or wiki_origin.is_symlink():
+            raise RuntimeError("发布包受管酒馆检索插件目录无效：" + str(ST_WIKI_PLUGIN))
+        wiki_missing = [name for name in required if not (wiki_origin / name).is_file()]
+        if wiki_missing:
+            raise RuntimeError("发布包缺少受管酒馆检索插件：" + ", ".join(wiki_missing))
+        copy_tree(wiki_origin, home / ST_WIKI_PLUGIN, journal)
+        installed.append(ST_WIKI_PLUGIN.name)
+    return installed
 
 
 def snapshot_targets(home: Path, targets: list[Path], backup: Path) -> list[dict]:
@@ -1644,6 +1657,7 @@ def _install(args, operation_id, context_ref) -> dict:
             hermes_home / "SOUL.nora-tavern.example.md",
             hermes_home / HOST_HOOK,
             hermes_home / VOICE_ECHO_PLUGIN,
+            *([hermes_home / ST_WIKI_PLUGIN] if (source / "ops" / ST_WIKI_PLUGIN).exists() else []),
             hermes_home / "nora-instance.json",
             hermes_home / "cron/jobs.json",
             hermes_home / "clawchat/greeting.md",

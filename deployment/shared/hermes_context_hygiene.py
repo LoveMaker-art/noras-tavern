@@ -99,6 +99,11 @@ MANAGED_DISABLED_SKILLS = (
 )
 
 MANAGED_VOICE_ECHO_PLUGIN = "nora-voice-echo"
+MANAGED_ST_WIKI_PLUGIN = "nora-st-wiki"
+MANAGED_PLUGINS = (
+    MANAGED_VOICE_ECHO_PLUGIN,
+    MANAGED_ST_WIKI_PLUGIN,
+)
 
 
 def _import_yaml():
@@ -298,24 +303,26 @@ def merge_hermes_context_hygiene(
         facts = None
         holographic_action = "preserved-custom-provider"
 
-    # 4. Managed voice-echo plugin registration (respects user plugins.disabled)
+    # 4. Managed plugins registration (respects user plugins.disabled independently per plugin)
     plugins = _ensure_mapping(merged, "plugins")
     disabled_plugins = plugins.get("disabled")
     if disabled_plugins is not None and not isinstance(disabled_plugins, list):
         raise RuntimeError("Hermes 配置项 plugins.disabled 必须为列表，未修改配置")
-    user_disabled_voice_echo = bool(
-        disabled_plugins and MANAGED_VOICE_ECHO_PLUGIN in disabled_plugins
-    )
-    if user_disabled_voice_echo:
-        voice_echo_status = "respected-user-disabled"
-    else:
-        _merge_unique_list(plugins, "enabled", (MANAGED_VOICE_ECHO_PLUGIN,))
-        voice_echo_status = "enabled"
+
+    def _register_managed_plugin(plugin_name: str) -> str:
+        if disabled_plugins and plugin_name in disabled_plugins:
+            return "respected-user-disabled"
+        _merge_unique_list(plugins, "enabled", (plugin_name,))
+        return "enabled"
+
+    voice_echo_status = _register_managed_plugin(MANAGED_VOICE_ECHO_PLUGIN)
+    st_wiki_status = _register_managed_plugin(MANAGED_ST_WIKI_PLUGIN)
 
     report = {
         "holographicFacts": facts,
         "holographicAction": holographic_action,
         "voiceEchoPlugin": voice_echo_status,
+        "stWikiPlugin": st_wiki_status,
     }
     return merged, report
 

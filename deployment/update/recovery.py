@@ -505,6 +505,7 @@ def allowed_target(name, namespace, relative):
         )
     if name=='host-hook-tavern-liveware-register':return relative=='hooks/tavern-liveware-register'
     if name=='plugin-nora-voice-echo':return relative=='plugins/nora-voice-echo'
+    if name=='plugin-nora-st-wiki':return relative=='plugins/nora-st-wiki'
     if name.startswith('clawchat-greeting-'):
         stem=name[len('clawchat-greeting-'):]
         return stem in ('adapter','storage') and relative=='plugins/clawchat/clawchat_gateway/'+stem+'.py'
