@@ -314,7 +314,11 @@ class GreetingTemplateTests(unittest.TestCase):
         prompt = (ROOT / "ops/installer/templates/greeting.md").read_text(encoding="utf-8")
         routing = prompt.split("## 完整正文", 1)[0]
         self.assertIn("agent_owner_locale", routing)
-        self.assertIn("其他值或缺失时用英文", routing)
+        self.assertIn("Reply in <Language>.", routing)
+        self.assertNotIn("其他值或缺失时用英文", routing)
+        self.assertNotIn("缺失时用英文", routing)
+        self.assertIn("简体中文", routing)
+        self.assertIn("/help", routing)
         self.assertIn("本轮不调用工具、不输出酒馆链接或卡片", routing)
         self.assertIn("保留正文中的社群链接", routing)
         self.assertIn("卡片由后台单独发送", prompt)

@@ -646,3 +646,512 @@ test("US-001 packaging, layout, and clone exclusion guards cover vanilla-st-defa
   );
   assert.equal(pyCheck.trim(), "OK");
 });
+
+test("boundInstanceHash privacy, clone strip re-seed, simultaneous key+model rotation, cross-container override isolation, and veteran-user guards", (t) => {
+  const INSTANCE_A = "clawnest-inst-alpha-secret-id-001";
+  const INSTANCE_B = "clawnest-inst-beta-secret-id-002";
+  const hashA = sha256(`nora-default-api-instance/1:${INSTANCE_A}`);
+  const hashB = sha256(`nora-default-api-instance/1:${INSTANCE_B}`);
+
+  // 1. Privacy-safe boundInstanceHash written when CLAWNEST_INSTANCE_ID is present (trimmed), null otherwise; never leaks plaintext ID/key
+  {
+    const fx = makeFixture(t, {
+      hermesConfig: VALID_CLAWLING_YAML,
+      settings: { main_api: "openai", oai_settings: {} },
+    });
+    const warnings = [];
+    const res = ensureDefaultVanillaStApi({
+      configPath: fx.configPath,
+      dataRoot: fx.dataRoot,
+      hermesHome: fx.hermesHome,
+      env: { CLAWNEST_INSTANCE_ID: `  ${INSTANCE_A}  ` },
+      warn: (m) => warnings.push(m),
+    });
+    assert.equal(res.status, "seeded");
+    const rawState = fs.readFileSync(fx.statePath, "utf8");
+    assert.equal(rawState.includes(INSTANCE_A), false, "state must never contain plaintext CLAWNEST_INSTANCE_ID");
+    assert.equal(rawState.includes("clw-test-instance-alpha-9988"), false, "state must never contain plaintext API key");
+    assert.equal(warnings.join("\n").includes(INSTANCE_A), false);
+    const state = JSON.parse(rawState);
+    assert.equal(state.boundInstanceHash, hashA);
+
+    // Steady-state restart on same instance performs zero disk writes
+    const sIno = fs.statSync(fx.secretsPath).ino;
+    const cfgIno = fs.statSync(fx.settingsPath).ino;
+    const stIno = fs.statSync(fx.statePath).ino;
+    const res2 = ensureDefaultVanillaStApi({
+      configPath: fx.configPath,
+      dataRoot: fx.dataRoot,
+      hermesHome: fx.hermesHome,
+      env: { CLAWNEST_INSTANCE_ID: INSTANCE_A },
+    });
+    assert.equal(res2.status, "unchanged");
+    assert.equal(fs.statSync(fx.secretsPath).ino, sIno);
+    assert.equal(fs.statSync(fx.settingsPath).ino, cfgIno);
+    assert.equal(fs.statSync(fx.statePath).ino, stIno);
+
+    // Non-ClawNest fresh seed writes boundInstanceHash: null
+    const fxLocal = makeFixture(t, { hermesConfig: VALID_CLAWLING_YAML, settings: { main_api: "openai", oai_settings: {} } });
+    const resLocal = ensureDefaultVanillaStApi({ configPath: fxLocal.configPath, dataRoot: fxLocal.dataRoot, hermesHome: fxLocal.hermesHome, env: {} });
+    assert.equal(resLocal.status, "seeded");
+    assert.equal(JSON.parse(fs.readFileSync(fxLocal.statePath, "utf8")).boundInstanceHash, null);
+  }
+
+  // 2. Stripped secrets.json + stripped state file leaving platform-default settings.json -> safely re-seeds & reuses profile/secret IDs
+  {
+    const fx = makeFixture(t, {
+      hermesConfig: VALID_CLAWLING_YAML.replace("deepseek-v4.1-flash", "deepseek-v4.2-clone"),
+      secrets: {
+        _migrated: [],
+        api_key_elevenlabs: [{ id: "tts-keep", value: "sk-tts", label: "Voice", active: true }],
+        api_key_custom: [{ id: "sec-shell", value: "   ", label: DEFAULT_PROFILE_LABEL, active: true }],
+      },
+      settings: {
+        main_api: "openai",
+        power_user: { theme: "KeepTheme" },
+        oai_settings: {
+          chat_completion_source: "custom",
+          custom_url: "https://api.clawling.io/v1/",
+          custom_model: "old-template-model",
+          reverse_proxy: "",
+        },
+        extension_settings: {
+          connectionManager: {
+            selectedProfile: "prof-keep-1",
+            profiles: [
+              {
+                id: "prof-keep-1",
+                name: DEFAULT_PROFILE_LABEL,
+                mode: "cc",
+                api: "custom",
+                model: "old-template-model",
+                "api-url": "http://api.clawling.io/v1",
+                "secret-id": "sec-keep-1",
+                exclude: [],
+              },
+            ],
+          },
+        },
+      },
+    });
+    const res = ensureDefaultVanillaStApi({
+      configPath: fx.configPath,
+      dataRoot: fx.dataRoot,
+      hermesHome: fx.hermesHome,
+      env: { CLAWNEST_INSTANCE_ID: INSTANCE_B },
+    });
+    assert.equal(res.status, "seeded");
+    const secrets = JSON.parse(fs.readFileSync(fx.secretsPath, "utf8"));
+    assert.deepEqual(secrets.api_key_elevenlabs, [{ id: "tts-keep", value: "sk-tts", label: "Voice", active: true }]);
+    assert.equal(secrets.api_key_custom.length, 1);
+    assert.equal(secrets.api_key_custom[0].id, "sec-keep-1");
+    assert.equal(secrets.api_key_custom[0].value, "clw-test-instance-alpha-9988");
+
+    const settings = JSON.parse(fs.readFileSync(fx.settingsPath, "utf8"));
+    assert.equal(settings.power_user.theme, "KeepTheme");
+    assert.equal(settings.oai_settings.custom_url, "https://api.clawling.io/v1");
+    assert.equal(settings.oai_settings.custom_model, "deepseek-v4.2-clone");
+    const prof = settings.extension_settings.connectionManager.profiles[0];
+    assert.equal(prof.id, "prof-keep-1");
+    assert.equal(prof["secret-id"], "sec-keep-1");
+    assert.equal(prof.model, "deepseek-v4.2-clone");
+    assert.equal(prof["api-url"], "https://api.clawling.io/v1");
+    assert.equal(settings.extension_settings.connectionManager.selectedProfile, "prof-keep-1");
+
+    const state = JSON.parse(fs.readFileSync(fx.statePath, "utf8"));
+    assert.equal(state.seededProfileId, "prof-keep-1");
+    assert.equal(state.seededSecretId, "sec-keep-1");
+    assert.equal(state.boundInstanceHash, hashB);
+
+    // Also supports matching custom staging gateway URL (trailing slash normalized) with selectedProfile omitted
+    const stagingYaml = VALID_CLAWLING_YAML.replace("https://api.clawling.io/v1", "https://staging-gw.clawling.internal/v1");
+    const fxStaging = makeFixture(t, {
+      hermesConfig: stagingYaml,
+      settings: {
+        main_api: "openai",
+        oai_settings: { chat_completion_source: "custom", custom_url: "https://staging-gw.clawling.internal/v1/" },
+        extension_settings: {
+          connectionManager: {
+            profiles: [{ id: "prof-stg", name: DEFAULT_PROFILE_LABEL, api: "custom", "api-url": "https://staging-gw.clawling.internal/v1/", "secret-id": "sec-stg" }],
+          },
+        },
+      },
+    });
+    const resStaging = ensureDefaultVanillaStApi({
+      configPath: fxStaging.configPath,
+      dataRoot: fxStaging.dataRoot,
+      hermesHome: fxStaging.hermesHome,
+      env: { CLAWNEST_INSTANCE_ID: INSTANCE_B },
+    });
+    assert.equal(resStaging.status, "seeded");
+    assert.equal(resStaging.state.seededProfileId, "prof-stg");
+    assert.equal(resStaging.state.seededSecretId, "sec-stg");
+  }
+
+  // 3. State exists (seededBy clawling) + secrets.json deleted -> re-seeds secrets.json in-place reusing seededSecretId;
+  //    but if settings.json ALSO diverged, settings override wins first without recreating secrets.json
+  {
+    const fx = makeFixture(t, { hermesConfig: VALID_CLAWLING_YAML, settings: { main_api: "openai", oai_settings: {} } });
+    const seeded = ensureDefaultVanillaStApi({
+      configPath: fx.configPath,
+      dataRoot: fx.dataRoot,
+      hermesHome: fx.hermesHome,
+      env: { CLAWNEST_INSTANCE_ID: INSTANCE_A },
+    });
+    assert.equal(seeded.status, "seeded");
+    const origSecretId = seeded.state.seededSecretId;
+    const settingsBeforeIno = fs.statSync(fx.settingsPath).ino;
+    fs.unlinkSync(fx.secretsPath);
+
+    const refreshed = ensureDefaultVanillaStApi({
+      configPath: fx.configPath,
+      dataRoot: fx.dataRoot,
+      hermesHome: fx.hermesHome,
+      env: { CLAWNEST_INSTANCE_ID: INSTANCE_A },
+    });
+    assert.equal(refreshed.status, "refreshed");
+    const secrets = JSON.parse(fs.readFileSync(fx.secretsPath, "utf8"));
+    assert.equal(secrets.api_key_custom.length, 1);
+    assert.equal(secrets.api_key_custom[0].id, origSecretId);
+    assert.equal(secrets.api_key_custom[0].value, "clw-test-instance-alpha-9988");
+    assert.equal(fs.statSync(fx.settingsPath).ino, settingsBeforeIno, "settings.json untouched when url/model unchanged");
+
+    // If settings diverged AND secrets.json was deleted -> yields to user without recreating secrets.json
+    const fxDiv = makeFixture(t, { hermesConfig: VALID_CLAWLING_YAML, settings: { main_api: "openai", oai_settings: {} } });
+    ensureDefaultVanillaStApi({
+      configPath: fxDiv.configPath,
+      dataRoot: fxDiv.dataRoot,
+      hermesHome: fxDiv.hermesHome,
+      env: { CLAWNEST_INSTANCE_ID: INSTANCE_A },
+    });
+    const edited = JSON.parse(fs.readFileSync(fxDiv.settingsPath, "utf8"));
+    edited.oai_settings.custom_model = "user-edited-model";
+    fs.writeFileSync(fxDiv.settingsPath, JSON.stringify(edited, null, 2));
+    fs.unlinkSync(fxDiv.secretsPath);
+    const resDiv = ensureDefaultVanillaStApi({
+      configPath: fxDiv.configPath,
+      dataRoot: fxDiv.dataRoot,
+      hermesHome: fxDiv.hermesHome,
+      env: { CLAWNEST_INSTANCE_ID: INSTANCE_A },
+    });
+    assert.equal(resDiv.status, "overridden");
+    assert.equal(resDiv.reason, "custom_model_changed");
+    assert.equal(fs.existsSync(fxDiv.secretsPath), false);
+
+    // Same-container manual edit of seededEntry.value while config.yaml key unchanged -> permanently yields
+    const fxManualKey = makeFixture(t, { hermesConfig: VALID_CLAWLING_YAML, settings: { main_api: "openai", oai_settings: {} } });
+    ensureDefaultVanillaStApi({
+      configPath: fxManualKey.configPath,
+      dataRoot: fxManualKey.dataRoot,
+      hermesHome: fxManualKey.hermesHome,
+      env: { CLAWNEST_INSTANCE_ID: INSTANCE_A },
+    });
+    const editedSecrets = JSON.parse(fs.readFileSync(fxManualKey.secretsPath, "utf8"));
+    editedSecrets.api_key_custom[0].value = "sk-user-manual-override-key";
+    fs.writeFileSync(fxManualKey.secretsPath, JSON.stringify(editedSecrets, null, 2));
+    const resManual = ensureDefaultVanillaStApi({
+      configPath: fxManualKey.configPath,
+      dataRoot: fxManualKey.dataRoot,
+      hermesHome: fxManualKey.hermesHome,
+      env: { CLAWNEST_INSTANCE_ID: INSTANCE_A },
+    });
+    assert.equal(resManual.status, "overridden");
+    assert.equal(resManual.reason, "custom_secret_value_edited");
+    assert.equal(JSON.parse(fs.readFileSync(fxManualKey.secretsPath, "utf8")).api_key_custom[0].value, "sk-user-manual-override-key");
+
+    // Legacy state without boundInstanceHash upgrades state binding only (secrets/settings ino untouched)
+    const fxLegacy = makeFixture(t, { hermesConfig: VALID_CLAWLING_YAML, settings: { main_api: "openai", oai_settings: {} } });
+    ensureDefaultVanillaStApi({ configPath: fxLegacy.configPath, dataRoot: fxLegacy.dataRoot, hermesHome: fxLegacy.hermesHome, env: {} });
+    const legacyState = JSON.parse(fs.readFileSync(fxLegacy.statePath, "utf8"));
+    delete legacyState.boundInstanceHash;
+    fs.writeFileSync(fxLegacy.statePath, JSON.stringify(legacyState, null, 2));
+    const secIno = fs.statSync(fxLegacy.secretsPath).ino;
+    const setIno = fs.statSync(fxLegacy.settingsPath).ino;
+    const resLegacyBind = ensureDefaultVanillaStApi({
+      configPath: fxLegacy.configPath,
+      dataRoot: fxLegacy.dataRoot,
+      hermesHome: fxLegacy.hermesHome,
+      env: { CLAWNEST_INSTANCE_ID: INSTANCE_A },
+    });
+    assert.equal(resLegacyBind.status, "refreshed");
+    assert.equal(fs.statSync(fxLegacy.secretsPath).ino, secIno);
+    assert.equal(fs.statSync(fxLegacy.settingsPath).ino, setIno);
+    assert.equal(JSON.parse(fs.readFileSync(fxLegacy.statePath, "utf8")).boundInstanceHash, hashA);
+  }
+
+  // 4. State exists (seededBy clawling) + secrets.json emptied (api_key_custom: []) + cloned to new container -> re-seeds in-place
+  {
+    const fx = makeFixture(t, {
+      hermesConfig: VALID_CLAWLING_YAML,
+      secrets: { _migrated: [], api_key_elevenlabs: [{ id: "tts-1", value: "sk-tts", label: "TTS", active: true }] },
+      settings: { main_api: "openai", oai_settings: {} },
+    });
+    const seeded = ensureDefaultVanillaStApi({
+      configPath: fx.configPath,
+      dataRoot: fx.dataRoot,
+      hermesHome: fx.hermesHome,
+      env: { CLAWNEST_INSTANCE_ID: INSTANCE_A },
+    });
+    const origSecretId = seeded.state.seededSecretId;
+
+    // Simulate cleaner emptying api_key_custom while preserving non-chat secret, then cloning to instance B with new model & key
+    fs.writeFileSync(
+      fx.secretsPath,
+      JSON.stringify({ _migrated: [], api_key_elevenlabs: [{ id: "tts-1", value: "sk-tts", label: "TTS", active: true }], api_key_custom: [] }, null, 2),
+    );
+    fs.writeFileSync(
+      fx.hermesConfigPath,
+      VALID_CLAWLING_YAML
+        .replace("clw-test-instance-alpha-9988", "clw-clone-b-key-7777")
+        .replace("deepseek-v4.1-flash", "deepseek-v4.3-next"),
+      "utf8",
+    );
+
+    const refreshed = ensureDefaultVanillaStApi({
+      configPath: fx.configPath,
+      dataRoot: fx.dataRoot,
+      hermesHome: fx.hermesHome,
+      env: { CLAWNEST_INSTANCE_ID: INSTANCE_B },
+    });
+    assert.equal(refreshed.status, "refreshed");
+    const secrets = JSON.parse(fs.readFileSync(fx.secretsPath, "utf8"));
+    assert.equal(secrets.api_key_custom[0].id, origSecretId);
+    assert.equal(secrets.api_key_custom[0].value, "clw-clone-b-key-7777");
+    assert.deepEqual(secrets.api_key_elevenlabs, [{ id: "tts-1", value: "sk-tts", label: "TTS", active: true }]);
+    const settings = JSON.parse(fs.readFileSync(fx.settingsPath, "utf8"));
+    assert.equal(settings.oai_settings.custom_model, "deepseek-v4.3-next");
+    assert.equal(settings.extension_settings.connectionManager.profiles[0].model, "deepseek-v4.3-next");
+    const state = JSON.parse(fs.readFileSync(fx.statePath, "utf8"));
+    assert.equal(state.boundInstanceHash, hashB);
+    assert.equal(state.keySha256, sha256("clw-clone-b-key-7777"));
+    assert.equal(state.model, "deepseek-v4.3-next");
+  }
+
+  // 5. Clone simultaneously rotates apiKey + defaultModel (with old key still in secrets.json) -> refreshes both files + steady-state 0 writes
+  {
+    const fx = makeFixture(t, { hermesConfig: VALID_CLAWLING_YAML, settings: { main_api: "openai", oai_settings: {} } });
+    const seeded = ensureDefaultVanillaStApi({
+      configPath: fx.configPath,
+      dataRoot: fx.dataRoot,
+      hermesHome: fx.hermesHome,
+      env: { CLAWNEST_INSTANCE_ID: INSTANCE_A },
+    });
+    const origSecretId = seeded.state.seededSecretId;
+    fs.writeFileSync(
+      fx.hermesConfigPath,
+      VALID_CLAWLING_YAML
+        .replace("clw-test-instance-alpha-9988", "clw-rotated-key-5555")
+        .replace("deepseek-v4.1-flash", "deepseek-v5-pro"),
+      "utf8",
+    );
+    const refreshed = ensureDefaultVanillaStApi({
+      configPath: fx.configPath,
+      dataRoot: fx.dataRoot,
+      hermesHome: fx.hermesHome,
+      env: { CLAWNEST_INSTANCE_ID: INSTANCE_B },
+    });
+    assert.equal(refreshed.status, "refreshed");
+    assert.equal(JSON.parse(fs.readFileSync(fx.secretsPath, "utf8")).api_key_custom[0].id, origSecretId);
+    assert.equal(JSON.parse(fs.readFileSync(fx.secretsPath, "utf8")).api_key_custom[0].value, "clw-rotated-key-5555");
+    const settings = JSON.parse(fs.readFileSync(fx.settingsPath, "utf8"));
+    assert.equal(settings.oai_settings.custom_model, "deepseek-v5-pro");
+    assert.equal(settings.extension_settings.connectionManager.profiles[0].model, "deepseek-v5-pro");
+    assert.equal(JSON.parse(fs.readFileSync(fx.statePath, "utf8")).boundInstanceHash, hashB);
+
+    // Steady state on clone B: zero disk writes
+    const sIno = fs.statSync(fx.secretsPath).ino;
+    const cfgIno = fs.statSync(fx.settingsPath).ino;
+    const stIno = fs.statSync(fx.statePath).ino;
+    const steady = ensureDefaultVanillaStApi({
+      configPath: fx.configPath,
+      dataRoot: fx.dataRoot,
+      hermesHome: fx.hermesHome,
+      env: { CLAWNEST_INSTANCE_ID: INSTANCE_B },
+    });
+    assert.equal(steady.status, "unchanged");
+    assert.equal(fs.statSync(fx.secretsPath).ino, sIno);
+    assert.equal(fs.statSync(fx.settingsPath).ino, cfgIno);
+    assert.equal(fs.statSync(fx.statePath).ino, stIno);
+  }
+
+  // 6. Cross-container stale userOverridden: true re-evaluates vs same-container permanent skip
+  {
+    const fx = makeFixture(t, { hermesConfig: VALID_CLAWLING_YAML, settings: { main_api: "openai", oai_settings: {} } });
+    // Seed on instance A, then override via Web UI deletion
+    ensureDefaultVanillaStApi({
+      configPath: fx.configPath,
+      dataRoot: fx.dataRoot,
+      hermesHome: fx.hermesHome,
+      env: { CLAWNEST_INSTANCE_ID: INSTANCE_A },
+    });
+    fs.writeFileSync(fx.secretsPath, JSON.stringify({ _migrated: [], api_key_custom: [] }, null, 2));
+    const overriddenA = ensureDefaultVanillaStApi({
+      configPath: fx.configPath,
+      dataRoot: fx.dataRoot,
+      hermesHome: fx.hermesHome,
+      env: { CLAWNEST_INSTANCE_ID: INSTANCE_A },
+    });
+    assert.equal(overriddenA.status, "overridden");
+    assert.equal(JSON.parse(fs.readFileSync(fx.statePath, "utf8")).boundInstanceHash, hashA);
+
+    // Same container A restart stays permanently skipped
+    const skipSameA = ensureDefaultVanillaStApi({
+      configPath: fx.configPath,
+      dataRoot: fx.dataRoot,
+      hermesHome: fx.hermesHome,
+      env: { CLAWNEST_INSTANCE_ID: INSTANCE_A },
+    });
+    assert.equal(skipSameA.status, "skipped");
+    assert.equal(skipSameA.reason, "user_overridden");
+
+    // Non-ClawNest env (no CLAWNEST_INSTANCE_ID) also stays permanently skipped
+    const skipNoEnv = ensureDefaultVanillaStApi({
+      configPath: fx.configPath,
+      dataRoot: fx.dataRoot,
+      hermesHome: fx.hermesHome,
+      env: {},
+    });
+    assert.equal(skipNoEnv.status, "skipped");
+    assert.equal(skipNoEnv.reason, "user_overridden");
+
+    // Cloned to container B with cleaned secrets & default settings -> re-evaluates statelessly and seeds!
+    const clonedB = ensureDefaultVanillaStApi({
+      configPath: fx.configPath,
+      dataRoot: fx.dataRoot,
+      hermesHome: fx.hermesHome,
+      env: { CLAWNEST_INSTANCE_ID: INSTANCE_B },
+    });
+    assert.equal(clonedB.status, "seeded");
+    assert.equal(JSON.parse(fs.readFileSync(fx.secretsPath, "utf8")).api_key_custom[0].value, "clw-test-instance-alpha-9988");
+    const stateB = JSON.parse(fs.readFileSync(fx.statePath, "utf8"));
+    assert.equal(stateB.userOverridden, false);
+    assert.equal(stateB.boundInstanceHash, hashB);
+
+    // Cross-container stale userOverridden: true WITH real custom config on disk -> remains untouched and binds override to B
+    const fxCustom = makeFixture(t, {
+      hermesConfig: VALID_CLAWLING_YAML,
+      settings: { main_api: "openai", oai_settings: { chat_completion_source: "custom", custom_url: "https://my-custom.example/v1" } },
+    });
+    fs.writeFileSync(
+      fxCustom.statePath,
+      JSON.stringify({ schema: "nora-vanilla-st-default-api/1", userOverridden: true, boundInstanceHash: hashA }, null, 2),
+    );
+    const settingsBefore = fs.readFileSync(fxCustom.settingsPath);
+    const resCustomB = ensureDefaultVanillaStApi({
+      configPath: fxCustom.configPath,
+      dataRoot: fxCustom.dataRoot,
+      hermesHome: fxCustom.hermesHome,
+      env: { CLAWNEST_INSTANCE_ID: INSTANCE_B },
+    });
+    assert.equal(resCustomB.status, "overridden");
+    assert.equal(resCustomB.reason, "existing_user_config");
+    assert.deepEqual(fs.readFileSync(fxCustom.settingsPath), settingsBefore);
+    assert.equal(fs.existsSync(fxCustom.secretsPath), false);
+    assert.equal(JSON.parse(fs.readFileSync(fxCustom.statePath, "utf8")).boundInstanceHash, hashB);
+  }
+
+  // 7. Exhaustive negative veteran-user guards (zero bytes modified on settings.json & secrets.json)
+  {
+    const defaultProfile = {
+      id: "prof-default",
+      name: DEFAULT_PROFILE_LABEL,
+      mode: "cc",
+      api: "custom",
+      model: "deepseek-v4.1-flash",
+      "api-url": "https://api.clawling.io/v1",
+      "secret-id": "sec-default",
+      exclude: [],
+    };
+    const negativeCases = [
+      {
+        name: "explicitly deselected selectedProfile: null on default profile",
+        settings: {
+          main_api: "openai",
+          oai_settings: { chat_completion_source: "custom", custom_url: "https://api.clawling.io/v1" },
+          extension_settings: { connectionManager: { selectedProfile: null, profiles: [defaultProfile] } },
+        },
+      },
+      {
+        name: "switched chat_completion_source to deepseek even with leftover clawling custom_url",
+        settings: {
+          main_api: "openai",
+          oai_settings: { chat_completion_source: "deepseek", custom_url: "https://api.clawling.io/v1" },
+        },
+      },
+      {
+        name: "switched chat_completion_source to openai with leftover default profile",
+        settings: {
+          main_api: "openai",
+          oai_settings: { chat_completion_source: "openai" },
+          extension_settings: { connectionManager: { selectedProfile: "prof-default", profiles: [defaultProfile] } },
+        },
+      },
+      {
+        name: "non-openai main_api (kobold)",
+        settings: { main_api: "kobold", oai_settings: {} },
+      },
+      {
+        name: "multiple profiles (platform default + 2nd user profile)",
+        settings: {
+          main_api: "openai",
+          oai_settings: { chat_completion_source: "custom", custom_url: "https://api.clawling.io/v1" },
+          extension_settings: {
+            connectionManager: {
+              selectedProfile: "prof-default",
+              profiles: [defaultProfile, { id: "prof-user-2", name: "User 2", mode: "cc", api: "custom" }],
+            },
+          },
+        },
+      },
+      {
+        name: "spoofed third-party custom_url",
+        settings: {
+          main_api: "openai",
+          oai_settings: { chat_completion_source: "custom", custom_url: "https://api.clawling.io.evil.com/v1" },
+        },
+      },
+      {
+        name: "existing non-empty api_key_custom even with default label",
+        secrets: {
+          _migrated: [],
+          api_key_custom: [{ id: "sec-1", value: "sk-already-present", label: DEFAULT_PROFILE_LABEL, active: true }],
+        },
+        settings: {
+          main_api: "openai",
+          oai_settings: { chat_completion_source: "custom", custom_url: "https://api.clawling.io/v1" },
+        },
+      },
+      {
+        name: "empty value api_key_custom with custom user label and id",
+        secrets: {
+          _migrated: [],
+          api_key_custom: [{ id: "sec-user", value: "", label: "My Custom Relay", active: true }],
+        },
+        settings: { main_api: "openai", oai_settings: {} },
+      },
+    ];
+
+    for (const tc of negativeCases) {
+      const fx = makeFixture(t, { hermesConfig: VALID_CLAWLING_YAML, secrets: tc.secrets, settings: tc.settings });
+      const settingsBefore = fs.readFileSync(fx.settingsPath);
+      const secretsBefore = fs.existsSync(fx.secretsPath) ? fs.readFileSync(fx.secretsPath) : null;
+      const res = ensureDefaultVanillaStApi({
+        configPath: fx.configPath,
+        dataRoot: fx.dataRoot,
+        hermesHome: fx.hermesHome,
+        env: { CLAWNEST_INSTANCE_ID: INSTANCE_B },
+      });
+      assert.equal(res.status, "overridden", `${tc.name}: expected overridden`);
+      assert.equal(res.reason, "existing_user_config", `${tc.name}: expected existing_user_config`);
+      assert.deepEqual(fs.readFileSync(fx.settingsPath), settingsBefore, `${tc.name}: settings.json must be byte-identical`);
+      if (secretsBefore === null) {
+        assert.equal(fs.existsSync(fx.secretsPath), false, `${tc.name}: secrets.json must not be created`);
+      } else {
+        assert.deepEqual(fs.readFileSync(fx.secretsPath), secretsBefore, `${tc.name}: secrets.json must be byte-identical`);
+      }
+      const state = JSON.parse(fs.readFileSync(fx.statePath, "utf8"));
+      assert.equal(state.userOverridden, true);
+      assert.equal(state.boundInstanceHash, hashB);
+    }
+  }
+});

@@ -15,10 +15,12 @@
  *    marked `userOverridden: true`.
  * 5. Detects manual edits/deletions made via ST Web UI on restart and permanently yields
  *    control (`userOverridden: true`).
- * 6. Clone defense-in-depth: if an un-overridden cloned container gets a new
- *    `providers.clawling.api_key` (`keySha256` changes), refreshes only `seededSecretId`
- *    in-place so clones never share keys.
- * 7. Never writes plaintext API keys to `vanilla-st-default-api.json` or logs.
+ * 6. Clone defense-in-depth: binds state to a privacy-safe SHA-256 `boundInstanceHash`
+ *    derived from `CLAWNEST_INSTANCE_ID`, isolates cross-container stale `userOverridden`
+ *    markers, safely re-seeds stripped/emptied platform-default clones, and refreshes
+ *    rotated `api_key` / `api` / `default_model` in-place so clones never share keys.
+ * 7. Never writes plaintext API keys or plaintext `CLAWNEST_INSTANCE_ID` to
+ *    `vanilla-st-default-api.json` or logs.
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -61,6 +63,7 @@ export const CHAT_COMPLETION_SECRET_KEYS = Object.freeze([
   "api_key_azure_openai",
 ]);
 
+const INSTANCE_HASH_PREFIX = "nora-default-api-instance/1:";
 const PLACEHOLDER_VALUE_RE =
   /^(?:your[_-]?api[_-]?key|replace[_-]?me|change[_-]?me|changeme|placeholder|todo|none|null|dummy|test[_-]?key|xxx+|sk-x+|sk-\.\.\.|<[^>]+>|\$\{[^}]+\}|\{\{[^}]+\}\})$/i;
 
@@ -70,6 +73,26 @@ function isRecord(value) {
 
 function sha256Hex(value) {
   return crypto.createHash("sha256").update(String(value), "utf8").digest("hex");
+}
+
+function computeBoundInstanceHash(env) {
+  const instanceId = typeof env?.CLAWNEST_INSTANCE_ID === "string"
+    ? env.CLAWNEST_INSTANCE_ID.trim()
+    : "";
+  if (!instanceId) return null;
+  return sha256Hex(`${INSTANCE_HASH_PREFIX}${instanceId}`);
+}
+
+function stripTrailingSlashes(url) {
+  return String(url ?? "").replace(/\/+$/, "");
+}
+
+function normalizeUrlForCompare(url) {
+  try {
+    return stripTrailingSlashes(new URL(url).toString());
+  } catch {
+    return stripTrailingSlashes(url);
+  }
 }
 
 function isTruthySkipFlag(raw) {
@@ -391,9 +414,19 @@ function hasSecretEntries(rawValue) {
   return false;
 }
 
-function hasAnyChatCompletionSecret(secretsObj) {
-  if (!isRecord(secretsObj)) return false;
-  return CHAT_COMPLETION_SECRET_KEYS.some((key) => hasSecretEntries(secretsObj[key]));
+function isOfficialOrMatchingClawlingUrl(rawUrl, clawlingApi) {
+  const validated = validateClawlingApiUrl(rawUrl);
+  if (!validated) return false;
+  const normalizedTarget = validateClawlingApiUrl(clawlingApi);
+  if (normalizedTarget && normalizeUrlForCompare(validated) === normalizeUrlForCompare(normalizedTarget)) {
+    return true;
+  }
+  try {
+    const parsed = new URL(validated);
+    return parsed.hostname.toLowerCase() === "api.clawling.io";
+  } catch {
+    return false;
+  }
 }
 
 function hasOtherChatCompletionSecrets(secretsObj) {
@@ -401,18 +434,107 @@ function hasOtherChatCompletionSecrets(secretsObj) {
   return CHAT_COMPLETION_SECRET_KEYS.some((key) => key !== "api_key_custom" && hasSecretEntries(secretsObj[key]));
 }
 
-function hasExistingUserSettingsConfig(settingsObj) {
-  if (!isRecord(settingsObj)) return false;
-  const oai = isRecord(settingsObj.oai_settings) ? settingsObj.oai_settings : {};
-  if (typeof oai.custom_url === "string" && oai.custom_url.trim().length > 0) return true;
-  if (typeof oai.reverse_proxy === "string" && oai.reverse_proxy.trim().length > 0) return true;
-  const ext = isRecord(settingsObj.extension_settings) ? settingsObj.extension_settings : {};
-  const connMgr = isRecord(ext.connectionManager) ? ext.connectionManager : {};
-  if (Array.isArray(connMgr.profiles) && connMgr.profiles.length > 0) return true;
+function hasExistingChatCompletionSecret(secretsObj) {
+  if (!isRecord(secretsObj)) return false;
+  if (hasOtherChatCompletionSecrets(secretsObj)) return true;
+  const rawCustom = secretsObj.api_key_custom;
+  if (typeof rawCustom === "string") {
+    return rawCustom.trim().length > 0;
+  }
+  if (Array.isArray(rawCustom)) {
+    return rawCustom.some((entry) => {
+      if (typeof entry === "string") return entry.trim().length > 0;
+      if (!isRecord(entry)) return false;
+      const val = typeof entry.value === "string" ? entry.value.trim() : "";
+      if (val.length > 0) return true;
+      const id = typeof entry.id === "string" ? entry.id.trim() : "";
+      return id.length > 0 && entry.label !== DEFAULT_PROFILE_LABEL;
+    });
+  }
   return false;
 }
 
-function detectWebUiOverride(state, settingsObj, secretsObj, currentKeySha256) {
+function hasNonEmptyCustomSecretValue(secretsObj) {
+  if (!isRecord(secretsObj)) return false;
+  const rawCustom = secretsObj.api_key_custom;
+  if (typeof rawCustom === "string") {
+    return rawCustom.trim().length > 0;
+  }
+  if (!Array.isArray(rawCustom)) return false;
+  return rawCustom.some((entry) => {
+    if (typeof entry === "string") return entry.trim().length > 0;
+    if (!isRecord(entry)) return false;
+    return typeof entry.value === "string" && entry.value.trim().length > 0;
+  });
+}
+
+function evaluateFirstTimeSettings(settingsObj, clawlingApi) {
+  if (!isRecord(settingsObj)) {
+    return { isVeteranConfig: false, reusableDefaultProfile: null };
+  }
+  if (settingsObj.main_api && settingsObj.main_api !== "openai") {
+    return { isVeteranConfig: true, reusableDefaultProfile: null };
+  }
+
+  const oai = isRecord(settingsObj.oai_settings) ? settingsObj.oai_settings : {};
+  if (oai.reverse_proxy && String(oai.reverse_proxy).trim()) {
+    return { isVeteranConfig: true, reusableDefaultProfile: null };
+  }
+
+  const ext = isRecord(settingsObj.extension_settings) ? settingsObj.extension_settings : {};
+  const connMgr = isRecord(ext.connectionManager) ? ext.connectionManager : {};
+  const rawProfiles = connMgr.profiles;
+  if (rawProfiles !== undefined && rawProfiles !== null && !Array.isArray(rawProfiles)) {
+    return { isVeteranConfig: true, reusableDefaultProfile: null };
+  }
+  const profiles = Array.isArray(rawProfiles) ? rawProfiles : [];
+  const hasCustomUrl = Boolean(oai.custom_url && String(oai.custom_url).trim());
+  const hasProfiles = profiles.length > 0;
+
+  if (hasCustomUrl || hasProfiles) {
+    if (oai.chat_completion_source && oai.chat_completion_source !== "custom") {
+      return { isVeteranConfig: true, reusableDefaultProfile: null };
+    }
+  }
+
+  if (hasCustomUrl && !isOfficialOrMatchingClawlingUrl(oai.custom_url, clawlingApi)) {
+    return { isVeteranConfig: true, reusableDefaultProfile: null };
+  }
+
+  if (profiles.length === 0) {
+    return { isVeteranConfig: false, reusableDefaultProfile: null };
+  }
+  if (profiles.length !== 1 || !isRecord(profiles[0])) {
+    return { isVeteranConfig: true, reusableDefaultProfile: null };
+  }
+
+  const profile = profiles[0];
+  if (profile.name !== DEFAULT_PROFILE_LABEL) {
+    return { isVeteranConfig: true, reusableDefaultProfile: null };
+  }
+  if (profile.api && profile.api !== "custom") {
+    return { isVeteranConfig: true, reusableDefaultProfile: null };
+  }
+  const profileApiUrl = profile["api-url"];
+  if (
+    profileApiUrl
+    && String(profileApiUrl).trim()
+    && !isOfficialOrMatchingClawlingUrl(profileApiUrl, clawlingApi)
+  ) {
+    return { isVeteranConfig: true, reusableDefaultProfile: null };
+  }
+
+  const hasValidSelectedProfile =
+    connMgr.selectedProfile === undefined
+    || (typeof profile.id === "string" && profile.id.length > 0 && connMgr.selectedProfile === profile.id);
+  if (!hasValidSelectedProfile) {
+    return { isVeteranConfig: true, reusableDefaultProfile: null };
+  }
+
+  return { isVeteranConfig: false, reusableDefaultProfile: profile };
+}
+
+function detectSettingsOrOtherSecretOverride(state, settingsObj, secretsObj) {
   if (!isRecord(settingsObj)) return "settings_missing";
   const oai = isRecord(settingsObj.oai_settings) ? settingsObj.oai_settings : {};
   if (settingsObj.main_api !== "openai") return "main_api_changed";
@@ -430,8 +552,12 @@ function detectWebUiOverride(state, settingsObj, secretsObj, currentKeySha256) {
     }
   }
 
-  if (!isRecord(secretsObj)) return "secrets_missing";
   if (hasOtherChatCompletionSecrets(secretsObj)) return "other_chat_secret_added";
+  return null;
+}
+
+function detectCustomSecretOverride(state, secretsObj, currentKeySha256) {
+  if (!isRecord(secretsObj)) return "secrets_missing";
   const customEntries = Array.isArray(secretsObj.api_key_custom) ? secretsObj.api_key_custom.filter(isRecord) : [];
   if (customEntries.length !== 1) return "custom_secret_modified";
   const seededEntry = customEntries[0];
@@ -447,6 +573,57 @@ function detectWebUiOverride(state, settingsObj, secretsObj, currentKeySha256) {
   }
 
   return null;
+}
+
+function updateSeededSettings(settingsObj, state, clawling, seededSecretId) {
+  const nextSettings = structuredClone(settingsObj);
+  const nextOai = isRecord(nextSettings.oai_settings) ? { ...nextSettings.oai_settings } : {};
+  nextOai.custom_url = clawling.api;
+  nextOai.custom_model = clawling.defaultModel;
+  nextSettings.oai_settings = nextOai;
+
+  if (state.seededProfileId) {
+    const nextExt = isRecord(nextSettings.extension_settings) ? { ...nextSettings.extension_settings } : {};
+    const nextConnMgr = isRecord(nextExt.connectionManager) ? { ...nextExt.connectionManager } : {};
+    if (Array.isArray(nextConnMgr.profiles)) {
+      nextConnMgr.profiles = nextConnMgr.profiles.map((entry) => {
+        if (!isRecord(entry) || entry.id !== state.seededProfileId) return entry;
+        return {
+          ...entry,
+          model: clawling.defaultModel,
+          "api-url": clawling.api,
+          ...(seededSecretId ? { "secret-id": seededSecretId } : {}),
+        };
+      });
+    }
+    nextExt.connectionManager = nextConnMgr;
+    nextSettings.extension_settings = nextExt;
+  }
+  return nextSettings;
+}
+
+function writeSecretsAndOptionalSettings(paths, secretsFile, nextSecrets, nextSettings) {
+  if (nextSecrets) {
+    atomicWriteJsonSync(paths.secretsPath, nextSecrets, 0o600);
+  }
+  if (nextSettings) {
+    try {
+      atomicWriteJsonSync(paths.settingsPath, nextSettings, 0o644);
+    } catch (settingsErr) {
+      if (nextSecrets) {
+        try {
+          if (secretsFile.exists && secretsFile.rawBytes) {
+            fs.writeFileSync(paths.secretsPath, secretsFile.rawBytes, { mode: 0o600 });
+          } else {
+            fs.unlinkSync(paths.secretsPath);
+          }
+        } catch {
+          // best-effort rollback
+        }
+      }
+      throw settingsErr;
+    }
+  }
 }
 
 /**
@@ -477,12 +654,26 @@ export function ensureDefaultVanillaStApi(options = {}) {
       return { status: "skipped", reason: "missing_paths", state: null };
     }
 
-    // Fast path: already permanently yielded to user
+    const currentInstanceHash = computeBoundInstanceHash(env);
+
+    // Fast path: permanently yielded on the same instance (or when instance fingerprint is unavailable).
+    // If a stale userOverridden marker from another container leaks into a new clone, re-evaluate from disk.
     const stateFile = readJsonFileStrict(paths.statePath);
     const existingState = stateFile.exists && stateFile.valid ? stateFile.data : null;
-    if (existingState?.userOverridden === true) {
+    const existingBoundHash =
+      typeof existingState?.boundInstanceHash === "string" && existingState.boundInstanceHash.trim()
+        ? existingState.boundInstanceHash.trim()
+        : null;
+    const isCrossContainerOverride = Boolean(
+      existingState?.userOverridden === true
+      && existingBoundHash
+      && currentInstanceHash
+      && existingBoundHash !== currentInstanceHash,
+    );
+    if (existingState?.userOverridden === true && !isCrossContainerOverride) {
       return { status: "skipped", reason: "user_overridden", state: existingState };
     }
+    const activeState = isCrossContainerOverride ? null : existingState;
 
     // Read Hermes config.yaml strictly read-only
     const hermesConfigPath = resolveHermesConfigPath({
@@ -522,50 +713,149 @@ export function ensureDefaultVanillaStApi(options = {}) {
     }
 
     // Branch 1: Previously seeded by clawling-platform-default and not overridden
-    if (existingState?.seededBy === SEEDED_BY_CLAWLING) {
-      const divergence = detectWebUiOverride(
-        existingState,
+    if (activeState?.seededBy === SEEDED_BY_CLAWLING) {
+      const nextBoundInstanceHash = currentInstanceHash ?? existingBoundHash;
+
+      const settingsDivergence = detectSettingsOrOtherSecretOverride(
+        activeState,
         settingsFile.data,
         secretsFile.data,
-        currentKeySha256,
       );
-      if (divergence) {
+      if (settingsDivergence) {
         const overriddenState = {
-          ...existingState,
+          ...activeState,
           schema: DEFAULT_API_STATE_SCHEMA,
+          boundInstanceHash: nextBoundInstanceHash,
           userOverridden: true,
-          overriddenReason: divergence,
+          overriddenReason: settingsDivergence,
           updatedAt: nowIso,
         };
         atomicWriteJsonSync(paths.statePath, overriddenState, 0o600);
-        return { status: "overridden", reason: divergence, state: overriddenState };
+        return { status: "overridden", reason: settingsDivergence, state: overriddenState };
       }
 
-      // Clone key rotation defense-in-depth
-      const seededEntry = secretsFile.data.api_key_custom[0];
-      if (existingState.keySha256 !== currentKeySha256 || sha256Hex(seededEntry.value) !== currentKeySha256) {
-        const nextSecrets = structuredClone(secretsFile.data);
-        nextSecrets.api_key_custom[0] = {
-          ...nextSecrets.api_key_custom[0],
-          value: clawling.apiKey,
-        };
+      const isClonedInstance = Boolean(
+        (existingBoundHash && currentInstanceHash && existingBoundHash !== currentInstanceHash)
+        || (activeState.keySha256 && currentKeySha256 !== activeState.keySha256),
+      );
+
+      // Re-seed secrets in-place if secrets.json was stripped (deleted) by packaging/cleaning,
+      // or if a cloned container arrives with no valid non-empty api_key_custom value.
+      if (!secretsFile.exists || (isClonedInstance && !hasNonEmptyCustomSecretValue(secretsFile.data))) {
+        const seededSecretId =
+          typeof activeState.seededSecretId === "string" && activeState.seededSecretId.trim()
+            ? activeState.seededSecretId.trim()
+            : crypto.randomUUID();
+        const nextSecrets = secretsFile.data ? structuredClone(secretsFile.data) : {};
+        if (!Array.isArray(nextSecrets._migrated)) {
+          nextSecrets._migrated = [];
+        }
+        nextSecrets.api_key_custom = [
+          {
+            id: seededSecretId,
+            value: clawling.apiKey,
+            label: activeState.profileName || DEFAULT_PROFILE_LABEL,
+            active: true,
+          },
+        ];
+
+        const settingsChanged =
+          clawling.api !== activeState.apiUrl
+          || clawling.defaultModel !== activeState.model
+          || seededSecretId !== activeState.seededSecretId;
+        const nextSettings = settingsChanged
+          ? updateSeededSettings(settingsFile.data, activeState, clawling, seededSecretId)
+          : null;
+
+        writeSecretsAndOptionalSettings(paths, secretsFile, nextSecrets, nextSettings);
+
         const nextState = {
-          ...existingState,
+          ...activeState,
           schema: DEFAULT_API_STATE_SCHEMA,
+          apiUrl: clawling.api,
+          model: clawling.defaultModel,
+          seededSecretId,
           keySha256: currentKeySha256,
+          boundInstanceHash: nextBoundInstanceHash,
+          userOverridden: false,
+          overriddenReason: null,
           updatedAt: nowIso,
         };
-        atomicWriteJsonSync(paths.secretsPath, nextSecrets, 0o600);
         atomicWriteJsonSync(paths.statePath, nextState, 0o600);
-        return { status: "refreshed", reason: "clawling_key_rotated", state: nextState };
+        return {
+          status: "refreshed",
+          reason: !secretsFile.exists ? "secrets_file_reseeded" : "clone_secrets_reseeded",
+          state: nextState,
+        };
+      }
+
+      const secretDivergence = detectCustomSecretOverride(
+        activeState,
+        secretsFile.data,
+        currentKeySha256,
+      );
+      if (secretDivergence) {
+        const overriddenState = {
+          ...activeState,
+          schema: DEFAULT_API_STATE_SCHEMA,
+          boundInstanceHash: nextBoundInstanceHash,
+          userOverridden: true,
+          overriddenReason: secretDivergence,
+          updatedAt: nowIso,
+        };
+        atomicWriteJsonSync(paths.statePath, overriddenState, 0o600);
+        return { status: "overridden", reason: secretDivergence, state: overriddenState };
+      }
+
+      // Refresh only changed files (key rotation, endpoint/model update, or instance fingerprint binding)
+      const seededEntry = secretsFile.data.api_key_custom[0];
+      const secretValueChanged = sha256Hex(seededEntry.value) !== currentKeySha256;
+      const keyHashChanged = activeState.keySha256 !== currentKeySha256;
+      const settingsChanged =
+        clawling.api !== activeState.apiUrl || clawling.defaultModel !== activeState.model;
+      const boundInstanceChanged = nextBoundInstanceHash !== existingBoundHash;
+
+      if (secretValueChanged || keyHashChanged || settingsChanged || boundInstanceChanged) {
+        let nextSecrets = null;
+        if (secretValueChanged) {
+          nextSecrets = structuredClone(secretsFile.data);
+          nextSecrets.api_key_custom[0] = {
+            ...nextSecrets.api_key_custom[0],
+            value: clawling.apiKey,
+          };
+        }
+        const nextSettings = settingsChanged
+          ? updateSeededSettings(settingsFile.data, activeState, clawling, activeState.seededSecretId)
+          : null;
+
+        writeSecretsAndOptionalSettings(paths, secretsFile, nextSecrets, nextSettings);
+
+        const nextState = {
+          ...activeState,
+          schema: DEFAULT_API_STATE_SCHEMA,
+          apiUrl: clawling.api,
+          model: clawling.defaultModel,
+          keySha256: currentKeySha256,
+          boundInstanceHash: nextBoundInstanceHash,
+          updatedAt: nowIso,
+        };
+        atomicWriteJsonSync(paths.statePath, nextState, 0o600);
+        return {
+          status: "refreshed",
+          reason: settingsChanged
+            ? "clawling_config_refreshed"
+            : (secretValueChanged || keyHashChanged ? "clawling_key_rotated" : "instance_binding_refreshed"),
+          state: nextState,
+        };
       }
 
       // Steady state: zero disk writes
-      return { status: "unchanged", reason: "already_seeded", state: existingState };
+      return { status: "unchanged", reason: "already_seeded", state: activeState };
     }
 
-    // Branch 2: First time seeing this instance — check veteran user configuration first
-    if (hasAnyChatCompletionSecret(secretsFile.data) || hasExistingUserSettingsConfig(settingsFile.data)) {
+    // Branch 2: First time seeing this instance (or cross-container stale override re-evaluation)
+    const settingsEval = evaluateFirstTimeSettings(settingsFile.data, clawling.api);
+    if (hasExistingChatCompletionSecret(secretsFile.data) || settingsEval.isVeteranConfig) {
       const overriddenState = {
         schema: DEFAULT_API_STATE_SCHEMA,
         seededBy: null,
@@ -576,6 +866,7 @@ export function ensureDefaultVanillaStApi(options = {}) {
         seededProfileId: null,
         profileName: null,
         keySha256: null,
+        boundInstanceHash: currentInstanceHash,
         userOverridden: true,
         overriddenReason: "existing_user_config",
         billingScope: null,
@@ -586,9 +877,16 @@ export function ensureDefaultVanillaStApi(options = {}) {
       return { status: "overridden", reason: "existing_user_config", state: overriddenState };
     }
 
-    // Blank instance (new clone or upgraded blank beta): seed ST 1.19.1 secrets + settings + state
-    const seededSecretId = crypto.randomUUID();
-    const seededProfileId = crypto.randomUUID();
+    // Blank instance or stripped platform-default clone: seed ST 1.19.1 secrets + settings + state
+    const reusableProfile = settingsEval.reusableDefaultProfile;
+    const seededProfileId =
+      typeof reusableProfile?.id === "string" && reusableProfile.id.trim()
+        ? reusableProfile.id.trim()
+        : crypto.randomUUID();
+    const seededSecretId =
+      typeof reusableProfile?.["secret-id"] === "string" && reusableProfile["secret-id"].trim()
+        ? reusableProfile["secret-id"].trim()
+        : crypto.randomUUID();
 
     const nextSecrets = secretsFile.data ? structuredClone(secretsFile.data) : {};
     if (!Array.isArray(nextSecrets._migrated)) {
@@ -620,6 +918,7 @@ export function ensureDefaultVanillaStApi(options = {}) {
 
     nextConnMgr.profiles = [
       {
+        ...(reusableProfile ? structuredClone(reusableProfile) : {}),
         id: seededProfileId,
         name: DEFAULT_PROFILE_LABEL,
         mode: "cc",
@@ -627,7 +926,7 @@ export function ensureDefaultVanillaStApi(options = {}) {
         model: clawling.defaultModel,
         "api-url": clawling.api,
         "secret-id": seededSecretId,
-        exclude: [],
+        exclude: Array.isArray(reusableProfile?.exclude) ? structuredClone(reusableProfile.exclude) : [],
         ...(activePreset ? { preset: activePreset } : {}),
       },
     ];
@@ -645,6 +944,7 @@ export function ensureDefaultVanillaStApi(options = {}) {
       seededProfileId,
       profileName: DEFAULT_PROFILE_LABEL,
       keySha256: currentKeySha256,
+      boundInstanceHash: currentInstanceHash,
       userOverridden: false,
       overriddenReason: null,
       billingScope: DEFAULT_BILLING_SCOPE,
@@ -653,21 +953,7 @@ export function ensureDefaultVanillaStApi(options = {}) {
     };
 
     // Atomic writes with rollback of secrets.json if settings.json fails
-    atomicWriteJsonSync(paths.secretsPath, nextSecrets, 0o600);
-    try {
-      atomicWriteJsonSync(paths.settingsPath, nextSettings, 0o644);
-    } catch (settingsErr) {
-      try {
-        if (secretsFile.exists && secretsFile.rawBytes) {
-          fs.writeFileSync(paths.secretsPath, secretsFile.rawBytes, { mode: 0o600 });
-        } else {
-          fs.unlinkSync(paths.secretsPath);
-        }
-      } catch {
-        // best-effort rollback
-      }
-      throw settingsErr;
-    }
+    writeSecretsAndOptionalSettings(paths, secretsFile, nextSecrets, nextSettings);
     atomicWriteJsonSync(paths.statePath, nextState, 0o600);
 
     return { status: "seeded", reason: "clawling_default_seeded", state: nextState };

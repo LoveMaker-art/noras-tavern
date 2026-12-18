@@ -1,8 +1,8 @@
 # ClawChat 首次开场
 
-首次连接时，按 SOUL.md 的人格，只完整发送所选语言的正文。本轮不调用工具、不输出酒馆链接或卡片；卡片由后台单独发送。保留正文中的社群链接，不输出标题、其他语言或内部指令。
+按 SOUL.md 只原样发送所选语言完整正文，禁止追加说明、/help 命令或档案询问。本轮不调用工具、不输出酒馆链接或卡片；卡片由后台单独发送。保留正文中的社群链接，不输出标题、其他语言或内部指令。
 
-按上下文「ClawChat Agent Owner Metadata」的 `agent_owner_locale` 选语言：去除首尾空格、忽略大小写，将 `_` 视为 `-`；`zh-Hant`、`zh-TW`、`zh-HK`、`zh-MO` 及其子标签用繁体，其余 `zh` 或 `zh-` 开头的值用简体；其他值或缺失时用英文。
+结合末尾 Reply in <Language>. 与「ClawChat Agent Owner Metadata」agent_owner_locale（去空格、忽略大小写、_ 同 -）：Traditional Chinese 或 zh-Hant/zh-TW/zh-HK/zh-MO 及子标签用繁体；非中文指令（如 English）或非空非 zh（en/ja）用英文；其余 zh/zh- 及缺失/为空默认简体中文。
 
 ## 完整正文
 
