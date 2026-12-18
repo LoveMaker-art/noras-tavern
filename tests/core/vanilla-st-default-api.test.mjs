@@ -11,6 +11,8 @@ import { fileURLToPath } from "node:url";
 import {
   DEFAULT_API_STATE_FILENAME,
   DEFAULT_PROFILE_LABEL,
+  KNOWN_DEFAULT_PROFILE_LABELS,
+  LEGACY_DEFAULT_PROFILE_LABELS,
   ensureDefaultVanillaStApi,
   parseClawlingProviderFromYaml,
 } from "../../deployment/runtime/vanilla-st-default-api.mjs";
@@ -1153,5 +1155,284 @@ test("boundInstanceHash privacy, clone strip re-seed, simultaneous key+model rot
       assert.equal(state.userOverridden, true);
       assert.equal(state.boundInstanceHash, hashB);
     }
+  }
+});
+
+test("US-002 self-explanatory profile label: exports new+legacy labels, re-seeds stripped legacy clones, smoothly upgrades un-overridden beta.16 instances with steady-state 0 writes, and yields 0-byte on user rename/add/override", (t) => {
+  const LEGACY_LABEL = "ClawNest 平台默认";
+  const EXPECTED_LABEL = "ClawNest 平台默认（消耗 CSP）";
+  const INSTANCE_A = "clawnest-inst-label-alpha-001";
+  const INSTANCE_B = "clawnest-inst-label-beta-002";
+
+  // 1. Exported label constants
+  assert.equal(DEFAULT_PROFILE_LABEL, EXPECTED_LABEL);
+  assert.deepEqual(LEGACY_DEFAULT_PROFILE_LABELS, [LEGACY_LABEL]);
+  assert.ok(KNOWN_DEFAULT_PROFILE_LABELS.includes(EXPECTED_LABEL));
+  assert.ok(KNOWN_DEFAULT_PROFILE_LABELS.includes(LEGACY_LABEL));
+
+  // 2. Stripped clone image with legacy "ClawNest 平台默认" profile & empty-value secret shell -> re-seeds with new label & steady 0 writes
+  {
+    const fx = makeFixture(t, {
+      hermesConfig: VALID_CLAWLING_YAML,
+      secrets: {
+        _migrated: [],
+        api_key_custom: [{ id: "sec-legacy-shell", value: "   ", label: LEGACY_LABEL, active: true }],
+      },
+      settings: {
+        main_api: "openai",
+        power_user: { theme: "KeepTheme" },
+        oai_settings: {
+          chat_completion_source: "custom",
+          custom_url: "https://api.clawling.io/v1",
+          custom_model: "old-model",
+          reverse_proxy: "",
+        },
+        extension_settings: {
+          connectionManager: {
+            selectedProfile: "prof-legacy-1",
+            profiles: [
+              {
+                id: "prof-legacy-1",
+                name: LEGACY_LABEL,
+                mode: "cc",
+                api: "custom",
+                model: "old-model",
+                "api-url": "https://api.clawling.io/v1",
+                "secret-id": "sec-legacy-1",
+                exclude: [],
+              },
+            ],
+          },
+        },
+      },
+    });
+
+    const seeded = ensureDefaultVanillaStApi({
+      configPath: fx.configPath,
+      dataRoot: fx.dataRoot,
+      hermesHome: fx.hermesHome,
+      env: { CLAWNEST_INSTANCE_ID: INSTANCE_B },
+    });
+    assert.equal(seeded.status, "seeded");
+    const secrets = JSON.parse(fs.readFileSync(fx.secretsPath, "utf8"));
+    const settings = JSON.parse(fs.readFileSync(fx.settingsPath, "utf8"));
+    const state = JSON.parse(fs.readFileSync(fx.statePath, "utf8"));
+    assert.equal(secrets.api_key_custom[0].id, "sec-legacy-1");
+    assert.equal(secrets.api_key_custom[0].label, EXPECTED_LABEL);
+    assert.equal(settings.extension_settings.connectionManager.profiles[0].id, "prof-legacy-1");
+    assert.equal(settings.extension_settings.connectionManager.profiles[0].name, EXPECTED_LABEL);
+    assert.equal(state.profileName, EXPECTED_LABEL);
+    assert.equal(state.userOverridden, false);
+
+    // Steady-state second run does zero disk writes
+    const sIno = fs.statSync(fx.secretsPath).ino;
+    const cfgIno = fs.statSync(fx.settingsPath).ino;
+    const stIno = fs.statSync(fx.statePath).ino;
+    const steady = ensureDefaultVanillaStApi({
+      configPath: fx.configPath,
+      dataRoot: fx.dataRoot,
+      hermesHome: fx.hermesHome,
+      env: { CLAWNEST_INSTANCE_ID: INSTANCE_B },
+    });
+    assert.equal(steady.status, "unchanged");
+    assert.equal(fs.statSync(fx.secretsPath).ino, sIno);
+    assert.equal(fs.statSync(fx.settingsPath).ino, cfgIno);
+    assert.equal(fs.statSync(fx.statePath).ino, stIno);
+  }
+
+  // 3. Un-overridden beta.16 instance holding legacy "ClawNest 平台默认" upgrades in-place on restart, then stays steady 0 writes
+  {
+    const fx = makeFixture(t, {
+      hermesConfig: VALID_CLAWLING_YAML,
+      secrets: {
+        _migrated: [],
+        api_key_custom: [{ id: "sec-b16", value: "clw-test-instance-alpha-9988", label: LEGACY_LABEL, active: true }],
+      },
+      settings: {
+        main_api: "openai",
+        power_user: { theme: "UserTheme" },
+        oai_settings: {
+          chat_completion_source: "custom",
+          custom_url: "https://api.clawling.io/v1",
+          custom_model: "deepseek-v4.1-flash",
+        },
+        extension_settings: {
+          connectionManager: {
+            selectedProfile: "prof-b16",
+            profiles: [
+              {
+                id: "prof-b16",
+                name: LEGACY_LABEL,
+                mode: "cc",
+                api: "custom",
+                model: "deepseek-v4.1-flash",
+                "api-url": "https://api.clawling.io/v1",
+                "secret-id": "sec-b16",
+                exclude: [],
+              },
+            ],
+          },
+        },
+      },
+    });
+    fs.writeFileSync(
+      fx.statePath,
+      JSON.stringify(
+        {
+          schema: "nora-vanilla-st-default-api/1",
+          seededBy: "clawling-platform-default",
+          provider: "clawling",
+          apiUrl: "https://api.clawling.io/v1",
+          model: "deepseek-v4.1-flash",
+          seededSecretId: "sec-b16",
+          seededProfileId: "prof-b16",
+          profileName: LEGACY_LABEL,
+          keySha256: sha256("clw-test-instance-alpha-9988"),
+          boundInstanceHash: sha256(`nora-default-api-instance/1:${INSTANCE_A}`),
+          userOverridden: false,
+          overriddenReason: null,
+          billingScope: "clawnest_csp",
+          seededAt: "2026-12-17T00:00:00.000Z",
+          updatedAt: "2026-12-17T00:00:00.000Z",
+        },
+        null,
+        2,
+      ),
+      { encoding: "utf8", mode: 0o600 },
+    );
+
+    const upgraded = ensureDefaultVanillaStApi({
+      configPath: fx.configPath,
+      dataRoot: fx.dataRoot,
+      hermesHome: fx.hermesHome,
+      env: { CLAWNEST_INSTANCE_ID: INSTANCE_A },
+    });
+    assert.equal(upgraded.status, "refreshed");
+    assert.equal(upgraded.state.userOverridden, false);
+    assert.equal(upgraded.state.profileName, EXPECTED_LABEL);
+
+    const secrets = JSON.parse(fs.readFileSync(fx.secretsPath, "utf8"));
+    const settings = JSON.parse(fs.readFileSync(fx.settingsPath, "utf8"));
+    assert.equal(secrets.api_key_custom[0].label, EXPECTED_LABEL);
+    assert.equal(secrets.api_key_custom[0].value, "clw-test-instance-alpha-9988");
+    assert.equal(settings.extension_settings.connectionManager.profiles[0].name, EXPECTED_LABEL);
+    assert.equal(settings.power_user.theme, "UserTheme");
+
+    // Second run is steady-state zero disk writes
+    const sIno = fs.statSync(fx.secretsPath).ino;
+    const cfgIno = fs.statSync(fx.settingsPath).ino;
+    const stIno = fs.statSync(fx.statePath).ino;
+    const steady = ensureDefaultVanillaStApi({
+      configPath: fx.configPath,
+      dataRoot: fx.dataRoot,
+      hermesHome: fx.hermesHome,
+      env: { CLAWNEST_INSTANCE_ID: INSTANCE_A },
+    });
+    assert.equal(steady.status, "unchanged");
+    assert.equal(fs.statSync(fx.secretsPath).ino, sIno);
+    assert.equal(fs.statSync(fx.settingsPath).ino, cfgIno);
+    assert.equal(fs.statSync(fx.statePath).ino, stIno);
+  }
+
+  // 4. Un-overridden beta.16 instance where user renamed profile OR added a 2nd profile OR switched source -> yields 0 bytes modified
+  const yieldCases = [
+    {
+      name: "user renamed seeded profile in Web UI",
+      mutateSettings: (settings) => {
+        settings.extension_settings.connectionManager.profiles[0].name = "我改名的线路";
+      },
+    },
+    {
+      name: "user added a 2nd profile while keeping selectedProfile on default",
+      mutateSettings: (settings) => {
+        settings.extension_settings.connectionManager.profiles.push({
+          id: "prof-user-ds",
+          name: "DeepSeek 日常",
+          mode: "cc",
+          api: "deepseek",
+          model: "deepseek-chat",
+        });
+      },
+    },
+    {
+      name: "user switched chat_completion_source away from custom",
+      mutateSettings: (settings) => {
+        settings.oai_settings.chat_completion_source = "deepseek";
+      },
+    },
+  ];
+  for (const tc of yieldCases) {
+    const settingsObj = {
+      main_api: "openai",
+      oai_settings: {
+        chat_completion_source: "custom",
+        custom_url: "https://api.clawling.io/v1",
+        custom_model: "deepseek-v4.1-flash",
+      },
+      extension_settings: {
+        connectionManager: {
+          selectedProfile: "prof-b16",
+          profiles: [
+            {
+              id: "prof-b16",
+              name: LEGACY_LABEL,
+              mode: "cc",
+              api: "custom",
+              model: "deepseek-v4.1-flash",
+              "api-url": "https://api.clawling.io/v1",
+              "secret-id": "sec-b16",
+              exclude: [],
+            },
+          ],
+        },
+      },
+    };
+    tc.mutateSettings(settingsObj);
+    const fx = makeFixture(t, {
+      hermesConfig: VALID_CLAWLING_YAML,
+      secrets: {
+        _migrated: [],
+        api_key_custom: [{ id: "sec-b16", value: "clw-test-instance-alpha-9988", label: LEGACY_LABEL, active: true }],
+      },
+      settings: settingsObj,
+    });
+    fs.writeFileSync(
+      fx.statePath,
+      JSON.stringify(
+        {
+          schema: "nora-vanilla-st-default-api/1",
+          seededBy: "clawling-platform-default",
+          provider: "clawling",
+          apiUrl: "https://api.clawling.io/v1",
+          model: "deepseek-v4.1-flash",
+          seededSecretId: "sec-b16",
+          seededProfileId: "prof-b16",
+          profileName: LEGACY_LABEL,
+          keySha256: sha256("clw-test-instance-alpha-9988"),
+          boundInstanceHash: sha256(`nora-default-api-instance/1:${INSTANCE_A}`),
+          userOverridden: false,
+          overriddenReason: null,
+          billingScope: "clawnest_csp",
+          seededAt: "2026-12-17T00:00:00.000Z",
+          updatedAt: "2026-12-17T00:00:00.000Z",
+        },
+        null,
+        2,
+      ),
+      { encoding: "utf8", mode: 0o600 },
+    );
+
+    const settingsBefore = fs.readFileSync(fx.settingsPath);
+    const secretsBefore = fs.readFileSync(fx.secretsPath);
+    const res = ensureDefaultVanillaStApi({
+      configPath: fx.configPath,
+      dataRoot: fx.dataRoot,
+      hermesHome: fx.hermesHome,
+      env: { CLAWNEST_INSTANCE_ID: INSTANCE_A },
+    });
+    assert.equal(res.status, "overridden", `${tc.name}: expected overridden`);
+    assert.deepEqual(fs.readFileSync(fx.settingsPath), settingsBefore, `${tc.name}: settings.json must be 0-byte untouched`);
+    assert.deepEqual(fs.readFileSync(fx.secretsPath), secretsBefore, `${tc.name}: secrets.json must be 0-byte untouched`);
+    assert.equal(JSON.parse(fs.readFileSync(fx.statePath, "utf8")).userOverridden, true);
   }
 });

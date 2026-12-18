@@ -435,7 +435,8 @@ test('nora-greeting-taste-v2: trilingual greeting, starter-story removal, zero "
     assert.match(routing, /\/help/, 'greeting.md must explicitly forbid appending /help command hints');
     assert.match(routing, /禁.*(?:说明|\/help|命令|档案询问)/, 'greeting.md must forbid extra explanations, /help hints, or profile questions');
     assert.ok(routing.includes('本轮不调用工具、不输出酒馆链接或卡片'));
-    assert.ok(routing.includes('保留正文中的社群链接'));
+    assert.ok(!routing.includes('保留正文中的社群链接'), 'greeting.md routing must remove obsolete community link retention instruction');
+    assert.match(routing, /不输出.*社群链接/, 'greeting.md routing must explicitly forbid outputting community links');
     assert.ok(greeting.includes('卡片由后台单独发送'));
     const routingLines = routing.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n');
     assert.ok(routingLines.length <= 9, `routing has ${routingLines.length} lines (>9)`);
@@ -444,43 +445,46 @@ test('nora-greeting-taste-v2: trilingual greeting, starter-story removal, zero "
         assert.ok(routing.includes(locale), `routing missing locale ${locale}`);
     }
 
-    // US-001: Trilingual 2.0 positioning, entry tips, and community links
+    // US-001: Trilingual immersive story-tavern host opening (zero UI button coordinates, zero community links, zero "零魔改")
     for (const language of ['简体中文', '繁體中文', 'English']) {
         const heading = `### ${language}`;
         assert.equal(greeting.split(heading).length - 1, 1, `expected single heading ${heading}`);
-        const body = greeting.split(heading)[1].split('### ')[0];
+        const body = greeting.split(heading)[1].split('### ')[0].trim();
         assert.ok(body.includes('SillyTavern'), `${language} missing SillyTavern`);
         assert.ok(!body.includes('Story Profile'), `${language} must not mention Story Profile`);
+        assert.ok(!body.includes('904830926'), `${language} must not include QQ group link`);
+        assert.ok(!body.includes('discord.gg'), `${language} must not include Discord link`);
+        assert.ok(!body.includes('零魔改'), `${language} must not include engineering slogan 零魔改`);
+        for (const uiCoord of ['最右名片', '左二插头', '左二插頭', '四格图标', '四格圖示', 'top-right card icon', '2nd-left plug icon', 'four-square']) {
+            assert.ok(!body.toLowerCase().includes(uiCoord.toLowerCase()), `${language} must not include UI button coordinate ${uiCoord}`);
+        }
         if (language === '简体中文') {
-            assert.ok(body.includes('四格图标'));
-            assert.ok(body.includes('调整我的人设'));
-            assert.ok(body.includes('904830926'));
-            assert.ok(!body.includes('discord.gg'));
-            assert.match(body, /导卡|导入/);
-            assert.match(body, /找卡/);
-            assert.match(body, /写卡|写新卡|现写/);
+            assert.ok(body.length <= 330, `简体中文 body too long: ${body.length}`);
+            assert.match(body, /主理人/);
+            assert.match(body, /对面的座位还空着/);
+            assert.match(body, /原原本本地活过来/);
+            assert.match(body, /平台点数（CSP）/);
             assert.match(body, /API/);
-            assert.match(body, /插件|美化|预设/);
-            assert.match(body, /剧情|聊/);
+            assert.match(body, /插件|排版/);
+            assert.match(body, /写一位请进来[？?]$/);
         } else if (language === '繁體中文') {
-            assert.ok(body.includes('https://discord.gg/2fxP9uYvpV2'));
-            assert.ok(!body.includes('904830926'));
-            assert.match(body, /匯入|導入|導卡/);
-            assert.match(body, /找卡/);
-            assert.match(body, /寫卡|現寫|寫新卡/);
+            assert.ok(body.length <= 330, `繁體中文 body too long: ${body.length}`);
+            assert.match(body, /主理人/);
+            assert.match(body, /對面的座位還空著/);
+            assert.match(body, /活過來/);
+            assert.match(body, /平台點數（CSP）/);
             assert.match(body, /API/);
-            assert.match(body, /插件|擴展|美化|預設/);
-            assert.match(body, /劇情|聊/);
+            assert.match(body, /插件|排版/);
+            assert.match(body, /[？?]$/);
         } else {
-            assert.ok(body.includes('https://discord.gg/2fxP9uYvpV2'));
-            assert.ok(!body.includes('904830926'));
-            assert.match(body, /import/i);
-            assert.match(body, /find/i);
-            assert.match(body, /write|create/i);
-            assert.match(body, /API/);
-            assert.match(body, /extension|plugin/i);
-            assert.match(body, /preset|appearance|theme|styling/i);
-            assert.match(body, /plot|story|stories/i);
+            assert.ok(body.length <= 920, `English body too long: ${body.length}`);
+            assert.match(body, /host|story tavern/i);
+            assert.match(body, /empty/i);
+            assert.match(body, /comes alive/i);
+            assert.match(body, /CSP|platform credits/i);
+            assert.match(body, /your own API/i);
+            assert.match(body, /extension|styling/i);
+            assert.match(body, /\?$/);
         }
     }
 
@@ -741,17 +745,17 @@ test('UX polish: personaDescription preset fix, synced responsive ST defaults, w
     assert.doesNotMatch(pu.custom_css, /table[^{]*\{[^}]*display:\s*block/i);
     assert.doesNotMatch(theme.custom_css, /table[^{]*\{[^}]*display:\s*block/i);
 
-    // 3. Greeting aligns empty-room expectation, stays concise on mobile, and ends with a warm conversational hook in all 3 languages
+    // 3. Greeting aligns empty-seat expectation, stays within trilingual budgets, and ends with a warm conversational hook in all 3 languages
     const greeting = read('nora/greeting.md');
     for (const [language, hookRe, emptyRe, maxChars] of [
-        ['简体中文', /[？?]\s*$/, /还没配.*API|空房间|还没放卡|还没配好/, 200],
-        ['繁體中文', /[？?]\s*$/, /還沒配.*API|空房間|還沒放卡|還沒配好/, 210],
-        ['English', /\?\s*$/, /empty|blank|no API|set up your API|fresh room/i, 460],
+        ['简体中文', /[？?]\s*$/, /座位还空着|空着/, 330],
+        ['繁體中文', /[？?]\s*$/, /座位還空著|空著/, 330],
+        ['English', /\?\s*$/, /seat.*still empty|empty/i, 920],
     ]) {
         const body = greeting.split(`### ${language}`)[1].split('### ')[0].trim();
         assert.match(body, hookRe, `${language} greeting should end with a conversational hook question`);
-        assert.match(body, emptyRe, `${language} greeting should align the fresh empty-tavern expectation`);
-        assert.ok(body.length <= maxChars, `${language} greeting too long for mobile (${body.length} > ${maxChars})`);
+        assert.match(body, emptyRe, `${language} greeting should align the fresh empty-seat expectation`);
+        assert.ok(body.length <= maxChars, `${language} greeting too long (${body.length} > ${maxChars})`);
     }
 
     // 4. Natural dialogue tone, API onboarding plain wording, Chinese card search fallback & natural companionship example
@@ -846,26 +850,27 @@ test('onboarding-zero-friction (US-003 & US-004): anti-source-grep guardrails, d
     assert.match(skill, /tool_describe[\s\S]{0,40}10/);
     assert.ok(!stAuthoring.includes('/实际ST上传目录'), 'sillytavern-authoring.md must not retain /实际ST上传目录 placeholder');
 
-    // US-004: Trilingual greeting (Version B buddy tone, pre-wired default model + CSP notice + swap own API anytime, length invariants)
+    // US-004: Trilingual greeting (immersive tavern host tone, pre-wired CSP line + swap own API anytime, length invariants)
     for (const [language, maxChars, modelRe, cspRe, ownApiRe] of [
-        ['简体中文', 200, /平台默认模型/, /CSP|平台点数/, /自己的\s*API|自备\s*API/],
-        ['繁體中文', 210, /平台預設模型/, /CSP|平台點數/, /自備\s*API|自己的\s*API/],
-        ['English', 460, /platform default model/i, /CSP|platform credits/i, /your own API/i],
+        ['简体中文', 330, /故事线路|平台点数（CSP）/, /CSP|平台点数/, /自己的\s*API|自备\s*API/],
+        ['繁體中文', 330, /故事線路|平台點數（CSP）/, /CSP|平台點數/, /自備\s*API|自己的\s*API/],
+        ['English', 920, /platform credits \(CSP\)/i, /CSP|platform credits/i, /your own API/i],
     ]) {
         const body = greeting.split(`### ${language}`)[1].split('### ')[0].trim();
         assert.ok(body.length <= maxChars, `${language} greeting exceeds limit: ${body.length} > ${maxChars}`);
-        assert.match(body, modelRe, `${language} greeting must state pre-wired platform default model`);
+        assert.match(body, modelRe, `${language} greeting must state pre-wired platform credits line`);
         assert.match(body, cspRe, `${language} greeting must clearly disclose CSP credit usage`);
         assert.match(body, ownApiRe, `${language} greeting must note user can switch to own API anytime`);
     }
 
-    // US-004: api-config.md removes obsolete "不预绑平台默认模型", enforces restrained 2-time CSP notice,
-    // unified 2 ways to give key from turn 1, low-barrier CN external API options in one turn, and mobile ST entry tip
+    // US-004 + immersive-tavern-greeting US-002: api-config.md enforces single upfront CSP disclosure in greeting only,
+    // 3 ClawNest Wallet Q&A facts, self-explanatory profile label, unified 2 ways to give key from turn 1, low-barrier CN external API options
     assert.doesNotMatch(apiConfig, /不预绑平台默认模型/);
+    assert.doesNotMatch(apiConfig, /共\s*2\s*次/);
     assert.match(apiConfig, /platformDefault/);
     assert.match(apiConfig, /CSP|平台点数/);
-    assert.match(apiConfig, /开场白[\s\S]{0,60}首次导卡|共\s*2\s*次/);
-    assert.match(apiConfig, /不再每轮|不再反复/);
+    assert.match(apiConfig, /首次开场白[\s\S]{0,20}1\s*次/);
+    assert.match(apiConfig, /绝不重复追念|不再反复/);
     assert.match(apiConfig, /两种等价方式|自己去.*填[\s\S]{0,80}发给诺拉/);
     assert.match(apiConfig, /DeepSeek/);
     assert.match(apiConfig, /硅基流动/);
@@ -1237,19 +1242,16 @@ test('st-complete-ui-kb (Stage 2 / US-002~US-004): greeting UI hints, SKILL mini
     const cardforgeSkill = read('nora/skills/creative/nora-cardforge/SKILL.md');
     const stAuthoring = read('nora/skills/creative/nora-cardforge/references/sillytavern-authoring.md');
 
-    // 1. US-002: greeting.md points out top-right card icon & 2nd-left plug icon in all 3 languages within char budgets
+    // 1. Immersive greeting: zero UI button coordinates, zero community links, within trilingual char budgets
     const zhCn = greeting.split('### 简体中文')[1].split('### ')[0].trim();
     const zhTw = greeting.split('### 繁體中文')[1].split('### ')[0].trim();
     const enUs = greeting.split('### English')[1].split('### ')[0].trim();
-    assert.ok(zhCn.length <= 200, `简体中文 greeting too long: ${zhCn.length}`);
-    assert.ok(zhTw.length <= 210, `繁體中文 greeting too long: ${zhTw.length}`);
-    assert.ok(enUs.length <= 460, `English greeting too long: ${enUs.length}`);
-    assert.match(zhCn, /最右名片/);
-    assert.match(zhCn, /左二插头/);
-    assert.match(zhTw, /最右名片/);
-    assert.match(zhTw, /左二插頭/);
-    assert.match(enUs, /top-right card icon/i);
-    assert.match(enUs, /2nd-left plug icon/i);
+    assert.ok(zhCn.length <= 330, `简体中文 greeting too long: ${zhCn.length}`);
+    assert.ok(zhTw.length <= 330, `繁體中文 greeting too long: ${zhTw.length}`);
+    assert.ok(enUs.length <= 920, `English greeting too long: ${enUs.length}`);
+    assert.doesNotMatch(zhCn, /最右名片|左二插头|四格图标/);
+    assert.doesNotMatch(zhTw, /最右名片|左二插頭|四格圖示/);
+    assert.doesNotMatch(enUs, /top-right card icon|2nd-left plug icon|four-square/i);
 
     // 2. US-002: tavern/SKILL.md embeds compact top-bar/bottom-bar mini-map & turn-1 newcomer rhythm
     for (const token of [
@@ -2093,4 +2095,49 @@ test('st-wiki-18mod-rebuild (Stage 2 / US-002): nora/AGENTS.md zero-filename dec
         assert.ok(!text.includes('大白话'), `${rel} must not contain literal 大白话`);
         assert.ok(!text.includes('**请先刷新 SillyTavern 页面再继续操作**'), `${rel} must not contain hard top-line refresh banner`);
     }
+});
+
+test('immersive-tavern-greeting (US-001 & US-002): verbatim CN tavern-host greeting, zero repeat CSP reminder on card import, 3 Wallet Q&A facts, self-explanatory profile label & ADR 0016 sync', () => {
+    const greeting = read('nora/greeting.md');
+    const cardFinder = read('nora/skills/creative/tavern/references/card-finder-and-import.md');
+    const apiConfig = read('nora/skills/creative/tavern/references/api-config.md');
+    const kbApi = read('nora/skills/creative/tavern/references/st-kb/02-api.md');
+    const adr0016 = read('docs/adr/0016-cloud-default-st-api-seeding-and-user-override.md');
+
+    // 1. US-001 verbatim Simplified Chinese body from approved PRD
+    const expectedCnBody = [
+        '灯刚替你点亮，快进来坐吧。我是诺拉，这间故事酒馆的主理人。',
+        '',
+        '点开下面的「SillyTavern」就能进馆——现在你对面的座位还空着，正等第一位角色入座。不管你从外面带回来多精巧复杂的角色卡，带着状态栏也好、厚重的世界设定也好，请进这儿都能原原本本地活过来；配插件、调排版、修报错这些幕后机关也全归我打点，不用你自己去翻复杂的菜单。为了让你进门就能直接开场，馆里的故事线路我先替你接在平台点数（CSP）上了；等玩顺手了想敞开长聊，随时把你自己的 API 交给我换上会更划算。',
+        '',
+        '手头要是已经带着想见的角色卡，直接发给我替你请他入座；要是今晚空着手推门进来的，不妨跟我聊聊你想遇见什么样的人或故事，我现替你写一位请进来？',
+    ].join('\n');
+    const zhCn = greeting.split('### 简体中文')[1].split('### ')[0].trim();
+    assert.equal(zhCn, expectedCnBody, '简体中文 greeting body must match approved US-001 copy verbatim');
+
+    // 2. US-002: card-finder-and-import.md removes §5 repeat CSP reminder & keeps >= 300B budget margin under 8192B
+    const cardFinderBytes = Buffer.byteLength(cardFinder, 'utf8');
+    assert.ok(cardFinderBytes <= 8192 - 300, `card-finder-and-import.md should stay <= 7892 bytes (>=300B margin), got ${cardFinderBytes}`);
+    assert.doesNotMatch(cardFinder, /platformDefault\.active|消耗平台点数|首次导卡.*CSP|CSP/);
+
+    // 3. US-002: api-config.md (<= 8192B) and st-kb/02-api.md converge to single upfront CSP notice, 3 Wallet Q&A items, and new+legacy default profile label
+    const apiConfigBytes = Buffer.byteLength(apiConfig, 'utf8');
+    assert.ok(apiConfigBytes <= 8192, `api-config.md must stay <= 8192 bytes, got ${apiConfigBytes}`);
+    for (const [label, text] of [
+        ['api-config.md', apiConfig],
+        ['st-kb/02-api.md', kbApi],
+    ]) {
+        assert.doesNotMatch(text, /共\s*2\s*次/, `${label} must not retain 2-time CSP reminder rule`);
+        assert.match(text, /首次开场白[\s\S]{0,20}1\s*次/, `${label} must state single upfront CSP notice in greeting`);
+        assert.match(text, /ClawNest 平台默认（消耗 CSP）/, `${label} must reference self-explanatory default profile label`);
+        assert.match(text, /旧实例[\s\S]{0,20}ClawNest 平台默认/, `${label} must note legacy profile label on un-restarted old instances`);
+        assert.match(text, /不再消耗平台模型|不再扣平台模型/, `${label} must explain own external API stops consuming platform model CSP`);
+        assert.match(text, /个人钱包（Wallet）/, `${label} must direct balance/recharge inquiries to ClawNest Wallet page`);
+        assert.match(text, /无需在容器内登录命令行工具/, `${label} must clarify no CLI login is needed inside container`);
+    }
+
+    // 4. ADR 0016 documents label evolution and legacy label compatibility
+    assert.match(adr0016, /ClawNest 平台默认（消耗 CSP）/);
+    assert.match(adr0016, /KNOWN_DEFAULT_PROFILE_LABELS/);
+    assert.match(adr0016, /ClawNest 平台默认/);
 });

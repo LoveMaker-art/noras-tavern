@@ -50,6 +50,8 @@ LEGACY_GREETING_SHA256S = frozenset({
     "68b08e4b5d94c0838a759d7121293d67a60b01bd6897746addd619d2952e011f",
     # main@a124a7d8 official greeting (pre-UI-icon-hints refinement)
     "216a6b1865adfd92fcab0ec73df8ed52da2fe2bcf76707fa4d10eeb43458e108",
+    # main@bff143b2 official greeting (pre-immersive-tavern-greeting overhaul)
+    "3b451112d5d7bb892af96013967d9b069f8ca7b2ca269a3222a67e8e5df82859",
 })
 
 
