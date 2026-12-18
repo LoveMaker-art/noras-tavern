@@ -25,9 +25,10 @@ Nora 运行在通用上游 **Hermes Agent** 之上。随着 Hermes 默认能力�
    - 作为受管零依赖 Hermes 插件通过 `register_system_prompt_section(position="after_memory", max_chars=200)` 注入 ≤120 字动态回声；
    - 运行时读取当前 `HERMES_HOME/SOUL.md` 动态抽取现役角色名（匹配中英文自称或标题，默认诺拉回声；自定义人设按实时角色名渲染；文件缺失或非 UTF-8 安全回退为「当前伙伴」）；
    - 仅锚定优先级（`事实、安全、工具纪律与用户明确要求 > 角色风格 > 历史旧口吻`）与结论前置节律，**严禁在插件中复制 `AGENTS.md` 业务规则**。
-3. **基于规范化摘要白名单的无损 `SOUL.md`／`greeting.md` 升级（`deployment/shared/managed_context.py`）**：
+3. **基于规范化摘要白名单的无损 `SOUL.md`／`greeting.md` 升级与冷启动语言兜底（`deployment/shared/managed_context.py`、`nora/greeting.md`）**：
    - `prepare_soul` 与 `prepare_greeting` 对现有文件做换行规范化（LF + strip）后计算 SHA-256；
-   - 仅当严格命中已知历史官方未改稿白名单（`LEGACY_SOUL_SHA256S` 4 哈希 / `LEGACY_GREETING_SHA256S` 9 哈希及 `LEGACY_GREETING`）或上游 Hermes `DEFAULT_SOUL_MD` 时，先以 `0o600` 备份为 `SOUL.md.bak` 再升级；
+   - 仅当严格命中已知历史官方未改稿白名单（`LEGACY_SOUL_SHA256S` / `LEGACY_GREETING_SHA256S` 及 `LEGACY_GREETING`）或上游 Hermes `DEFAULT_SOUL_MD` 时，无损升级至最新官方模板（`SOUL.md` 升级前以 `0o600` 备份为 `SOUL.md.bak`）；
+   - `nora/greeting.md` 结合本轮末尾 `Reply in <Language>.` 与「ClawChat Agent Owner Metadata」的 `agent_owner_locale` 选择语种，仅当明确指定非中文语言时用英文，在网关冷启动未拉到 `owner.md` 导致 `agent_owner_locale` 缺失／为空且无非中文指令时一律默认简体中文，并禁止追加额外说明、`/help` 命令提示或档案询问；
    - 用户只要修改哪怕 1 个字符即判定为 `preserve-custom`，原文件 100% 保持不动，新版官方模板写入旁侧参考文件（`SOUL.nora-tavern.example.md` / `greeting.nora-example.md`）供用户按需参考。
 
 ## 备选方案

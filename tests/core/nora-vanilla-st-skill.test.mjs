@@ -389,10 +389,15 @@ test('nora-greeting-taste-v2: trilingual greeting, starter-story removal, zero "
     const cardforgeSkill = read('nora/skills/creative/nora-cardforge/SKILL.md');
     const vanillaRef = read('nora/skills/creative/tavern/references/companionship-and-troubleshoot.md');
 
-    // US-001: Greeting routing contract preserved
+    // US-001: Greeting routing contract preserved (cold-start missing locale defaults to Simplified Chinese; forbids /help tail)
     const [routing] = greeting.split('## 完整正文');
     assert.ok(routing.includes('agent_owner_locale'));
-    assert.ok(routing.includes('其他值或缺失时用英文'));
+    assert.ok(routing.includes('Reply in <Language>.'));
+    assert.ok(!routing.includes('其他值或缺失时用英文'), 'greeting.md must remove legacy missing-locale-to-English fallback');
+    assert.ok(!routing.includes('缺失时用英文'), 'greeting.md must not fall back to English on missing locale');
+    assert.match(routing, /缺失\/为空.*简体中文|缺失或为空.*简体中文/, 'greeting.md must default to Simplified Chinese when locale is missing/empty');
+    assert.match(routing, /\/help/, 'greeting.md must explicitly forbid appending /help command hints');
+    assert.match(routing, /禁.*(?:说明|\/help|命令|档案询问)/, 'greeting.md must forbid extra explanations, /help hints, or profile questions');
     assert.ok(routing.includes('本轮不调用工具、不输出酒馆链接或卡片'));
     assert.ok(routing.includes('保留正文中的社群链接'));
     assert.ok(greeting.includes('卡片由后台单独发送'));
