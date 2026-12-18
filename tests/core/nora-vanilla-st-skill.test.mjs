@@ -1306,3 +1306,168 @@ test('st-complete-ui-kb (Stage 2 / US-002~US-004): greeting UI hints, SKILL mini
         assert.ok(!stage2Bundle.includes(forbidden), `Stage 2 docs must not contain forbidden phrase: ${forbidden}`);
     }
 });
+
+test('st-wiki-9vol-rebuild (Stage 1 / US-001): orthogonal Volumes 01-05 structure, ST 1.19.1 ground-truth labels/icons, and MCP tool alignment', () => {
+    const kbDir = 'nora/skills/creative/tavern/references/st-kb';
+    const stage1Volumes = [
+        '01-ui-and-navigation.md',
+        '02-api-and-connections.md',
+        '03-chat-and-sessions.md',
+        '04-characters-personas-groups.md',
+        '05-presets-sampling-formatting.md',
+    ];
+
+    const registeredTools = extractRegisteredMcpTools();
+    const contents = {};
+    for (const file of stage1Volumes) {
+        const rel = `${kbDir}/${file}`;
+        assert.ok(fs.existsSync(path.join(root, rel)), `Missing Stage 1 orthogonal Wiki volume: ${rel}`);
+        const text = read(rel);
+        assert.ok(text.trim().length > 1200, `Stage 1 Wiki volume too short: ${rel}`);
+        contents[file] = text;
+
+        // Zero hallucinated MCP tools
+        const citedTools = new Set([...text.matchAll(/`((?:st|nora)\.[a-z0-9_.]+)`/g)].map((m) => m[1]));
+        for (const toolName of citedTools) {
+            assert.ok(registeredTools.has(toolName), `Unknown MCP tool cited in ${rel}: ${toolName}`);
+        }
+
+        // Zero forbidden phrases or legacy distorted UI labels
+        for (const forbidden of [
+            '白话',
+            '大白话',
+            '光秃秃一个小人',
+            '消息下面循环箭头',
+            '粘进去保存就行',
+            '**请先刷新 SillyTavern 页面再继续操作**',
+            '笑脸/名片图标',
+            '双人/通讯录图标',
+            '齿轮图标 · 用户设置',
+            'AI 响应格式化',
+        ]) {
+            assert.ok(!text.includes(forbidden), `${rel} must not contain forbidden phrase: ${forbidden}`);
+        }
+    }
+
+    // Volume 01: UI & Navigation
+    const v01 = contents['01-ui-and-navigation.md'];
+    for (const token of [
+        'fa-sliders', 'AI 响应配置',
+        'fa-plug-circle-exclamation', 'API 连接',
+        'fa-font', 'AI 回复格式化', '高级格式化设置',
+        'fa-book-atlas', '世界书',
+        'fa-user-cog', '用户设置',
+        'fa-panorama', '更改背景图片', '背景',
+        'fa-cubes', '扩展程序',
+        'fa-face-smile', '用户设定管理',
+        'fa-address-card', '角色管理',
+        '示例角色', '导入角色', '临时聊天', '最近的聊天', '欢迎页面助理',
+        'fa-bars', 'fa-wand-magic-sparkles',
+        '关闭聊天', '切换面板', '作者注释', 'CFG 缩放', 'Token 概率', '返回到父级聊天',
+        '保存检查点', '转换为群聊', '开始新聊天', '管理聊天文件', '删除消息', '重新生成', 'AI 帮答', '续写',
+        '继续执行脚本', '暂停执行脚本', '中止执行脚本', '中止请求',
+        '搜索设置', '可移动 UI 面板', 'MovingUI',
+        'Ctrl+Enter', 'Alt+Enter', 'Esc',
+        'st.advanced_ui.manage',
+    ]) {
+        assert.ok(v01.includes(token), `01-ui-and-navigation.md missing ground-truth token: ${token}`);
+    }
+    assert.match(v01, /再点.*顶栏.*原图标|再点一下顶栏.*图标/);
+    assert.match(v01, /长按[\s\S]{0,40}Shift\/Alt/);
+
+    // Volume 02: API & Connections
+    const v02 = contents['02-api-and-connections.md'];
+    for (const token of [
+        '聊天补全', '文本补全', 'NovelAI', 'KoboldAI', 'AI Horde',
+        '聊天补全来源', '自定义（兼容 OpenAI）', '自定义端点（基础 URL）', '自定义 API 密钥', '模型 ID',
+        'llama.cpp', 'KoboldCpp', 'Ollama', 'vLLM', 'TabbyAPI',
+        '管理 API 密钥', 'fa-key', '代理预设', '提示词后处理',
+        '未选择',
+        '合并相同角色连续的发言（含工具）',
+        '半严格（强制对话角色交替）（含工具）',
+        '严格（强制对话角色交替、用户最先）（含工具）',
+        '合并相同角色连续的发言',
+        '半严格（强制对话角色交替）',
+        '严格（强制对话角色交替、用户最先）',
+        '单一用户消息（无工具）',
+        '附加参数', '自动连接到上次的服务器', '绕过 API 状态检查', '发送测试消息',
+        'API 连接配置', '查看 API 连接配置详情', '新建一个 API连接配置', '更新 API连接配置',
+        '编辑 API连接配置', '重载 API连接配置', '删除 API连接配置', 'ClawNest 平台默认',
+        'st.connection.get', 'st.connection.update', 'st.connection.secrets_list',
+        'st.connection.configure', 'st.connection.profile_manage', 'forceSave',
+    ]) {
+        assert.ok(v02.includes(token), `02-api-and-connections.md missing ground-truth token: ${token}`);
+    }
+    assert.match(v02, /8\s*秒/);
+    assert.match(v02, /别直接点软盘|不要直接点软盘/);
+
+    // Volume 03: Chat & Sessions
+    const v03 = contents['03-chat-and-sessions.md'];
+    for (const token of [
+        '< 1/1 >', '向左滑动', '向右滑动', '其他开场白', '每次生成多个备选回复',
+        'Jump to swipe history', '自动生成备选回复', '自动续写',
+        '关闭聊天', '切换面板', '开始新聊天', '转换为群聊', '删除消息', '重新生成', 'AI 帮答', '续写',
+        '编辑', '添加一个推理块', '将消息上移', '将消息下移', '删除此消息',
+        '思考了一会', '折叠所有推理块', '复制推理内容', '编辑推理内容', '删除推理内容',
+        '消息操作', '提示词', 'fa-square-poll-horizontal', '提示词拆分', '显示原始提示词',
+        '从提示词中排除消息', '将消息包含在提示词中', '此消息对 AI 不可见',
+        '嵌入文件或图像', '翻译消息', '生成图片', '朗读', '切换媒体显示样式',
+        '作者注释', '主提示词/故事线之前', '主提示词/故事线之后', '聊天的特定深度',
+        '插入频率', '使用角色作者的注释', '纳入世界书扫描',
+        '保存检查点', '创建检查点', '创建分支', '返回到父级聊天',
+        '管理聊天文件', '导入聊天', '重命名聊天文件', '导出 JSONL 聊天文件', '将聊天下载为纯文本文档', '删除聊天文件', '临时聊天',
+        'st.chat.recent', 'st.chat.read_recent', 'st.chat.search', 'st.chat.group_read',
+        'st.chat.import', 'st.chat.bookmarks', 'st.chat.manage', 'st.chat.authors_note', 'st.character.chats',
+    ]) {
+        assert.ok(v03.includes(token), `03-chat-and-sessions.md missing ground-truth token: ${token}`);
+    }
+
+    // Volume 04: Characters, Personas & Groups
+    const v04 = contents['04-characters-personas-groups.md'];
+    for (const token of [
+        '角色管理', '选择/创建角色',
+        '新建角色', 'fa-user-plus',
+        '从文件导入角色', 'fa-file-import',
+        '从外部 URL 导入内容', 'fa-cloud-arrow-down',
+        '创建新群聊', 'fa-users-gear',
+        'A-Z', 'Z-A', '最新', '最旧', '收藏夹', '最近', '最多聊天', '最少聊天', '最多 Token', '最少 Token', '随机',
+        '快速热切换区', '标签管理', '标记为文件夹', '精简', '批量编辑角色',
+        '高级定义', '主要世界书', '附加世界书', '聊天世界书', '绑定的用户设定', '更多...',
+        '创作者的注释', '角色备注', '@ 深度', '对话示例', '发言频率', '提示词覆盖', '其他开场白',
+        '用户设定管理', '创建空白用户设定', '当前人设', '点击为所有消息设置用户名', '人设世界书',
+        '无（已禁用）', '在故事字符串/提示词管理器中', '作者注释的顶部', '作者注释的底部', '聊天的特定深度',
+        '群聊发言顺序', '自然顺序', '列表顺序', '随机轮流顺序', '手动',
+        '群聊生成处理模式', '交换角色卡', '合并角色卡（排除被禁言角色）', '合并角色卡（包括被禁言角色）',
+        '合并前缀', '合并后缀', '自动模式', '临时禁言此角色', '强制触发该角色发言',
+        'st.card.preflight', 'st.card.search_public', 'st.card.fetch_public',
+        'st.character.list', 'st.character.inspect', 'st.character.import', 'st.character.update',
+        'st.character.delete', 'st.character.export', 'st.character.manage',
+        'st.tag.list', 'st.tag.manage',
+        'st.user_persona.list', 'st.user_persona.upsert', 'st.user_persona.delete', 'st.user_persona.manage',
+        'st.group.list', 'st.group.upsert', 'st.group.delete', 'st.chat.group_read',
+    ]) {
+        assert.ok(v04.includes(token), `04-characters-personas-groups.md missing ground-truth token: ${token}`);
+    }
+
+    // Volume 05: Presets, Sampling & Formatting
+    const v05 = contents['05-presets-sampling-formatting.md'];
+    for (const token of [
+        'AI 响应配置', '对话补全预设',
+        '导入预设', '导出预设', '删除预设', '更新当前预设', '重命名当前预设', '另存预设为', '恢复当前预设', '将预设与 API 配置绑定',
+        '解锁上下文上限', '中间向外变换', '续写预填充', '压缩系统消息', '使用系统提示词',
+        '启用联网搜索', '启用函数调用', '交错思维', '发送内联媒体', '请求图片返回',
+        '请求思维链', '推理强度', '极低', '极高', '长度', '助手预填', '助手帮答预填',
+        '温度', 'Top P', 'Top K', 'Min P', 'Top A', 'Typical P', '无尾采样', 'Mirostat',
+        'DRY 重复惩罚', '排除首选项 (XTC)', '平滑采样', '动态温度', '束搜索', '对比搜索',
+        '禁止 EOS Token', '采样器顺序', 'Logit 偏置', 'CFG 缩放', '黑名单 Token', '语法字符串', 'JSON 结构', 'Token 概率',
+        '相对', '聊天中', '触发器', '禁止覆盖',
+        '世界书格式模板', '场景格式模板', '角色设定格式模板', '群聊推进提示词模板', '继续推进', '替换空消息',
+        '高级格式化设置', '灰色选项在使用 聊天补全API 时无效',
+        '上下文模板', '格式指引模板', '系统提示词', '自定义停止字符串', '分词器', '推理',
+        '非 Markdown 字符串', '以...开始回复',
+        'st.preset.list', 'st.preset.inspect', 'st.preset.apply', 'st.preset.save',
+        'st.preset.delete', 'st.preset.manage', 'st.advanced_ui.manage', 'st.tokenizer.count',
+    ]) {
+        assert.ok(v05.includes(token), `05-presets-sampling-formatting.md missing ground-truth token: ${token}`);
+    }
+});
