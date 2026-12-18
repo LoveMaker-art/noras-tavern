@@ -13,7 +13,7 @@
    - 一次传入 `name`、`description`、`firstMes`、可选 `personality` / `scenario` / `mesExample` / `alternateGreetings` / `depthPrompt` / `tags` / `avatarFilePath`、精简 `worldbook`（纯叙事首版控制在 **3~5 条核心条目**，每条绿灯条目必须含有效关键词且不含单字泛停用词）及可选声明式 `statusBar`；
    - **零插件原生 `<StatusData>` 轻量状态栏**：玩家需要好感度、怀疑值、情绪、心口不一等日常状态展示时，直接传 `statusBar: { title?, fields: [{ label, initialValue, hint? }], theme?: "warm-tavern" | "minimal-dark" | "glass-light", hideHistoryFromDepth?: 6 }`。工具在本地一步自动补齐 `first_mes` / `alternate_greetings` 第 0 楼 `<StatusData>` 初始块、向 `@D 0` `depth_prompt` 安全拼接更新契约、编译三段 `< 1,900` 字符局部正则（结构化渲染 + 弱模型偏移兜底无裸标签 + `minDepth: 6` 历史上下文裁剪），无需安装第三方 `MagVarUpdate`；
    - `st.card.create` 内部同步完成双元数据（`chara`+`ccv3`）`.png` 备份落盘、官方导入、主世界书自动提取与防撞名真绑定、`character_allowed_regex` 白名单放行、写前滚动快照与回读核验；
-   - **交房铁律**：回执返回 `verified: true` 后，**禁止再跑额外校验脚本或重复补绑世界书/正则**；按手机端**顶栏最右第 9 个带头像名片图标（`角色管理`）**自然指路开玩，并在 `reloadRequired: true` 时用诺拉自然熟人口吻提醒刷新一下酒馆页面生效。
+   - **交房铁律**：回执返回 `verified: true` 后，**禁止再跑额外校验脚本或重复补绑世界书/正则**；按手机端**顶栏最右侧（左起第 9 个，即顶栏最右边那个图标，严禁说成“右边数第 9 个”）带头像名片图标（`角色管理`）**自然指路开玩，并在 `reloadRequired: true` 时用诺拉自然熟人口吻提醒刷新一下酒馆页面生效。
 
 ## 何时使用 CLI 工程（`node scripts/nora-cardforge.js`）
 
