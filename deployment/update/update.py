@@ -1511,6 +1511,14 @@ def run_vanilla_st_migration(*, ops_root=None, **kwargs):
     return mig_mod.migrate_to_vanilla_st(**kwargs)
 
 
+def rollback_vanilla_st_migration(*, ops_root=None, rollback_context, reason="post-migration failure"):
+    mig_path = (Path(ops_root) / "updater/vanilla_st_migration.py") if ops_root else (HERE / "vanilla_st_migration.py")
+    if not mig_path.is_file():
+        mig_path = HERE / "vanilla_st_migration.py"
+    mig_mod = module_at("update_vanilla_st_migration_rollback", mig_path)
+    return mig_mod.rollback_vanilla_st_migration(rollback_context, reason=reason)
+
+
 def render_mcp(hermes_home, install_root, port=None, *, config_source=..., runtime_mode=None):
     try:
         yaml = _import_yaml()
@@ -2669,6 +2677,8 @@ def _install_vanilla_st(
     applied = []
     runtime_stopped = False
     vanilla_committed = False
+    migration_switched = False
+    migration_rollback_ctx = {}
     gate = getattr(sys, "_nora_operation_delegate", None)
     active_operation_id = getattr(gate, "operation_id", None) or os.environ.get("NORA_OPERATION_ID")
     if service is not None and hasattr(service, "running"):
@@ -2838,12 +2848,14 @@ def _install_vanilla_st(
                 vanilla_data_root=active_state / "vanilla-st",
                 vanilla_config_path=active_state / "vanilla-st-runtime/config.yaml",
                 allow_inflight_update=True,
+                rollback_out=migration_rollback_ctx,
             )
             if not (isinstance(mig_result, dict) and mig_result.get("ok") is True):
                 err_msg = (mig_result or {}).get("error") or (mig_result or {}).get("code") or "2.0 退场迁移失败"
                 err = RuntimeError("2.0 退场迁移失败：" + str(err_msg))
                 err.code = (mig_result or {}).get("code") or "VANILLA_ST_MIGRATION_FAILED"
                 raise err
+            migration_switched = True
             # Normalize full 2.0 MCP config (preserving 8000, TAVERN_BASE_URL, NORA_MCP_RUNTIME_MODE, NORA_MCP_HERMES_HOME)
             final_mcp = render_mcp(hermes_home, install_root, target_port, runtime_mode="vanilla-st")
             atomic(config_path, final_mcp)
@@ -2960,6 +2972,21 @@ def _install_vanilla_st(
         if vanilla_committed:
             raise RuntimeError(f"更新已验证提交，但结果传递或收尾失败；请检查状态，不要重装：{error}; backup={backup}") from error
         log("2.0 更新未完成，恢复更新前版本")
+        sunset_rollback = None
+        if is_sunset_migration and migration_switched:
+            try:
+                sunset_rollback = rollback_vanilla_st_migration(
+                    ops_root=install_root / "apps/tavern-ops",
+                    rollback_context=migration_rollback_ctx or {
+                        "install_root": install_root,
+                        "hermes_home": hermes_home,
+                        "legacy_port": legacy_port,
+                        "target_port": target_port,
+                    },
+                    reason=str(error),
+                )
+            except Exception as sunset_rb_err:
+                sunset_rollback = {"triggered": True, "restored": False, "legacyHealthy": False, "rollbackError": str(sunset_rb_err)}
         if not is_sunset_migration and runtime_stopped and service is not None:
             try:
                 service.stop()
@@ -2985,7 +3012,13 @@ def _install_vanilla_st(
                 pass
             raise RuntimeError(f"更新失败：{error}; 文件恢复失败：{restore_error}; recovery=incomplete; backup={backup}") from restore_error
         recovery = "restored"
-        if not is_sunset_migration and runtime_stopped and service is not None and service_snapshot is not None:
+        if is_sunset_migration and migration_switched:
+            if not (isinstance(sunset_rollback, dict)
+                    and sunset_rollback.get("restored") is True
+                    and sunset_rollback.get("legacyHealthy") is True):
+                detail = (sunset_rollback or {}).get("rollbackError") or "legacy service/liveware rollback unverified"
+                recovery = "sunset-rollback-failed: " + str(detail)
+        elif not is_sunset_migration and runtime_stopped and service is not None and service_snapshot is not None:
             try:
                 service.restore(service_snapshot)
                 service.start()

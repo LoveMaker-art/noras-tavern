@@ -2204,6 +2204,92 @@ class VanillaStStateMachineTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "尚未通过验收"):
                     tb.verify_committed(args, UPDATER)
 
+    def test_us005_sunset_post_migration_exception_rolls_back_services_liveware_and_files(self):
+        mig_mod = load_module("test_us005_mig_mod", "ops/updater/vanilla_st_migration.py")
+        orig_migrate = mig_mod.migrate_to_vanilla_st
+
+        for legacy_healthy_on_rb in (True, False):
+            with self.subTest(legacy_healthy_on_rb=legacy_healthy_on_rb), tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+                base = Path(tmp).resolve()
+                fx = UpdateVanillaStLifecycleTests()._seed_legacy_1x_instance(base)
+                home = fx["home"]
+                orig_config = (home / "config.yaml").read_text(encoding="utf-8")
+                orig_instance = (home / "nora-instance.json").read_text(encoding="utf-8")
+                orig_ops = (home / "apps/tavern-ops/marker.txt").read_text(encoding="utf-8")
+                release = base / "release-v3"
+                manifest, manifest_sha = build_release_bundle(
+                    release, version="3.0.0-beta.17", commit="f" * 40, candidate=True,
+                    include_vanilla_st=True, vanilla_st_kwargs={"bundle_node_modules": True},
+                    ops_marker=b"# ops-v3-new\n",
+                )
+                fake_service = FakeService(initial_text="[program:tavern]\ncommand=node /legacy/8799.js\n", conf_path=base / "sup.conf")
+                lw_actions = []
+
+                def fake_liveware(*, action: str, snapshot=None, **_kw):
+                    lw_actions.append((action, snapshot))
+                    if action == "unregister_legacy":
+                        return {"ok": True, "unregistered": ["Tavern"], "snapshot": [{"name": "Tavern", "port": 8799}]}
+                    if action == "register_vanilla":
+                        return {"ok": True, "status": "updated", "mode": "vanilla-st"}
+                    if action == "restore_legacy":
+                        return {"ok": True, "restored": True}
+                    return {"ok": True}
+
+                health_calls = []
+
+                def fake_health(port, **_kw):
+                    health_calls.append(port)
+                    if port == 8000:
+                        return {"ok": True, "version": "1.19.1", "csrf": True}
+                    return {"ok": legacy_healthy_on_rb, "error": None if legacy_healthy_on_rb else "8799 down"}
+
+                def run_migration(**kwargs):
+                    kwargs.pop("ops_root", None)
+                    kwargs.setdefault("service_manager", fake_service)
+                    kwargs.setdefault("port_check_fn", lambda _p: True)
+                    kwargs.setdefault("health_check_fn", fake_health)
+                    kwargs.setdefault("liveware_fn", fake_liveware)
+                    return orig_migrate(**kwargs)
+
+                orig_json_write = UPDATER.json_write
+
+                def fail_on_installed(path, value, **kw):
+                    if Path(path).name == "installed.json":
+                        raise OSError("injected failure before installed.json")
+                    return orig_json_write(path, value, **kw)
+
+                stack.enter_context(mock.patch.dict(os.environ, {}, clear=False))
+                stack.enter_context(mock.patch.object(UPDATER, "run_vanilla_st_migration", side_effect=run_migration))
+                stack.enter_context(mock.patch.object(UPDATER, "install_update_check", return_value={"status": "installed"}))
+                stack.enter_context(mock.patch.object(UPDATER, "json_write", side_effect=fail_on_installed))
+                stack.enter_context(mock.patch.object(UPDATER, "log"))
+
+                with self.assertRaisesRegex(RuntimeError, "injected failure before installed.json"):
+                    UPDATER.install(SimpleNamespace(
+                        home=home, install_root=home, managed_home=None,
+                        release_dir=release, manifest_sha256=manifest_sha, allow_candidate=True,
+                    ))
+
+                # Must have stopped 8000, restored supervisor config, started 8799, checked 8799 health, restored Liveware!
+                self.assertIn("restore", fake_service.events, f"supervisor must be restored: {fake_service.events}")
+                self.assertEqual(fake_service.text, "[program:tavern]\ncommand=node /legacy/8799.js\n")
+                self.assertIn(8799, health_calls, f"legacy 8799 health must be verified: {health_calls}")
+                self.assertTrue(
+                    any(act == "restore_legacy" and snap == [{"name": "Tavern", "port": 8799}] for act, snap in lw_actions),
+                    f"legacy Liveware must be restored: {lw_actions}",
+                )
+                self.assertEqual((home / "apps/tavern-ops/marker.txt").read_text(encoding="utf-8"), orig_ops)
+                self.assertEqual((home / "nora-instance.json").read_text(encoding="utf-8"), orig_instance)
+                self.assertEqual((home / "config.yaml").read_text(encoding="utf-8"), orig_config)
+                self.assertFalse((home / "apps/sillytavern-vanilla").exists())
+
+                tx = json.loads((home / "tavern-updates/transaction.json").read_text(encoding="utf-8"))
+                if legacy_healthy_on_rb:
+                    self.assertEqual(tx["status"], "restored")
+                    self.assertEqual(tx["recovery"], "restored")
+                else:
+                    self.assertEqual(tx["status"], "recovery-failed")
+
 
 if __name__ == "__main__":
     unittest.main()
