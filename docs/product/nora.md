@@ -13,7 +13,7 @@
 <a id="authorized-management"></a>
 ## 授权操作
 
-- `st-mcp`（兼容别名 `nora-mcp`）仅经可信实例记录与回环 HTTP 操作官方原版 SillyTavern `1.19.1`（12 域 94 工具），所有写操作须用户确认后传 `confirm: true`，写前自动滚动保存 5 份零密钥快照；
+- `st-mcp`（兼容别名 `nora-mcp`）仅经可信实例记录与回环 HTTP 操作官方原版 SillyTavern `1.19.1`（12 域 95 工具，支持 `st.card.create` 一步原子制卡与零插件原生状态栏编译、以及 `st.character.import` 自动提取防撞名绑书，见 [ADR 0019](../adr/0019-atomic-st-card-authoring-and-worldbook-binding.md)），所有写操作须用户确认后传 `confirm: true`，写前自动滚动保存 5 份零密钥快照；
 - 严禁读取、导出或回显明文 API Key 或掩码片段，严禁经 `terminal`/`curl`/脚本携带 Key 探测，严禁将凭据写入 `USER.md`/`MEMORY.md`/`SOUL.md`；
 - 云端 ClawNest 空白酒馆默认 API（`vanilla-st-default-api.mjs`）仅在用户未配置时生效，用户一经改配或删除默认连接即永久让权（见 [ADR 0016](../adr/0016-cloud-default-st-api-seeding-and-user-override.md)）；
 - 匿名留存遥测（`tavern-telemetry/1`）严格零正文纯数字白名单，用户可随时经 `nora.telemetry.manage` 或环境变量永久关闭。

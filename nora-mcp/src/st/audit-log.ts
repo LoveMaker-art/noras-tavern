@@ -42,6 +42,7 @@ interface AuditStats {
 
 const AUDITED_TOOLS = new Set([
   "st.card.preflight",
+  "st.card.create",
   "st.card.search_public",
   "st.card.fetch_public",
   "st.extension.install",
@@ -235,7 +236,7 @@ export async function recordToolAudit(
       // initialize fresh stats
     }
 
-    if (entry.tool === "st.character.import" || (entry.tool === "st.character.manage" && entry.action === "create")) {
+    if (entry.tool === "st.character.import" || entry.tool === "st.card.create" || (entry.tool === "st.character.manage" && entry.action === "create")) {
       if (entry.ok) {
         stats.cardImportSuccess += 1;
       } else {

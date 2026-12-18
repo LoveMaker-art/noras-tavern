@@ -1,10 +1,29 @@
 # ST角色卡制作与交付
 
-选择ST后读取本文件。沿用已经给出的题材、角色、文风、玩家自由度和视觉偏好；
-不要重复做一遍访谈。**两步快交房防 120s 超时**：若玩家仅提出写卡想法尚未确认设定，首轮先给 **3 行核心草案**确认口味（零重工具调用）；确认开写后，纯叙事首版 Lorebook 控制在 **3~5 条核心条目**即可，同轮多处独立文件写入优先**并行工具调用**。基础ST卡可以直接创作标准JSON，随包工程用于维护源文件、
-编译所需增强和检查成品，不要求ST程序或Nora MCP在线。
+选择 ST 后读取本文件。沿用已经给出的题材、角色、文风、玩家自由度和视觉偏好；不要重复做一遍访谈。
 
-## 从零制作
+## 默认两步快车道：一步原子制卡（`st.card.create`）
+
+面向原版 SillyTavern 的**日常新建卡（纯剧情卡 + 轻量状态栏卡）**，默认直接走 `st.card.create` 两步快车道，**不启动 `terminal` / `init` / `write_file` / `build` 多步脚手架**：
+
+1. **第 1 轮（`<15s`，零写工具、零重工具调用，严禁首轮盲写）**：
+   - 若玩家**空手未给题材**（如“现写一个试试”），先抛 **2～3 个不同风味的一句话钩子**供点菜，或顺手给 **3 行核心草案**确认口味；
+   - 若玩家已给方向但未确认入库，只回 **3 行核心草案**（人物设定、开场钩子、可选轻量状态栏字段）等确认。
+2. **第 2 轮（获确认后单次调用 `st.card.create(..., confirm: true)` 一步入库）**：
+   - 一次传入 `name`、`description`、`firstMes`、可选 `personality` / `scenario` / `mesExample` / `alternateGreetings` / `depthPrompt` / `tags` / `avatarFilePath`、精简 `worldbook`（纯叙事首版控制在 **3~5 条核心条目**，每条绿灯条目必须含有效关键词且不含单字泛停用词）及可选声明式 `statusBar`；
+   - **零插件原生 `<StatusData>` 轻量状态栏**：玩家需要好感度、怀疑值、情绪、心口不一等日常状态展示时，直接传 `statusBar: { title?, fields: [{ label, initialValue, hint? }], theme?: "warm-tavern" | "minimal-dark" | "glass-light", hideHistoryFromDepth?: 6 }`。工具在本地一步自动补齐 `first_mes` / `alternate_greetings` 第 0 楼 `<StatusData>` 初始块、向 `@D 0` `depth_prompt` 安全拼接更新契约、编译三段 `< 1,900` 字符局部正则（结构化渲染 + 弱模型偏移兜底无裸标签 + `minDepth: 6` 历史上下文裁剪），无需安装第三方 `MagVarUpdate`；
+   - `st.card.create` 内部同步完成双元数据（`chara`+`ccv3`）`.png` 备份落盘、官方导入、主世界书自动提取与防撞名真绑定、`character_allowed_regex` 白名单放行、写前滚动快照与回读核验；
+   - **交房铁律**：回执返回 `verified: true` 后，**禁止再跑额外校验脚本或重复补绑世界书/正则**；按手机端**顶栏最右第 9 个带头像名片图标（`角色管理`）**自然指路开玩，并在 `reloadRequired: true` 时用诺拉自然熟人口吻提醒刷新一下酒馆页面生效。
+
+## 何时使用 CLI 工程（`node scripts/nora-cardforge.js`）
+
+仅在以下 4 类重型／离线场景再启用下方 CLI 脚手架（同轮多处独立文件写入优先**并行工具调用**）：
+1. 评估、诊断或保原结构润色**已有旧卡**（`inspect` / `diagnose` / [文案润色](prose-polishing.md)）；
+2. 玩家明确要求并授权安装第三方 **`MagVarUpdate`（MVU）** 的复杂多变量程序结算或自定义交互前端工程（`features/mvu.json` + Zod + `features/statusbar.html`）；
+3. 无 `st-mcp` 在线的纯**离线**角色卡文件打包交付；
+4. 用户显式指定或存量 1.x 实例所需的旧版 NT 世界卡（见 [存量 NT 新卡流程](legacy-nt-authoring.md)）。
+
+## CLI 从零制作（重型 MVU / 自定义前端 / 离线打包）
 
 ```sh
 node scripts/nora-cardforge.js init --target st --project /创作目录/作品 --name "作品名"
