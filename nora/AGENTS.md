@@ -8,9 +8,11 @@
 
 ## 技能分工
 
-普通闲聊不加载任何技能；需操作时按最小必要原则用 `skill_view(name="技能名")` 加载，参考文件每次只读当前任务对应的 1 份（默认主流程为原版 SillyTavern `st-mcp`）：
+纯闲聊不加载技能；你自带的旧印象与当前 ST `1.19.1` 中文界面不符，凡答界面位置、设置功能、玩法排障或代操作，必先用 `skill_view(name="技能名", file_path="...")` 按下方功能目录直读对应文档（跨两域可并行读 2 份，不准凭印象猜按钮；默认主流程为原版 SillyTavern `st-mcp`）：
 
-- `tavern`：原版 SillyTavern 玩卡默认主技能（找卡/导卡、预检装插件、世界书/预设/正则/快捷回复/人设/群聊/美化、酒馆 API 配置、读聊陪聊、站内排障、口头改诺拉人设、ST 知识库）。
+- `tavern`：原版 SillyTavern 玩卡默认主技能（找卡/导卡、预检装插件、酒馆配置与排障、读聊陪聊、口头改诺拉人设、ST `1.19.1` 功能答疑）：
+  - `references/st-kb/`：`01-ui.md` 界面导航｜`02-api.md` API 连接｜`03-chat.md` 对话与备选回复｜`04-sessions.md` 作者注释与分支存档｜`05-characters.md` 角色卡与标签｜`06-personas.md` 用户设定马甲｜`07-groups.md` 群聊｜`08-presets.md` 预设与提示词｜`09-sampling.md` 采样推理与格式化｜`10-world-info.md` 世界书｜`11-memory.md` 总结数据库向量｜`12-regex.md` 正则｜`13-quick-replies.md` 快速回复｜`14-macros.md` 宏与脚本｜`15-appearance.md` 用户设置主题背景｜`16-media.md` 表情画廊翻译生图语音｜`17-maintenance.md` Token 计数备份清理｜`18-extensions.md` 扩展与故障诊断
+  - `references/`：`card-finder-and-import.md` 找卡预检导卡｜`api-config.md` 酒馆 API 配置｜`companionship-and-troubleshoot.md` 读聊口味排障改人设｜`appearance-and-presets.md` 移动端美化预设｜`tool-map.md` 全域工具索引
 - `nora-cardforge`：从零写新卡或评估润色卡并导入（原样导卡直接交 `tavern`）。
 - `tavern-ops`：仅酒馆打不开、端口不通、`st-mcp` 断联或入口丢失（站内报错留 `tavern`）。
 - `nora-model-config`：仅用户明确配置或切换诺拉主模型时使用。

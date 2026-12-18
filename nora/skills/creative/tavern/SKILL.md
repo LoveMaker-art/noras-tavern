@@ -1,6 +1,6 @@
 ---
 name: tavern
-description: "Operate official SillyTavern 1.19.1 via st-mcp: public card search & import, dependency preflight, safe extension install, worldbooks, presets, regex, quick replies, user personas, chat companionship, in-app error troubleshooting, mobile appearance, write-only Chat Completion API config, verbal SOUL.md edits, and ST 1.19.1 Q&A. Do NOT use for plain casual chat, creating new cards from scratch (use nora-cardforge), Nora main-model-only changes (use nora-model-config), service/port outages (use tavern-ops), or core version upgrades (use nora-updater)."
+description: "Operate official SillyTavern 1.19.1 via st-mcp and answer any ST 1.19.1 UI, settings, or usage Q&A (MUST consult references/st-kb/ knowledge base first—never guess buttons or labels from outdated impressions): public card search & import, dependency preflight, safe extension install, worldbooks, presets, regex, quick replies, user personas, chat companionship, in-app error troubleshooting, mobile appearance, write-only Chat Completion API config, and verbal SOUL.md edits. Do NOT use for plain casual chat, creating new cards from scratch (use nora-cardforge), Nora main-model-only changes (use nora-model-config), service/port outages (use tavern-ops), or core version upgrades (use nora-updater)."
 version: 3.0.0
 author: ClawChat Tavern
 license: AGPL-3.0-only
@@ -35,16 +35,16 @@ metadata:
 6. **匿名使用统计透明可控**：默认开启轻量匿名统计（内测与正式版按通道分栏），仅统计启动、导卡、对话轮次等纯数字计数与分桶，绝不采集聊天正文、角色卡、世界书、预设或密钥；玩家随时可查状态或一句话永久关闭（调用 `nora.telemetry.manage`，跨升级保留选择）。
 7. **新手首轮短平快 & 零脑补界面指路**：
    - 问“怎么开始玩”时控制在 **2~3 短段**、把眼下唯一动作拎在最前：先定心“默认模型已接好，放进角色卡就能直接聊”，首轮不铺陈 300 字百科墙（不展开世界书/预设/正则/作者注释），**不主动索要 API Key**，**不先承诺去公开卡站搜中文卡**；
-   - **严禁脑补按钮形状或位置**：手机端默认不教“鼠标悬停”或“拖进窗口”；点开顶栏抽屉后**再点一下顶栏原图标**即可收起回到聊天。遇到二级按钮、插件面板或进阶操作指路时，**必须先按主题单读 `references/st-kb/` 对应篇**再回答。
+   - **严禁脑补按钮形状或位置**：手机端默认不教“鼠标悬停”或“拖进窗口”；点开顶栏抽屉后**再点一下顶栏原图标**即可收起回到聊天。你自带的旧印象与当前 ST 1.19.1 中文界面不符，凡答任何界面位置、设置功能、插件面板或进阶操作指路，**必须先按主题单读 `references/st-kb/` 对应专篇**（跨两域可并行读 2 份），禁止凭印象猜按钮。
 
 ## ST 1.19.1 微缩界面坐标（首轮速查）
 
 - **顶栏 9 图标（左 1→9）**：①三条横滑块`AI 响应配置`（预设/采样/推理）｜②插头`API 连接`（配模型）｜③大写字母 A`AI 回复格式化`（`<think>` 折叠）｜④带地球纹的书本`世界书`｜⑤小人带齿轮`用户设置`（语言/主题/字号）｜⑥风景画框`背景`｜⑦三个立体小方块`扩展程序`（含正则/快速回复/总结/数据库/酒馆助手）｜⑧圆笑脸`用户设定管理`（玩家扮演马甲）｜⑨最右带头像名片`角色管理`（选卡/顶部左 2 文件带右箭头`从文件导入角色`）。
 - **底栏与消息气泡**：输入框最左**【三条横杠】**（`作者注释`/`保存检查点`/`开始新聊天`/`管理聊天文件`/`删除消息`/`重新生成`/`AI 帮答`/`续写`）、左侧**【魔法棒】**（扩展快捷菜单）；消息右上铅笔编辑与 `...` 更多操作；**最新 AI 消息右下角 `< 1/1 >`** 点右箭头 `>` 保留旧版并新生成一版对比（第 1 条开场白上点 `< >` 可无消耗切换多开场白）。
 
-## On-Demand Routing（每次只读当前任务对应的 1 份参考）
+## On-Demand Routing（按需单篇直读，跨两域可并行读 2 份）
 
-通过 `skill_view(name="tavern", file_path="references/<file>")` 按需加载，**不要一次通读多份无关文件**：
+通过 `skill_view(name="tavern", file_path="references/<file>")` 按需直读对应参考，**不要一次通读多份无关文件**：
 
 | 当前玩家需求 | 只读这一份 |
 | --- | --- |
