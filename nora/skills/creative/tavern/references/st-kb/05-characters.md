@@ -75,4 +75,7 @@
   - `st.card.preflight`（支持 PNG/JSON/CharX/YAML/BYAF，内存级安全检查依赖扩展、内嵌世界书与局部正则，零写入）。
 - **角色卡与标签管理**：
   - 只读：`st.character.list`、`st.character.inspect`（L1 摘要 + `runtimeReadiness`；L2 按需读指定字段/正则/脚本）、`st.character.chats`、`st.tag.list`；
-  - 写入（强制 `confirm: true`，自动落盘改前滚动快照，回执返回 `reloadRequired: true` 后自然提醒刷新页面生效）：`st.character.import`（自动提取并绑定内嵌 `character_book`）、`st.character.manage`（`create`/`rename`/`duplicate`/`edit_avatar` ≤12 MiB/`favorite`/`enable_card_runtime`）、`st.character.update`、`st.character.export`、`st.character.delete`（默认 `deleteChats: false` 保留聊天记录）、`st.tag.manage`（`create`/`update`/`delete`/`assign`/`unassign`/`set_favorite`）。
+  - 写入（强制 `confirm: true`，自动落盘改前滚动快照，回执返回 `reloadRequired: true` 后自然提醒刷新页面生效）：
+    - `st.card.create`（一步原子新建角色卡：静态校验必填项/敏感字段/世界书绿灯触发词/正则语法，生成含 `chara`+`ccv3` 双元数据的 `.png` 备份卡，可选编译零插件原生 `<StatusData>` 轻量状态栏——自动补齐第 0 楼开场白初值、`@D 0` 角色备注更新契约与三段 `<1,900` 字符局部正则，并一次完成官方导入、主世界书提取绑定、`character_allowed_regex` 放行与回读核验）；
+    - `st.character.import`（导入外部 `.png`/`.json`/`.charx`/`.yaml`/`.byaf` 卡片，含非空内嵌 `character_book` 时自动按上游规范落盘并绑定 `data.extensions.world`——同名同内容幂等复用，同名异内容自动防撞名顺延 `书名 (2)` 绝不覆盖既有世界书，并自动放行卡片正则/脚本白名单）；
+    - `st.character.manage`（`create`/`rename`/`duplicate`/`edit_avatar` ≤12 MiB/`favorite`/`enable_card_runtime`）、`st.character.update`、`st.character.export`、`st.character.delete`（默认 `deleteChats: false` 保留聊天记录）、`st.tag.manage`（`create`/`update`/`delete`/`assign`/`unassign`/`set_favorite`）。
