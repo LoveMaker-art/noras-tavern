@@ -1,78 +1,37 @@
-# SillyTavern 1.19.1 全域界面与机制知识库总览（按需查阅）
+# SillyTavern 1.19.1 十八篇正交功能 Wiki 总目录
 
-本目录为 Nora 提供与锁定包 **SillyTavern 1.19.1**（`public/index.html` + `public/locales/zh-cn.json` + 预装扩展）1:1 严格对齐的权威按需参考，采用「**网页/手机手把手按钮路径 + `st-mcp` 后台代办工具 + 踩坑防呆**」双轨结构。**不要一次性全量加载**——按玩家当前问题选择对应专题用 `skill_view(name="tavern", file_path="references/st-kb/<文件>.md")` 读取。
+本目录为 Nora 提供与锁定包 **SillyTavern 1.19.1**（`public/index.html`、`public/locales/zh-cn.json`、宏与斜杠命令注册表及预装双扩展）100% 严格对齐的 **18 篇「一独立功能模块一专篇」正交功能参考**。**严禁一次性通读多篇**——按玩家当前功能问题，通过 `skill_view(name="tavern", file_path="references/st-kb/<专篇>.md")` 单篇直读（跨两域可并行读 2 份）。
 
 ---
 
-## 1. 专题路由表
+## 1. 十八篇独立功能模块总目录表
 
-| 玩家问题 / 场景 | 按需加载文件 | 常用 `st-mcp` 工具 |
+| 模块编号与专篇 | ST 1.19.1 界面入口与核心职责 | 关联 `st-mcp` 工具域 |
 | --- | --- | --- |
-| 角色卡导入/导出/修改、多开场白、绑卡世界书、收藏热切换、玩家马甲（用户设定管理）绑卡防串戏、群聊 | [characters-and-personas.md](characters-and-personas.md) | `st.character.list` / `inspect` / `import` / `manage` / `update` / `delete` / `export`；`st.tag.list` / `manage`；`st.user_persona.list` / `upsert` / `delete` / `manage`；`st.group.list` / `upsert` / `delete`；`st.chat.group_read` |
-| 世界书全局多选与导入、蓝灯/绿灯/灰灯、主次关键词、插入位置/`@D` 深度、Order、递归、粘滞/冷却/延迟、“世界书不触发” | [world-info.md](world-info.md) | `st.worldbook.list` / `inspect` / `entries` / `create` / `upsert_entry` / `delete_entry` / `delete` / `set_global` / `settings_get` / `settings_update` / `manage` |
-| 预设导入/导出/删除、请求模型推理、Prompt Manager 积木顺序与开关、采样参数、高级格式化与 `<think>` 折叠、常用宏 | [presets-and-macros.md](presets-and-macros.md) | `st.preset.list` / `inspect` / `apply` / `save` / `manage` / `delete` |
-| 正则三层作用域（全局/预设/局部）与测试模式、Markdown Only vs Prompt Only、深度过滤、快速回复集与斜杠命令 | [regex-and-quick-replies.md](regex-and-quick-replies.md) | `st.regex.registry` / `upsert` / `set_enabled` / `delete` / `manage`；`st.quick_reply.registry` / `upsert_set` / `delete_set` / `manage` |
-| 外部公开找卡与直拉预检、扩展下载/安装/管理、内置扩展（总结/数据库/向量/翻译/表情/图库/Token 计数器/生图与 TTS 边界）、酒馆助手 / Prompt Template / MVU 协同、`1.19.1` `<style>` 安全限制 | [extensions-and-community-cards.md](extensions-and-community-cards.md) | `st.card.search_public` / `st.card.fetch_public` / `st.card.preflight`；`st.extension.registry` / `install` / `set_enabled` / `update` / `uninstall` / `git` / `settings_get` / `settings_update`；`st.mvu.settings.get` / `entries`；`st.databank.manage` / `st.summarize.manage` / `st.vectors.manage` / `st.translate.manage` / `st.sprites.manage` / `st.gallery.manage` / `st.assets.manage` |
-| 插头配 API 5 步亮绿灯与新建 API 连接配置、自选 API 只写代办、用户设置（语言/主题/字体）、背景图、底栏菜单（作者注释/检查点/管理聊天文件/重新生成/续写）、高频报错诊断 | [connections-mobile-and-troubleshooting.md](connections-mobile-and-troubleshooting.md) | `st.connection.get` / `st.connection.secrets_list` / `st.connection.configure` / `st.connection.profile_manage` / `st.connection.update`；`st.appearance.get` / `st.appearance.update`；`st.theme.manage`；`st.advanced_ui.manage`；`st.background.list` / `st.background.manage`；`st.chat.recent` / `read_recent` / `search` / `import` / `bookmarks` / `manage` / `authors_note`；`st.variables.manage` / `st.tokenizer.count` / `st.snapshot.manage` / `st.config.inspect` / `st.logs.read` |
+| [01-ui.md](01-ui.md) | 欢迎首页、顶栏 1→9 抽屉图标与面板映射、底栏三条杠全 14 项与魔法棒、消息气泡操作总览、`搜索设置`、`可移动 UI 面板`（MovingUI）、快捷键与手机竖屏触屏铁律 | `st.advanced_ui.manage` |
+| [02-api.md](02-api.md) | 左 2 `API 连接`：5 大 API 类型、26 种聊天补全源与自定义端点、15 种文本补全后端、`管理 API 密钥`、`代理预设`、`提示词后处理` 8 档、`附加参数`、`API 连接配置` 与 5 步亮绿灯流程 | `st.connection.get`、`st.connection.secrets_list`、`st.connection.configure`、`st.connection.profile_manage`、`st.connection.update` |
+| [03-chat.md](03-chat.md) | 流式与淡入、备选回复（`< 1/1 >` / 多开场白 / `Jump to swipe history` / `自动生成备选回复` / `自动续写`）、底栏发消息控制（重生成/帮答/续写/删楼）、单条消息`编辑`与推理块、`...` `消息操作`全 12 项（含查看`提示词`与幽灵隐藏） | `st.chat.recent`、`st.chat.read_recent`、`st.chat.search` |
+| [04-sessions.md](04-sessions.md) | 底栏会话切换（`关闭聊天`/`切换面板`/`开始新聊天`/`转换为群聊`）、`作者注释`（位置/深度/频率/角色叠加）、`保存检查点`/`创建检查点` vs `创建分支`与`返回到父级聊天`、`管理聊天文件`与`临时聊天` | `st.chat.authors_note`、`st.chat.bookmarks`、`st.chat.import`、`st.chat.manage`、`st.character.chats` |
+| [05-characters.md](05-characters.md) | 最右第 9 `角色管理`：顶部 4 图标（新建/本地导入/外部 URL/建群）、搜索与 11 种排序、网格与`快速热切换区`、`标签管理`文件夹与`批量编辑角色`、角色详情与`高级定义`（主/附加/聊天世界书、多开场白、角色备注与提示词覆盖） | `st.card.search_public`、`st.card.fetch_public`、`st.card.preflight`、`st.character.*`、`st.tag.*` |
+| [06-personas.md](06-personas.md) | 左 8 圆笑脸 `用户设定管理`（玩家扮演马甲）：三方人设术语隔离、`创建空白用户设定`与备份恢复、`当前人设`工具条与`人设世界书`、5 种描述`插入位置`、`默认`/`角色`/`聊天`三级绑定防串戏 | `st.user_persona.*`、`nora.persona.*`（隔离说明） |
+| [07-groups.md](07-groups.md) | 群聊创建与编辑、成员排序/禁言/强制发言/发言队列高亮、4 种`群聊发言顺序`（自然/列表/随机轮流/手动）、3 种`群聊生成处理模式`（交换/合并排除禁言/合并包括禁言）与`合并前缀`/`合并后缀`、`自动模式`轮播 | `st.group.*`、`st.chat.group_read` |
+| [08-presets.md](08-presets.md) | 左 1 `AI 响应配置`：顶部`对话补全预设`导入/导出/增删改与 API 绑定、上下文与流式/函数调用/交错思维/内联媒体/助手预填等开关、Prompt Manager 积木编排（内置占位与自定义块/深度/排序/触发器/禁止覆盖）与辅助格式模板 | `st.preset.*` |
+| [09-sampling.md](09-sampling.md) | 左 1 `请求思维链`与`推理强度`（6 档）、通用与进阶采样器全表（温度/Top P/Min P/TFS/Mirostat/DRY/XTC/平滑/动态温度/束搜索等、`Logit 偏置`/`CFG 缩放`/`黑名单 Token`/`语法字符串`/`JSON 结构`/`Token 概率`）与左 3 `高级格式化设置`（聊天补全灰显边界、上下文/格式指引/系统提示词模板、`<think>` 推理块解析） | `st.advanced_ui.manage` |
+| [10-world-info.md](10-world-info.md) | 左 4 `世界书`：四层作用域与`已启用的世界书（全局有效）`、`全局世界书激活设置`（扫描深度/预算/最小激活与最大递归互斥/排序/匹配开关）、批量整理、4 种策略（蓝/绿/紫/灰灯）、次关键词 4 逻辑、10 种插入位置（含`➡️ 锚点` Outlet）、递归/时序/`包含组`/触发器与 6 步排查 | `st.worldbook.*` |
+| [11-memory.md](11-memory.md) | 左 7 内置记忆与检索扩展：`总结`（`主要 API`/WebLLM、3 种提示词生成器、`当前总结`手控）、`数据库`（全局/角色/聊天三层附件、5 种本地格式与网页/Wiki/YouTube 字幕抓取）、`向量存储`（向量源/阈值/分块与聊天·文件·世界书检索） | `st.summarize.manage`、`st.databank.manage`、`st.vectors.manage` |
+| [12-regex.md](12-regex.md) | 左 7 `正则`：三层作用域（`全局正则`/`预设正则`/`局部正则`）与`正则预设`、脚本编辑器（`{{match}}`、`修剪掉`、5 类作用范围、`仅影响显示` vs `仅影响后端提示词` vs 永久改写、深度与宏替换）、`测试模式`与高级`调试工具`逐步转换、重前端卡保护 | `st.regex.*` |
+| [13-quick-replies.md](13-quick-replies.md) | 左 7 `快速回复`：三层集合（`全局快速回复集`/`角色快速回复集`/`聊天快速回复集`）、`合并快速回复`、按钮与输入联动（`禁用发送（插入输入字段）`/`自动注入用户输入`）、`上下文菜单`级联与 8 类`自动执行`生命周期钩子 | `st.quick_reply.*` |
+| [14-macros.md](14-macros.md) | ST 1.19.1 真实已注册内置`{{宏}}`分类速查、`自动补全设置`与`ST脚本设置`、STscript 语法核心（管道 `|`、闭包 `{: ... :}`、作用域变量 `/let`/`/var`、流程控制 `/if`/`/while`/`/times`/`/break`/`/return`、`/breakpoint` 调试）及分域核心`/斜杠命令`速查 | `st.variables.manage` |
+| [15-appearance.md](15-appearance.md) | 左 5 `用户设置`（`语言`/`搜索设置`/`UI 主题`含 `Nora Mobile Comfort`/`主题颜色`/头像·聊天·媒体·通知样式/页面宽度·字号·模糊·阴影/性能与聊天偏好/`自定义 CSS`）与左 6 `更改背景图片` → `背景`（5 种适配模式/聊天锁定/文件夹与`自动选择`） | `st.appearance.*`、`st.theme.manage`、`st.background.*` |
+| [16-media.md](16-media.md) | 左 7 多媒体内置扩展：`角色表情`（28 情绪槽位与自定义立绘）、`画廊`/`展示图库`、`聊天翻译`（`自动模式` 4 档）、`图像生成`、`图片描述`与 TTS（`选择文本转语音服务商`）及外部服务商密钥能力边界 | `st.sprites.manage`、`st.gallery.manage`、`st.assets.manage`、`st.translate.manage` |
+| [17-maintenance.md](17-maintenance.md) | 左 7 / 魔法棒 `Token 计数器`、左 5 `用户设置` → `帐户`（`设置快照`制作与恢复、`下载备份`完整归档、`重置设置`/`重置一切`危险操作边界）与数据女仆（Data Maid：`清理` 9 类扫描与安全清理） | `st.tokenizer.count`、`st.snapshot.manage` |
+| [18-extensions.md](18-extensions.md) | 左 7 顶部扩展下载/Git 安装/管理与已弃用 `Extras API`、预装双扩展深度指南（`酒馆助手` `JS-Slash-Runner 4.11.2` 与 `Prompt Template/提示词模板` `ST-Prompt-Template 1.16.3.0`）、社区复杂卡（MVU/状态栏）协同与公开找卡预检、ST 1.19.1 `<style>` 安全边界与全模块故障诊断总表 | `st.extension.*`、`st.plugin.registry`、`st.mvu.*`、`st.config.inspect`、`st.logs.read`、`nora.telemetry.manage` |
 
 ---
 
-## 2. SillyTavern 1.19.1 四大视觉区域全域地图
+## 2. 内部术语与玩家自然日常表达对照表
 
-### 区域 A：顶栏 9 大抽屉（左起 1 → 9，图标形状与官方中文译名 1:1 对齐）
-
-1. **左 1 · 三条横滑块（`fa-sliders` · `AI 响应配置`）**：聊天补全预设下拉框、右侧带右箭头的文件（`导入预设`）/ `导出预设` / `删除预设`、采样参数、`请求模型推理`（Reasoning 力度开关），以及下方提示词管理器（Prompt Manager）积木开关与排序。详查 [presets-and-macros.md](presets-and-macros.md)。
-2. **左 2 · 插头（`fa-plug-circle-exclamation` · `API 连接`）**：顶层 `API` 大类（`聊天补全` / `文本补全`）、`API 连接配置`（下拉框与 `文件带加号` `新建一个 API连接配置`、软盘更新、铅笔编辑、回收箭头重载、垃圾桶删除）、`聊天补全来源`、`API 密钥`、模型下拉框、底部**`连接`按钮**与状态绿点。既可按 5 步在网页手填，也可委托 Nora 走只写安全通道配置（默认 8 秒只读连通探测，永不读取或回显明文密钥）。详查 [connections-mobile-and-troubleshooting.md](connections-mobile-and-troubleshooting.md)。
-3. **左 3 · 大写字母 A（`fa-font` · `AI 回复格式化` / 面板标题 `高级格式化设置`）**：文本补全用的上下文/指令模板（聊天补全下会灰显无效），以及聊天补全下同样生效的 **Reasoning 思考链自动解析与 `<think>` 折叠显示设置**。详查 [presets-and-macros.md](presets-and-macros.md)。
-4. **左 4 · 带地球纹的书本（`fa-book-atlas` · `世界书`）**：全局世界书多选（`Active World(s) for all chats`）、新建/导入世界书、管理条目蓝灯（常驻）/ 绿灯（关键词）/ 灰灯（禁用）、插入位置与 `@D` 深度、递归与粘滞/冷却/延迟。详查 [world-info.md](world-info.md)。
-5. **左 5 · 小人半身带小齿轮（`fa-user-cog` · `用户设置`）**：`语言`（UI Language）、`UI 主题`、`字体比例`、聊天区宽度、极速渲染/去阴影模糊、头像与气泡样式、回车发送等界面与阅读体验设置。详查 [connections-mobile-and-troubleshooting.md](connections-mobile-and-troubleshooting.md)。
-6. **左 6 · 风景画框（`fa-panorama` · `背景`）**：上传、切换全局聊天背景图、调整适配模式，或锁定当前聊天专属背景。详查 [connections-mobile-and-troubleshooting.md](connections-mobile-and-troubleshooting.md)。
-7. **左 7 · 三个立体小方块（`fa-cubes` · `扩展程序`）**：顶部`下载扩展程序和资源` / `安装扩展程序` / `管理扩展程序`，下方折叠面板涵盖全部内置扩展（`正则`、`快速回复`、`总结`、`数据库`、`向量存储`、`聊天翻译`、`角色表情`、`展示图库`、`Token 计数器`、`图像生成`/`图片描述`/`文本转语音（TTS）`）及预装的`酒馆助手`与`Prompt Template/提示词模板`。详查 [regex-and-quick-replies.md](regex-and-quick-replies.md) 与 [extensions-and-community-cards.md](extensions-and-community-cards.md)。
-8. **左 8 · 圆笑脸（`fa-face-smile` · `用户设定管理`）**：管理玩家自己在剧情里扮演的“马甲档案”（新建、改名/头像/人设描述、设为默认马甲、绑马甲专属世界书、锁定到指定角色/聊天防串戏）。与角色卡正文设定及 Nora 自身人格（`SOUL.md`）完全独立。详查 [characters-and-personas.md](characters-and-personas.md)。
-9. **最右第 9 · 带单人头像的名片框（`fa-address-card` · `角色管理`）**：`选择/创建角色`搜索、标签筛选与收藏`快速热切换区`（HotSwaps）；顶部 4 图标依次为新建角色、**左 2 带右箭头的文件（`从文件导入角色`）**、外部 URL 导入、创建新群聊；点进角色详情后可管`高级定义`、`角色世界书`、`聊天世界书`、`绑定的用户设定`、`导出并下载`、`复制角色`、`删除角色`。详查 [characters-and-personas.md](characters-and-personas.md)。
-
-### 区域 B：空白欢迎首页（未打开聊天时页面正中）
-
-- 页面正中自带快捷按钮：**`[API 连接]`**、**`[角色管理]`**、**`[示例角色]`**、**`[导入角色]`**、**`[扩展程序]`** 与 **`[临时聊天]`**；
-- 下方为近期聊天列表（`Recent Chats`），支持一键回房、置顶、重命名或删除近期聊天。
-
-### 区域 C：底部聊天输入栏（`#send_form`）
-
-- **最左侧【三条横杠 `fa-bars`】**：点开弹出上拉聊天操作菜单，常用项包括：
-  - `作者注释`（设置当前聊天隐藏剧情提示条）
-  - `保存检查点`（给当前进度打存档点，方便回档）
-  - `开始新聊天` / `关闭聊天` / `管理聊天文件`（重开新局、回欢迎页或切换历史存档）
-  - `删除消息`（批量勾选删除多条消息）
-  - `重新生成`（原地重新生成最新一条 AI 回复）
-  - `AI 帮答`（让 AI 替玩家写一句台词）
-  - `续写`（顺着最新一条回复继续往下写）
-  - `转换为群聊`（把当前单聊转为多人房间）
-- **左侧【魔法棒 `fa-wand-magic-sparkles`】**：点开扩展快捷菜单（如打开`总结`、数据库`附加文件`、翻译聊天或翻译输入等）。
-- **中间与右侧**：消息输入框、停止生成按钮与发送按钮；若启用了快捷回复，按钮栏会显示在输入框上方。
-
-### 区域 D：单条消息气泡操作区
-
-- **消息右上角**：
-  - **【铅笔（编辑）】**：点开进入单条消息编辑态，可修改正文后点对勾确认，或点编辑栏里的**垃圾桶（删除这条消息）**、复制、添加思考块、上移/下移、取消；
-  - **【三个点 `...`（更多消息操作）】**：展开`复制`、小旗子**`创建检查点`**、**`创建分支`**、**小眼睛（对 AI 隐藏/取消隐藏该楼层）**、翻译消息、嵌入文件等。
-- **最新一条 AI 消息右下角**：
-  - **【左右箭头 `< 1/1 >`】**：点右箭头 **`>`** 可**保留旧版并新生成一版回复**，之后用 `<` `>` 来回翻页对比挑选最满意的一版；
-  - **多开场白切换技巧**：开新局后，直接在**第 1 条开场白消息**上点 `<` `>` 即可无消耗切换作者预置的不同开场白；
-  - **防呆纠偏**：重写入口在最新消息右下角 `>`（翻页重写）或底栏最左【三条横杠】里的`重新生成`，严禁误指为消息下方的循环箭头图标。
-
----
-
-## 3. 手机竖屏触屏交互铁律
-
-- **禁止桌面默认假设**：默认玩家使用手机竖屏浏览器操作，严禁不加说明地用“鼠标悬停”“把文件拖进窗口”指路；改用点击具体图标或系统文件选择器。
-- **全屏抽屉收起方式**：手机端打开顶栏任意抽屉后会全屏盖住聊天区；操作完成后，**再点一下顶栏同一个图标**即可收起抽屉回到聊天界面（抽屉顶角的小锁头保持解锁，不要误锁固定占屏）。
-- **长按替代组合键**：原版 ST 中电脑端用 `Shift/Alt+单击` 打开的高级弹窗（如角色详情页地球图标`角色世界书`的`链接到世界书`、聊天世界书弹窗），在手机端统一通过**长按该图标**打开。
-
----
-
-## 4. 玩家常用术语对照表（对外回复禁说黑话）
-
-面向玩家回复时，把内部概念自然转化为玩家听得懂的日常说法（直接自然交流，不要在回复中把风格说明挂在嘴边）：
+面向玩家回复时，直接把内部概念自然转化为玩家听得懂的日常说法（自然交流，不在回复中把风格说明挂在嘴边）：
 
 | 内部概念 | 面向玩家的自然日常表达 |
 | --- | --- |
@@ -84,4 +43,6 @@
 | User Persona | 你的扮演马甲 / 玩家人设 |
 | Author's Note | 作者注释 / 实时剧情提示条 |
 | Connection Profile | API 连接配置 / 模型连接方案 |
+| Data Bank / Vector Storage | 参考资料库 / 长剧情记忆检索 |
+| Data Maid (`清理`) | 冗余文件清理工具 |
 | `reloadRequired: true` | 用自然熟人口吻在正文或结尾提醒刷新一下酒馆页面生效（涉及连接、美化或预设时顺带提醒刷新前别在旧页面点保存，不再硬贴顶行加粗横幅） |

@@ -7,8 +7,8 @@
 
 - 运行时 `AGENTS.md` 由项目全文维护（替换前保留 `.bak`）；
 - `SOUL.md` 与 `greeting.md` 遵循无损升级：仅规范化 SHA-256 严格命中已知旧官方未改稿或上游默认时备份后更新，用户改动 1 字即 100% 保留并在旁侧落盘参考稿（见 [ADR 0017](../adr/0017-hermes-native-context-hygiene-and-lossless-soul-upgrade.md) 与 [受管文件与用户自定义](../operations/maintain-core.md#受管文件与用户自定义)）；
-- 首装与更新幂等执行 Hermes 上下文瘦身（`hermes_context_hygiene.py`）并注册动态语感回声插件 `nora-voice-echo`（尊重用户在 `plugins.disabled` 中的显式禁用，保留用户模型密钥与第三方插件）；
-- `tavern` 技能内置与原版 SillyTavern `1.19.1` 真实界面（四大视觉区域、顶栏九抽屉、底栏/气泡操作及触屏交互）对齐的按需知识库（`st-kb/`）与新手短平快上手指引，按需单篇加载以控制每轮上下文开销。
+- 首装与更新幂等执行 Hermes 上下文瘦身（`hermes_context_hygiene.py`）并注册动态语感回声插件 `nora-voice-echo` 与 ST Wiki 小节检索插件 `nora-st-wiki`（各自独立尊重用户在 `plugins.disabled` 中的显式禁用，保留用户模型密钥与第三方插件；见 [ADR 0018](../adr/0018-section-level-bm25-st-wiki-search-plugin.md)）；
+- `tavern` 技能内置与原版 SillyTavern `1.19.1` 真实源码与界面（顶栏九抽屉、底栏/气泡操作、宏与斜杠命令及预装扩展）严格对齐的 18 篇「一独立功能模块一专篇」正交功能知识库（`st-kb/`，含纯功能总目录）与新手短平快上手指引，通过 `nora-st-wiki` 插件首轮常驻工具 `st_wiki_search` 自动执行小节级加权 BM25 检索，受管 `AGENTS.md` 零硬编码文件名并保持 `<= 30` 行 / `<= 2,200` 字符以控制每轮上下文开销。
 
 <a id="authorized-management"></a>
 ## 授权操作

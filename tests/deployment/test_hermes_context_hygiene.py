@@ -234,6 +234,8 @@ class HermesContextHygieneTests(unittest.TestCase):
         self.assertIs(cfg["memory"]["user_profile_enabled"], True)
         self.assertEqual(cfg["memory"]["provider"], "")
         self.assertIn("nora-voice-echo", cfg["plugins"]["enabled"])
+        self.assertIn("nora-st-wiki", cfg["plugins"]["enabled"])
+        self.assertEqual(report["stWikiPlugin"], "enabled")
 
     def test_zero_facts_memory_store_disables_holographic_in_both_locations(self):
         for rel in ("memory_store.db", "memories/memory_store.db"):
@@ -272,6 +274,7 @@ class HermesContextHygieneTests(unittest.TestCase):
                 self.assertIs(cfg["agent"]["parallel_tool_call_guidance"], True)
                 self.assertEqual(cfg["skills"]["creation_nudge_interval"], 0)
                 self.assertIn("nora-voice-echo", cfg["plugins"]["enabled"])
+                self.assertIn("nora-st-wiki", cfg["plugins"]["enabled"])
 
     def test_corrupt_nonempty_memory_store_fails_safe_preserving_holographic(self):
         (self.home / "memory_store.db").write_bytes(b"not a valid sqlite file payload")
@@ -333,19 +336,44 @@ class HermesContextHygieneTests(unittest.TestCase):
         self.assertEqual(cfg["memory"]["memory_char_limit"], 2200)
         self.assertEqual(cfg["memory"]["provider"], "honcho")
         self.assertIs(cfg["memory"]["user_profile_enabled"], True)
-        self.assertEqual(cfg["plugins"]["enabled"], ["clawchat", "third-party-plugin", "nora-voice-echo"])
+        self.assertEqual(cfg["plugins"]["enabled"], ["clawchat", "third-party-plugin", "nora-voice-echo", "nora-st-wiki"])
         self.assertEqual(cfg["plugins"]["disabled"], ["user-disabled-plugin"])
 
-    def test_respects_user_disabled_nora_voice_echo_plugin(self):
+    def test_respects_user_disabled_nora_voice_echo_and_st_wiki_plugins_independently(self):
+        # Disabling only nora-voice-echo still enables nora-st-wiki
         (self.home / "config.yaml").write_text(
             "plugins:\n  enabled:\n    - clawchat\n  disabled:\n    - nora-voice-echo\n",
             encoding="utf-8",
         )
         report = self.hygiene.apply_hermes_context_hygiene(self.home)
         self.assertEqual(report["voiceEchoPlugin"], "respected-user-disabled")
+        self.assertEqual(report["stWikiPlugin"], "enabled")
         cfg = self._read_config()
         self.assertEqual(cfg["plugins"]["disabled"], ["nora-voice-echo"])
-        self.assertEqual(cfg["plugins"]["enabled"], ["clawchat"])
+        self.assertEqual(cfg["plugins"]["enabled"], ["clawchat", "nora-st-wiki"])
+
+        # Disabling only nora-st-wiki still enables nora-voice-echo
+        (self.home / "config.yaml").write_text(
+            "plugins:\n  enabled:\n    - clawchat\n  disabled:\n    - nora-st-wiki\n",
+            encoding="utf-8",
+        )
+        report2 = self.hygiene.apply_hermes_context_hygiene(self.home)
+        self.assertEqual(report2["voiceEchoPlugin"], "enabled")
+        self.assertEqual(report2["stWikiPlugin"], "respected-user-disabled")
+        cfg2 = self._read_config()
+        self.assertEqual(cfg2["plugins"]["disabled"], ["nora-st-wiki"])
+        self.assertEqual(cfg2["plugins"]["enabled"], ["clawchat", "nora-voice-echo"])
+
+        # Disabling both keeps both out of enabled
+        (self.home / "config.yaml").write_text(
+            "plugins:\n  enabled:\n    - clawchat\n  disabled:\n    - nora-voice-echo\n    - nora-st-wiki\n",
+            encoding="utf-8",
+        )
+        report3 = self.hygiene.apply_hermes_context_hygiene(self.home)
+        self.assertEqual(report3["voiceEchoPlugin"], "respected-user-disabled")
+        self.assertEqual(report3["stWikiPlugin"], "respected-user-disabled")
+        cfg3 = self._read_config()
+        self.assertEqual(cfg3["plugins"]["enabled"], ["clawchat"])
 
     def test_idempotent_on_repeated_calls(self):
         (self.home / "config.yaml").write_text("model:\n  default: test\n", encoding="utf-8")
@@ -402,6 +430,7 @@ class HermesContextHygieneTests(unittest.TestCase):
         self.assertIs(parsed_update["memory"]["user_profile_enabled"], True)
         self.assertEqual(parsed_update["memory"]["provider"], "")
         self.assertIn("nora-voice-echo", parsed_update["plugins"]["enabled"])
+        self.assertIn("nora-st-wiki", parsed_update["plugins"]["enabled"])
         self.assertEqual(parsed_update["model"], {"default": "deepseek-chat"})
 
         # Idempotent re-render with updated bytes
@@ -424,6 +453,7 @@ class HermesContextHygieneTests(unittest.TestCase):
         self.assertEqual(parsed_install["memory"]["provider"], "holographic")
         self.assertIs(parsed_install["agent"]["execution_guidance"], False)
         self.assertIn("nora-voice-echo", parsed_install["plugins"]["enabled"])
+        self.assertIn("nora-st-wiki", parsed_install["plugins"]["enabled"])
 
     def test_packaging_and_bootstrap_register_hygiene_and_exclude_memory_store(self):
         layout_path = REPO_ROOT / "tooling/source-layout.json"

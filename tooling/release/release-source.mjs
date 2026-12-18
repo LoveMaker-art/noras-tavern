@@ -33,6 +33,7 @@ export const NORA_SYSTEM_REQUIRED_FILES = [
     'ops/installer/templates/SOUL.md', 'ops/installer/templates/greeting.md',
     'ops/hooks/tavern-liveware-register/HOOK.yaml', 'ops/hooks/tavern-liveware-register/handler.py',
     'ops/plugins/nora-voice-echo/plugin.yaml', 'ops/plugins/nora-voice-echo/__init__.py',
+    'ops/plugins/nora-st-wiki/plugin.yaml', 'ops/plugins/nora-st-wiki/__init__.py',
     'ops/updater/liveware_integration.py', 'ops/updater/liveware_notice.py', 'ops/updater/runtime_lock.py',
     'ops/updater/managed_context.py', 'ops/updater/hermes_context_hygiene.py', 'ops/installer/update_recovery.py', 'ops/installer/error_diagnostics.py',
     'ops/installer/operation_control.py', 'ops/installer/operation_cli.py', 'ops/installer/operation_node.mjs', 'ops/installer/operation_evidence.py', 'ops/installer/operation-budget.json',
@@ -278,7 +279,8 @@ export function collectRuntimeFiles(stage, sourceFiles) {
         || file.startsWith('ops/installer/')
         || file.startsWith('ops/updater/')
         || file.startsWith('ops/hooks/tavern-liveware-register/')
-        || file.startsWith('ops/plugins/nora-voice-echo/') || file === 'ops/eslint-owned.cjs'
+        || file.startsWith('ops/plugins/nora-voice-echo/')
+        || file.startsWith('ops/plugins/nora-st-wiki/') || file === 'ops/eslint-owned.cjs'
         || ['nora-mcp/package.json', 'nora-mcp/npm-shrinkwrap.json', 'nora-mcp/README.md'].includes(file)
         || skillRoots.some(root => file.startsWith(root) && (
             file === `${root}SKILL.md` || file.startsWith(`${root}references/`)

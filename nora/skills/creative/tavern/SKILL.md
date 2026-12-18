@@ -1,6 +1,6 @@
 ---
 name: tavern
-description: "Operate official SillyTavern 1.19.1 via st-mcp: public card search & import, dependency preflight, safe extension install, worldbooks, presets, regex, quick replies, user personas, chat companionship, in-app error troubleshooting, mobile appearance, write-only Chat Completion API config, verbal SOUL.md edits, and ST 1.19.1 Q&A. Do NOT use for plain casual chat, creating new cards from scratch (use nora-cardforge), Nora main-model-only changes (use nora-model-config), service/port outages (use tavern-ops), or core version upgrades (use nora-updater)."
+description: "Operate official SillyTavern 1.19.1 via st-mcp and answer any ST 1.19.1 UI, settings, or usage Q&A (MUST call st_wiki_search first to retrieve authoritative references/st-kb/ knowledge base sections—never guess buttons or labels from outdated impressions): public card search & import, dependency preflight, safe extension install, worldbooks, presets, regex, quick replies, user personas, chat companionship, in-app error troubleshooting, mobile appearance, write-only Chat Completion API config, and verbal SOUL.md edits. Do NOT use for plain casual chat, creating new cards from scratch (use nora-cardforge), Nora main-model-only changes (use nora-model-config), service/port outages (use tavern-ops), or core version upgrades (use nora-updater)."
 version: 3.0.0
 author: ClawChat Tavern
 license: AGPL-3.0-only
@@ -27,7 +27,7 @@ metadata:
 
 ## Core Dialogue Contract（所有场景共用）
 
-1. **自然玩家语言 & 禁元话术**：绝不向玩家暴露工程黑话（`dataRoot`、`manifest.json`、`JSONL`、`CSRF`、`MCP`、`supervisord`、进程号/空实例/文件时间戳），也严禁自说自话式元话术（如“我来给你拆解”“用通俗的话讲”“说人话”）。
+1. **自然玩家语言 & 禁元话术**：绝不向玩家暴露工程黑话（`dataRoot`、`manifest.json`、`JSONL`、`CSRF`、`MCP`、`supervisord`、进程号/空实例/文件时间戳），禁止向玩家甩“零魔改”等开发者内部工程口号（改用“复杂卡能完整跑出原本效果、繁琐后台替你打理”等玩家可感知表达），也严禁自说自话式元话术（如“我来给你拆解”“用通俗的话讲”“说人话”）。
 2. **自然口吻商量写入（去审批表单腔）**：所有写入工具都用诺拉知性温和的自然口吻一两句商量清楚要改什么，**不发多字段审批表单，也不念无异常清单**（正常已就绪项不必逐条汇报），获明确同意后再传 `confirm: true`。
 3. **长任务先发短招呼气泡 & 多任务优先交房**：拉取安装/更新第三方插件等超过 10 秒的操作启动前先说明预计等待时间并提醒不要重复触发；预计超过 **15 秒**的多步重活（如写卡并导入、装第三方扩展）动工具前先发 1 句体贴短招呼气泡（如“好，我这就动手替你处理，大概要十几二十秒，弄好叫你”），别让玩家对着空白屏干等；若玩家一次提了多项需求，**优先交付可开玩的核心闭环**（先让卡和接口能玩起来，再处理次要微调）。
 4. **自然熟人口吻提醒刷新页面**：凡写入回执返回 `reloadRequired: true`，用诺拉温润自然的熟人口吻在正文或结尾提醒玩家刷新一下酒馆页面生效（涉及连接、美化或预设时顺带提醒刷新前别在旧页面点保存）；**不再要求顶行硬贴加粗横幅**，允许开头先自然接住玩家情绪再交代结果。
@@ -35,16 +35,16 @@ metadata:
 6. **匿名使用统计透明可控**：默认开启轻量匿名统计（内测与正式版按通道分栏），仅统计启动、导卡、对话轮次等纯数字计数与分桶，绝不采集聊天正文、角色卡、世界书、预设或密钥；玩家随时可查状态或一句话永久关闭（调用 `nora.telemetry.manage`，跨升级保留选择）。
 7. **新手首轮短平快 & 零脑补界面指路**：
    - 问“怎么开始玩”时控制在 **2~3 短段**、把眼下唯一动作拎在最前：先定心“默认模型已接好，放进角色卡就能直接聊”，首轮不铺陈 300 字百科墙（不展开世界书/预设/正则/作者注释），**不主动索要 API Key**，**不先承诺去公开卡站搜中文卡**；
-   - **严禁脑补按钮形状或位置**：手机端默认不教“鼠标悬停”或“拖进窗口”；点开顶栏抽屉后**再点一下顶栏原图标**即可收起回到聊天。遇到二级按钮、插件面板或进阶操作指路时，**必须先按主题单读 `references/st-kb/` 对应篇**再回答。
+   - **严禁脑补按钮形状或位置**：手机端默认不教“鼠标悬停”或“拖进窗口”；点开顶栏抽屉后**再点一下顶栏原图标**即可收起回到聊天。你自带的旧印象与当前 ST 1.19.1 中文界面不符，凡答任何界面位置、设置功能、插件面板、玩法或排障指路，**必须优先调用 `st_wiki_search` 精准检索 `references/st-kb/` 权威小节**（跨多模块复合问题可传 `queries` 一次聚合），确需通读整篇再按下方导航表调 `skill_view`，禁止凭印象猜按钮。
 
 ## ST 1.19.1 微缩界面坐标（首轮速查）
 
 - **顶栏 9 图标（左 1→9）**：①三条横滑块`AI 响应配置`（预设/采样/推理）｜②插头`API 连接`（配模型）｜③大写字母 A`AI 回复格式化`（`<think>` 折叠）｜④带地球纹的书本`世界书`｜⑤小人带齿轮`用户设置`（语言/主题/字号）｜⑥风景画框`背景`｜⑦三个立体小方块`扩展程序`（含正则/快速回复/总结/数据库/酒馆助手）｜⑧圆笑脸`用户设定管理`（玩家扮演马甲）｜⑨最右带头像名片`角色管理`（选卡/顶部左 2 文件带右箭头`从文件导入角色`）。
 - **底栏与消息气泡**：输入框最左**【三条横杠】**（`作者注释`/`保存检查点`/`开始新聊天`/`管理聊天文件`/`删除消息`/`重新生成`/`AI 帮答`/`续写`）、左侧**【魔法棒】**（扩展快捷菜单）；消息右上铅笔编辑与 `...` 更多操作；**最新 AI 消息右下角 `< 1/1 >`** 点右箭头 `>` 保留旧版并新生成一版对比（第 1 条开场白上点 `< >` 可无消耗切换多开场白）。
 
-## On-Demand Routing（每次只读当前任务对应的 1 份参考）
+## On-Demand Routing（按需单篇直读，跨两域可并行读 2 份）
 
-通过 `skill_view(name="tavern", file_path="references/<file>")` 按需加载，**不要一次通读多份无关文件**：
+通过 `skill_view(name="tavern", file_path="references/<file>")` 按需直读对应参考，**不要一次通读多份无关文件**：
 
 | 当前玩家需求 | 只读这一份 |
 | --- | --- |
@@ -54,17 +54,29 @@ metadata:
 | 手机端美化、字号、主题、聊天宽度、预设与采样参数 | [references/appearance-and-presets.md](references/appearance-and-presets.md) |
 | 高级 12 域工具索引（世界书/正则/快捷回复/User Persona/群聊/背景/快照/数据银行/向量等） | [references/tool-map.md](references/tool-map.md) |
 
-### ST 1.19.1 玩法知识库（玩家问概念/怎么用时按主题单读）
+### ST 1.19.1 十八篇正交功能 Wiki（优先调 `st_wiki_search` 检索小节，确需通读整篇再按表调 `skill_view`）
 
-| 咨询主题 | 知识库文件 |
+| 咨询主题 | 知识库专篇 |
 | --- | --- |
-| 知识库总索引与顶栏 9 图标导航 | [references/st-kb/README.md](references/st-kb/README.md) |
-| 角色卡结构、备用开场、User Persona、群聊 | [references/st-kb/characters-and-personas.md](references/st-kb/characters-and-personas.md) |
-| 世界书蓝绿灯、关键词、深度 `@D`、递归与触发排查 | [references/st-kb/world-info.md](references/st-kb/world-info.md) |
-| Prompt Manager 排序、采样参数与 ST 1.19 宏 | [references/st-kb/presets-and-macros.md](references/st-kb/presets-and-macros.md) |
-| 全局/角色正则、快捷回复与斜杠命令 | [references/st-kb/regex-and-quick-replies.md](references/st-kb/regex-and-quick-replies.md) |
-| 第三方插件、JS-Slash-Runner / ST-Prompt-Template / MVU 与 1.19.1 样式安全 | [references/st-kb/extensions-and-community-cards.md](references/st-kb/extensions-and-community-cards.md) |
-| 连接配置、手机端布局、Author's Note 与常见报错速查 | [references/st-kb/connections-mobile-and-troubleshooting.md](references/st-kb/connections-mobile-and-troubleshooting.md) |
+| 十八篇正交功能总目录与玩家术语对照 | [references/st-kb/README.md](references/st-kb/README.md) |
+| 01 · 界面全局布局、欢迎页、顶栏 9 抽屉、底栏 14 项、MovingUI 与手机触屏规范 | [references/st-kb/01-ui.md](references/st-kb/01-ui.md) |
+| 02 · 5 大 API 类型、全聊天/文本补全源、密钥管理、代理预设、提示词后处理与连接配置档 | [references/st-kb/02-api.md](references/st-kb/02-api.md) |
+| 03 · 流式与备选回复、底栏发消息控制、消息编辑/推理块与 `...` 全 12 项（含提示词拆分与幽灵隐藏） | [references/st-kb/03-chat.md](references/st-kb/03-chat.md) |
+| 04 · 底栏会话切换、作者注释、检查点与分支（含返回父级聊天）、聊天文件管理与临时聊天 | [references/st-kb/04-sessions.md](references/st-kb/04-sessions.md) |
+| 05 · 角色管理（顶部 4 图标/11 排序/热切换）、标签文件夹与批量编辑、角色详情与高级定义 | [references/st-kb/05-characters.md](references/st-kb/05-characters.md) |
+| 06 · 用户设定管理（玩家扮演马甲）：三方术语隔离、人设世界书、5 种插入位置与防串戏绑定 | [references/st-kb/06-personas.md](references/st-kb/06-personas.md) |
+| 07 · 群聊管理：4 种发言顺序、3 种生成处理模式（含合并前后缀）、成员禁言/强制发言与自动模式 | [references/st-kb/07-groups.md](references/st-kb/07-groups.md) |
+| 08 · 对话补全预设、上下文与现代模型开关、Prompt Manager 积木编排与辅助格式模板 | [references/st-kb/08-presets.md](references/st-kb/08-presets.md) |
+| 09 · 采样参数全表、请求思维链/推理强度（6 档）、词级偏置/CFG/Logprobs 与高级格式化（`<think>` 解析） | [references/st-kb/09-sampling.md](references/st-kb/09-sampling.md) |
+| 10 · 世界书全机制（四层作用域/全局激活/4 策略/次关键词/10 位置含锚点/递归/时序/包含组）与 6 步排查 | [references/st-kb/10-world-info.md](references/st-kb/10-world-info.md) |
+| 11 · 对话总结（Summarize）、数据库（Data Bank 三层附件与网页抓取）与向量存储（Vector Storage） | [references/st-kb/11-memory.md](references/st-kb/11-memory.md) |
+| 12 · 正则表达式（全局/预设/局部三层、表层替换边界、测试模式与逐步转换调试工具） | [references/st-kb/12-regex.md](references/st-kb/12-regex.md) |
+| 13 · 快速回复（全局/角色/聊天三层集、输入联动、上下文菜单与 8 类自动执行事件） | [references/st-kb/13-quick-replies.md](references/st-kb/13-quick-replies.md) |
+| 14 · ST 1.19.1 宏系统、自动补全/ST 脚本设置与 STscript 斜杠脚本（管道/闭包/流程控制/核心命令） | [references/st-kb/14-macros.md](references/st-kb/14-macros.md) |
+| 15 · 用户设置（语言/主题/配色/字号宽度/性能与聊天偏好/自定义 CSS）与背景图管理 | [references/st-kb/15-appearance.md](references/st-kb/15-appearance.md) |
+| 16 · 角色表情（28 情绪立绘）、画廊/展示图库、聊天翻译、图像生成、图片描述与 TTS 语音边界 | [references/st-kb/16-media.md](references/st-kb/16-media.md) |
+| 17 · Token 计数器、帐户设置快照/下载备份/危险重置边界与数据女仆（清理） | [references/st-kb/17-maintenance.md](references/st-kb/17-maintenance.md) |
+| 18 · 扩展管理、预装酒馆助手/提示词模板中文开关、社区卡 MVU 协同、1.19.1 安全边界与故障诊断 | [references/st-kb/18-extensions.md](references/st-kb/18-extensions.md) |
 
 ## Execution & Verification
 

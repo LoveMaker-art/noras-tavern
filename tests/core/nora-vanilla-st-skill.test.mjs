@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseTarGzBytes, readVanillaStPin, selectedVanillaStCache } from '../../tooling/vanilla-st-input.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
@@ -195,15 +196,44 @@ test('nora-updater skill and compatibility reference enforce 2.0 unified sunset 
     assert.match(compat, /nora-skill-library/);
 });
 
-test('ST 1.19.1 structured knowledge base (7 st-kb docs), st-mcp alignment, and full 12-domain tool routing are complete', () => {
+test('ST 1.19.1 structured knowledge base (18 orthogonal single-module guides + README), st-mcp alignment, and full 12-domain tool routing are complete', () => {
     const kbFiles = [
         'README.md',
+        '01-ui.md',
+        '02-api.md',
+        '03-chat.md',
+        '04-sessions.md',
+        '05-characters.md',
+        '06-personas.md',
+        '07-groups.md',
+        '08-presets.md',
+        '09-sampling.md',
+        '10-world-info.md',
+        '11-memory.md',
+        '12-regex.md',
+        '13-quick-replies.md',
+        '14-macros.md',
+        '15-appearance.md',
+        '16-media.md',
+        '17-maintenance.md',
+        '18-extensions.md',
+    ];
+    const retiredKbFiles = [
         'characters-and-personas.md',
         'world-info.md',
         'presets-and-macros.md',
         'regex-and-quick-replies.md',
         'extensions-and-community-cards.md',
         'connections-mobile-and-troubleshooting.md',
+        '01-ui-and-navigation.md',
+        '02-api-and-connections.md',
+        '03-chat-and-sessions.md',
+        '04-characters-personas-groups.md',
+        '05-presets-sampling-formatting.md',
+        '06-world-info-and-memory.md',
+        '07-macros-regex-automation.md',
+        '08-appearance-media-system.md',
+        '09-extensions-and-troubleshooting.md',
     ];
 
     const registeredTools = extractRegisteredMcpTools();
@@ -222,7 +252,13 @@ test('ST 1.19.1 structured knowledge base (7 st-kb docs), st-mcp alignment, and 
         assert.match(content, /st-mcp/, `${label} must reference st-mcp`);
     }
 
-    // All 7 st-kb files exist, are linked from SKILL.md, and cite only real registered MCP tools
+    // Legacy 6 mixed st-kb files must be completely retired
+    for (const retired of retiredKbFiles) {
+        const rel = `nora/skills/creative/tavern/references/st-kb/${retired}`;
+        assert.ok(!fs.existsSync(path.join(root, rel)), `Retired mixed ST KB file must be removed: ${rel}`);
+    }
+
+    // All 10 orthogonal st-kb files exist, are linked from SKILL.md, and cite only real registered MCP tools
     const kbReadme = read('nora/skills/creative/tavern/references/st-kb/README.md');
     for (const file of kbFiles) {
         const rel = `nora/skills/creative/tavern/references/st-kb/${file}`;
@@ -319,7 +355,7 @@ test('chat-api-config stage 2: AGENTS.md, tavern skill, vanilla-st.md, and st-kb
     const skill = read('nora/skills/creative/tavern/SKILL.md');
     const vanillaRef = read('nora/skills/creative/tavern/references/api-config.md');
     const kbReadme = read('nora/skills/creative/tavern/references/st-kb/README.md');
-    const kbConn = read('nora/skills/creative/tavern/references/st-kb/connections-mobile-and-troubleshooting.md');
+    const kbConn = read('nora/skills/creative/tavern/references/st-kb/02-api.md');
 
     // 1. All 3 new safe API config / profile management MCP tools are registered and documented
     const apiConfigTools = [
@@ -331,7 +367,7 @@ test('chat-api-config stage 2: AGENTS.md, tavern skill, vanilla-st.md, and st-kb
         assert.ok(registeredTools.has(toolName), `Missing tool in server.ts: ${toolName}`);
         assert.ok(vanillaRef.includes(toolName), `api-config.md must document ${toolName}`);
         assert.ok(kbReadme.includes(toolName), `st-kb/README.md must reference ${toolName}`);
-        assert.ok(kbConn.includes(toolName), `st-kb/connections-mobile-and-troubleshooting.md must document ${toolName}`);
+        assert.ok(kbConn.includes(toolName), `st-kb/02-api.md must document ${toolName}`);
     }
 
     // 2. nora/AGENTS.md: target disambiguation, explicit dual-config exception with independent accounting, zero plaintext echo & zero credential memory
@@ -507,13 +543,13 @@ test('external-card-finder (item 11): tavern skill, vanilla-st.md, and ST KB ali
     const registeredTools = extractRegisteredMcpTools();
     const skill = read('nora/skills/creative/tavern/SKILL.md');
     const vanillaRef = read('nora/skills/creative/tavern/references/card-finder-and-import.md');
-    const kbExt = read('nora/skills/creative/tavern/references/st-kb/extensions-and-community-cards.md');
+    const kbExt = read('nora/skills/creative/tavern/references/st-kb/18-extensions.md');
     const kbReadme = read('nora/skills/creative/tavern/references/st-kb/README.md');
 
     for (const toolName of ['st.card.search_public', 'st.card.fetch_public']) {
         assert.ok(registeredTools.has(toolName), `Missing tool in server.ts: ${toolName}`);
         assert.ok(vanillaRef.includes(toolName), `card-finder-and-import.md must document ${toolName}`);
-        assert.ok(kbExt.includes(toolName), `st-kb/extensions-and-community-cards.md must document ${toolName}`);
+        assert.ok(kbExt.includes(toolName), `st-kb/18-extensions.md must document ${toolName}`);
         assert.ok(kbReadme.includes(toolName), `st-kb/README.md must reference ${toolName}`);
     }
 
@@ -533,10 +569,10 @@ test('external-card-finder (item 11): tavern skill, vanilla-st.md, and ST KB ali
 test('st-mcp-wave2b-core (Wave 2B-1): all 8 new ST 1.19.1 tools are registered and documented in vanilla-st.md and st-kb', () => {
     const registeredTools = extractRegisteredMcpTools();
     const vanillaRef = readAllTavernModularRefs();
-    const kbChar = read('nora/skills/creative/tavern/references/st-kb/characters-and-personas.md');
-    const kbWi = read('nora/skills/creative/tavern/references/st-kb/world-info.md');
-    const kbPreset = read('nora/skills/creative/tavern/references/st-kb/presets-and-macros.md');
-    const kbConn = read('nora/skills/creative/tavern/references/st-kb/connections-mobile-and-troubleshooting.md');
+    const kbChar = read('nora/skills/creative/tavern/references/st-kb/05-characters.md');
+    const kbWi = read('nora/skills/creative/tavern/references/st-kb/10-world-info.md');
+    const kbPreset = read('nora/skills/creative/tavern/references/st-kb/08-presets.md');
+    const kbAppear = read('nora/skills/creative/tavern/references/st-kb/15-appearance.md');
 
     const wave2bTools = [
         'st.worldbook.settings_get',
@@ -560,16 +596,21 @@ test('st-mcp-wave2b-core (Wave 2B-1): all 8 new ST 1.19.1 tools are registered a
     assert.ok(kbChar.includes('st.tag.list'));
     assert.ok(kbChar.includes('st.tag.manage'));
     assert.ok(kbPreset.includes('st.preset.manage'));
-    assert.ok(kbConn.includes('st.theme.manage'));
+    assert.ok(kbAppear.includes('st.theme.manage'));
 });
 
 test('st-mcp-wave2b-runtime (Wave 2B-2): all 11 new ST 1.19.1 runtime/interaction tools are registered and documented in vanilla-st.md and st-kb', () => {
     const registeredTools = extractRegisteredMcpTools();
     const vanillaRef = readAllTavernModularRefs();
-    const kbRegex = read('nora/skills/creative/tavern/references/st-kb/regex-and-quick-replies.md');
-    const kbChar = read('nora/skills/creative/tavern/references/st-kb/characters-and-personas.md');
-    const kbExt = read('nora/skills/creative/tavern/references/st-kb/extensions-and-community-cards.md');
-    const kbConn = read('nora/skills/creative/tavern/references/st-kb/connections-mobile-and-troubleshooting.md');
+    const kbChat = read('nora/skills/creative/tavern/references/st-kb/03-chat.md');
+    const kbSessions = read('nora/skills/creative/tavern/references/st-kb/04-sessions.md');
+    const kbPersona = read('nora/skills/creative/tavern/references/st-kb/06-personas.md');
+    const kbGroup = read('nora/skills/creative/tavern/references/st-kb/07-groups.md');
+    const kbRegex = read('nora/skills/creative/tavern/references/st-kb/12-regex.md');
+    const kbQr = read('nora/skills/creative/tavern/references/st-kb/13-quick-replies.md');
+    const kbMacros = read('nora/skills/creative/tavern/references/st-kb/14-macros.md');
+    const kbMaint = read('nora/skills/creative/tavern/references/st-kb/17-maintenance.md');
+    const kbExt = read('nora/skills/creative/tavern/references/st-kb/18-extensions.md');
 
     const wave2b2Tools = [
         'st.regex.manage',
@@ -590,23 +631,25 @@ test('st-mcp-wave2b-runtime (Wave 2B-2): all 11 new ST 1.19.1 runtime/interactio
     }
 
     assert.ok(kbRegex.includes('st.regex.manage'));
-    assert.ok(kbRegex.includes('st.quick_reply.manage'));
-    assert.ok(kbChar.includes('st.user_persona.manage'));
-    assert.ok(kbChar.includes('st.chat.group_read'));
+    assert.ok(kbQr.includes('st.quick_reply.manage'));
+    assert.ok(kbMacros.includes('st.variables.manage'));
+    assert.ok(kbPersona.includes('st.user_persona.manage'));
+    assert.ok(kbGroup.includes('st.chat.group_read'));
     assert.ok(kbExt.includes('st.extension.git'));
-    assert.ok(kbConn.includes('st.chat.recent'));
-    assert.ok(kbConn.includes('st.chat.import'));
-    assert.ok(kbConn.includes('st.chat.bookmarks'));
-    assert.ok(kbConn.includes('st.variables.manage'));
-    assert.ok(kbConn.includes('st.tokenizer.count'));
-    assert.ok(kbConn.includes('st.snapshot.manage'));
+    assert.ok(kbChat.includes('st.chat.recent'));
+    assert.ok(kbSessions.includes('st.chat.import'));
+    assert.ok(kbSessions.includes('st.chat.bookmarks'));
+    assert.ok(kbMaint.includes('st.tokenizer.count'));
+    assert.ok(kbMaint.includes('st.snapshot.manage'));
 });
 
 test('st-mcp-wave2c-advanced (Wave 2C): all 9 advanced ST 1.19.1 tools are registered and documented in vanilla-st.md and st-kb', () => {
     const registeredTools = extractRegisteredMcpTools();
     const vanillaRef = readAllTavernModularRefs();
-    const kbExt = read('nora/skills/creative/tavern/references/st-kb/extensions-and-community-cards.md');
-    const kbConn = read('nora/skills/creative/tavern/references/st-kb/connections-mobile-and-troubleshooting.md');
+    const kbUi = read('nora/skills/creative/tavern/references/st-kb/01-ui.md');
+    const kbMem = read('nora/skills/creative/tavern/references/st-kb/11-memory.md');
+    const kbMedia = read('nora/skills/creative/tavern/references/st-kb/16-media.md');
+    const kbExt = read('nora/skills/creative/tavern/references/st-kb/18-extensions.md');
 
     const wave2cTools = [
         'st.databank.manage',
@@ -624,22 +667,22 @@ test('st-mcp-wave2c-advanced (Wave 2C): all 9 advanced ST 1.19.1 tools are regis
         assert.ok(vanillaRef.includes(toolName), `vanilla-st.md must document ${toolName}`);
     }
 
-    assert.ok(kbExt.includes('st.databank.manage'));
-    assert.ok(kbExt.includes('st.summarize.manage'));
-    assert.ok(kbExt.includes('st.vectors.manage'));
-    assert.ok(kbExt.includes('st.translate.manage'));
-    assert.ok(kbExt.includes('st.sprites.manage'));
-    assert.ok(kbExt.includes('st.gallery.manage'));
-    assert.ok(kbExt.includes('st.assets.manage'));
-    assert.ok(kbConn.includes('st.advanced_ui.manage'));
-    assert.ok(kbConn.includes('st.config.inspect'));
+    assert.ok(kbMem.includes('st.databank.manage'));
+    assert.ok(kbMem.includes('st.summarize.manage'));
+    assert.ok(kbMem.includes('st.vectors.manage'));
+    assert.ok(kbMedia.includes('st.translate.manage'));
+    assert.ok(kbMedia.includes('st.sprites.manage'));
+    assert.ok(kbMedia.includes('st.gallery.manage'));
+    assert.ok(kbMedia.includes('st.assets.manage'));
+    assert.ok(kbUi.includes('st.advanced_ui.manage'));
+    assert.ok(kbExt.includes('st.config.inspect'));
 });
 
 test('L2 live-audit prompt tightening (E-01, E-07, E-21, E-23) is enforced across AGENTS.md and vanilla-st.md within AGENTS budget', () => {
     const agents = read('nora/AGENTS.md');
     const skillBundle = read('nora/skills/creative/tavern/SKILL.md') + '\n' + readAllTavernModularRefs();
 
-    // Keep nora/AGENTS.md slim under the US-003 context budget (<= 30 lines / <= 2,200 chars)
+    // Keep nora/AGENTS.md slim under the US-002 context budget (<= 30 lines / <= 2,200 chars, zero hardcoded st-kb filenames)
     const agentsLines = agents.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n');
     assert.ok(agentsLines.length <= 30, `nora/AGENTS.md has ${agentsLines.length} lines (>30)`);
     assert.ok(agents.length <= 2200, `nora/AGENTS.md has ${agents.length} chars (>2200)`);
@@ -1010,37 +1053,52 @@ test('zero-intrusion Milo feedback fallback: st-edge-proxy 502 body, troubleshoo
     }
 });
 
-test('st-complete-ui-kb (Stage 1 / US-001): ST 1.19.1 4-zone UI map, 9-drawer real icons & zh-cn labels, mobile touch rules, and 6 dual-track st-kb guides', () => {
+test('st-complete-ui-kb (Stage 1 / US-001): ST 1.19.1 4-zone UI map, 9-drawer real icons & zh-cn labels, mobile touch rules, and 18 orthogonal st-kb guides', () => {
     const kbDir = 'nora/skills/creative/tavern/references/st-kb';
     const kbReadme = read(`${kbDir}/README.md`);
-    const kbChar = read(`${kbDir}/characters-and-personas.md`);
-    const kbWi = read(`${kbDir}/world-info.md`);
-    const kbPreset = read(`${kbDir}/presets-and-macros.md`);
-    const kbRegex = read(`${kbDir}/regex-and-quick-replies.md`);
-    const kbExt = read(`${kbDir}/extensions-and-community-cards.md`);
-    const kbConn = read(`${kbDir}/connections-mobile-and-troubleshooting.md`);
-    const allKb = [kbReadme, kbChar, kbWi, kbPreset, kbRegex, kbExt, kbConn].join('\n');
+    const kbUi = read(`${kbDir}/01-ui.md`);
+    const kbApi = read(`${kbDir}/02-api.md`);
+    const kbChat = read(`${kbDir}/03-chat.md`);
+    const kbSessions = read(`${kbDir}/04-sessions.md`);
+    const kbChar = read(`${kbDir}/05-characters.md`);
+    const kbPersona = read(`${kbDir}/06-personas.md`);
+    const kbGroup = read(`${kbDir}/07-groups.md`);
+    const kbPreset = read(`${kbDir}/08-presets.md`);
+    const kbSampling = read(`${kbDir}/09-sampling.md`);
+    const kbWi = read(`${kbDir}/10-world-info.md`);
+    const kbMem = read(`${kbDir}/11-memory.md`);
+    const kbRegex = read(`${kbDir}/12-regex.md`);
+    const kbQr = read(`${kbDir}/13-quick-replies.md`);
+    const kbMacros = read(`${kbDir}/14-macros.md`);
+    const kbAppear = read(`${kbDir}/15-appearance.md`);
+    const kbMedia = read(`${kbDir}/16-media.md`);
+    const kbMaint = read(`${kbDir}/17-maintenance.md`);
+    const kbExt = read(`${kbDir}/18-extensions.md`);
+    const allKb = [
+        kbReadme, kbUi, kbApi, kbChat, kbSessions, kbChar, kbPersona, kbGroup,
+        kbPreset, kbSampling, kbWi, kbMem, kbRegex, kbQr, kbMacros, kbAppear, kbMedia, kbMaint, kbExt,
+    ].join('\n');
 
-    // 1. st-kb/README.md: 9 top-bar drawers exact Font Awesome icon shapes & official zh-cn.json labels
+    // 1. 01-ui.md: 9 top-bar drawers exact Font Awesome icon shapes & official zh-cn.json labels
     for (const expected of [
         /fa-sliders[\s\S]{0,40}AI 响应配置|三条横滑块[\s\S]{0,40}AI 响应配置/,
         /fa-plug-circle-exclamation[\s\S]{0,40}API 连接|插头[\s\S]{0,40}API 连接/,
         /fa-font[\s\S]{0,40}AI 回复格式化|大写字母\s*A[\s\S]{0,40}AI 回复格式化/,
         /fa-book-atlas[\s\S]{0,40}世界书|地球纹.*书本[\s\S]{0,40}世界书/,
         /fa-user-cog[\s\S]{0,40}用户设置|小人.*齿轮[\s\S]{0,40}用户设置/,
-        /fa-panorama[\s\S]{0,40}背景|风景画框[\s\S]{0,40}背景/,
+        /fa-panorama[\s\S]{0,60}背景|风景画框[\s\S]{0,60}背景/,
         /fa-cubes[\s\S]{0,40}扩展程序|三个.*方块[\s\S]{0,40}扩展程序/,
         /fa-face-smile[\s\S]{0,40}用户设定管理|圆笑脸[\s\S]{0,40}用户设定管理/,
         /fa-address-card[\s\S]{0,40}角色管理|名片[\s\S]{0,40}角色管理/,
     ]) {
-        assert.match(kbReadme, expected, `st-kb/README.md missing accurate 9-drawer icon/label pattern: ${expected}`);
+        assert.match(kbUi, expected, `01-ui.md missing accurate 9-drawer icon/label pattern: ${expected}`);
     }
-    // Remove legacy distorted top-bar icon descriptions in st-kb/README.md
+    // Remove legacy distorted top-bar icon descriptions across st-kb
     for (const stale of ['笑脸/名片图标', '双人/通讯录图标', '齿轮图标 · 用户设置', 'AI 响应格式化']) {
-        assert.ok(!kbReadme.includes(stale), `st-kb/README.md must not retain distorted icon/label: ${stale}`);
+        assert.ok(!allKb.includes(stale), `st-kb/ must not retain distorted icon/label: ${stale}`);
     }
 
-    // 2. st-kb/README.md: Welcome page, bottom input bar (#send_form), message bubble actions, and mobile touch rules
+    // 2. 01-ui.md: Welcome page, bottom input bar (#send_form), message bubble actions, and mobile touch rules
     for (const token of [
         '示例角色',
         '导入角色',
@@ -1062,13 +1120,13 @@ test('st-complete-ui-kb (Stage 1 / US-001): ST 1.19.1 4-zone UI map, 9-drawer re
         '创建分支',
         '< 1/1 >',
     ]) {
-        assert.ok(kbReadme.includes(token), `st-kb/README.md missing global UI token: ${token}`);
+        assert.ok(kbUi.includes(token), `01-ui.md missing global UI token: ${token}`);
     }
-    assert.match(kbReadme, /多开场白/);
-    assert.match(kbReadme, /手机[\s\S]{0,80}再点.*顶栏.*同一个图标|再点一下顶栏.*原图标.*收起/);
-    assert.match(kbReadme, /不要.*鼠标悬停|禁.*鼠标悬停|不要默认.*拖拽|禁.*拖进窗口/);
+    assert.match(kbUi, /多开场白/);
+    assert.match(kbUi, /手机[\s\S]{0,80}再点.*顶栏.*原图标|再点一下顶栏.*原图标/);
+    assert.match(kbUi, /禁止.*默认.*桌面|鼠标悬停[\s\S]{0,40}拖进/);
 
-    // 3. characters-and-personas.md: top-right #9 drawer 4 top buttons, detail bar, #8 persona isolation & binding
+    // 3. 05-characters.md & 06-personas.md: top-right #9 drawer 4 top buttons, detail bar, #8 persona isolation & binding
     for (const token of [
         '选择/创建角色',
         '从文件导入角色',
@@ -1084,16 +1142,17 @@ test('st-complete-ui-kb (Stage 1 / US-001): ST 1.19.1 4-zone UI map, 9-drawer re
         '导出并下载',
         '复制角色',
         '删除角色',
-        '用户设定管理',
-        '圆笑脸',
         'fa-file-import',
     ]) {
-        assert.ok(kbChar.includes(token), `characters-and-personas.md missing UI token: ${token}`);
+        assert.ok(kbChar.includes(token), `05-characters.md missing UI token: ${token}`);
     }
     assert.match(kbChar, /长按|Shift\/Alt/);
-    assert.match(kbChar, /防串戏|串戏/);
+    for (const token of ['用户设定管理', '圆笑脸']) {
+        assert.ok(kbPersona.includes(token), `06-personas.md missing UI token: ${token}`);
+    }
+    assert.match(kbPersona, /防串戏|串戏/);
 
-    // 4. connections-mobile-and-troubleshooting.md: #2 plug 5-step green light + new profile, #5 user settings, #6 bg, bottom bar
+    // 4. 02-api.md, 03-chat.md, 04-sessions.md, 15-appearance.md: #2 plug 5-step green light + new profile, #5 user settings, #6 bg, bottom bar
     for (const token of [
         '聊天补全',
         '聊天补全来源',
@@ -1105,93 +1164,65 @@ test('st-complete-ui-kb (Stage 1 / US-001): ST 1.19.1 4-zone UI map, 9-drawer re
         '重载 API连接配置',
         'ClawNest 平台默认',
         '文件带加号',
-        'UI 主题',
-        '字体比例',
-        '风景画框',
-        '三条横杠',
-        '作者注释',
-        '保存检查点',
-        '管理聊天文件',
-        '重新生成',
-        'AI 帮答',
-        '续写',
     ]) {
-        assert.ok(kbConn.includes(token), `connections-mobile-and-troubleshooting.md missing UI token: ${token}`);
+        assert.ok(kbApi.includes(token), `02-api.md missing UI token: ${token}`);
     }
-    assert.match(kbConn, /连接[\s\S]{0,40}绿点|变绿/);
-    assert.match(kbConn, /软盘[\s\S]{0,40}覆盖|不要直接点软盘|别直接点软盘/);
-
-    // 5. presets-and-macros.md: #1 sliders import/export/delete preset + reasoning, #3 A-icon chat-completion grey-out & <think>
-    for (const token of [
-        'AI 响应配置',
-        '导入预设',
-        '导出预设',
-        '删除预设',
-        '请求模型推理',
-        'AI 回复格式化',
-        '高级格式化设置',
-        '<think>',
-    ]) {
-        assert.ok(kbPreset.includes(token), `presets-and-macros.md missing UI token: ${token}`);
+    assert.match(kbApi, /连接[\s\S]{0,40}绿点|变绿/);
+    assert.match(kbApi, /软盘[\s\S]{0,40}覆盖|不要直接点软盘|别直接点软盘/);
+    for (const token of ['UI 主题', '字体比例', '风景画框']) {
+        assert.ok(kbAppear.includes(token), `15-appearance.md missing UI token: ${token}`);
     }
-    assert.match(kbPreset, /灰色选项|灰显/);
+    for (const token of ['三条横杠', '重新生成', 'AI 帮答', '续写']) {
+        assert.ok(kbChat.includes(token), `03-chat.md missing UI token: ${token}`);
+    }
+    for (const token of ['三条横杠', '作者注释', '保存检查点', '管理聊天文件']) {
+        assert.ok(kbSessions.includes(token), `04-sessions.md missing UI token: ${token}`);
+    }
 
-    // 6. world-info.md: #4 book-atlas web path (global multi-select, import/new, blue/green/grey lights, @D, recursion)
+    // 5. 08-presets.md & 09-sampling.md: #1 sliders import/export/delete preset + reasoning, #3 A-icon chat-completion grey-out & <think>
+    for (const token of ['AI 响应配置', '导入预设', '导出预设', '删除预设']) {
+        assert.ok(kbPreset.includes(token), `08-presets.md missing UI token: ${token}`);
+    }
+    for (const token of ['请求思维链', 'AI 回复格式化', '高级格式化设置', '<think>']) {
+        assert.ok(kbSampling.includes(token), `09-sampling.md missing UI token: ${token}`);
+    }
+    assert.match(kbSampling, /灰色选项|灰显/);
+
+    // 6. 10-world-info.md: #4 book-atlas web path (real zh-cn global multi-select, import/new, blue/green/grey lights, @D, recursion)
     for (const token of [
-        'Active World(s) for all chats',
+        '已启用的世界书（全局有效）',
         '带地球纹的书本',
         '蓝灯',
         '绿灯',
         '灰灯',
         '@D',
     ]) {
-        assert.ok(kbWi.includes(token), `world-info.md missing UI token: ${token}`);
+        assert.ok(kbWi.includes(token), `10-world-info.md missing UI token: ${token}`);
     }
-    assert.match(kbWi, /网页.*操作|网页.*路径|手把手/);
+    assert.match(kbWi, /网页.*操作|网页.*路径|手把手|顶栏左\s*4/);
 
-    // 7. regex-and-quick-replies.md: #7 extensions -> Regex 3 scopes + Test Mode, Quick Reply global & chat sets
-    for (const token of [
-        '扩展程序',
-        '全局正则',
-        '预设正则',
-        '局部正则',
-        '测试模式',
-        '快速回复',
-        '全局快速回复集',
-        '聊天快速回复集',
-    ]) {
-        assert.ok(kbRegex.includes(token), `regex-and-quick-replies.md missing UI token: ${token}`);
+    // 7. 12-regex.md & 13-quick-replies.md: #7 extensions -> Regex 3 scopes + Test Mode, Quick Reply global/char/chat sets
+    for (const token of ['扩展程序', '全局正则', '预设正则', '局部正则', '测试模式']) {
+        assert.ok(kbRegex.includes(token), `12-regex.md missing UI token: ${token}`);
+    }
+    for (const token of ['快速回复', '全局快速回复集', '角色快速回复集', '聊天快速回复集']) {
+        assert.ok(kbQr.includes(token), `13-quick-replies.md missing UI token: ${token}`);
     }
 
-    // 8. extensions-and-community-cards.md: #7 top buttons, built-in extensions zh-cn panels, preinstalled baseline
-    for (const token of [
-        '下载扩展程序和资源',
-        '安装扩展程序',
-        '管理扩展程序',
-        '主要 API',
-        '当前总结',
-        '打开数据库',
-        '附加文件',
-        '向量存储',
-        '聊天翻译',
-        '自动模式',
-        '仅翻译回复',
-        '仅翻译输入',
-        '翻译两者',
-        '角色表情',
-        '展示图库',
-        'Token 计数器',
-        '图像生成',
-        '图片描述',
-        '文本转语音（TTS）',
-        '酒馆助手',
-        'Prompt Template',
-    ]) {
-        assert.ok(kbExt.includes(token), `extensions-and-community-cards.md missing UI token: ${token}`);
+    // 8. 11/16/17/18 orthogonal built-in extensions zh-cn panels & preinstalled baseline
+    for (const token of ['主要 API', '当前总结', '打开数据库', '附加文件', '向量存储']) {
+        assert.ok(kbMem.includes(token), `11-memory.md missing memory/retrieval UI token: ${token}`);
+    }
+    for (const token of ['聊天翻译', '自动模式', '仅翻译回复', '仅翻译输入', '翻译两者', '角色表情', '展示图库', '图像生成', '图片描述', '选择文本转语音服务商']) {
+        assert.ok(kbMedia.includes(token), `16-media.md missing media UI token: ${token}`);
+    }
+    assert.ok(kbMaint.includes('Token 计数器'), '17-maintenance.md missing Token 计数器');
+    for (const token of ['下载扩展程序和资源', '安装扩展程序', '管理扩展程序', '酒馆助手', 'Prompt Template']) {
+        assert.ok(kbExt.includes(token), `18-extensions.md missing extensions UI token: ${token}`);
     }
 
-    // 9. Zero forbidden wording or hallucinated bad guidance across all 7 st-kb docs
-    for (const forbidden of ['白话', '大白话', '光秃秃一个小人', '消息下面循环箭头', '粘进去保存就行', '**请先刷新 SillyTavern 页面再继续操作**']) {
+    // 9. Zero forbidden wording or hallucinated bad guidance across all 19 st-kb docs
+    for (const forbidden of ['白话', '大白话', '光秃秃一个小人', '消息下面循环箭头', '粘进去保存就行', '**请先刷新 SillyTavern 页面再继续操作**', 'Active World(s) for all chats']) {
         assert.ok(!allKb.includes(forbidden), `st-kb/ must not contain forbidden phrase: ${forbidden}`);
     }
 });
@@ -1304,5 +1335,762 @@ test('st-complete-ui-kb (Stage 2 / US-002~US-004): greeting UI hints, SKILL mini
     const stage2Bundle = [greeting, skill, cardFinder, apiConfig, companion, presetsRef, cardforgeSkill, stAuthoring].join('\n');
     for (const forbidden of ['白话', '大白话', '光秃秃一个小人', '消息下面循环箭头', '粘进去保存就行', '**请先刷新 SillyTavern 页面再继续操作**']) {
         assert.ok(!stage2Bundle.includes(forbidden), `Stage 2 docs must not contain forbidden phrase: ${forbidden}`);
+    }
+});
+
+test('st-wiki-18mod-rebuild (Stage 1 / US-001): orthogonal Modules 01-09 structure, ST 1.19.1 ground-truth labels/icons, and MCP tool alignment', () => {
+    const kbDir = 'nora/skills/creative/tavern/references/st-kb';
+    const stage1Modules = [
+        '01-ui.md',
+        '02-api.md',
+        '03-chat.md',
+        '04-sessions.md',
+        '05-characters.md',
+        '06-personas.md',
+        '07-groups.md',
+        '08-presets.md',
+        '09-sampling.md',
+    ];
+
+    const registeredTools = extractRegisteredMcpTools();
+    const contents = {};
+    for (const file of stage1Modules) {
+        const rel = `${kbDir}/${file}`;
+        assert.ok(fs.existsSync(path.join(root, rel)), `Missing orthogonal Wiki module: ${rel}`);
+        const text = read(rel);
+        assert.ok(text.trim().length > 1200, `Wiki module too short: ${rel}`);
+        contents[file] = text;
+
+        // Zero hallucinated MCP tools
+        const citedTools = new Set([...text.matchAll(/`((?:st|nora)\.[a-z0-9_.]+)`/g)].map((m) => m[1]));
+        for (const toolName of citedTools) {
+            assert.ok(registeredTools.has(toolName), `Unknown MCP tool cited in ${rel}: ${toolName}`);
+        }
+
+        // Zero forbidden phrases or legacy distorted UI labels
+        for (const forbidden of [
+            '白话',
+            '大白话',
+            '光秃秃一个小人',
+            '消息下面循环箭头',
+            '粘进去保存就行',
+            '**请先刷新 SillyTavern 页面再继续操作**',
+            '笑脸/名片图标',
+            '双人/通讯录图标',
+            '齿轮图标 · 用户设置',
+            'AI 响应格式化',
+        ]) {
+            assert.ok(!text.includes(forbidden), `${rel} must not contain forbidden phrase: ${forbidden}`);
+        }
+    }
+
+    // Module 01: UI & Navigation
+    const m01 = contents['01-ui.md'];
+    for (const token of [
+        'fa-sliders', 'AI 响应配置',
+        'fa-plug-circle-exclamation', 'API 连接',
+        'fa-font', 'AI 回复格式化', '高级格式化设置',
+        'fa-book-atlas', '世界书',
+        'fa-user-cog', '用户设置',
+        'fa-panorama', '更改背景图片', '背景',
+        'fa-cubes', '扩展程序',
+        'fa-face-smile', '用户设定管理',
+        'fa-address-card', '角色管理',
+        '示例角色', '导入角色', '临时聊天', '最近的聊天', '欢迎页面助理',
+        'fa-bars', 'fa-wand-magic-sparkles',
+        '关闭聊天', '切换面板', '作者注释', 'CFG 缩放', 'Token 概率', '返回到父级聊天',
+        '保存检查点', '转换为群聊', '开始新聊天', '管理聊天文件', '删除消息', '重新生成', 'AI 帮答', '续写',
+        '继续执行脚本', '暂停执行脚本', '中止执行脚本', '中止请求',
+        '搜索设置', '可移动 UI 面板', 'MovingUI',
+        'Ctrl+Enter', 'Alt+Enter', 'Esc',
+        'st.advanced_ui.manage',
+    ]) {
+        assert.ok(m01.includes(token), `01-ui.md missing ground-truth token: ${token}`);
+    }
+    assert.match(m01, /再点.*顶栏.*原图标|再点一下顶栏.*图标/);
+    assert.match(m01, /长按[\s\S]{0,40}Shift\/Alt/);
+
+    // Module 02: API & Connections
+    const m02 = contents['02-api.md'];
+    for (const token of [
+        '聊天补全', '文本补全', 'NovelAI', 'KoboldAI', 'AI Horde',
+        '聊天补全来源', '自定义（兼容 OpenAI）', '自定义端点（基础 URL）', '自定义 API 密钥', '模型 ID',
+        'llama.cpp', 'KoboldCpp', 'Ollama', 'vLLM', 'TabbyAPI',
+        '管理 API 密钥', 'fa-key', '代理预设', '提示词后处理',
+        '未选择',
+        '合并相同角色连续的发言（含工具）',
+        '半严格（强制对话角色交替）（含工具）',
+        '严格（强制对话角色交替、用户最先）（含工具）',
+        '合并相同角色连续的发言',
+        '半严格（强制对话角色交替）',
+        '严格（强制对话角色交替、用户最先）',
+        '单一用户消息（无工具）',
+        '附加参数', '自动连接到上次的服务器', '绕过 API 状态检查', '发送测试消息',
+        'API 连接配置', '查看 API 连接配置详情', '新建一个 API连接配置', '更新 API连接配置',
+        '编辑 API连接配置', '重载 API连接配置', '删除 API连接配置', 'ClawNest 平台默认',
+        'st.connection.get', 'st.connection.update', 'st.connection.secrets_list',
+        'st.connection.configure', 'st.connection.profile_manage', 'forceSave',
+    ]) {
+        assert.ok(m02.includes(token), `02-api.md missing ground-truth token: ${token}`);
+    }
+    assert.match(m02, /8\s*秒/);
+    assert.match(m02, /别直接点软盘|不要直接点软盘/);
+
+    // Module 03: Chat & Messages
+    const m03 = contents['03-chat.md'];
+    for (const token of [
+        '< 1/1 >', '向左滑动', '向右滑动', '其他开场白', '每次生成多个备选回复',
+        'Jump to swipe history', '自动生成备选回复', '自动续写',
+        '删除消息', '重新生成', 'AI 帮答', '续写',
+        '编辑', '添加一个推理块', '将消息上移', '将消息下移', '删除此消息',
+        '思考了一会', '折叠所有推理块', '复制推理内容', '编辑推理内容', '删除推理内容',
+        '消息操作', '提示词', 'fa-square-poll-horizontal', '提示词拆分', '显示原始提示词',
+        '从提示词中排除消息', '将消息包含在提示词中', '此消息对 AI 不可见',
+        '嵌入文件或图像', '翻译消息', '生成图片', '朗读', '切换媒体显示样式',
+        'st.chat.recent', 'st.chat.read_recent', 'st.chat.search',
+    ]) {
+        assert.ok(m03.includes(token), `03-chat.md missing ground-truth token: ${token}`);
+    }
+
+    // Module 04: Sessions, Author's Note, Checkpoints & Chat Files
+    const m04 = contents['04-sessions.md'];
+    for (const token of [
+        '关闭聊天', '切换面板', '开始新聊天', '转换为群聊',
+        '作者注释', '主提示词/故事线之前', '主提示词/故事线之后', '聊天的特定深度',
+        '插入频率', '使用角色作者的注释', '纳入世界书扫描',
+        '保存检查点', '创建检查点', '创建分支', '返回到父级聊天',
+        '管理聊天文件', '导入聊天', '重命名聊天文件', '导出 JSONL 聊天文件', '将聊天下载为纯文本文档', '删除聊天文件', '临时聊天',
+        'st.chat.import', 'st.chat.bookmarks', 'st.chat.manage', 'st.chat.authors_note', 'st.character.chats',
+    ]) {
+        assert.ok(m04.includes(token), `04-sessions.md missing ground-truth token: ${token}`);
+    }
+
+    // Module 05: Characters, Advanced Definitions & Tags
+    const m05 = contents['05-characters.md'];
+    for (const token of [
+        '角色管理', '选择/创建角色',
+        '新建角色', 'fa-user-plus',
+        '从文件导入角色', 'fa-file-import',
+        '从外部 URL 导入内容', 'fa-cloud-arrow-down',
+        '创建新群聊', 'fa-users-gear',
+        'A-Z', 'Z-A', '最新', '最旧', '收藏夹', '最近', '最多聊天', '最少聊天', '最多 Token', '最少 Token', '随机',
+        '快速热切换区', '标签管理', '标记为文件夹', '精简', '批量编辑角色',
+        '高级定义', '主要世界书', '附加世界书', '聊天世界书', '绑定的用户设定', '更多...',
+        '创作者的注释', '角色备注', '@ 深度', '对话示例', '发言频率', '提示词覆盖', '其他开场白',
+        'st.card.preflight', 'st.card.search_public', 'st.card.fetch_public',
+        'st.character.list', 'st.character.inspect', 'st.character.import', 'st.character.update',
+        'st.character.delete', 'st.character.export', 'st.character.manage',
+        'st.tag.list', 'st.tag.manage',
+    ]) {
+        assert.ok(m05.includes(token), `05-characters.md missing ground-truth token: ${token}`);
+    }
+
+    // Module 06: User Personas
+    const m06 = contents['06-personas.md'];
+    for (const token of [
+        '用户设定管理', '创建空白用户设定', '当前人设', '点击为所有消息设置用户名', '人设世界书',
+        '无（已禁用）', '在故事字符串/提示词管理器中', '作者注释的顶部', '作者注释的底部', '聊天的特定深度',
+        'st.user_persona.list', 'st.user_persona.upsert', 'st.user_persona.delete', 'st.user_persona.manage',
+    ]) {
+        assert.ok(m06.includes(token), `06-personas.md missing ground-truth token: ${token}`);
+    }
+
+    // Module 07: Groups
+    const m07 = contents['07-groups.md'];
+    for (const token of [
+        '群聊发言顺序', '自然顺序', '列表顺序', '随机轮流顺序', '手动',
+        '群聊生成处理模式', '交换角色卡', '合并角色卡（排除被禁言角色）', '合并角色卡（包括被禁言角色）',
+        '合并前缀', '合并后缀', '自动模式', '临时禁言此角色', '强制触发该角色发言',
+        'st.group.list', 'st.group.upsert', 'st.group.delete', 'st.chat.group_read',
+    ]) {
+        assert.ok(m07.includes(token), `07-groups.md missing ground-truth token: ${token}`);
+    }
+
+    // Module 08: Presets & Prompt Manager
+    const m08 = contents['08-presets.md'];
+    for (const token of [
+        'AI 响应配置', '对话补全预设',
+        '导入预设', '导出预设', '删除预设', '更新当前预设', '重命名当前预设', '另存预设为', '恢复当前预设', '将预设与 API 配置绑定',
+        '解锁上下文上限', '中间向外变换', '续写预填充', '压缩系统消息', '使用系统提示词',
+        '启用联网搜索', '启用函数调用', '交错思维', '发送内联媒体', '请求图片返回',
+        '长度', '助手预填', '助手帮答预填',
+        '相对', '聊天中', '触发器', '禁止覆盖',
+        '世界书格式模板', '场景格式模板', '角色设定格式模板', '群聊推进提示词模板', '继续推进', '替换空消息',
+        'st.preset.list', 'st.preset.inspect', 'st.preset.apply', 'st.preset.save',
+        'st.preset.delete', 'st.preset.manage',
+    ]) {
+        assert.ok(m08.includes(token), `08-presets.md missing ground-truth token: ${token}`);
+    }
+
+    // Module 09: Sampling, Reasoning & Advanced Formatting
+    const m09 = contents['09-sampling.md'];
+    for (const token of [
+        '请求思维链', '推理强度', '极低', '极高',
+        '温度', 'Top P', 'Top K', 'Min P', 'Top A', 'Typical P', '无尾采样', 'Mirostat',
+        'DRY 重复惩罚', '排除首选项 (XTC)', '平滑采样', '动态温度', '束搜索', '对比搜索',
+        '禁止 EOS Token', '采样器顺序', 'Logit 偏置', 'CFG 缩放', '黑名单 Token', '语法字符串', 'JSON 结构', 'Token 概率',
+        '高级格式化设置', '灰色选项在使用 聊天补全API 时无效',
+        '上下文模板', '格式指引模板', '系统提示词', '自定义停止字符串', '分词器', '推理',
+        '非 Markdown 字符串', '以...开始回复',
+        'st.advanced_ui.manage',
+    ]) {
+        assert.ok(m09.includes(token), `09-sampling.md missing ground-truth token: ${token}`);
+    }
+});
+
+function resolveVanillaStTarballPath() {
+    const { pin } = readVanillaStPin(root);
+    const explicit = process.env.NORA_VANILLA_ST_ARCHIVE || '';
+    if (explicit) return path.resolve(explicit);
+    return path.join(selectedVanillaStCache(root), pin.archiveName);
+}
+
+function extractBalancedBraceObject(src, openBraceIdx) {
+    let depth = 0;
+    let quote = null;
+    let escaped = false;
+    for (let i = openBraceIdx; i < src.length; i += 1) {
+        const ch = src[i];
+        if (quote) {
+            if (escaped) {
+                escaped = false;
+                continue;
+            }
+            if (ch === '\\') {
+                escaped = true;
+                continue;
+            }
+            if (ch === quote) quote = null;
+            continue;
+        }
+        if (ch === '"' || ch === "'" || ch === '`') {
+            quote = ch;
+            continue;
+        }
+        if (ch === '{') depth += 1;
+        else if (ch === '}') {
+            depth -= 1;
+            if (depth === 0) return src.slice(openBraceIdx, i + 1);
+        }
+    }
+    return src.slice(openBraceIdx, Math.min(src.length, openBraceIdx + 2000));
+}
+
+function extractStTarballGroundTruth(archivePath) {
+    const parsed = parseTarGzBytes(fs.readFileSync(archivePath));
+    const byPath = new Map(parsed.entries.map((entry) => [entry.path, entry.bytes]));
+    const indexHtml = byPath.get('public/index.html').toString('utf8');
+    const zhCn = JSON.parse(byPath.get('public/locales/zh-cn.json').toString('utf8'));
+
+    // 1. Extract top-bar 9 drawer icon classes in exact DOM order from #top-settings-holder
+    const topStart = indexHtml.indexOf('id="top-settings-holder"');
+    assert.ok(topStart >= 0, 'public/index.html must contain #top-settings-holder');
+    const topEnd = indexHtml.indexOf('<!--', topStart + 1) > topStart
+        ? indexHtml.indexOf('id="sheld"', topStart)
+        : indexHtml.length;
+    const topSlice = indexHtml.slice(topStart, topEnd > topStart ? topEnd : indexHtml.length);
+    const drawerIconOrder = [];
+    for (const match of topSlice.matchAll(/class="drawer-icon\s+([^"]+)"/g)) {
+        const faIcon = match[1]
+            .split(/\s+/)
+            .find((cls) => cls.startsWith('fa-') && cls !== 'fa-solid' && cls !== 'fa-fw' && cls !== 'fa-regular' && cls !== 'fa-brands');
+        if (faIcon) drawerIconOrder.push(faIcon);
+    }
+
+    // 2. Build official zh-CN + preinstalled extensions Chinese UI string set
+    const zhLabels = new Set(Object.values(zhCn).filter((v) => typeof v === 'string'));
+    const jsrI18n = JSON.parse(read('app/native-extensions/JS-Slash-Runner-vanilla/i18n/en.json'));
+    for (const zhKey of Object.keys(jsrI18n)) zhLabels.add(zhKey);
+    const ptZhCn = JSON.parse(read('app/native-extensions/ST-Prompt-Template/locales/zh-cn.json'));
+    for (const zhVal of Object.values(ptZhCn)) {
+        if (typeof zhVal === 'string') zhLabels.add(zhVal);
+    }
+
+    // 3. Extract all registered ST 1.19.1 macros and slash commands from public/scripts/**/*.js
+    const registeredMacros = new Set();
+    const registeredSlashCommands = new Set();
+    for (const entry of parsed.entries) {
+        if (!entry.path.startsWith('public/scripts/') || !entry.path.endsWith('.js')) continue;
+        const src = entry.bytes.toString('utf8');
+
+        for (const match of src.matchAll(/registerMacro\(\s*['"]([^'"]+)['"]/g)) {
+            registeredMacros.add(match[1]);
+        }
+        for (const match of src.matchAll(/registerMacro\([\s\S]{0,600}?aliases\s*:\s*\[([^\]]+)\]/g)) {
+            for (const aliasMatch of match[1].matchAll(/['"]([^'"]+)['"]/g)) {
+                registeredMacros.add(aliasMatch[1]);
+            }
+        }
+
+        let searchFrom = 0;
+        while (true) {
+            const idx = src.indexOf('SlashCommand.fromProps(', searchFrom);
+            if (idx < 0) break;
+            const braceIdx = src.indexOf('{', idx);
+            if (braceIdx < 0) break;
+            const objText = extractBalancedBraceObject(src, braceIdx);
+            searchFrom = braceIdx + objText.length;
+            const nameMatch = objText.match(/\bname\s*:\s*['"]([^'"]+)['"]/);
+            if (nameMatch) registeredSlashCommands.add(nameMatch[1]);
+            const aliasMatch = objText.match(/\baliases\s*:\s*\[([^\]]+)\]/);
+            if (aliasMatch) {
+                for (const a of aliasMatch[1].matchAll(/['"]([^'"]+)['"]/g)) {
+                    registeredSlashCommands.add(a[1]);
+                }
+            }
+        }
+    }
+
+    return {
+        packageVersion: parsed.packageVersion,
+        drawerIconOrder,
+        zhLabels,
+        zhCn,
+        registeredMacros,
+        registeredSlashCommands,
+    };
+}
+
+test('st-wiki-18mod-rebuild (Stage 1 / US-001): 18 orthogonal single-module guides + README, retired 6 mixed + 9 transitional docs, 100% st.* tool coverage, link sync, and automated ST 1.19.1 tarball ground-truth reconciliation', () => {
+    const kbDir = 'nora/skills/creative/tavern/references/st-kb';
+    const expectedModules = [
+        '01-ui.md',
+        '02-api.md',
+        '03-chat.md',
+        '04-sessions.md',
+        '05-characters.md',
+        '06-personas.md',
+        '07-groups.md',
+        '08-presets.md',
+        '09-sampling.md',
+        '10-world-info.md',
+        '11-memory.md',
+        '12-regex.md',
+        '13-quick-replies.md',
+        '14-macros.md',
+        '15-appearance.md',
+        '16-media.md',
+        '17-maintenance.md',
+        '18-extensions.md',
+    ];
+    const retiredVolumes = [
+        'characters-and-personas.md',
+        'world-info.md',
+        'presets-and-macros.md',
+        'regex-and-quick-replies.md',
+        'extensions-and-community-cards.md',
+        'connections-mobile-and-troubleshooting.md',
+        '01-ui-and-navigation.md',
+        '02-api-and-connections.md',
+        '03-chat-and-sessions.md',
+        '04-characters-personas-groups.md',
+        '05-presets-sampling-formatting.md',
+        '06-world-info-and-memory.md',
+        '07-macros-regex-automation.md',
+        '08-appearance-media-system.md',
+        '09-extensions-and-troubleshooting.md',
+    ];
+
+    // 1. Exact directory contents: README.md + 01..18 (19 files total, zero orphan or retired files)
+    const actualFiles = fs.readdirSync(path.join(root, kbDir)).sort();
+    assert.deepEqual(actualFiles, ['README.md', ...expectedModules].sort(), 'st-kb/ must contain exactly README.md and 01..18 (19 files total)');
+    for (const retired of retiredVolumes) {
+        assert.ok(!fs.existsSync(path.join(root, kbDir, retired)), `Retired/transitional file must be removed: ${retired}`);
+    }
+
+    const kbReadme = read(`${kbDir}/README.md`);
+    const volContents = Object.fromEntries(expectedModules.map((f) => [f, read(`${kbDir}/${f}`)]));
+    const allEighteenText = expectedModules.map((f) => volContents[f]).join('\n\n');
+    const allKbText = `${kbReadme}\n\n${allEighteenText}`;
+
+    // Each of the 18 modules must be substantive and clean of forbidden wording
+    for (const file of expectedModules) {
+        assert.ok(volContents[file].trim().length > 1500, `${file} is unexpectedly short`);
+    }
+    for (const forbidden of [
+        '白话', '大白话', '光秃秃一个小人', '消息下面循环箭头', '粘进去保存就行',
+        '**请先刷新 SillyTavern 页面再继续操作**', 'Active World(s) for all chats',
+    ]) {
+        assert.ok(!allKbText.includes(forbidden), `st-kb/ must not contain forbidden/stale phrase: ${forbidden}`);
+    }
+    // README.md must link all 18 modules and include terminology mapping
+    for (const file of expectedModules) {
+        assert.ok(kbReadme.includes(`](${file})`), `st-kb/README.md must link to ${file}`);
+    }
+    assert.match(kbReadme, /术语对照|日常表达/);
+
+    // 2. Routing synchronized; tool-map.md <= 8192B; zero references to retired 6 + transitional 9 files
+    const skill = read('nora/skills/creative/tavern/SKILL.md');
+    const toolMap = read('nora/skills/creative/tavern/references/tool-map.md');
+    const rootReadme = read('README.md');
+    const noraReadme = read('nora/README.md');
+    const productNora = read('docs/product/nora.md');
+
+    assert.ok(Buffer.byteLength(toolMap, 'utf8') <= 8192, `tool-map.md must remain <= 8192 bytes, got ${Buffer.byteLength(toolMap, 'utf8')}`);
+    for (const file of ['README.md', ...expectedModules]) {
+        assert.ok(skill.includes(`references/st-kb/${file}`), `tavern/SKILL.md must route to references/st-kb/${file}`);
+    }
+    for (const retired of retiredVolumes) {
+        const retiredRe = new RegExp(`(?<![A-Za-z0-9_-])${retired.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`);
+        assert.doesNotMatch(skill, retiredRe, `tavern/SKILL.md must not reference retired ${retired}`);
+        assert.doesNotMatch(toolMap, retiredRe, `tool-map.md must not reference retired ${retired}`);
+        assert.doesNotMatch(allKbText, retiredRe, `st-kb/ must not reference retired ${retired}`);
+    }
+    for (const file of expectedModules) {
+        assert.ok(toolMap.includes(`st-kb/${file}`), `tool-map.md must link to st-kb/${file}`);
+    }
+    assert.ok(!rootReadme.includes('7 篇'), 'README.md must not retain stale 7 篇 st-kb count');
+    assert.ok(!rootReadme.includes('9 卷'), 'README.md must not retain transitional 9 卷 st-kb count');
+    assert.match(rootReadme, /18\s*篇/);
+    assert.ok(!noraReadme.includes('7 篇'), 'nora/README.md must not retain stale 7 篇 st-kb count');
+    assert.ok(!noraReadme.includes('9 卷'), 'nora/README.md must not retain transitional 9 卷 st-kb count');
+    assert.match(noraReadme, /18\s*篇/);
+    assert.ok(!productNora.includes('9 卷'), 'docs/product/nora.md must not retain transitional 9 卷 st-kb count');
+    assert.match(productNora, /18\s*篇/);
+
+    // 3. 100% st.* MCP tool coverage across 18 modules & zero hallucinated tools
+    const allRegisteredTools = extractRegisteredMcpTools();
+    const allRegisteredStTools = [...allRegisteredTools].filter((name) => name.startsWith('st.')).sort();
+    assert.ok(allRegisteredStTools.length >= 80, `Expected >=80 st.* tools in server.ts, got ${allRegisteredStTools.length}`);
+
+    const citedInEighteen = new Set([...allEighteenText.matchAll(/`((?:st|nora)\.[a-z0-9_.]+)`/g)].map((m) => m[1]));
+    const citedInAllKb = new Set([...allKbText.matchAll(/`((?:st|nora)\.[a-z0-9_.]+)`/g)].map((m) => m[1]));
+    for (const cited of citedInAllKb) {
+        assert.ok(allRegisteredTools.has(cited), `Hallucinated MCP tool cited in st-kb/: ${cited}`);
+    }
+    const missingStTools = allRegisteredStTools.filter((toolName) => !citedInEighteen.has(toolName));
+    assert.deepEqual(missingStTools, [], `Registered st.* tools missing from Modules 01-18: ${missingStTools.join(', ')}`);
+
+    // 4. Direct automated reconciliation against pinned .cache/vanilla-st/nora-vanilla-st-1.19.1.tar.gz
+    const tarballPath = resolveVanillaStTarballPath();
+    assert.ok(
+        fs.existsSync(tarballPath),
+        `Pinned ST 1.19.1 tarball must exist for ground-truth reconciliation: ${tarballPath}`,
+    );
+    const gt = extractStTarballGroundTruth(tarballPath);
+    assert.equal(gt.packageVersion, '1.19.1', 'Pinned tarball must be SillyTavern 1.19.1');
+
+    // 4a. Exact 9 top-bar drawer icons from public/index.html match 01-ui.md in exact DOM order
+    assert.equal(gt.drawerIconOrder.length, 9, `Expected 9 top-bar drawer icons in index.html, got ${gt.drawerIconOrder.length}`);
+    let lastPos = -1;
+    for (const iconClass of gt.drawerIconOrder) {
+        const idx = volContents['01-ui.md'].indexOf(iconClass);
+        assert.ok(idx > lastPos, `01-ui.md must list top-bar icon ${iconClass} in exact DOM order`);
+        lastPos = idx;
+    }
+
+    // 4b. Core Simplified Chinese UI labels per module MUST exist verbatim in ST 1.19.1 zh-cn.json / preinstalled extensions AND in the owning module
+    const moduleZhGroundTruth = {
+        '01-ui.md': [
+            'AI 响应配置', 'API 连接', 'AI 回复格式化', '高级格式化设置', '世界书', '用户设置', '更改背景图片', '背景', '扩展程序', '用户设定管理', '角色管理',
+            '示例角色', '导入角色', '临时聊天', '最近的聊天', '关闭聊天', '切换面板', '作者注释', 'CFG 缩放', 'Token 概率', '返回到父级聊天',
+            '保存检查点', '转换为群聊', '开始新聊天', '管理聊天文件', '删除消息', '重新生成', 'AI 帮答', '续写',
+            '继续执行脚本', '暂停执行脚本', '中止执行脚本', '中止请求', '搜索设置', '可移动 UI 面板',
+        ],
+        '02-api.md': [
+            '聊天补全', '文本补全', 'NovelAI', 'KoboldAI', 'AI Horde', '聊天补全来源', '自定义（兼容 OpenAI）', '自定义端点（基础 URL）',
+            '自定义 API 密钥', '管理 API 密钥', '代理预设', '提示词后处理', '未选择', '合并相同角色连续的发言（含工具）',
+            '半严格（强制对话角色交替）（含工具）', '严格（强制对话角色交替、用户最先）（含工具）', '合并相同角色连续的发言',
+            '半严格（强制对话角色交替）', '严格（强制对话角色交替、用户最先）', '单一用户消息（无工具）',
+            '附加参数', '自动连接到上次的服务器', '绕过 API 状态检查', '发送测试消息',
+            'API 连接配置', '查看 API 连接配置详情', '新建一个 API连接配置', '更新 API连接配置', '编辑 API连接配置', '重载 API连接配置', '删除 API连接配置',
+        ],
+        '03-chat.md': [
+            '向左滑动', '向右滑动', '其他开场白', '每次生成多个备选回复', '自动生成备选回复', '自动续写',
+            '删除消息', '重新生成', 'AI 帮答', '续写',
+            '编辑', '添加一个推理块', '将消息上移', '将消息下移', '删除此消息',
+            '思考了一会', '折叠所有推理块', '复制推理内容', '编辑推理内容', '删除推理内容',
+            '消息操作', '提示词拆分', '显示原始提示词', '从提示词中排除消息', '将消息包含在提示词中', '此消息对 AI 不可见',
+            '嵌入文件或图像', '翻译消息', '生成图片', '朗读', '切换媒体显示样式',
+        ],
+        '04-sessions.md': [
+            '关闭聊天', '切换面板', '开始新聊天', '转换为群聊',
+            '作者注释', '主提示词/故事线之前', '主提示词/故事线之后', '聊天的特定深度', '插入频率', '使用角色作者的注释', '纳入世界书扫描',
+            '保存检查点', '创建检查点', '创建分支', '返回到父级聊天',
+            '管理聊天文件', '导入聊天', '重命名聊天文件', '导出 JSONL 聊天文件', '将聊天下载为纯文本文档', '删除聊天文件', '临时聊天',
+        ],
+        '05-characters.md': [
+            '选择/创建角色', '新建角色', '从文件导入角色', '从外部 URL 导入内容', '创建新群聊',
+            '标签管理', '标记为文件夹', '精简', '高级定义', '主要世界书', '附加世界书', '聊天世界书', '绑定的用户设定', '更多...',
+            '创作者的注释', '角色备注', '@ 深度', '对话示例', '发言频率', '提示词覆盖',
+        ],
+        '06-personas.md': [
+            '用户设定管理', '创建空白用户设定', '当前人设', '点击为所有消息设置用户名',
+            '无（已禁用）', '在故事字符串/提示词管理器中', '作者注释的顶部', '作者注释的底部', '聊天的特定深度',
+        ],
+        '07-groups.md': [
+            '群聊发言顺序', '自然顺序', '列表顺序', '随机轮流顺序', '手动',
+            '群聊生成处理模式', '交换角色卡', '合并角色卡（排除被禁言角色）', '合并角色卡（包括被禁言角色）',
+            '合并前缀', '合并后缀', '自动模式', '临时禁言此角色', '强制触发该角色发言',
+        ],
+        '08-presets.md': [
+            '对话补全预设', '导入预设', '导出预设', '删除预设', '更新当前预设', '重命名当前预设', '另存预设为', '恢复当前预设', '将预设与 API 配置绑定',
+            '解锁上下文上限', '中间向外变换', '续写预填充', '压缩系统消息', '使用系统提示词', '启用联网搜索', '启用函数调用', '交错思维',
+            '发送内联媒体', '请求图片返回', '长度', '助手预填', '助手帮答预填',
+            '相对', '聊天中', '触发器', '禁止覆盖', '世界书格式模板', '场景格式模板', '角色设定格式模板', '群聊推进提示词模板', '继续推进', '替换空消息',
+        ],
+        '09-sampling.md': [
+            '请求思维链', '推理强度', '极低', '极高',
+            '温度', '无尾采样', 'DRY 重复惩罚', '排除首选项 (XTC)', '平滑采样', '动态温度', '束搜索', '对比搜索',
+            '禁止 EOS Token', '采样器顺序', 'Logit 偏置', 'CFG 缩放', '黑名单 Token', '语法字符串', 'JSON 结构', 'Token 概率',
+            '高级格式化设置', '灰色选项在使用 聊天补全API 时无效。', '上下文模板', '格式指引模板', '系统提示词', '自定义停止字符串', '分词器', '推理',
+            '非 Markdown 字符串', '以...开始回复',
+        ],
+        '10-world-info.md': [
+            '已启用的世界书（全局有效）', '全局世界书激活设置', '扫描深度', '上下文百分比', 'Token 预算上限',
+            '最小激活数', '最大深度', '最大递归深度', '均匀排序', '角色世界书优先', '全局世界书优先',
+            '使用关键字填充空的备忘录/标题', '应用当前排序作为顺序',
+            '永久', '关键词', '向量化', '与任意', '与所有', '非所有', '非任何',
+            '角色定义前（↑Char）', '角色定义后（↓Char）', '示例消息前（↑EM）', '示例消息后（↓EM）',
+            '作者注释前（↑AN）', '作者注释后（↓AN）', '[系统⚙] 插入深度 @D', '[用户👤] 插入深度 @D', '[AI🤖] 插入深度 @D',
+            '➡️ 锚点', '锚点名称', '不可递归（不会被其他条目激活）', '防止进一步递归', '延迟到递归', '递归等级', '无视回复限额',
+            '包含组', '确定优先级', '黏性', '冷却', '延迟', '筛选生成触发器',
+        ],
+        '11-memory.md': [
+            '总结', '主要 API', 'WebLLM 扩展', '立即总结', '暂停', '恢复上一个', '无世界书/作者注释',
+            '提示词生成器', '原始，阻塞', '原始，非阻塞', '经典，阻塞', '当前总结：',
+            '数据库', '打开数据库', '附加文件', '全局附件', '角色附件', '聊天附件',
+            '向量存储', '向量化源', '本地（Transformers）', '查询消息', '分数阈值', '区块边界', '纳入世界书扫描', '启用世界书', '对所有条目启用',
+        ],
+        '12-regex.md': [
+            '正则', '全局正则', '预设正则', '局部正则', '正则预设', '新建全局正则', '新建预设正则', '新建局部正则', '导入正则', '调试工具', '逐步转换',
+            '正则表达式编辑器', '测试模式', '查找正则表达式', '替换为', '修剪掉', '作用范围', '用户输入', 'AI 输出', '快捷命令', '世界书', '推理',
+            '仅影响显示', '仅影响后端提示词', '在编辑时运行', '最小深度', '最大深度', '正则表达式查找时的宏',
+        ],
+        '13-quick-replies.md': [
+            '快速回复', '启用快速回复', '合并快速回复', '全局快速回复集', '角色快速回复集', '聊天快速回复集',
+            '禁用发送（插入输入字段）', '在输入前放置快速回复', '自动注入用户输入',
+            '自动执行', '隐形（仅自动执行）', '启动时执行', '根据用户消息执行', '根据 AI 消息执行',
+            '聊天内容改变时执行', '在新聊天中执行', '群成员回复起草时执行', '在消息生成前执行',
+        ],
+        '14-macros.md': [
+            '自动补全设置', 'ST脚本设置',
+        ],
+        '15-appearance.md': [
+            '用户设置', '语言', '搜索设置', 'UI 主题', '主题颜色', '头像样式：', '圆形', '正方形', '圆角', '矩形',
+            '聊天风格：', '扁平', '气泡', '文档', '媒体样式：', '列表', '画廊', '通知：',
+            '页面宽度', '字体比例', '模糊强度', '文本阴影宽度', '可移动 UI 面板', '自定义 CSS',
+            '角色处理', '聊天/消息处理', '杂项',
+            '更改背景图片', '背景', '经典', '填充', '不变换', '拉伸', '居中', '自动选择', '添加背景',
+        ],
+        '16-media.md': [
+            '角色表情', '展示图库', '聊天翻译', '自动模式', '仅翻译回复', '仅翻译输入', '翻译两者',
+            '图像生成', '图片描述', '选择文本转语音服务商',
+        ],
+        '17-maintenance.md': [
+            'Token 计数器', '帐户', '设置快照', '制作快照', '恢复此快照', '下载备份', '危险操作', '重置设置', '重置一切',
+            '清理', '寻找和删除备份、未使用的聊天、文件、图片等。',
+        ],
+        '18-extensions.md': [
+            '扩展程序', '下载扩展程序和资源', '安装扩展程序', '管理扩展程序', '从 Git 仓库导入扩展程序', '扩展 API：', '（已弃用）',
+            '酒馆助手', '渲染器', '脚本库', '工具箱', '全局脚本', '角色脚本', '预设脚本',
+            '启用渲染器', '启用代码折叠', '允许流式渲染', '渲染深度', '忽略隐藏楼层', '提示词查看器', '变量管理器',
+            '提示词模板', '是否启用扩展', '处理生成内容', '生成时注入 GENERATE 世界书条目', '生成时注入 @INJECT 世界书条目',
+            '处理楼层消息', '渲染楼层时注入 RENDER 世界书条目', '处理代码块', '处理原始消息内容', '生成时忽略楼层消息处理',
+            '楼层处理最大深度', '自动保存变量更新', '立即加载世界书', '禁用with语句块', 'GENERATE/RENDER/INJECT条目禁用视为启用',
+            '缓存（实验性）', '后台编译', '环境隔离',
+        ],
+    };
+
+    for (const [modFile, labels] of Object.entries(moduleZhGroundTruth)) {
+        const content = volContents[modFile];
+        for (const label of labels) {
+            assert.ok(gt.zhLabels.has(label), `Ground-truth test label not found in ST 1.19.1/extension locales: ${label}`);
+            assert.ok(content.includes(label), `${modFile} missing verified zh-CN UI label: ${label}`);
+        }
+    }
+
+    // 4c. 100% of built-in {{macros}} documented in 14-macros.md exist in ST 1.19.1 macro registry, and {{match}} in 12-regex.md is verified
+    assert.ok((gt.zhCn.ext_regex_replace_string_placeholder || '').includes('{{match}}'), 'zh-cn.json must confirm {{match}} regex placeholder');
+    assert.ok(volContents['12-regex.md'].includes('{{match}}'), '12-regex.md must document {{match}} regex placeholder');
+    const m14 = volContents['14-macros.md'];
+    const macroMatches = [...m14.matchAll(/`\{\{([A-Za-z_][A-Za-z0-9_]*|\/\/)(?::[^}]*)?\}\}`/g)].map((m) => m[1]);
+    const uniqueMacros = [...new Set(macroMatches)];
+    assert.ok(uniqueMacros.length >= 25, `Expected >=25 documented ST 1.19.1 macros in 14-macros.md, got ${uniqueMacros.length}`);
+    for (const macroName of uniqueMacros) {
+        assert.ok(
+            gt.registeredMacros.has(macroName),
+            `Hallucinated or unregistered ST 1.19.1 macro in 14-macros.md: {{${macroName}}}`,
+        );
+    }
+
+    // 4d. 100% of built-in /slash commands documented in 14-macros.md exist in ST 1.19.1 SlashCommand registry
+    const cmdMatches = [...m14.matchAll(/`\/(\?|[a-z][a-z0-9-]*)(?:[\s=][^`]*)?`/g)].map((m) => m[1]);
+    const uniqueCmds = [...new Set(cmdMatches)];
+    assert.ok(uniqueCmds.length >= 25, `Expected >=25 documented ST 1.19.1 slash commands in 14-macros.md, got ${uniqueCmds.length}`);
+    for (const cmdName of uniqueCmds) {
+        assert.ok(
+            gt.registeredSlashCommands.has(cmdName),
+            `Hallucinated or unregistered ST 1.19.1 slash command in 14-macros.md: /${cmdName}`,
+        );
+    }
+});
+
+test('st-wiki-18mod-rebuild (Stage 2 / US-002): nora/AGENTS.md zero-filename decoupling (<=30 lines / <=2200 chars), mandatory st_wiki_search rule, no player-facing "零魔改" slogan, SKILL/ADR 0018/public docs sync', () => {
+    const agents = read('nora/AGENTS.md');
+    const skill = read('nora/skills/creative/tavern/SKILL.md');
+
+    const expectedModules = [
+        '01-ui.md',
+        '02-api.md',
+        '03-chat.md',
+        '04-sessions.md',
+        '05-characters.md',
+        '06-personas.md',
+        '07-groups.md',
+        '08-presets.md',
+        '09-sampling.md',
+        '10-world-info.md',
+        '11-memory.md',
+        '12-regex.md',
+        '13-quick-replies.md',
+        '14-macros.md',
+        '15-appearance.md',
+        '16-media.md',
+        '17-maintenance.md',
+        '18-extensions.md',
+    ];
+    const actionRefFiles = [
+        'card-finder-and-import.md',
+        'api-config.md',
+        'companionship-and-troubleshoot.md',
+        'appearance-and-presets.md',
+        'tool-map.md',
+    ];
+    const retiredKbFiles = [
+        'characters-and-personas.md',
+        'world-info.md',
+        'presets-and-macros.md',
+        'regex-and-quick-replies.md',
+        'extensions-and-community-cards.md',
+        'connections-mobile-and-troubleshooting.md',
+        '01-ui-and-navigation.md',
+        '02-api-and-connections.md',
+        '03-chat-and-sessions.md',
+        '04-characters-personas-groups.md',
+        '05-presets-sampling-formatting.md',
+        '06-world-info-and-memory.md',
+        '07-macros-regex-automation.md',
+        '08-appearance-media-system.md',
+        '09-extensions-and-troubleshooting.md',
+    ];
+
+    // 1. Strict line & character budgets for nora/AGENTS.md (<= 30 lines, <= 2,200 chars)
+    const agentsLines = agents.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n');
+    assert.ok(agentsLines.length <= 30, `nora/AGENTS.md exceeds 30 lines: ${agentsLines.length}`);
+    assert.ok(agents.length <= 2200, `nora/AGENTS.md exceeds 2,200 chars: ${agents.length}`);
+
+    // 2. Exact 6 top-level skill routes preserved with zero regression
+    const routes = [...agents.matchAll(/^- `([^`]+)`：/gm)].map((m) => m[1]).sort();
+    assert.deepEqual(routes, [
+        'nora-cardforge',
+        'nora-model-config',
+        'nora-skill-library',
+        'nora-updater',
+        'tavern',
+        'tavern-ops',
+    ]);
+
+    // 3. Mandatory st_wiki_search lookup rule & anti-old-impression guardrail in nora/AGENTS.md
+    assert.doesNotMatch(agents, /需操作时按最小必要原则|需操作时才加载/);
+    assert.match(agents, /纯闲聊不加载/);
+    assert.match(agents, /旧印象[\s\S]{0,40}1\.19\.1/);
+    assert.match(agents, /st_wiki_search/);
+    assert.match(agents, /queries/);
+    assert.match(agents, /skill_view/);
+    assert.match(agents, /不准凭印象猜按钮|禁止凭印象猜按钮/);
+
+    // 4. Zero hardcoded dead filenames (01-ui.md..18-extensions.md, 5 action refs, or retired KB files) in nora/AGENTS.md
+    const routingSection = agents.split('## 技能分工')[1].split('## 全局安全与执行红线')[0];
+    assert.ok(!agents.includes('references/st-kb/'), 'nora/AGENTS.md must not hardcode references/st-kb/ path list');
+    for (const modFile of expectedModules) {
+        assert.ok(!agents.includes(modFile), `nora/AGENTS.md must not hardcode st-kb filename: ${modFile}`);
+    }
+    for (const refFile of actionRefFiles) {
+        assert.ok(!agents.includes(refFile), `nora/AGENTS.md must not hardcode action reference filename: ${refFile}`);
+    }
+    for (const retired of retiredKbFiles) {
+        const retiredRe = new RegExp(`(?<![A-Za-z0-9_-])${retired.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`);
+        assert.doesNotMatch(agents, retiredRe, `nora/AGENTS.md must not reference retired KB file: ${retired}`);
+    }
+
+    // 5. Prohibit player-facing developer engineering slogans like "零魔改" while retaining "原版 SillyTavern" identity
+    assert.match(agents, /原版 SillyTavern/);
+    assert.match(agents, /禁止向玩家|严禁向玩家/);
+    assert.match(agents, /(?:禁止|严禁)向玩家[\s\S]{0,30}零魔改/);
+    assert.match(skill, /(?:禁止|严禁)向玩家[\s\S]{0,30}零魔改/);
+
+    // 6. Zero single-point bug-patch fragments or forbidden wording in routing section
+    for (const patchFragment of [
+        '插头5步',
+        '插头 5 步',
+        '三条杠魔法棒',
+        '三条杠',
+        '魔法棒',
+        'think折叠',
+        'think 折叠',
+        '<think>',
+        '亮绿灯',
+        '绿点',
+        '软盘',
+        '左二',
+        '最右名片',
+        '圆笑脸',
+        '小人带齿轮',
+        '地球纹',
+        '白话',
+        '大白话',
+        '**请先刷新 SillyTavern 页面再继续操作**',
+    ]) {
+        assert.ok(!routingSection.includes(patchFragment), `nora/AGENTS.md routing section must not contain patch fragment or forbidden token: ${patchFragment}`);
+    }
+
+    // 7. tavern/SKILL.md enforces st_wiki_search first (with queries support), skill_view on-demand, and preserves 18-module table
+    const fmMatch = skill.match(/^---\n([\s\S]*?)\n---/);
+    assert.ok(fmMatch, 'tavern/SKILL.md must have YAML frontmatter');
+    const descMatch = fmMatch[1].match(/^description:\s*"([^"\n]+)"$/m);
+    assert.ok(descMatch, 'tavern/SKILL.md description must be a quoted single-line YAML string');
+    assert.match(descMatch[1], /1\.19\.1/);
+    assert.match(descMatch[1], /st_wiki_search/);
+    assert.match(descMatch[1], /st-kb|knowledge base/i);
+    assert.match(descMatch[1], /never guess|do not guess|outdated/i);
+    assert.match(skill, /优先调用\s*`st_wiki_search`|优先调\s*`st_wiki_search`/);
+    assert.match(skill, /queries/);
+    assert.match(skill, /skill_view/);
+
+    // 8. ADR 0018 & public docs synchronized
+    const adrPath = 'docs/adr/0018-section-level-bm25-st-wiki-search-plugin.md';
+    assert.ok(fs.existsSync(path.join(root, adrPath)), `Missing ADR 0018: ${adrPath}`);
+    const adr0018 = read(adrPath);
+    assert.match(adr0018, /# ADR 0018:/);
+    assert.match(adr0018, /状态：Accepted/);
+    assert.match(adr0018, /nora-st-wiki/);
+    assert.match(adr0018, /st_wiki_search/);
+    assert.match(adr0018, /toolset="project"/);
+    assert.match(adr0018, /BM25/);
+
+    const adrReadme = read('docs/adr/README.md');
+    assert.ok(adrReadme.includes('0018-section-level-bm25-st-wiki-search-plugin.md'), 'docs/adr/README.md must index ADR 0018');
+
+    const rootReadme = read('README.md');
+    const noraReadme = read('nora/README.md');
+    const deployReadme = read('deployment/README.md');
+    const productNora = read('docs/product/nora.md');
+    assert.match(rootReadme, /nora-st-wiki/);
+    assert.match(rootReadme, /st_wiki_search/);
+    assert.match(noraReadme, /plugins\/nora-st-wiki\//);
+    assert.match(noraReadme, /st_wiki_search/);
+    assert.match(deployReadme, /nora-st-wiki/);
+    assert.match(productNora, /nora-st-wiki/);
+    assert.match(productNora, /st_wiki_search/);
+
+    // 9. Zero literal 白话 / 大白话 and zero hard top-line refresh banner across entire nora/ tree
+    for (const fullPath of walkFiles(path.join(root, 'nora'))) {
+        const rel = path.relative(root, fullPath);
+        if (!rel.endsWith('.md')) continue;
+        const text = fs.readFileSync(fullPath, 'utf8');
+        assert.ok(!text.includes('白话'), `${rel} must not contain literal 白话`);
+        assert.ok(!text.includes('大白话'), `${rel} must not contain literal 大白话`);
+        assert.ok(!text.includes('**请先刷新 SillyTavern 页面再继续操作**'), `${rel} must not contain hard top-line refresh banner`);
     }
 });
