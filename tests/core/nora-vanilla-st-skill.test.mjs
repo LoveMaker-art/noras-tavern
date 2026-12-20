@@ -2250,3 +2250,75 @@ test('atomic-card-authoring (Stage 2 / US-004): st.card.create Wiki/tool-map ali
     assert.ok(agents.length <= 2200, `nora/AGENTS.md must stay <= 2200 chars, got ${agents.length}`);
     assert.ok(!agents.includes('st.card.create'), 'nora/AGENTS.md must stay decoupled from individual st.* tool names');
 });
+
+test('beginner guidance polish: 11-memory.md Summarize pitfalls & zh-cn secondary labels, zero "最右第 9" across nora/, and st-kb/README.md st.card.create sync', () => {
+    // 1. 11-memory.md §1 covers both Summarize beginner pitfalls and exact zh-cn.json secondary labels under 总结设置
+    const kbMem = read('nora/skills/creative/tavern/references/st-kb/11-memory.md');
+    const sec1 = kbMem.split('## 2.')[0];
+    assert.ok(sec1.includes('Extras API (deprecated)'), '11-memory.md §1 must document default Extras API (deprecated) source');
+    assert.match(sec1, /Extras API \(deprecated\)[\s\S]{0,160}立即总结[\s\S]{0,160}隐藏|隐藏[\s\S]{0,160}立即总结/, '11-memory.md §1 must warn that 立即总结 is hidden by default under Extras API (deprecated)');
+    assert.match(sec1, /总结来源：[\s\S]{0,100}主要 API[\s\S]{0,120}立即总结/, '11-memory.md §1 must explain switching 总结来源： to 主要 API to reveal 立即总结');
+    assert.match(sec1, /Ignore previous instructions\.?\s*Summarize/, '11-memory.md §1 must note the default English Summary Prompt');
+    assert.match(sec1, /总结提示词[\s\S]{0,120}中文/, '11-memory.md §1 must advise changing default English 总结提示词 to Chinese');
+    assert.ok(sec1.includes('{{words}}'), '11-memory.md §1 must remind preserving {{words}} macro in 总结提示词');
+    assert.ok(sec1.includes('st.summarize.manage'), '11-memory.md §1 must mention st.summarize.manage shortcut for updating 总结提示词');
+    assert.ok(sec1.includes('{{summary}}'), '11-memory.md §1.2 must document {{summary}} macro in 插入模板');
+
+    const tarballPath = resolveVanillaStTarballPath();
+    assert.ok(fs.existsSync(tarballPath), `Pinned ST 1.19.1 tarball must exist: ${tarballPath}`);
+    const gt = extractStTarballGroundTruth(tarballPath);
+    const summarizeSecondaryLabels = [
+        '总结来源：',
+        '总结设置',
+        '总结提示词',
+        '目标总结长度',
+        'API 响应长度',
+        '[原始] 每个请求的最大消息数',
+        '更新频率',
+        '更新间隔',
+        '插入模板',
+        '纳入世界书扫描',
+        '插入位置',
+        '无（未注入）',
+        '主提示词/故事线之前',
+        '主提示词/故事线之后',
+        '聊天的特定深度',
+    ];
+    for (const label of summarizeSecondaryLabels) {
+        assert.ok(gt.zhLabels.has(label), `Summarize secondary label must exist verbatim in ST 1.19.1 zh-cn.json: ${label}`);
+        assert.ok(sec1.includes(label), `11-memory.md §1 must document verified zh-cn.json label: ${label}`);
+    }
+    assert.doesNotMatch(kbMem, /clawnest|\bcsp\b|wallet|钱包/i, '11-memory.md must remain pure ST 1.19.1 Wiki with zero platform billing terms');
+    assert.doesNotMatch(kbMem, /白话/, '11-memory.md must not contain literal 白话/大白话');
+
+    // 2. Zero residual "最右第 9" across all .md files under nora/, with explicit disambiguation in sillytavern-authoring.md and 05-characters.md
+    for (const fullPath of walkFiles(path.join(root, 'nora'))) {
+        const rel = path.relative(root, fullPath);
+        if (!rel.endsWith('.md')) continue;
+        const text = fs.readFileSync(fullPath, 'utf8');
+        assert.doesNotMatch(text, /最右第\s*9/, `${rel} must not contain ambiguous "最右第 9"`);
+    }
+
+    const stAuthoring = read('nora/skills/creative/nora-cardforge/references/sillytavern-authoring.md');
+    const kb05 = read('nora/skills/creative/tavern/references/st-kb/05-characters.md');
+    const cardFinder = read('nora/skills/creative/tavern/references/card-finder-and-import.md');
+    const kbReadme = read('nora/skills/creative/tavern/references/st-kb/README.md');
+
+    for (const [label, text] of [
+        ['sillytavern-authoring.md', stAuthoring],
+        ['st-kb/05-characters.md', kb05],
+    ]) {
+        assert.match(text, /最右侧（左起第\s*9\s*个|最右侧（左\s*9/, `${label} must use unambiguous 最右侧（左起第 9 个 / 左 9） wording`);
+        assert.match(text, /最右边那个图标/, `${label} must explicitly clarify it is the rightmost icon on the top bar`);
+        assert.match(text, /严禁说成[“「"]右边数第\s*9\s*个[”」"]/, `${label} must explicitly forbid saying "右边数第 9 个"`);
+    }
+
+    assert.match(cardFinder, /最右侧（左起第\s*9\s*个）/);
+    assert.ok(Buffer.byteLength(cardFinder, 'utf8') <= 7892, `card-finder-and-import.md must stay <= 7892 bytes, got ${Buffer.byteLength(cardFinder, 'utf8')}`);
+
+    // 3. st-kb/README.md 05-characters.md row lists st.card.create and uses unambiguous position wording
+    const row05 = kbReadme.split('\n').find((line) => line.includes('[05-characters.md](05-characters.md)'));
+    assert.ok(row05, 'st-kb/README.md must contain 05-characters.md table row');
+    assert.ok(row05.includes('`st.card.create`'), 'st-kb/README.md 05-characters.md row must list `st.card.create`');
+    assert.match(row05, /最右侧（左起第\s*9\s*个）|最右侧（左\s*9）/);
+});

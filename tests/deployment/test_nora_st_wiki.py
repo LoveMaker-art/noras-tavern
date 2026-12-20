@@ -265,6 +265,23 @@ class NoraStWikiPluginTests(unittest.TestCase):
                     )
                     self.assertLess(elapsed_ms, 200.0, f"Query {query!r} unexpectedly slow: {elapsed_ms:.1f}ms")
 
+    def test_summarize_beginner_pitfall_queries_hit_11_memory_section_1(self):
+        _, tool = self._register_handler("test_nora_st_wiki_summarize_pitfalls")
+        queries = (
+            ("总结怎么开", ("Extras API (deprecated)", "主要 API", "立即总结")),
+            ("为什么没有立即总结按钮", ("Extras API (deprecated)", "主要 API", "立即总结")),
+            ("总结出英文", ("总结提示词", "中文")),
+        )
+        with mock.patch.dict(os.environ, {"NORA_ST_WIKI_DIR": str(self.real_st_kb)}):
+            for query, expected_tokens in queries:
+                with self.subTest(query=query):
+                    result = tool["handler"]({"query": query, "top_k": 3})
+                    first_header = result.splitlines()[0]
+                    self.assertIn("references/st-kb/11-memory.md", first_header)
+                    self.assertIn("1. 总结", first_header)
+                    for token in expected_tokens:
+                        self.assertIn(token, result, f"Expected {token!r} in search result for {query!r}")
+
     def test_multi_query_cross_module_aggregation(self):
         _, tool = self._register_handler("test_nora_st_wiki_multi")
         with mock.patch.dict(os.environ, {"NORA_ST_WIKI_DIR": str(self.real_st_kb)}):
