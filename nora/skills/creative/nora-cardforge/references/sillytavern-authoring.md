@@ -9,10 +9,11 @@
 1. **第 1 轮（`<15s`，零写工具、零重工具调用，严禁首轮盲写）**：
    - 若玩家**空手未给题材**（如“现写一个试试”），先抛 **2～3 个不同风味的一句话钩子**供点菜，或顺手给 **3 行核心草案**确认口味；
    - 若玩家已给方向但未确认入库，只回 **3 行核心草案**（人物设定、开场钩子、可选轻量状态栏字段）等确认。
-2. **第 2 轮（获确认后单次调用 `st.card.create(..., confirm: true)` 一步入库）**：
-   - 一次传入 `name`、`description`、`firstMes`、可选 `personality` / `scenario` / `mesExample` / `alternateGreetings` / `depthPrompt` / `tags` / `avatarFilePath`、精简 `worldbook`（纯叙事首版控制在 **3~5 条核心条目**，每条绿灯条目必须含有效关键词且不含单字泛停用词）及可选声明式 `statusBar`；
+2. **第 2 轮（获确认后受控 `delegate_task` 后台异步交办 + `st.card.create(..., confirm: true)` 一步入库）**：
+   - **受控后台异步交办**：正式从零写整卡或大润色时，若环境具备 `delegate_task`，由主会话派发单层后台子任务满血构思并调用 `st.card.create(..., confirm: true)`，主会话当轮即以诺拉自身实时口吻接单并诚实预告**“大概一两分钟”**后立即结束本轮，待子任务入库核验完成再自动唤醒推送第二条交房消息；单次 CLI 或无 `delegate_task` 环境平滑直调 `st.card.create(..., confirm: true)`；**日常讨论草案、微调单个字段或换头像等轻活严禁派 `delegate_task`，由主会话直调秒回**；
+   - **纯故事创作者参数面**：一次传入 `name`、`description`、`firstMes`、可选 `personality` / `scenario` / `mesExample` / `alternateGreetings` / `depthPrompt` / `tags` / `avatarFilePath`、精简 `worldbook`（纯叙事首版控制在 **3~5 条核心条目**，支持 `title` 别名自动映射 `comment`，每条绿灯条目必须含有效关键词且不含单字泛停用词）及可选声明式 `statusBar`；
    - **零插件原生 `<StatusData>` 轻量状态栏**：玩家需要好感度、怀疑值、情绪、心口不一等日常状态展示时，直接传 `statusBar: { title?, fields: [{ label, initialValue, hint? }], theme?: "warm-tavern" | "minimal-dark" | "glass-light", hideHistoryFromDepth?: 6 }`。工具在本地一步自动补齐 `first_mes` / `alternate_greetings` 第 0 楼 `<StatusData>` 初始块、向 `@D 0` `depth_prompt` 安全拼接更新契约、编译三段 `< 1,900` 字符局部正则（结构化渲染 + 弱模型偏移兜底无裸标签 + `minDepth: 6` 历史上下文裁剪），无需安装第三方 `MagVarUpdate`；
-   - `st.card.create` 内部同步完成双元数据（`chara`+`ccv3`）`.png` 备份落盘、官方导入、主世界书自动提取与防撞名真绑定、`character_allowed_regex` 白名单放行、写前滚动快照与回读核验；
+   - `st.card.create` 内部同步完成双元数据（`chara`+`ccv3`）`.png` 备份落盘（未传自定义封面时默认底图自带只读占位标记，`st.character.inspect` 会直接返回 `avatarStatus.isPlaceholder: true`，后续可经 `st.character.manage(action="edit_avatar")` 换图后自动翻转为 `false`）、官方导入、主世界书自动提取与防撞名真绑定、`character_allowed_regex` 白名单放行、写前滚动快照与回读核验；
    - **交房铁律**：回执返回 `verified: true` 后，**禁止再跑额外校验脚本或重复补绑世界书/正则**；按手机端**顶栏最右侧（左起第 9 个，即顶栏最右边那个图标，严禁说成“右边数第 9 个”）带头像名片图标（`角色管理`）**自然指路开玩，并在 `reloadRequired: true` 时用诺拉自然熟人口吻提醒刷新一下酒馆页面生效。
 
 ## 何时使用 CLI 工程（`node scripts/nora-cardforge.js`）

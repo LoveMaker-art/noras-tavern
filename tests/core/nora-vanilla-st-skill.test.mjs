@@ -2322,3 +2322,144 @@ test('beginner guidance polish: 11-memory.md Summarize pitfalls & zh-cn secondar
     assert.ok(row05.includes('`st.card.create`'), 'st-kb/README.md 05-characters.md row must list `st.card.create`');
     assert.match(row05, /最右侧（左起第\s*9\s*个）|最右侧（左\s*9）/);
 });
+
+test('async-authoring-and-typed-st-surface (Stage 2 / US-001 & US-003): controlled delegate_task heavy authoring/install, honest 1-2 min ETA, Milo identity/entry wording, platform Option A, pure st-kb, untouched persona files, ADR 0021 & public docs sync', () => {
+    const agents = read('nora/AGENTS.md');
+    const greeting = read('nora/greeting.md');
+    const soul = read('nora/SOUL.md');
+    const voiceEcho = read('nora/plugins/nora-voice-echo/__init__.py');
+    const tavernSkill = read('nora/skills/creative/tavern/SKILL.md');
+    const apiConfig = read('nora/skills/creative/tavern/references/api-config.md');
+    const cardFinder = read('nora/skills/creative/tavern/references/card-finder-and-import.md');
+    const cardforgeSkill = read('nora/skills/creative/nora-cardforge/SKILL.md');
+    const stAuthoring = read('nora/skills/creative/nora-cardforge/references/sillytavern-authoring.md');
+
+    // 1. Zero residual "十几二十秒" boast across entire nora/ tree
+    for (const fullPath of walkFiles(path.join(root, 'nora'))) {
+        const rel = path.relative(root, fullPath);
+        if (!rel.endsWith('.md')) continue;
+        const text = fs.readFileSync(fullPath, 'utf8');
+        assert.ok(!text.includes('十几二十秒'), `${rel} must not retain unrealistic "十几二十秒" boast`);
+    }
+
+    // 2. nora/AGENTS.md stays within strict <=30 lines / <=2200 chars budget, zero st-kb filenames, zero Milo, and adds controlled delegate_task rule
+    const agentsLines = agents.replace(/\r\n/g, '\n').trimEnd().split('\n');
+    assert.ok(agentsLines.length <= 30, `nora/AGENTS.md exceeds 30 lines: ${agentsLines.length}`);
+    assert.ok(agents.length <= 2200, `nora/AGENTS.md exceeds 2200 chars: ${agents.length}`);
+    assert.ok(!agents.includes('references/st-kb/'), 'nora/AGENTS.md must not list st-kb filenames');
+    assert.doesNotMatch(agents, /Milo/i, 'nora/AGENTS.md must not mention Milo');
+    assert.match(agents, /delegate_task/, 'nora/AGENTS.md must specify controlled delegate_task rule');
+    assert.match(agents, /大概一两分钟/, 'nora/AGENTS.md must set honest 1-2 min wait expectation for heavy tasks');
+    assert.match(agents, /日常.*禁.*派|严禁.*日常.*delegate_task|日常.*直调/, 'nora/AGENTS.md must forbid delegating daily quick ops');
+    assert.match(agents, /无\s*`?delegate_task`?.*直调|无.*delegate_task.*直接/, 'nora/AGENTS.md must specify smooth direct fallback when delegate_task is absent');
+
+    // 3. Controlled delegate_task async heavy-task rules & honest "大概一两分钟" ETA across tavern & nora-cardforge
+    for (const [label, text] of [
+        ['tavern/SKILL.md', tavernSkill],
+        ['nora-cardforge/SKILL.md', cardforgeSkill],
+        ['nora-cardforge/references/sillytavern-authoring.md', stAuthoring],
+    ]) {
+        assert.match(text, /delegate_task/, `${label} must document controlled delegate_task background async delegation`);
+        assert.match(text, /大概一两分钟/, `${label} must state honest "大概一两分钟" wait expectation`);
+        assert.match(text, /日常.*(?:禁|不).*delegate_task|严禁.*日常|日常.*直调/, `${label} must forbid abusing delegate_task for daily quick ops`);
+        assert.match(text, /无\s*`?delegate_task`?.*直调|没有\s*`?delegate_task`?.*直调|单次脚本.*直调/, `${label} must define graceful direct-call fallback when delegate_task is unavailable`);
+    }
+    assert.match(cardFinder, /delegate_task/, 'card-finder-and-import.md §4 must integrate controlled delegate_task for heavy extension install');
+    assert.match(cardFinder, /无\s*`?delegate_task`?.*直调|没有\s*`?delegate_task`?.*直调|直调/, 'card-finder-and-import.md must preserve direct-call fallback');
+    assert.ok(Buffer.byteLength(cardFinder, 'utf8') <= 7892, `card-finder-and-import.md must stay <= 7892 bytes, got ${Buffer.byteLength(cardFinder, 'utf8')}`);
+    assert.ok(Buffer.byteLength(apiConfig, 'utf8') <= 8192, `api-config.md must stay <= 8192 bytes, got ${Buffer.byteLength(apiConfig, 'utf8')}`);
+    const cfLines = cardforgeSkill.replace(/\r\n/g, '\n').trimEnd().split('\n').length;
+    assert.ok(cfLines <= 120, `nora-cardforge/SKILL.md must stay <= 120 lines, got ${cfLines}`);
+    assert.match(stAuthoring, /title/, 'sillytavern-authoring.md should note worldbook entry title alias support');
+    assert.match(stAuthoring, /avatarStatus|edit_avatar/, 'sillytavern-authoring.md should document placeholder avatar status / edit_avatar replacement');
+
+    // 4. First-mention Milo identity & entry wording + Platform Default CSP Option A across tavern/SKILL.md & api-config.md
+    for (const [label, text] of [
+        ['tavern/SKILL.md', tavernSkill],
+        ['tavern/references/api-config.md', apiConfig],
+    ]) {
+        assert.ok(
+            text.includes('退回当前 ClawChat 聊天列表，找到平台官方助手 Milo'),
+            `${label} must include exact Milo first-mention identity & entry guidance`,
+        );
+        assert.match(text, /开箱轻快体验档/, `${label} must position platform default CSP line as 开箱轻快体验档 (Option A)`);
+        assert.match(text, /代调.*预设/, `${label} must offer preset tuning as Option A path 1`);
+        assert.match(text, /代配.*外部\s*API/, `${label} must offer external API configuration as Option A path 2`);
+        assert.match(text, /(?:严禁|绝不|不).*推玩家.*翻.*酒馆.*连接/, `${label} must forbid pushing players to dig through tavern connection settings for other platform models`);
+    }
+
+    // 5. Pure ST 1.19.1 Wiki: all 19 files in st-kb/ have ZERO platform/Milo pollution & zero 白话
+    const kbFiles = fs.readdirSync(path.join(root, 'nora/skills/creative/tavern/references/st-kb')).sort();
+    assert.equal(kbFiles.length, 19, `Expected 19 files in st-kb/, got ${kbFiles.length}`);
+    const kbForbiddenRe = /clawnest|\bcsp\b|wallet|钱包|\bmilo\b|白话/i;
+    for (const file of kbFiles) {
+        const rel = `nora/skills/creative/tavern/references/st-kb/${file}`;
+        assert.doesNotMatch(read(rel), kbForbiddenRe, `${rel} must remain pure ST 1.19.1 Wiki with zero platform/Milo/白话 pollution`);
+    }
+
+    // 6. Strict zero-intrusion on greeting.md, SOUL.md, and nora-voice-echo plugin
+    for (const [label, text] of [
+        ['nora/greeting.md', greeting],
+        ['nora/SOUL.md', soul],
+        ['nora/plugins/nora-voice-echo/__init__.py', voiceEcho],
+    ]) {
+        assert.doesNotMatch(text, /delegate_task|Milo|开箱轻快体验档|大概一两分钟/i, `${label} must remain untouched by Stage 2 changes`);
+    }
+
+    // 7. ADR 0021 & docs/adr/README.md + 4 public docs synchronized
+    const adr0021Path = 'docs/adr/0021-background-heavy-delegation-and-typed-st-settings.md';
+    assert.ok(fs.existsSync(path.join(root, adr0021Path)), `Missing ADR 0021: ${adr0021Path}`);
+    const adr0021 = read(adr0021Path);
+    assert.match(adr0021, /^# ADR 0021:/m);
+    assert.match(adr0021, /状态：Accepted/);
+    for (const section of ['## 背景', '## 决策', '## 备选方案', '## 后果']) {
+        assert.ok(adr0021.includes(section), `ADR 0021 must contain section ${section}`);
+    }
+    for (const token of [
+        'st-builtin-defaults.ts',
+        'st.summarize.manage',
+        'st.vectors.manage',
+        'st.translate.manage',
+        'st.sprites.manage',
+        'st.advanced_ui.manage',
+        'st.theme.manage',
+        'st.preset.save',
+        'nora_placeholder_avatar',
+        'avatarStatus',
+        'delegate_task',
+        'max_spawn_depth',
+        'inherit_mcp_toolsets',
+        'browser',
+        '.ignore',
+        'reasoning_effort',
+        'status_phrases',
+    ]) {
+        assert.ok(adr0021.includes(token), `ADR 0021 must document ${token}`);
+    }
+
+    const adrReadme = read('docs/adr/README.md');
+    assert.ok(
+        adrReadme.includes('0021-background-heavy-delegation-and-typed-st-settings.md'),
+        'docs/adr/README.md must index ADR 0021',
+    );
+
+    const noraMcpReadme = read('nora-mcp/README.md');
+    assert.match(noraMcpReadme, /st-builtin-defaults|7\s*个.*内置.*水合|强类型/);
+    assert.match(noraMcpReadme, /avatarStatus|占位头像/);
+    assert.ok(noraMcpReadme.includes('0021-background-heavy-delegation-and-typed-st-settings.md'), 'nora-mcp/README.md must link ADR 0021');
+
+    const noraReadme = read('nora/README.md');
+    assert.match(noraReadme, /delegate_task|后台异步/);
+    assert.ok(noraReadme.includes('0021-background-heavy-delegation-and-typed-st-settings.md'), 'nora/README.md must link ADR 0021');
+
+    const deployReadme = read('deployment/README.md');
+    assert.match(deployReadme, /\.ignore/);
+    assert.match(deployReadme, /delegation|browser/);
+    assert.ok(deployReadme.includes('0021-background-heavy-delegation-and-typed-st-settings.md'), 'deployment/README.md must link ADR 0021');
+
+    const productNora = read('docs/product/nora.md');
+    assert.match(productNora, /delegate_task|后台异步/);
+    assert.match(productNora, /\.ignore/);
+    assert.match(productNora, /7\s*个.*内置|强类型/);
+    assert.ok(productNora.includes('0021-background-heavy-delegation-and-typed-st-settings.md'), 'docs/product/nora.md must link ADR 0021');
+});

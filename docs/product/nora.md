@@ -7,13 +7,13 @@
 
 - 运行时 `AGENTS.md` 由项目全文维护（替换前保留 `.bak`）；
 - `SOUL.md` 与 `greeting.md` 遵循无损升级：仅规范化 SHA-256 严格命中已知旧官方未改稿或上游默认时备份后更新，用户改动 1 字即 100% 保留并在旁侧落盘参考稿（见 [ADR 0017](../adr/0017-hermes-native-context-hygiene-and-lossless-soul-upgrade.md) 与 [受管文件与用户自定义](../operations/maintain-core.md#受管文件与用户自定义)）；
-- 首装与更新幂等执行 Hermes 上下文瘦身（`hermes_context_hygiene.py`）并注册动态语感回声插件 `nora-voice-echo` 与 ST Wiki 小节检索插件 `nora-st-wiki`（各自独立尊重用户在 `plugins.disabled` 中的显式禁用，保留用户模型密钥与第三方插件；未自配搜索后端或第三方搜索密钥时默认收敛 `web.backend: "exa"` 走免密钥免费搜索环，不默认消耗平台计费搜索；见 [ADR 0018](../adr/0018-section-level-bm25-st-wiki-search-plugin.md)）；
-- `tavern` 技能内置与原版 SillyTavern `1.19.1` 真实源码与界面（顶栏九抽屉、底栏/气泡操作、宏与斜杠命令及预装扩展）严格对齐的 18 篇「一独立功能模块一专篇」正交功能知识库（`st-kb/`，含纯功能总目录）与新手短平快上手指引，通过 `nora-st-wiki` 插件首轮常驻工具 `st_wiki_search` 自动执行小节级加权 BM25 检索，受管 `AGENTS.md` 零硬编码文件名并保持 `<= 30` 行 / `<= 2,200` 字符以控制每轮上下文开销。
+- 首装与更新幂等执行 Hermes 上下文瘦身（`hermes_context_hygiene.py`）：放行受控单层 `delegation`（`max_spawn_depth: 1`、`inherit_mcp_toolsets: true`，不降档 `reasoning_effort`、不写硬编码 `status_phrases`）、禁用云端必崩 `browser`、幂等维护受管 `HERMES_HOME/.ignore` 物理屏蔽程序包/日志/酒馆状态目录，并注册动态语感回声插件 `nora-voice-echo` 与 ST Wiki 小节检索插件 `nora-st-wiki`（各自独立尊重 `plugins.disabled`，保留用户模型密钥与第三方插件；未自配搜索后端或第三方搜索密钥时默认收敛 `web.backend: "exa"` 走免密钥免费搜索环；见 [ADR 0018](../adr/0018-section-level-bm25-st-wiki-search-plugin.md) 与 [ADR 0021](../adr/0021-background-heavy-delegation-and-typed-st-settings.md)）；
+- `tavern` 技能内置与原版 SillyTavern `1.19.1` 真实源码与界面（顶栏九抽屉、底栏/气泡操作、宏与斜杠命令及预装扩展）严格对齐的 18 篇「一独立功能模块一专篇」正交功能知识库（`st-kb/`，含纯功能总目录，严守零平台/Milo 污染边界）与新手短平快上手指引，通过 `nora-st-wiki` 插件首轮常驻工具 `st_wiki_search` 自动执行小节级加权 BM25 检索，受管 `AGENTS.md` 零硬编码文件名并保持 `<= 30` 行 / `<= 2,200` 字符；重度制卡与外网拉取装扩展经受控 `delegate_task` 后台异步交办，日常轻活由主会话直调。
 
 <a id="authorized-management"></a>
 ## 授权操作
 
-- `st-mcp`（兼容别名 `nora-mcp`）仅经可信实例记录与回环 HTTP 操作官方原版 SillyTavern `1.19.1`（12 域 95 工具，支持 `st.card.create` 一步原子制卡与零插件原生状态栏编译、以及 `st.character.import` 自动提取防撞名绑书，见 [ADR 0019](../adr/0019-atomic-st-card-authoring-and-worldbook-binding.md)），所有写操作须用户确认后传 `confirm: true`，写前自动滚动保存 5 份零密钥快照；
+- `st-mcp`（兼容别名 `nora-mcp`）仅经可信实例记录与回环 HTTP 操作官方原版 SillyTavern `1.19.1`（12 域 95 工具，支持纯故事创作者界面的 `st.card.create` 一步原子制卡与零插件原生状态栏编译、`st.character.inspect` 占位头像 `avatarStatus` 自解释、`st.character.import` 自动提取防撞名绑书，以及全仓 7 个内置配置工具的空状态强类型水合与 `NORA_*_UNKNOWN_KEYS` 未知键拦截，见 [ADR 0019](../adr/0019-atomic-st-card-authoring-and-worldbook-binding.md) 与 [ADR 0021](../adr/0021-background-heavy-delegation-and-typed-st-settings.md)），所有写操作须用户确认后传 `confirm: true`，写前自动滚动保存 5 份零密钥快照；
 - 严禁读取、导出或回显明文 API Key 或掩码片段，严禁经 `terminal`/`curl`/脚本携带 Key 探测，严禁将凭据写入 `USER.md`/`MEMORY.md`/`SOUL.md`；
 - 云端 ClawNest 空白酒馆默认 API（`vanilla-st-default-api.mjs`）仅在用户未配置时生效，用户一经改配或删除默认连接即永久让权（见 [ADR 0016](../adr/0016-cloud-default-st-api-seeding-and-user-override.md)）；
 - 匿名留存遥测（`tavern-telemetry/1`）严格零正文纯数字白名单，用户可随时经 `nora.telemetry.manage` 或环境变量永久关闭。

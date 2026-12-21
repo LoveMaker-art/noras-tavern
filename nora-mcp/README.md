@@ -8,7 +8,7 @@
 
 | 领域 | 核心能力 |
 | --- | --- |
-| 角色卡与找卡 | `st.card.create`（一步原子校验、双元数据 `.png` 备份、可选零插件 `<StatusData>` 原生状态栏编译与入库绑书）、`st.character.*`（列表、检查、更新、导入并自动提取防撞名绑定内嵌 `character_book`、导出、删除、管理）、`st.card.preflight`、`st.card.search_public`、`st.card.fetch_public`（免登录暂存预检，不静默导入） |
+| 角色卡与找卡 | `st.card.create`（纯故事创作者精简参数面、支持 `worldbook.entries[].title` 映射、一步原子校验、双元数据 `.png` 备份含只读占位头像标记 `nora_placeholder_avatar`、可选零插件 `<StatusData>` 原生状态栏编译与入库绑书）、`st.character.*`（列表与 `inspect` 返回只读 `avatarStatus` 占位头像自解释及 `st.character.manage` 换图指引、更新、导入并自动提取防撞名绑定内嵌 `character_book`、导出、删除、管理）、`st.card.preflight`、`st.card.search_public`、`st.card.fetch_public`（免登录暂存预检，不静默导入） |
 | 世界书与标签 | `st.worldbook.*`（全局/条目读写与管理）、`st.tag.*` |
 | 预设、主题与外观 | `st.preset.*`、`st.theme.manage`、`st.appearance.*`、`st.background.*`、`st.advanced_ui.manage` |
 | 正则、快捷回复与 MVU | `st.regex.*`、`st.quick_reply.*`、`st.mvu.*`、`st.variables.manage` |
@@ -20,6 +20,7 @@
 - 默认 `read-only` 模式仅暴露只读工具；需写入时显式设置 `ST_MCP_MODE=operator`（或 `NORA_MCP_MODE=operator`），写工具强制要求 `confirm: true`。
 - 仅允许回环 HTTP origin，强制校验实例身份与路径边界（拒绝 `..` 与软链逃逸）。
 - 零明文密钥读取或回显；双写咽喉（`writeRegexList` & `updateCharacter`）强制保护已启用的重前端正则（`HEAVY_FRONTEND_REGEX_PROTECTED`，须显式 `allowDisableHeavyFrontend: true`）；写操作前自动滚动保留 5 份零密钥快照。
+- 7 个 ST `1.19.1` 内置配置工具（`st.summarize.manage`、`st.vectors.manage`、`st.translate.manage`、`st.sprites.manage`、`st.advanced_ui.manage`、`st.theme.manage`、`st.preset.save`）统一经 `st-builtin-defaults.ts` 做空状态内存默认值水合、显式强类型 Zod Schema 校验与未知键硬拦（抛 `NORA_*_UNKNOWN_KEYS` 并返回 `unknownKeys` + `allowedKeys`，零脏写入 `settings.json`，见 [ADR 0021](../docs/adr/0021-background-heavy-delegation-and-typed-st-settings.md)）。
 - 云端默认 API 场景下，任一通过 `st-mcp` 的连接修改／删除均同步永久标记 `userOverridden: true`（见 [ADR 0016](../docs/adr/0016-cloud-default-st-api-seeding-and-user-override.md)）。
 
 <a id="实例配置"></a>
