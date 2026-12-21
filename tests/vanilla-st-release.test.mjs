@@ -513,14 +513,22 @@ test('verifyCoreDirectory supports release directories with and without vanillaS
     );
 });
 
-test('core-build.yml fetches official SillyTavern 1.19.1 and requires it for component builds', () => {
+test('core-build.yml and core-ci.yml fetch official SillyTavern 1.19.1 before core-source-gate and component builds', () => {
     const workflow = fs.readFileSync(path.join(root, '.github/workflows/core-build.yml'), 'utf8');
     const fetchIdx = workflow.indexOf('node tooling/vanilla-st-input.mjs fetch');
+    const gateIdx = workflow.indexOf('node tooling/checks/core-source-gate.mjs');
     const buildIdx = workflow.indexOf('node tooling/release/build-core-components.mjs');
     assert.ok(fetchIdx >= 0, 'core-build.yml must run node tooling/vanilla-st-input.mjs fetch');
+    assert.ok(gateIdx > fetchIdx, 'vanilla-st fetch must run before core-source-gate.mjs in core-build.yml');
     assert.ok(buildIdx > fetchIdx, 'vanilla-st fetch must run before build-core-components.mjs');
     const buildLine = workflow.slice(buildIdx).split('\n')[0];
     assert.ok(buildLine.includes('--require-vanilla-st'), 'core-build.yml must pass --require-vanilla-st to build-core-components.mjs');
+
+    const ciWorkflow = fs.readFileSync(path.join(root, '.github/workflows/core-ci.yml'), 'utf8');
+    const ciFetchIdx = ciWorkflow.indexOf('node tooling/vanilla-st-input.mjs fetch');
+    const ciGateIdx = ciWorkflow.indexOf('node tooling/checks/core-source-gate.mjs');
+    assert.ok(ciFetchIdx >= 0, 'core-ci.yml must run node tooling/vanilla-st-input.mjs fetch');
+    assert.ok(ciGateIdx > ciFetchIdx, 'vanilla-st fetch must run before core-source-gate.mjs in core-ci.yml');
 });
 
 test('package-release.mjs fails fast when --require-vanilla-st is set and archive is absent', t => {

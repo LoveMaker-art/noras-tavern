@@ -27,6 +27,8 @@ jobs:
           python-version: '3.11'
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: node tooling/maintenance-input.mjs fetch
+      - name: Fetch and verify official SillyTavern 1.19.1 input
+        run: node tooling/vanilla-st-input.mjs fetch
       - name: Prepare Python consumer fixtures
         run: |
           python -m venv .cache/test-venv

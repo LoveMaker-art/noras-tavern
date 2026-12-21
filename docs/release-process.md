@@ -14,11 +14,11 @@
 
 ### `core-ci.yml`
 
-推送、PR 或手动触发后，在 **Ubuntu 24.04** 准备 Node 24、Python 3.11、固定维护输入与 `nora-mcp` 依赖，执行 `node tooling/checks/core-source-gate.mjs`（覆盖备份安全、核心与交付合同、部署消费者、MCP 单元／集成、Story Profile 及文档／规格校验），不自动构建或发布。
+推送、PR 或手动触发后，在 **Ubuntu 24.04** 准备 Node 24、Python 3.11、固定维护输入、官方原版 SillyTavern `1.19.1` 固定输入与 `nora-mcp` 依赖，执行 `node tooling/checks/core-source-gate.mjs`（覆盖备份安全、核心与交付合同、部署消费者、MCP 单元／集成、Story Profile 及文档／规格校验），不自动构建或发布。
 
 ### `core-build.yml`
 
-手动触发后，在 **Ubuntu 24.04** 先通过同一源码门禁，再执行 `node tooling/vanilla-st-input.mjs fetch` 拉取校验官方原版 SillyTavern `1.19.1` 固定输入，最后调用 `node tooling/release/build-core-components.mjs --output "$RUNNER_TEMP/core-batch" --require-vanilla-st` 构建云端核心组件，产出 `core-accepted-batch`（保留 30 天）。
+手动触发后，在 **Ubuntu 24.04** 先拉取校验固定维护输入与官方原版 SillyTavern `1.19.1` 固定输入（`node tooling/vanilla-st-input.mjs fetch`）并通过完整源码门禁，最后调用 `node tooling/release/build-core-components.mjs --output "$RUNNER_TEMP/core-batch" --require-vanilla-st` 构建云端核心组件，产出 `core-accepted-batch`（保留 30 天）。
 
 ### `core-publish.yml`
 
