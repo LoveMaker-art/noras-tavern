@@ -171,7 +171,7 @@ test('Chat manage (rename/export/delete) and Author Note preserve every chat mes
     // Chat export -> rename -> delete
     const exported = await plane.manageChat({ action: 'export', avatar: 'Alice.png', chatFile: 'session1.jsonl', confirm: true });
     assert.equal(exported.ok, true);
-    assert.ok(exported.exportPath.startsWith(path.join(mock.root, 'exports')));
+    assert.ok(exported.exportPath.startsWith(path.join(mock.uploadRoot, 'exports')));
 
     const renamed = await plane.manageChat({ action: 'rename', avatar: 'Alice.png', chatFile: 'session1.jsonl', newName: 'chapter2.jsonl', confirm: true });
     assert.equal(renamed.ok, true);

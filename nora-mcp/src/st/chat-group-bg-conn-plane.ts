@@ -16,6 +16,7 @@ import {
   isRecord,
   isSensitiveKeyName,
   readStSettings,
+  resolveCharacterAvatar,
   resolveSnapshotStateRoot,
   saveStSettings,
   stripSensitiveFields,
@@ -29,6 +30,7 @@ import {
   manageConnectionProfile as manageStConnectionProfile,
   markPlatformDefaultOverridden,
   readPlatformDefaultStatus,
+  resolveBoundOpenAiPresetPatch,
   validateSafeEndpointUrl,
 } from "./connection-config.js";
 
@@ -216,7 +218,7 @@ export class StChatGroupBgConnPlane {
     if (!options.avatar || !options.avatar.trim()) {
       throw new NoraRequestError("avatar is required for non-group chats.", "NORA_AVATAR_REQUIRED");
     }
-    const avatarUrl = assertSafeRelativeSegment(options.avatar.trim(), "avatar");
+    const avatarUrl = await resolveCharacterAvatar(this.http, options.avatar);
     const charDirName = assertSafeRelativeSegment(avatarUrl.replace(/\.png$/i, ""), "character folder");
     const chatsRoot = path.join(this.config.userDataRoot, "chats");
     const folder = await resolveInsideRoot(chatsRoot, charDirName, { rejectSymlinkLeaf: true });
@@ -322,7 +324,8 @@ export class StChatGroupBgConnPlane {
           ? resp.result
           : await fs.readFile(loc.fullPath, "utf8");
       }
-      const written = await atomicWriteExportFile(this.config.stateRoot, exportFileName, content);
+      const exportBaseRoot = this.config.uploadRoot || resolveSnapshotStateRoot(this.config);
+      const written = await atomicWriteExportFile(exportBaseRoot, exportFileName, content);
       return {
         ok: true,
         saved: true,
@@ -484,7 +487,7 @@ export class StChatGroupBgConnPlane {
       if (!request.avatar || !request.avatar.trim()) {
         throw new NoraRequestError("avatar is required when scope is 'character'.", "NORA_AVATAR_REQUIRED");
       }
-      const safeAvatar = assertSafeRelativeSegment(request.avatar.trim(), "avatar");
+      const safeAvatar = await resolveCharacterAvatar(this.http, request.avatar);
       const charName = assertSafeRelativeSegment(safeAvatar.replace(/\.png$/i, ""), "character name");
       const { settings } = await readStSettings(this.http);
       const extSettings = isRecord(settings.extension_settings) ? { ...settings.extension_settings } : {};
@@ -678,8 +681,8 @@ export class StChatGroupBgConnPlane {
     confirm?: boolean;
   }): Promise<Record<string, unknown>> {
     assertConfirmed(request.confirm);
-    const safeMembers = request.members.map((m) => assertSafeRelativeSegment(m.trim(), "member avatar"));
-    const safeDisabled = (request.disabledMembers || []).map((m) => assertSafeRelativeSegment(m.trim(), "disabled member"));
+    const safeMembers = await Promise.all(request.members.map((m) => resolveCharacterAvatar(this.http, m)));
+    const safeDisabled = await Promise.all((request.disabledMembers || []).map((m) => resolveCharacterAvatar(this.http, m)));
 
     let created = false;
     let targetId = "";
@@ -773,13 +776,23 @@ export class StChatGroupBgConnPlane {
     backgrounds.sort();
 
     const { settings } = await readStSettings(this.http);
-    const activeBackground = extractActiveBackgroundName(settings);
+    const activeBackground = extractActiveBackgroundName(settings) ?? "__transparent.png";
+    const bgObj = isRecord(settings.background) ? settings.background : {};
+    const fitting = typeof bgObj.fitting === "string" && VALID_BG_FITTINGS.has(bgObj.fitting.trim().toLowerCase())
+      ? bgObj.fitting.trim().toLowerCase()
+      : "classic";
 
     return {
       ok: true,
       readOnly: true,
       count: backgrounds.length,
       activeBackground,
+      fitting,
+      background: {
+        name: activeBackground,
+        url: typeof bgObj.url === "string" && bgObj.url ? bgObj.url : buildBackgroundUrl(activeBackground),
+        fitting,
+      },
       backgrounds,
     };
   }
@@ -1123,7 +1136,7 @@ export class StChatGroupBgConnPlane {
   }): Promise<Record<string, unknown>> {
     assertConfirmed(request.confirm);
 
-    const { settings } = await readStSettings(this.http);
+    const { envelope, settings } = await readStSettings(this.http);
     const nextSettings: Record<string, unknown> = { ...settings };
     const nextOai: Record<string, unknown> = isRecord(settings.oai_settings) ? { ...settings.oai_settings } : {};
     const updatedFields: string[] = [];
@@ -1132,6 +1145,7 @@ export class StChatGroupBgConnPlane {
     };
 
     let matchedProfile: Record<string, unknown> | null = null;
+    let syncedPresetName: string | null = null;
     if (request.profileName !== undefined || request.profileId !== undefined) {
       const extSettings = isRecord(settings.extension_settings) ? { ...settings.extension_settings } : {};
       const connMgr = isRecord(extSettings.connectionManager) ? { ...extSettings.connectionManager } : {};
@@ -1189,6 +1203,13 @@ export class StChatGroupBgConnPlane {
           nextOai.reverse_proxy = "";
           pushUpdated("reverseProxy");
         }
+      }
+
+      const boundPreset = await resolveBoundOpenAiPresetPatch(matchedProfile.preset, this.config.userDataRoot, envelope);
+      if (boundPreset) {
+        Object.assign(nextOai, boundPreset.patch);
+        syncedPresetName = boundPreset.presetName;
+        pushUpdated("preset");
       }
     }
 
@@ -1289,6 +1310,7 @@ export class StChatGroupBgConnPlane {
       reloadRequired: true,
       secretsExcluded: true,
       updatedFields,
+      ...(syncedPresetName ? { presetSynced: syncedPresetName } : {}),
       connection: after,
     };
   }
@@ -1327,6 +1349,7 @@ export class StChatGroupBgConnPlane {
     return manageStConnectionProfile(this.http, request, {
       ...this.connectionOptions,
       stateRoot: this.config.stateRoot,
+      userDataRoot: this.config.userDataRoot,
     });
   }
 
@@ -1600,7 +1623,7 @@ export class StChatGroupBgConnPlane {
     if (!request.avatar || !request.avatar.trim()) {
       throw new NoraRequestError("avatar is required for single-character chat import.", "NORA_AVATAR_REQUIRED");
     }
-    const safeAvatar = assertSafeRelativeSegment(request.avatar.trim(), "avatar");
+    const safeAvatar = await resolveCharacterAvatar(this.http, request.avatar);
     const charDirName = assertSafeRelativeSegment(safeAvatar.replace(/\.png$/i, ""), "character folder");
     const form = new FormData();
     form.set("avatar", new Blob([new Uint8Array(bytes)]), safeFileName);
@@ -1652,7 +1675,7 @@ export class StChatGroupBgConnPlane {
     messageIndex?: number;
     confirm?: boolean;
   }): Promise<Record<string, unknown>> {
-    const safeAvatar = assertSafeRelativeSegment(request.avatar.trim(), "avatar");
+    const safeAvatar = await resolveCharacterAvatar(this.http, request.avatar);
     const charDirName = assertSafeRelativeSegment(safeAvatar.replace(/\.png$/i, ""), "character folder");
     const chatsRoot = path.join(this.config.userDataRoot, "chats");
     const charDir = await resolveInsideRoot(chatsRoot, charDirName, { rejectSymlinkLeaf: true });

@@ -419,6 +419,186 @@ export const ST_CFG_DEFAULT_SETTINGS = {
   }>,
 };
 
+export const ST_DEFAULT_BIAS_PRESETS: Readonly<Record<string, ReadonlyArray<{ id: string; text: string; value: number }>>> = Object.freeze({
+  "Default (none)": Object.freeze([]),
+  "Anti-bond": Object.freeze([
+    Object.freeze({ id: "22154f79-dd98-41bc-8e34-87015d6a0eaf", text: " bond", value: -50 }),
+    Object.freeze({ id: "8ad2d5c4-d8ef-49e4-bc5e-13e7f4690e0f", text: " future", value: -50 }),
+    Object.freeze({ id: "52a4b280-0956-4940-ac52-4111f83e4046", text: " bonding", value: -50 }),
+    Object.freeze({ id: "e63037c7-c9d1-4724-ab2d-7756008b433b", text: " connection", value: -25 }),
+  ]),
+});
+
+export function hydrateLogitBiasSettings(oai: Record<string, unknown>): {
+  bias_preset_selected: unknown;
+  bias_presets: Record<string, unknown>;
+} {
+  const rawPresets = isRecord(oai.bias_presets) ? oai.bias_presets : null;
+  const biasPresets: Record<string, unknown> = rawPresets && Object.keys(rawPresets).length > 0
+    ? structuredClone(rawPresets)
+    : structuredClone(ST_DEFAULT_BIAS_PRESETS) as Record<string, unknown>;
+  if (!Object.prototype.hasOwnProperty.call(biasPresets, "Default (none)")) {
+    biasPresets["Default (none)"] = [];
+  }
+  return {
+    bias_preset_selected: oai.bias_preset_selected ?? "Default (none)",
+    bias_presets: biasPresets,
+  };
+}
+
+export const ST_OPENAI_DEFAULT_PRESET: Readonly<Record<string, unknown>> = Object.freeze({
+  temperature: 1,
+  frequency_penalty: 0,
+  presence_penalty: 0,
+  top_p: 1,
+  top_k: 0,
+  top_a: 0,
+  min_p: 0,
+  repetition_penalty: 1,
+  openai_max_context: 4095,
+  openai_max_tokens: 300,
+  names_behavior: 0,
+  send_if_empty: "",
+  impersonation_prompt:
+    "[Write your next reply from the point of view of {{user}}, using the chat history so far as a guideline for the writing style of {{user}}. Write 1 reply only in internet RP style. Don't write as {{char}} or system. Don't describe actions of {{char}}.]",
+  new_chat_prompt: "[Start a new Chat]",
+  new_group_chat_prompt: "[Start a new group chat. Group members: {{group}}]",
+  new_example_chat_prompt: "[Example Chat]",
+  continue_nudge_prompt: "[Continue your last message without repeating its original content.]",
+  bias_preset_selected: "Default (none)",
+  max_context_unlocked: false,
+  wi_format: "{0}",
+  scenario_format: "{{scenario}}",
+  personality_format: "{{personality}}",
+  group_nudge_prompt: "[Write the next reply only as {{char}}.]",
+  stream_openai: true,
+  prompts: [
+    {
+      name: "Main Prompt",
+      system_prompt: true,
+      role: "system",
+      content: "Write {{char}}'s next reply in a fictional chat between {{char}} and {{user}}.",
+      identifier: "main",
+    },
+    {
+      name: "Auxiliary Prompt",
+      system_prompt: true,
+      role: "system",
+      content: "",
+      identifier: "nsfw",
+    },
+    {
+      identifier: "dialogueExamples",
+      name: "Chat Examples",
+      system_prompt: true,
+      marker: true,
+    },
+    {
+      name: "Post-History Instructions",
+      system_prompt: true,
+      role: "system",
+      content: "",
+      identifier: "jailbreak",
+    },
+    {
+      identifier: "chatHistory",
+      name: "Chat History",
+      system_prompt: true,
+      marker: true,
+    },
+    {
+      identifier: "worldInfoAfter",
+      name: "World Info (after)",
+      system_prompt: true,
+      marker: true,
+    },
+    {
+      identifier: "worldInfoBefore",
+      name: "World Info (before)",
+      system_prompt: true,
+      marker: true,
+    },
+    {
+      identifier: "enhanceDefinitions",
+      role: "system",
+      name: "Enhance Definitions",
+      content:
+        "If you have more knowledge of {{char}}, add to the character's lore and personality to enhance them but keep the Character Sheet's definitions absolute.",
+      system_prompt: true,
+      marker: false,
+    },
+    {
+      identifier: "charDescription",
+      name: "Char Description",
+      system_prompt: true,
+      marker: true,
+    },
+    {
+      identifier: "charPersonality",
+      name: "Char Personality",
+      system_prompt: true,
+      marker: true,
+    },
+    {
+      identifier: "scenario",
+      name: "Scenario",
+      system_prompt: true,
+      marker: true,
+    },
+    {
+      identifier: "personaDescription",
+      name: "Persona Description",
+      system_prompt: true,
+      marker: true,
+    },
+  ],
+  prompt_order: [
+    {
+      character_id: 100000,
+      order: [
+        { identifier: "main", enabled: true },
+        { identifier: "worldInfoBefore", enabled: true },
+        { identifier: "charDescription", enabled: true },
+        { identifier: "charPersonality", enabled: true },
+        { identifier: "scenario", enabled: true },
+        { identifier: "enhanceDefinitions", enabled: false },
+        { identifier: "nsfw", enabled: true },
+        { identifier: "worldInfoAfter", enabled: true },
+        { identifier: "dialogueExamples", enabled: true },
+        { identifier: "chatHistory", enabled: true },
+        { identifier: "jailbreak", enabled: true },
+      ],
+    },
+    {
+      character_id: 100001,
+      order: [
+        { identifier: "main", enabled: true },
+        { identifier: "worldInfoBefore", enabled: true },
+        { identifier: "personaDescription", enabled: true },
+        { identifier: "charDescription", enabled: true },
+        { identifier: "charPersonality", enabled: true },
+        { identifier: "scenario", enabled: true },
+        { identifier: "enhanceDefinitions", enabled: false },
+        { identifier: "nsfw", enabled: true },
+        { identifier: "worldInfoAfter", enabled: true },
+        { identifier: "dialogueExamples", enabled: true },
+        { identifier: "chatHistory", enabled: true },
+        { identifier: "jailbreak", enabled: true },
+      ],
+    },
+  ],
+  assistant_prefill: "",
+  assistant_impersonation: "",
+  use_sysprompt: false,
+  squash_system_messages: false,
+  media_inlining: true,
+  bypass_status_check: false,
+  continue_prefill: false,
+  continue_postfix: " ",
+  seed: -1,
+  n: 1,
+});
+
 export const ST_CFG_ALLOWED_KEYS = Object.freeze(["global", "chara"]);
 export const ST_CFG_GLOBAL_ALLOWED_KEYS = Object.freeze([
   "guidance_scale",
@@ -825,6 +1005,7 @@ export const ST_PRESET_ALLOWED_KEYS_BY_API: Record<PresetApiId, readonly string[
     "typical_p",
     "xtc_probability",
     "xtc_threshold",
+    "extensions",
   ]),
   novel: Object.freeze([
     "name",
@@ -854,6 +1035,7 @@ export const ST_PRESET_ALLOWED_KEYS_BY_API: Record<PresetApiId, readonly string[
     "top_p",
     "typical_p",
     "use_cache",
+    "extensions",
   ]),
   kobold: Object.freeze([
     "name",
@@ -868,6 +1050,7 @@ export const ST_PRESET_ALLOWED_KEYS_BY_API: Record<PresetApiId, readonly string[
     "rep_pen_range",
     "rep_pen_slope",
     "sampler_order",
+    "seed",
     "temp",
     "tfs",
     "top_a",
@@ -875,6 +1058,7 @@ export const ST_PRESET_ALLOWED_KEYS_BY_API: Record<PresetApiId, readonly string[
     "top_p",
     "typical",
     "use_default_badwordsids",
+    "extensions",
   ]),
   instruct: Object.freeze([
     "name",
@@ -900,6 +1084,7 @@ export const ST_PRESET_ALLOWED_KEYS_BY_API: Record<PresetApiId, readonly string[
     "system_suffix",
     "user_alignment_message",
     "wrap",
+    "extensions",
   ]),
   context: Object.freeze([
     "name",
@@ -914,17 +1099,20 @@ export const ST_PRESET_ALLOWED_KEYS_BY_API: Record<PresetApiId, readonly string[
     "story_string_role",
     "trim_sentences",
     "use_stop_strings",
+    "extensions",
   ]),
   sysprompt: Object.freeze([
     "name",
     "content",
     "post_history",
+    "extensions",
   ]),
   reasoning: Object.freeze([
     "name",
     "prefix",
     "separator",
     "suffix",
+    "extensions",
   ]),
 });
 

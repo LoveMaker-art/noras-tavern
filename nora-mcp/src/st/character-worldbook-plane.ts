@@ -458,7 +458,8 @@ export class StCharacterWorldbookPlane {
       format,
       avatar_url: avatar,
     });
-    const written = await atomicWriteExportFile(this.config.stateRoot, finalName, bytes);
+    const exportBaseRoot = this.config.uploadRoot || resolveSnapshotStateRoot(this.config);
+    const written = await atomicWriteExportFile(exportBaseRoot, finalName, bytes);
 
     return {
       ok: true,
@@ -1058,8 +1059,9 @@ export class StCharacterWorldbookPlane {
       };
       const nextLines = [...chatTarget.headerState.lines];
       nextLines[0] = JSON.stringify(nextHeader);
-      const nextContent = nextLines.join("\n");
-      await atomicWriteTextFile(chatTarget.loc.fullPath, nextContent, 0o600);
+      const joined = nextLines.join("\n");
+      const nextContent = chatTarget.headerState.hasTrailingNewline && !joined.endsWith("\n") ? `${joined}\n` : joined;
+      await atomicWriteTextFile(chatTarget.loc.fullPath, nextContent, 0o644);
 
       const afterChat = await this.readChatHeader(chatTarget.loc.fullPath);
       const actualBook = typeof afterChat.meta.world_info === "string" ? afterChat.meta.world_info : "";
@@ -1167,7 +1169,7 @@ export class StCharacterWorldbookPlane {
       };
     }
 
-    // rename: remove old book and update references in globalSelect + charLore
+    // rename: remove old book and cascade references in globalSelect, charLore, persona lorebooks, and character data.extensions.world
     await this.http.post("/api/worldinfo/delete", { name: safeBook }, { acceptTextOk: true });
     const afterNames = await this.listWorldbookNames();
     if (afterNames.includes(safeBook) || !afterNames.includes(safeNewName)) {
@@ -1175,6 +1177,7 @@ export class StCharacterWorldbookPlane {
     }
 
     let referencesUpdated = false;
+    let charactersUpdated = 0;
     const { settings } = await readStSettings(this.http);
     const currentWiSettings = isRecord(settings.world_info_settings) ? settings.world_info_settings : {};
     const currentWi = isRecord(currentWiSettings.world_info) ? currentWiSettings.world_info : {};
@@ -1193,19 +1196,72 @@ export class StCharacterWorldbookPlane {
       };
     });
 
-    if (globalChanged || charLoreChanged) {
+    const currentPu = isRecord(settings.power_user) ? structuredClone(settings.power_user) : {};
+    let personaLoreChanged = false;
+    if (currentPu.persona_description_lorebook === safeBook) {
+      currentPu.persona_description_lorebook = safeNewName;
+      personaLoreChanged = true;
+    }
+    if (isRecord(currentPu.persona_descriptions)) {
+      const nextDescs: Record<string, unknown> = { ...currentPu.persona_descriptions };
+      for (const [avatarId, rawDesc] of Object.entries(nextDescs)) {
+        if (isRecord(rawDesc) && rawDesc.lorebook === safeBook) {
+          nextDescs[avatarId] = { ...rawDesc, lorebook: safeNewName };
+          personaLoreChanged = true;
+        }
+      }
+      if (personaLoreChanged) {
+        currentPu.persona_descriptions = nextDescs;
+      }
+    }
+
+    if (globalChanged || charLoreChanged || personaLoreChanged) {
       await saveStSettings(this.http, {
         ...settings,
-        world_info_settings: {
-          ...currentWiSettings,
-          world_info: {
-            ...currentWi,
-            ...(globalChanged ? { globalSelect: [...new Set(nextGlobal)] } : {}),
-            ...(charLoreChanged ? { charLore: nextCharLore } : {}),
+        ...(globalChanged || charLoreChanged ? {
+          world_info_settings: {
+            ...currentWiSettings,
+            world_info: {
+              ...currentWi,
+              ...(globalChanged ? { globalSelect: [...new Set(nextGlobal)] } : {}),
+              ...(charLoreChanged ? { charLore: nextCharLore } : {}),
+            },
           },
-        },
+        } : {}),
+        ...(personaLoreChanged ? { power_user: currentPu } : {}),
       });
       referencesUpdated = true;
+    }
+
+    // Cascade update character primary worldbook bindings (data.extensions.world)
+    const allChars = await this.http.post("/api/characters/all", {}).catch(() => null);
+    if (Array.isArray(allChars)) {
+      for (const item of allChars) {
+        if (!isRecord(item) || typeof item.avatar !== "string" || !item.avatar.trim()) continue;
+        let cardObj = item;
+        if (item.shallow === true || !isRecord(item.data)) {
+          const fetched = await this.http.post("/api/characters/get", { avatar_url: item.avatar }).catch(() => null);
+          if (isRecord(fetched)) cardObj = fetched;
+        }
+        const cData = isRecord(cardObj.data) ? cardObj.data : {};
+        const cExt = isRecord(cData.extensions) ? cData.extensions : {};
+        if (cExt.world === safeBook) {
+          await this.http.post(
+            "/api/characters/merge-attributes",
+            {
+              avatar: item.avatar,
+              data: {
+                extensions: {
+                  world: safeNewName,
+                },
+              },
+            },
+            { acceptTextOk: true },
+          );
+          charactersUpdated += 1;
+          referencesUpdated = true;
+        }
+      }
     }
 
     return {
@@ -1218,6 +1274,7 @@ export class StCharacterWorldbookPlane {
       book: safeNewName,
       entryCount: Object.keys(created.entries).length,
       referencesUpdated,
+      charactersUpdated,
       preEditSnapshot,
     };
   }
@@ -1789,6 +1846,178 @@ export class StCharacterWorldbookPlane {
       if (!isRecord(verify)) {
         throw new NoraRequestError(`Renamed character '${newAvatar}' failed readback verification.`, "NORA_CHARACTER_VERIFY_FAILED");
       }
+
+      const migratedDomains: string[] = [];
+      let groupsUpdated = 0;
+
+      if (newAvatar !== safeAvatar) {
+        const oldCharKey = path.parse(safeAvatar).name;
+        const newCharKey = path.parse(newAvatar).name;
+        const settingsEnvelope = await readStSettings(this.http).catch(() => null);
+        if (settingsEnvelope) {
+          const settings = structuredClone(settingsEnvelope.settings);
+          let settingsChanged = false;
+
+          const ext = isRecord(settings.extension_settings) ? settings.extension_settings : {};
+          const replaceInList = (rawList: unknown): { next: string[]; changed: boolean } => {
+            const arr = asStringArray(rawList);
+            if (!arr.includes(safeAvatar)) return { next: arr, changed: false };
+            return {
+              next: [...new Set(arr.map((entry) => (entry === safeAvatar ? newAvatar : entry)))],
+              changed: true,
+            };
+          };
+
+          // 1. character_allowed_regex
+          const rxRes = replaceInList(ext.character_allowed_regex);
+          if (rxRes.changed) {
+            ext.character_allowed_regex = rxRes.next;
+            settingsChanged = true;
+            migratedDomains.push("character_allowed_regex");
+          }
+
+          // 2. tavern_helper.script.{enabled,popuped}.characters
+          if (isRecord(ext.tavern_helper) && isRecord(ext.tavern_helper.script)) {
+            const thScript = ext.tavern_helper.script as Record<string, unknown>;
+            let thChanged = false;
+            if (isRecord(thScript.enabled)) {
+              const enRes = replaceInList(thScript.enabled.characters);
+              if (enRes.changed) {
+                thScript.enabled.characters = enRes.next;
+                thChanged = true;
+              }
+            }
+            if (isRecord(thScript.popuped)) {
+              const popRes = replaceInList(thScript.popuped.characters);
+              if (popRes.changed) {
+                thScript.popuped.characters = popRes.next;
+                thChanged = true;
+              }
+            }
+            if (thChanged) {
+              settingsChanged = true;
+              migratedDomains.push("tavern_helper");
+            }
+          }
+
+          // 3. tag_map
+          if (isRecord(settings.tag_map) && Object.prototype.hasOwnProperty.call(settings.tag_map, safeAvatar)) {
+            const oldTags = asStringArray(settings.tag_map[safeAvatar]);
+            const existingNewTags = asStringArray(settings.tag_map[newAvatar]);
+            settings.tag_map[newAvatar] = [...new Set([...existingNewTags, ...oldTags])];
+            delete settings.tag_map[safeAvatar];
+            settingsChanged = true;
+            migratedDomains.push("tag_map");
+          }
+
+          // 4. world_info_settings.world_info.charLore
+          if (isRecord(settings.world_info_settings) && isRecord(settings.world_info_settings.world_info)) {
+            const wi = settings.world_info_settings.world_info as Record<string, unknown>;
+            const currentCharLore = normalizeCharLoreList(wi.charLore);
+            let charLoreChanged = false;
+            const byName = new Map<string, string[]>();
+            for (const entry of currentCharLore) {
+              const targetName = (entry.name === oldCharKey || entry.name === safeAvatar) ? newCharKey : entry.name;
+              if (targetName !== entry.name) charLoreChanged = true;
+              const prev = byName.get(targetName) || [];
+              byName.set(targetName, [...new Set([...prev, ...entry.extraBooks])]);
+            }
+            if (charLoreChanged) {
+              wi.charLore = [...byName.entries()].map(([name, extraBooks]) => ({ name, extraBooks }));
+              settingsChanged = true;
+              migratedDomains.push("charLore");
+            }
+          }
+
+          // 5. quickReplyV2.characterConfigs (plus legacy charConfig cleanup)
+          if (isRecord(ext.quickReplyV2)) {
+            const qrV2 = ext.quickReplyV2 as Record<string, unknown>;
+            const charConfigs = isRecord(qrV2.characterConfigs) ? { ...qrV2.characterConfigs } : {};
+            let qrChanged = false;
+            if (isRecord(qrV2.charConfig)) {
+              for (const [k, v] of Object.entries(qrV2.charConfig)) {
+                const targetKey = k === safeAvatar ? newAvatar : k;
+                if (!Object.prototype.hasOwnProperty.call(charConfigs, targetKey) && isRecord(v)) {
+                  charConfigs[targetKey] = structuredClone(v);
+                }
+              }
+              delete qrV2.charConfig;
+              qrChanged = true;
+            }
+            if (Object.prototype.hasOwnProperty.call(charConfigs, safeAvatar)) {
+              const oldEntry = charConfigs[safeAvatar];
+              if (!Object.prototype.hasOwnProperty.call(charConfigs, newAvatar)) {
+                charConfigs[newAvatar] = oldEntry;
+              }
+              delete charConfigs[safeAvatar];
+              qrChanged = true;
+            }
+            if (qrChanged) {
+              qrV2.characterConfigs = charConfigs;
+              settingsChanged = true;
+              migratedDomains.push("quickReplyV2.characterConfigs");
+            }
+          }
+
+          // 6. character_attachments
+          if (isRecord(ext.character_attachments) && Object.prototype.hasOwnProperty.call(ext.character_attachments, safeAvatar)) {
+            const oldList = Array.isArray(ext.character_attachments[safeAvatar]) ? ext.character_attachments[safeAvatar] as unknown[] : [];
+            const newList = Array.isArray(ext.character_attachments[newAvatar]) ? ext.character_attachments[newAvatar] as unknown[] : [];
+            ext.character_attachments[newAvatar] = [...newList, ...oldList];
+            delete ext.character_attachments[safeAvatar];
+            settingsChanged = true;
+            migratedDomains.push("character_attachments");
+          }
+
+          // 7. power_user.persona_descriptions[*].connections
+          if (isRecord(settings.power_user) && isRecord(settings.power_user.persona_descriptions)) {
+            const descs = settings.power_user.persona_descriptions as Record<string, unknown>;
+            let connChanged = false;
+            for (const descObj of Object.values(descs)) {
+              if (!isRecord(descObj) || !Array.isArray(descObj.connections)) continue;
+              for (const conn of descObj.connections) {
+                if (isRecord(conn) && conn.type === "character" && conn.id === safeAvatar) {
+                  conn.id = newAvatar;
+                  connChanged = true;
+                }
+              }
+            }
+            if (connChanged) {
+              settingsChanged = true;
+              migratedDomains.push("persona_descriptions.connections");
+            }
+          }
+
+          if (settingsChanged) {
+            settings.extension_settings = ext;
+            await saveStSettings(this.http, settings);
+          }
+        }
+
+        // 8. groups/*.json members & disabled_members via /api/groups/all + /api/groups/edit
+        const allGroups = await this.http.post("/api/groups/all", {}).catch(() => null);
+        if (Array.isArray(allGroups)) {
+          for (const group of allGroups) {
+            if (!isRecord(group) || !group.id) continue;
+            const members = asStringArray(group.members);
+            const disabledMembers = asStringArray(group.disabled_members);
+            const hasInMembers = members.includes(safeAvatar);
+            const hasInDisabled = disabledMembers.includes(safeAvatar);
+            if (!hasInMembers && !hasInDisabled) continue;
+            const nextGroup: Record<string, unknown> = {
+              ...group,
+              ...(hasInMembers ? { members: [...new Set(members.map((m) => (m === safeAvatar ? newAvatar : m)))] } : {}),
+              ...(hasInDisabled ? { disabled_members: [...new Set(disabledMembers.map((m) => (m === safeAvatar ? newAvatar : m)))] } : {}),
+            };
+            await this.http.post("/api/groups/edit", nextGroup);
+            groupsUpdated += 1;
+          }
+          if (groupsUpdated > 0) {
+            migratedDomains.push("groups");
+          }
+        }
+      }
+
       return {
         ok: true,
         saved: true,
@@ -1798,6 +2027,10 @@ export class StCharacterWorldbookPlane {
         previousAvatar: safeAvatar,
         avatar: newAvatar,
         characterName: typeof verify.name === "string" ? verify.name : newName,
+        cascadedReferences: {
+          migratedDomains,
+          groupsUpdated,
+        },
         preEditSnapshot,
       };
     }

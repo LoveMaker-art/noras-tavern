@@ -13,6 +13,7 @@ import {
   buildOpenAiPresetOaiPatch,
   capturePreEditSnapshot,
   ensureCharacterRegexAllowed,
+  extractOpenAiPresetFromOaiSettings,
   fetchCharacterCard,
   type HttpSubset,
   inspectCardRuntimeReadiness,
@@ -27,7 +28,11 @@ import {
   stripSensitiveFields,
   truncateText,
 } from "./st-helpers.js";
-import { validatePresetPayload } from "./st-builtin-defaults.js";
+import {
+  ST_OPENAI_DEFAULT_PRESET,
+  ST_PRESET_ALLOWED_KEYS_BY_API,
+  validatePresetPayload,
+} from "./st-builtin-defaults.js";
 
 export type PresetApiId =
   | "openai"
@@ -466,16 +471,66 @@ export class StPresetsRegexQrPlane {
   async listPresets(request: { apiId?: PresetApiId } = {}): Promise<Record<string, unknown>> {
     const { settings } = await readStSettings(this.http);
     const oai = isRecord(settings.oai_settings) ? settings.oai_settings : {};
+    const tg = isRecord(settings.textgenerationwebui_settings) ? settings.textgenerationwebui_settings : {};
+    const nai = isRecord(settings.nai_settings) ? settings.nai_settings : {};
+    const kai = isRecord(settings.kai_settings) ? settings.kai_settings : {};
+    const pu = isRecord(settings.power_user) ? settings.power_user : {};
+    const puInstruct = isRecord(pu.instruct) ? pu.instruct : {};
+    const puContext = isRecord(pu.context) ? pu.context : {};
+    const puSysprompt = isRecord(pu.sysprompt) ? pu.sysprompt : {};
+    const puReasoning = isRecord(pu.reasoning) ? pu.reasoning : {};
+
     const targetApis = request.apiId ? [request.apiId] : ALL_PRESET_APIS;
     const presetsByApi: Record<string, string[]> = {};
     for (const apiId of targetApis) {
       presetsByApi[apiId] = await this.listJsonNames(this.presetFolder(apiId));
     }
 
+    const activePrompts = Array.isArray(oai.prompts) ? oai.prompts.filter(isRecord) : [];
+    const promptStats = computePresetPromptStats(activePrompts, oai.prompt_order);
+    const activeSettings: Record<string, unknown> = {
+      presetName: typeof oai.preset_settings_openai === "string" ? oai.preset_settings_openai : null,
+      openai_max_context: typeof oai.openai_max_context === "number" ? oai.openai_max_context : null,
+      openai_max_tokens: typeof oai.openai_max_tokens === "number" ? oai.openai_max_tokens : null,
+      temperature: typeof oai.temp_openai === "number" ? oai.temp_openai : null,
+      top_p: typeof oai.top_p_openai === "number" ? oai.top_p_openai : null,
+      top_k: typeof oai.top_k_openai === "number" ? oai.top_k_openai : null,
+      top_a: typeof oai.top_a_openai === "number" ? oai.top_a_openai : null,
+      min_p: typeof oai.min_p_openai === "number" ? oai.min_p_openai : null,
+      repetition_penalty: typeof oai.repetition_penalty_openai === "number" ? oai.repetition_penalty_openai : null,
+      frequency_penalty: typeof oai.freq_pen_openai === "number" ? oai.freq_pen_openai : null,
+      presence_penalty: typeof oai.pres_pen_openai === "number" ? oai.pres_pen_openai : null,
+      stream_openai: typeof oai.stream_openai === "boolean" ? oai.stream_openai : null,
+      reasoning_effort: typeof oai.reasoning_effort === "string" ? oai.reasoning_effort : null,
+      show_thoughts: typeof oai.show_thoughts === "boolean" ? oai.show_thoughts : null,
+      custom_prompt_post_processing: typeof oai.custom_prompt_post_processing === "string" ? oai.custom_prompt_post_processing : null,
+      bias_preset_selected: typeof oai.bias_preset_selected === "string" ? oai.bias_preset_selected : null,
+      promptCount: activePrompts.length,
+      ...promptStats,
+    };
+
+    const pickStr = (val: unknown): string | null => (typeof val === "string" && val.trim() ? val.trim() : null);
+    const activePresetsByApi: Record<PresetApiId, Record<string, unknown>> = {
+      openai: { name: pickStr(oai.preset_settings_openai) },
+      textgenerationwebui: { name: pickStr(tg.preset) },
+      novel: { name: pickStr(nai.preset_settings_novel) },
+      kobold: { name: pickStr(kai.preset_settings) ?? pickStr(settings.preset_settings) },
+      instruct: { name: pickStr(puInstruct.preset), enabled: Boolean(puInstruct.enabled) },
+      context: { name: pickStr(puContext.preset) },
+      sysprompt: { name: pickStr(puSysprompt.name) ?? pickStr(puSysprompt.preset), enabled: Boolean(puSysprompt.enabled) },
+      reasoning: {
+        name: pickStr(puReasoning.name) ?? pickStr(puReasoning.preset),
+        autoParse: Boolean(puReasoning.auto_parse),
+        addToPrompts: Boolean(puReasoning.add_to_prompts),
+      },
+    };
+
     return {
       ok: true,
       readOnly: true,
       activeChatPreset: typeof oai.preset_settings_openai === "string" ? oai.preset_settings_openai : null,
+      activeSettings,
+      activePresetsByApi,
       presetsByApi,
     };
   }
@@ -631,6 +686,88 @@ export class StPresetsRegexQrPlane {
     };
   }
 
+  private async readPresetFileSafe(apiId: PresetApiId, rawName: string): Promise<Record<string, unknown> | null> {
+    const trimmed = String(rawName || "").trim();
+    if (!trimmed) return null;
+    try {
+      const safe = assertSafeRelativeSegment(trimmed, "preset name");
+      const filePath = await resolveInsideRoot(this.presetFolder(apiId), `${safe}.json`, { rejectSymlinkLeaf: true });
+      const parsed = JSON.parse(await fs.readFile(filePath, "utf8"));
+      if (!isRecord(parsed)) return null;
+      const { sanitized } = stripSensitiveFields(parsed);
+      return isRecord(sanitized) ? sanitized : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async buildNewPresetBase(apiId: PresetApiId): Promise<Record<string, unknown>> {
+    let settings: Record<string, unknown> = {};
+    try {
+      settings = (await readStSettings(this.http)).settings;
+    } catch {
+      settings = {};
+    }
+
+    if (apiId === "openai") {
+      const oai = isRecord(settings.oai_settings) ? settings.oai_settings : {};
+      const activeName = typeof oai.preset_settings_openai === "string" ? oai.preset_settings_openai.trim() : "";
+      const diskBase = (activeName ? await this.readPresetFileSafe("openai", activeName) : null)
+        ?? await this.readPresetFileSafe("openai", "Default");
+      const liveOaiPatch = extractOpenAiPresetFromOaiSettings(oai);
+      const base: Record<string, unknown> = {
+        ...structuredClone(ST_OPENAI_DEFAULT_PRESET),
+        ...(diskBase ? structuredClone(diskBase) : {}),
+        ...liveOaiPatch,
+      };
+      if (!Array.isArray(base.prompts) || base.prompts.length === 0) {
+        base.prompts = structuredClone(ST_OPENAI_DEFAULT_PRESET.prompts);
+      }
+      if (!Array.isArray(base.prompt_order) || base.prompt_order.length === 0) {
+        base.prompt_order = structuredClone(ST_OPENAI_DEFAULT_PRESET.prompt_order);
+      }
+      return base;
+    }
+
+    const allowedSet = new Set(ST_PRESET_ALLOWED_KEYS_BY_API[apiId]);
+    const pickAllowed = (src: Record<string, unknown>): Record<string, unknown> => {
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(src)) {
+        if (!allowedSet.has(k) || v === undefined) continue;
+        out[k] = structuredClone(v);
+      }
+      return out;
+    };
+
+    let activeName = "";
+    let settingsSection: Record<string, unknown> = {};
+    const pu = isRecord(settings.power_user) ? settings.power_user : {};
+    if (apiId === "textgenerationwebui") {
+      settingsSection = isRecord(settings.textgenerationwebui_settings) ? settings.textgenerationwebui_settings : {};
+      activeName = typeof settingsSection.preset === "string" ? settingsSection.preset : "";
+    } else if (apiId === "novel") {
+      settingsSection = isRecord(settings.nai_settings) ? settings.nai_settings : {};
+      activeName = typeof settingsSection.preset_settings_novel === "string" ? settingsSection.preset_settings_novel : "";
+    } else if (apiId === "kobold") {
+      settingsSection = isRecord(settings.kai_settings) ? settings.kai_settings : {};
+      activeName = typeof settingsSection.preset_settings === "string"
+        ? settingsSection.preset_settings
+        : (typeof settings.preset_settings === "string" ? settings.preset_settings : "");
+    } else {
+      settingsSection = isRecord(pu[apiId]) ? pu[apiId] as Record<string, unknown> : {};
+      activeName = (apiId === "sysprompt" || apiId === "reasoning")
+        ? (typeof settingsSection.name === "string" ? settingsSection.name : "")
+        : (typeof settingsSection.preset === "string" ? settingsSection.preset : "");
+    }
+
+    const diskBase = (activeName ? await this.readPresetFileSafe(apiId, activeName) : null)
+      ?? await this.readPresetFileSafe(apiId, "Default");
+    return {
+      ...(diskBase ? pickAllowed(diskBase) : {}),
+      ...pickAllowed(settingsSection),
+    };
+  }
+
   async savePreset(request: SavePresetRequest): Promise<Record<string, unknown>> {
     assertConfirmed(request.confirm);
     const apiId = request.apiId || "openai";
@@ -661,13 +798,18 @@ export class StPresetsRegexQrPlane {
         existingFound = true;
       }
     } catch {
-      // New preset
+      // New preset — hydrate lossless base from active/default template
     }
 
+    const basePreset = existingFound ? current : await this.buildNewPresetBase(apiId);
     const merged: Record<string, unknown> = {
-      ...current,
+      ...structuredClone(basePreset),
       ...(request.preset ? structuredClone(request.preset) : {}),
     };
+
+    if (apiId === "instruct" || apiId === "context" || apiId === "sysprompt" || apiId === "reasoning") {
+      merged.name = safeName;
+    }
 
     if (request.sampling) {
       for (const [k, v] of Object.entries(request.sampling)) {
@@ -675,9 +817,11 @@ export class StPresetsRegexQrPlane {
       }
     }
 
+    const removeSet = new Set(request.removePromptIdentifiers || []);
+    const addedIdentifiers: string[] = [];
+
     if (request.prompts || request.removePromptIdentifiers) {
       const existingPrompts = Array.isArray(merged.prompts) ? merged.prompts.filter(isRecord).map((p) => ({ ...p })) : [];
-      const removeSet = new Set(request.removePromptIdentifiers || []);
       const filtered = existingPrompts.filter((p) => !removeSet.has(String(p.identifier || "")));
 
       for (const block of request.prompts || []) {
@@ -687,21 +831,85 @@ export class StPresetsRegexQrPlane {
           ...block,
         };
         if (idx >= 0) filtered[idx] = nextBlock;
-        else filtered.push(nextBlock);
+        else {
+          filtered.push(nextBlock);
+          addedIdentifiers.push(block.identifier);
+        }
       }
       merged.prompts = filtered;
     }
 
-    if (request.promptOrder) {
-      const existingOrders = Array.isArray(merged.prompt_order) ? merged.prompt_order.filter(isRecord).map((entry) => ({ ...entry })) : [];
-      const targetOrder = request.promptOrder.map((item) => ({ identifier: item.identifier, enabled: Boolean(item.enabled) }));
-      const defaultIdx = existingOrders.findIndex((entry) => entry.character_id === 100001);
-      if (defaultIdx >= 0) {
-        existingOrders[defaultIdx] = { ...existingOrders[defaultIdx], order: targetOrder };
+    const normalizeOrderEntries = (rawOrder: unknown): Array<{ identifier: string; enabled: boolean }> => {
+      if (!Array.isArray(rawOrder)) return [];
+      return rawOrder
+        .filter(isRecord)
+        .filter((item) => typeof item.identifier === "string" && item.identifier.length > 0 && !removeSet.has(item.identifier))
+        .map((item) => ({ identifier: String(item.identifier), enabled: item.enabled === true }));
+    };
+
+    if (request.promptOrder || addedIdentifiers.length > 0 || removeSet.size > 0) {
+      const existingOrders: Array<Record<string, unknown> & { order: Array<{ identifier: string; enabled: boolean }> }> = Array.isArray(merged.prompt_order)
+        ? merged.prompt_order.filter(isRecord).map((entry) => ({
+          ...entry,
+          order: normalizeOrderEntries(entry.order),
+        }))
+        : [];
+      const idx100001 = existingOrders.findIndex((entry) => entry.character_id === 100001 || entry.character_id === "100001");
+      const idx100000 = existingOrders.findIndex((entry) => entry.character_id === 100000 || entry.character_id === "100000");
+      const baseGroup = idx100001 >= 0
+        ? existingOrders[idx100001]
+        : (idx100000 >= 0 ? existingOrders[idx100000] : existingOrders[0]);
+      const baseOrder: Array<{ identifier: string; enabled: boolean }> = baseGroup
+        ? baseGroup.order.map((item) => ({ ...item }))
+        : [];
+
+      let nextActiveOrder: Array<{ identifier: string; enabled: boolean }>;
+      if (request.promptOrder) {
+        const incoming = request.promptOrder
+          .filter((item) => !removeSet.has(item.identifier))
+          .map((item) => ({ identifier: item.identifier, enabled: Boolean(item.enabled) }));
+        const incomingIds = new Set(incoming.map((item) => item.identifier));
+
+        // If all incoming identifiers already exist in baseOrder in strictly increasing positions,
+        // update their enabled flags in place without shifting them ahead of earlier built-in blocks.
+        const baseIndices = incoming.map((item) => baseOrder.findIndex((b) => b.identifier === item.identifier));
+        const allExistInBase = baseIndices.length > 0 && baseIndices.every((i) => i >= 0);
+        const strictlyIncreasing = allExistInBase && baseIndices.every((val, i) => i === 0 || val > baseIndices[i - 1]);
+
+        if (strictlyIncreasing) {
+          const overrideMap = new Map(incoming.map((item) => [item.identifier, item.enabled]));
+          nextActiveOrder = baseOrder.map((item) => (
+            overrideMap.has(item.identifier)
+              ? { identifier: item.identifier, enabled: overrideMap.get(item.identifier)! }
+              : item
+          ));
+        } else {
+          const preservedUnmentioned = baseOrder.filter((item) => !incomingIds.has(item.identifier));
+          nextActiveOrder = [...incoming, ...preservedUnmentioned];
+        }
       } else {
-        existingOrders.push({ character_id: 100001, order: targetOrder });
+        nextActiveOrder = [...baseOrder];
+        const present = new Set(nextActiveOrder.map((item) => item.identifier));
+        for (const newId of addedIdentifiers) {
+          if (!present.has(newId)) {
+            nextActiveOrder.push({ identifier: newId, enabled: true });
+            present.add(newId);
+          }
+        }
       }
-      merged.prompt_order = existingOrders;
+
+      if (idx100001 >= 0) {
+        existingOrders[idx100001] = { ...existingOrders[idx100001], character_id: 100001, order: nextActiveOrder };
+      } else if (request.promptOrder || addedIdentifiers.length > 0) {
+        existingOrders.push({ character_id: 100001, order: nextActiveOrder });
+      }
+      if (idx100000 >= 0 && idx100001 < 0 && (request.promptOrder || addedIdentifiers.length > 0)) {
+        // Keep legacy 100000 group clean and synchronized when preset originally only carried 100000
+        existingOrders[idx100000] = { ...existingOrders[idx100000], order: nextActiveOrder.map((item) => ({ ...item })) };
+      }
+      if (existingOrders.length > 0) {
+        merged.prompt_order = existingOrders;
+      }
     }
 
     const preEditSnapshot = await capturePreEditSnapshot({
@@ -731,6 +939,24 @@ export class StPresetsRegexQrPlane {
       selectedActive = true;
     }
 
+    const verifiedPrompts = Array.isArray(verifyParsed.prompts) ? verifyParsed.prompts.filter(isRecord) : [];
+    const verifiedPromptStats = apiId === "openai"
+      ? computePresetPromptStats(verifiedPrompts, verifyParsed.prompt_order)
+      : null;
+    const activeSummary: Record<string, unknown> = {
+      apiId,
+      name: safeName,
+      selectedActive,
+      ...(apiId === "openai" ? {
+        temperature: typeof verifyParsed.temperature === "number" ? verifyParsed.temperature : null,
+        openai_max_context: typeof verifyParsed.openai_max_context === "number" ? verifyParsed.openai_max_context : null,
+        openai_max_tokens: typeof verifyParsed.openai_max_tokens === "number" ? verifyParsed.openai_max_tokens : null,
+        top_p: typeof verifyParsed.top_p === "number" ? verifyParsed.top_p : null,
+        promptCount: verifiedPrompts.length,
+        ...(verifiedPromptStats || {}),
+      } : {}),
+    };
+
     return {
       ok: true,
       saved: true,
@@ -738,8 +964,9 @@ export class StPresetsRegexQrPlane {
       reloadRequired: true,
       apiId,
       name: safeName,
-      promptCount: Array.isArray(verifyParsed.prompts) ? verifyParsed.prompts.length : 0,
+      promptCount: verifiedPrompts.length,
       selectedActive,
+      activeSummary,
       preEditSnapshot,
     };
   }
@@ -805,6 +1032,24 @@ export class StPresetsRegexQrPlane {
       if (afterKai.preset_settings !== safeName) {
         throw new NoraRequestError("Selecting saved KoboldAI preset failed readback verification.", "NORA_SETTINGS_VERIFY_FAILED");
       }
+    } else if (apiId === "sysprompt" || apiId === "reasoning") {
+      const currentPu = isRecord(settings.power_user) ? { ...settings.power_user } : {};
+      const currentSection = isRecord(currentPu[apiId]) ? currentPu[apiId] as Record<string, unknown> : {};
+      const mergedSection: Record<string, unknown> = {
+        ...currentSection,
+        ...filterNonOpenAiPresetFields(verifyParsed),
+        name: safeName,
+      };
+      delete mergedSection.preset;
+      currentPu[apiId] = mergedSection;
+      nextSettings.power_user = currentPu;
+      await saveStSettings(this.http, nextSettings);
+      const after = await readStSettings(this.http);
+      const afterPu = isRecord(after.settings.power_user) ? after.settings.power_user : {};
+      const afterSection = isRecord(afterPu[apiId]) ? afterPu[apiId] as Record<string, unknown> : {};
+      if (afterSection.name !== safeName) {
+        throw new NoraRequestError(`Selecting saved ${apiId} preset failed readback verification.`, "NORA_SETTINGS_VERIFY_FAILED");
+      }
     } else {
       const currentPu = isRecord(settings.power_user) ? { ...settings.power_user } : {};
       const currentSection = isRecord(currentPu[apiId]) ? currentPu[apiId] as Record<string, unknown> : {};
@@ -812,7 +1057,7 @@ export class StPresetsRegexQrPlane {
         ...currentSection,
         ...filterNonOpenAiPresetFields(verifyParsed),
         preset: safeName,
-        ...(apiId === "sysprompt" || apiId === "reasoning" ? { name: safeName } : {}),
+        ...(apiId === "instruct" ? { enabled: true } : {}),
       };
       currentPu[apiId] = mergedSection;
       nextSettings.power_user = currentPu;
@@ -820,7 +1065,7 @@ export class StPresetsRegexQrPlane {
       const after = await readStSettings(this.http);
       const afterPu = isRecord(after.settings.power_user) ? after.settings.power_user : {};
       const afterSection = isRecord(afterPu[apiId]) ? afterPu[apiId] as Record<string, unknown> : {};
-      if (afterSection.preset !== safeName) {
+      if (afterSection.preset !== safeName || (apiId === "instruct" && afterSection.enabled !== true)) {
         throw new NoraRequestError(`Selecting saved ${apiId} preset failed readback verification.`, "NORA_SETTINGS_VERIFY_FAILED");
       }
     }
@@ -1848,17 +2093,30 @@ export class StPresetsRegexQrPlane {
       const extSettings = isRecord(settings.extension_settings) ? { ...settings.extension_settings } : {};
       const qrV2: Record<string, unknown> = isRecord(extSettings.quickReplyV2)
         ? structuredClone(extSettings.quickReplyV2)
-        : { isEnabled: true, config: { setList: [] }, charConfig: {} };
-      const charConfig: Record<string, unknown> = isRecord(qrV2.charConfig) ? { ...qrV2.charConfig } : {};
-      const existingCharEntry = isRecord(charConfig[safeAvatar]) ? structuredClone(charConfig[safeAvatar] as Record<string, unknown>) : { setList: [] };
+        : { isEnabled: true, config: { setList: [] }, characterConfigs: {} };
+      const characterConfigs: Record<string, unknown> = isRecord(qrV2.characterConfigs)
+        ? { ...qrV2.characterConfigs }
+        : {};
+      // Migrate any legacy dirty charConfig key cleanly into characterConfigs and remove charConfig
+      if (isRecord(qrV2.charConfig)) {
+        for (const [legacyKey, legacyVal] of Object.entries(qrV2.charConfig)) {
+          if (!Object.prototype.hasOwnProperty.call(characterConfigs, legacyKey) && isRecord(legacyVal)) {
+            characterConfigs[legacyKey] = structuredClone(legacyVal);
+          }
+        }
+        delete qrV2.charConfig;
+      }
+      const existingCharEntry = isRecord(characterConfigs[safeAvatar])
+        ? structuredClone(characterConfigs[safeAvatar] as Record<string, unknown>)
+        : { setList: [] };
       const rawSetList = Array.isArray(existingCharEntry.setList) ? existingCharEntry.setList.filter(isRecord) : [];
 
       const preEditSnapshot = await capturePreEditSnapshot({
         stateRoot: resolveSnapshotStateRoot(this.config),
         domain: "quick-reply",
-        targetKey: `charConfig__${safeAvatar}`,
+        targetKey: `characterConfigs__${safeAvatar}`,
         operation: `st.quick_reply.manage:${request.action}`,
-        state: { avatar: safeAvatar, charConfig: existingCharEntry },
+        state: { avatar: safeAvatar, characterConfigs: existingCharEntry },
       });
 
       let nextSetList: Record<string, unknown>[];
@@ -1874,8 +2132,8 @@ export class StPresetsRegexQrPlane {
         nextSetList = rawSetList.filter((entry) => entry.set !== safeName);
       }
 
-      charConfig[safeAvatar] = { ...existingCharEntry, setList: nextSetList };
-      qrV2.charConfig = charConfig;
+      characterConfigs[safeAvatar] = { ...existingCharEntry, setList: nextSetList };
+      qrV2.characterConfigs = characterConfigs;
       extSettings.quickReplyV2 = qrV2;
 
       await saveStSettings(this.http, {
@@ -1886,8 +2144,8 @@ export class StPresetsRegexQrPlane {
       const after = await readStSettings(this.http);
       const afterExt = isRecord(after.settings.extension_settings) ? after.settings.extension_settings : {};
       const afterQrV2 = isRecord(afterExt.quickReplyV2) ? afterExt.quickReplyV2 : {};
-      const afterCharConfig = isRecord(afterQrV2.charConfig) ? afterQrV2.charConfig : {};
-      const afterEntry = isRecord(afterCharConfig[safeAvatar]) ? afterCharConfig[safeAvatar] as Record<string, unknown> : {};
+      const afterCharConfigs = isRecord(afterQrV2.characterConfigs) ? afterQrV2.characterConfigs : {};
+      const afterEntry = isRecord(afterCharConfigs[safeAvatar]) ? afterCharConfigs[safeAvatar] as Record<string, unknown> : {};
       const afterList = Array.isArray(afterEntry.setList) ? afterEntry.setList.filter(isRecord) : [];
       const hasBinding = afterList.some((entry) => entry.set === safeName);
       if ((request.action === "bind_character" && !hasBinding) || (request.action === "unbind_character" && hasBinding)) {

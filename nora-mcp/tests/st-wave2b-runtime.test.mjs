@@ -170,6 +170,7 @@ test('Domain 2: st.quick_reply.manage (bind_character/unbind_character & increme
             quickReplyV2: {
                 isEnabled: true,
                 config: { setList: [] },
+                characterConfigs: {},
                 charConfig: {},
             },
         },
@@ -198,7 +199,7 @@ test('Domain 2: st.quick_reply.manage (bind_character/unbind_character & increme
         { code: 'CONFIRMATION_REQUIRED' },
     );
 
-    // bind_character & unbind_character
+    // bind_character & unbind_character write quickReplyV2.characterConfigs and remove legacy charConfig
     const bound = await plane.manageQuickReply({
         action: 'bind_character',
         name: 'CombatBar',
@@ -207,9 +208,10 @@ test('Domain 2: st.quick_reply.manage (bind_character/unbind_character & increme
     });
     assert.equal(bound.ok, true);
     assert.equal(bound.verified, true);
-    assert.deepEqual(settings.extension_settings.quickReplyV2.charConfig['Alice.png'].setList, [
+    assert.deepEqual(settings.extension_settings.quickReplyV2.characterConfigs['Alice.png'].setList, [
         { set: 'CombatBar', isVisible: true },
     ]);
+    assert.equal('charConfig' in settings.extension_settings.quickReplyV2, false);
 
     const unbound = await plane.manageQuickReply({
         action: 'unbind_character',
@@ -218,7 +220,7 @@ test('Domain 2: st.quick_reply.manage (bind_character/unbind_character & increme
         confirm: true,
     });
     assert.equal(unbound.ok, true);
-    assert.deepEqual(settings.extension_settings.quickReplyV2.charConfig['Alice.png'].setList, []);
+    assert.deepEqual(settings.extension_settings.quickReplyV2.characterConfigs['Alice.png'].setList, []);
 
     // add_item preserves existing items
     const added = await plane.manageQuickReply({

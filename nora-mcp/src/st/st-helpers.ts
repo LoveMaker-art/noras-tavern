@@ -228,7 +228,14 @@ export async function saveStSettings(
   await http.post("/api/settings/save", settings);
 }
 
+const NON_CREDENTIAL_EXEMPT_KEYS = new Set([
+  "vertexai_auth_mode",
+]);
+
 export function isSensitiveKeyName(key: string): boolean {
+  const normalizedExact = String(key || "").trim().toLowerCase();
+  if (NON_CREDENTIAL_EXEMPT_KEYS.has(normalizedExact)) return false;
+
   const words = splitKeyWords(key);
   if (words.length === 0) return false;
 
@@ -467,6 +474,29 @@ export function buildOpenAiPresetOaiPatch(
     patch[oaiKey] = structuredClone(presetData[presetKey]);
   }
   return patch;
+}
+
+export function extractOpenAiPresetFromOaiSettings(
+  oaiSettings: Record<string, unknown>,
+): Record<string, unknown> {
+  const extracted: Record<string, unknown> = {};
+  for (const [presetKey, oaiKey] of Object.entries(OPENAI_PRESET_TO_OAI_SETTINGS_MAP)) {
+    if (oaiSettings[oaiKey] === undefined) continue;
+    if (presetKey === "prompts" && (!Array.isArray(oaiSettings[oaiKey]) || (oaiSettings[oaiKey] as unknown[]).length === 0)) {
+      continue;
+    }
+    if (presetKey === "prompt_order" && (!Array.isArray(oaiSettings[oaiKey]) || (oaiSettings[oaiKey] as unknown[]).length === 0)) {
+      continue;
+    }
+    if (presetKey === "extensions") {
+      if (isRecord(oaiSettings.extensions)) {
+        extracted.extensions = stripSensitiveFields(oaiSettings.extensions).sanitized;
+      }
+      continue;
+    }
+    extracted[presetKey] = structuredClone(oaiSettings[oaiKey]);
+  }
+  return extracted;
 }
 
 export interface TavernHelperScriptInfo {

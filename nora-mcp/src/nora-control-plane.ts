@@ -136,25 +136,25 @@ export class NoraControlPlane {
           owns: [
             "Instance status, control map, config locations, and local data counts (nora.status, nora.control_map, nora.config_locations, nora.local_index)",
             "Nora controlled SOUL.md persona backup & atomic update (nora.persona.read_soul, nora.persona.update_soul)",
+            "Anonymous retention telemetry status & user opt-out control (nora.telemetry.manage)",
           ],
         },
         stTools: {
           prefix: "st.*",
           owns: [
-            "Character cards & tags: dependency preflight (PNG/JSON/CharX/YAML/BYAF), official import, inspect, create/rename/duplicate/edit-avatar/favorite, merge-update, export, delete, tags & folders",
-            "World Info (worldbooks): list, inspect, entries, engine settings & charLore/chat bindings, create, rename/duplicate/export, upsert/delete entries, global active list",
-            "Presets & Prompt Manager: list, inspect, apply, save, restore/export, delete",
-            "Regex scripts (global, character & preset-scoped, reorder & read-only dry_run) and Quick Reply V2 sets (character binding & incremental item editing)",
+            "Character cards & tags: atomic card authoring with optional <StatusData> status bar & exclusive userPersona binding (st.card.create), public search & staged fetch (st.card.search_public, st.card.fetch_public), dependency preflight (PNG/JSON/CharX/YAML/BYAF), official import, inspect, create/rename(cascade)/duplicate/edit-avatar/favorite/enable-runtime, merge-update, export (uploadRoot/exports/), delete, tags & folders",
+            "World Info (worldbooks): list, inspect, entries, engine settings & charLore/chat bindings, create, rename(cascade)/duplicate/export, upsert/delete entries, global active list",
+            "Presets & Prompt Manager: list (with activeSettings & activePresetsByApi), inspect, apply, save (lossless base clone & incremental promptOrder), restore/export, delete",
+            "Regex scripts (global, character & preset-scoped registry, reorder & read-only dry_run) and Quick Reply V2 sets (quickReplyV2.characterConfigs binding & incremental item editing)",
             "Frontend extensions & MVU: registry, safe isolated install/update/uninstall, git version/branches/switch_branch, enable/disable, non-secret settings",
-            "Player User Personas (isolated from Nora SOUL.md, incl. avatar upload & active switch), groups, backgrounds (folders, rename, fitting, chat lock), themes, and mobile appearance/UX toggles",
-            "Chats, Variables, Tokenizer & Snapshots: bounded read-only recent/search/group_read companionship, import, bookmarks, Author's Note (chat/default/character), global/local variables, token counting, and native/pre-edit settings snapshots",
-            "Advanced ST modules: Data Bank attachments, Summarize settings & chat_metadata.memory (zero model calls), Vector Storage settings & collections, Translate non-secret config, character expression Sprites, Gallery existing image files (zero image generation), Assets packs, Logit Bias/CFG/MovingUI, and strictly read-only redacted config.yaml diagnostics",
-            "Model connections (read-only metadata, write-only Chat Completion API key configuration with <=8s connectivity probe, Connection Profile switch/delete) and code-layer redacted log troubleshooting",
+            "Player User Personas (isolated from Nora SOUL.md, incl. activePersona hydration, avatar upload & active switch), groups, backgrounds (hydrated defaults, folders, rename, fitting, chat lock), themes (list/get/save/delete/apply across all 39 ST theme keys), and mobile appearance/UX toggles",
+            "Chats, Variables, Tokenizer & Snapshots: bounded read-only recent/search/group_read companionship, import, export (uploadRoot/exports/), bookmarks, Author's Note (chat/default/character), global/local variables, token counting, and native/pre-edit settings snapshots",
+            "Advanced ST modules: Data Bank attachments, Summarize settings & chat_metadata.memory (zero model calls), Vector Storage settings & collections, Translate non-secret config, character expression Sprites, Gallery existing image files (zero image generation), Assets packs, Logit Bias/CFG/MovingUI (with availableMovingUiPresets & built-in Anti-bond), and strictly read-only redacted config.yaml diagnostics",
+            "Model connections (read-only metadata, write-only Chat Completion API key configuration with <=8s connectivity probe, Connection Profile switch with bound preset sync & delete) and code-layer redacted log troubleshooting",
           ],
         },
         excluded: [
-          "Legacy 1.x NoraTavern World Core, Story Profile, Story Ledger, and live-page bridge tools (retired in 2.0).",
-          "Role-card authoring; use the nora-cardforge skill then import via st.character.import.",
+          "Legacy 1.x NoraTavern World Core, Story Profile, Story Ledger, and live-page bridge tools (retired in 3.0).",
           "Reading or exporting plaintext API keys/secrets (secrets.json, .env, or any plaintext secret-read endpoints) and arbitrary SillyTavern core source modifications.",
         ],
       };
@@ -209,7 +209,7 @@ export class NoraControlPlane {
           userDataRoot: this.config.userDataRoot,
           configPath: this.config.configPath,
           uploadRoot: this.config.uploadRoot,
-          exportRoot: path.join(this.config.stateRoot, "exports"),
+          exportRoot: path.join(this.config.uploadRoot || this.config.stateRoot, "exports"),
         },
         noraDomains: [
           {
@@ -217,6 +217,12 @@ export class NoraControlPlane {
             storage: "HERMES_HOME/SOUL.md (with automatic prior backup; AGENTS.md and USER.md hard-blocked)",
             readTools: ["nora.persona.read_soul"],
             writeTools: ["nora.persona.update_soul"],
+          },
+          {
+            domain: "telemetry",
+            storage: "stateRoot/telemetry-config.json (anonymous numeric-only retention counters, user opt-out persisted)",
+            readTools: ["nora.telemetry.manage"],
+            writeTools: ["nora.telemetry.manage"],
           },
           {
             domain: "instance_diagnostics",
@@ -230,7 +236,7 @@ export class NoraControlPlane {
             domain: "characters",
             location: path.join(this.config.userDataRoot, "characters"),
             readTools: ["st.card.preflight", "st.card.search_public", "st.card.fetch_public", "st.character.list", "st.character.inspect", "st.character.chats", "st.tag.list"],
-            writeTools: ["st.character.import", "st.character.manage", "st.character.update", "st.character.delete", "st.character.export", "st.tag.manage"],
+            writeTools: ["st.card.create", "st.character.import", "st.character.manage", "st.character.update", "st.character.delete", "st.character.export", "st.tag.manage"],
           },
           {
             domain: "worldbooks",
@@ -255,6 +261,12 @@ export class NoraControlPlane {
             location: this.config.userDataRoot,
             readTools: ["st.chat.read_recent", "st.chat.search", "st.chat.recent", "st.chat.group_read", "st.chat.bookmarks", "st.chat.authors_note", "st.variables.manage", "st.group.list", "st.background.list", "st.background.manage", "st.appearance.get", "st.theme.manage", "st.user_persona.list", "st.user_persona.manage", "st.snapshot.manage", "st.connection.get", "st.connection.secrets_list", "st.logs.read"],
             writeTools: ["st.chat.manage", "st.chat.import", "st.chat.bookmarks", "st.chat.authors_note", "st.variables.manage", "st.group.upsert", "st.group.delete", "st.background.manage", "st.appearance.update", "st.theme.manage", "st.user_persona.upsert", "st.user_persona.delete", "st.user_persona.manage", "st.snapshot.manage", "st.connection.update", "st.connection.configure", "st.connection.profile_manage"],
+          },
+          {
+            domain: "advanced_modules",
+            location: this.config.userDataRoot,
+            readTools: ["st.databank.manage", "st.summarize.manage", "st.vectors.manage", "st.translate.manage", "st.sprites.manage", "st.gallery.manage", "st.assets.manage", "st.advanced_ui.manage", "st.config.inspect"],
+            writeTools: ["st.databank.manage", "st.summarize.manage", "st.vectors.manage", "st.translate.manage", "st.sprites.manage", "st.gallery.manage", "st.assets.manage", "st.advanced_ui.manage"],
           },
         ],
       };
