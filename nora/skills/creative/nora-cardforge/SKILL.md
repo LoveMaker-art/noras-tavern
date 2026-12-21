@@ -12,7 +12,7 @@ metadata:
 # Nora CardForge
 
 这是统一制卡入口，安装名保留nora-cardforge，沿用当前Tavern专项默认随附范围。
-**2.0 原版 SillyTavern 实例（默认）**：新制卡**默认直接制作标准 ST（SillyTavern）角色卡**，不再反问已退役的 NT 世界卡；读[ST制作与交付](references/sillytavern-authoring.md)，构建后按用户授权通过当前实例的 `st-mcp`（`st.character.import` + `st.character.inspect`）导入并回读。
+**原版 SillyTavern 实例（默认）**：新制卡**默认直接制作标准 ST（SillyTavern）角色卡**，不再反问已退役的 NT 世界卡；读[ST制作与交付](references/sillytavern-authoring.md)。日常新建纯剧情卡或轻量状态栏卡默认走「首轮 `<15s` 小草案／风味钩子确认（严禁首轮盲写）→ 第 2 轮单次 `st.card.create(..., confirm: true)` 一步入库」快车道（零终端脚手架、自动绑主世界书与放行正则）；仅旧卡评估/润色、重型 `MagVarUpdate`（MVU）工程、无 `st-mcp` 离线打包或存量 1.x NT 卡时再走 `node scripts/nora-cardforge.js` CLI（配合 `st.character.import` + `st.character.inspect`）。
 **存量 1.x 旧版或用户显式指定旧版 NT 兼容卡时**：若用户明确要求制作旧版 NT（Nora Tavern）世界卡，或当前实例仍运行旧版 1.x Nora Tavern 且目标未明，再先确认“制作 ST 卡还是 NT 世界卡？”并按对应规范处理。
 诺拉负责内容与玩法，CLI负责结构编译、检查与打包。ST按标准角色字段制作，
 NT按Nora世界卡结构制作；变量、前端和导入按目标处理，文件与运行结果分别验证。
@@ -39,7 +39,8 @@ Hermes 用 `skill_view(name="nora-cardforge")` 加载，参考文件通过其 `f
 
 | 用户意图 | 路线与结束点 |
 | --- | --- |
-| 新建卡、继续修改新卡草稿 | 2.0 原版 ST 默认直接走 ST 路线；用户显式要求 NT 或 1.x 实例未明目标时再确认 ST／NT。导入、实测按明确授权继续 |
+| 新建日常 ST 剧情卡 / 轻量状态栏卡 | **默认两步快车道**：首轮 `<15s` 给 2～3 个风味钩子（空手点菜）或 3 行小草案确认，**严禁首轮盲写**；确认后第 2 轮单次调用 `st.card.create(..., confirm: true)` 一步入库 |
+| 重型 `MagVarUpdate` MVU / 自定义前端 / 离线打包 / 存量 1.x NT 卡 | 走 `node scripts/nora-cardforge.js` CLI 工程（1.x NT 仅显式指定或旧实例未明目标时确认 ST／NT）；构建后按授权用 `st.character.import` 导入 |
 | 分析已有卡 | 下方已有卡评估流程；只问分析则不写入 |
 | 仅原样导入已有卡 | 对应产品的原文件导入；不要求先评估、构建或重建 |
 | 润色旧卡文案 | 读 [文案润色](references/prose-polishing.md)，检查目标及直接依赖，交付复核后的副本 |
@@ -62,12 +63,11 @@ Hermes 用 `skill_view(name="nora-cardforge")` 加载，参考文件通过其 `f
 
 ## Procedure
 
-### 新制卡：2.0 默认 ST，旧版按需选 NT
+### 新制卡：默认 `st.card.create` 一步快车道，重工程／离线再走 CLI
 
-- **默认（2.0 原版 SillyTavern）**：直接进入 ST 路线，读[ST制作与交付](references/sillytavern-authoring.md)，用 `init --target st` 完成标准内容、所需增强、构建、交付与 `st.character.import` 导入；**不反问已退役的 NT 世界卡**。
-- **用户显式指定 NT 或当前为存量 1.x 实例且目标未明**：询问“你想制作 ST（SillyTavern）卡，还是 NT（Nora Tavern）世界卡？”，收到选择后再进入对应路线。目标矛盾先澄清；用户继续已有目标工程时沿用既有目标。
+- **默认（原版 SillyTavern 日常新建卡：纯剧情卡 + 轻量状态栏卡）**：直接进入 ST 路线，读[ST制作与交付](references/sillytavern-authoring.md)。首轮 `<15s` 给 2～3 个不同风味钩子（空手未给题材时供点菜）或 **3 行核心草案**对齐口味（零写工具、零重工具调用，**严禁首轮未确认就盲写**）；获确认后第 2 轮**单次调用 `st.card.create(..., confirm: true)`** 一步完成校验、双元数据 `.png` 备份、导入、自动绑主世界书、原生状态栏编译与正则放行（不跑 `terminal`、不反问已退役的 NT 世界卡）。
+- **何时使用 `node scripts/nora-cardforge.js` CLI**：仅限①评估或润色已有旧卡（`inspect`/`diagnose`/保原结构出副本）、②玩家明确要求并授权安装第三方 `MagVarUpdate` 制作重型多变量程序结算或自定义交互前端卡、③无 `st-mcp` 环境的纯离线文件打包、④显式指定的存量 1.x NT 世界卡（读[存量 NT 新卡流程](references/legacy-nt-authoring.md)）。
 - 基础 ST 卡直接制作，不以尚未安装 ST 或某个增强插件阻断文件产出；具体缺项分别报告。
-- 仅在明确选择 NT 时进入下方「存量 1.x NT 新卡」兼容流程。
 
 更换已定目标时保留原稿，重新核对字段、扩展与检查；不是只改工程标签或扩展名。
 
@@ -104,7 +104,7 @@ Hermes 用 `skill_view(name="nora-cardforge")` 加载，参考文件通过其 `f
 
 ### 执行节奏、两步快交房与证据复用
 
-- **两步快交房防 120s 超时**：玩家只提写卡想法、具体设定未确认时，**首轮只回 3 行核心草案**确认口味（零重工具调用）；确认开写后，**纯叙事首版世界书精简在 3~5 条核心条目**，同轮多处独立文件或工具写入优先**并行工具调用**；在 2.0 原版 ST 中 `st.character.import` 返回 `verified: true` 后免额外串跑 `verify-import` 脚本重验。
+- **两步快交房防 120s 超时**：玩家只提写卡想法或空手未给题材时，**首轮 `<15s` 只抛 2～3 个风味钩子点菜或 3 行核心草案**确认口味（零重工具调用、**严禁首轮盲写**）；确认开写后，日常卡直接单次调用 `st.card.create(..., confirm: true)`（纯叙事首版世界书精简在 3~5 条核心条目），回执 `verified: true` 后免额外重验或补绑世界书/正则；走 CLI 重工程时同轮多处独立文件写入优先**并行工具调用**，且 `st.character.import` 返回 `verified: true` 后免额外串跑 `verify-import` 脚本重验。
 - 预计超过 **15 秒**的写卡、构建与导入重活，动工具前先发 1 句体贴短招呼气泡（如“好，我这就动手帮你写这张卡再导入，大概要十几二十秒，弄好叫你”）；若同时提了多项需求，**优先交付可开玩的核心闭环**（先让角色卡入库可开玩，再做次要微调）。
 - 持续工作期间约一分钟没有结果时如实说明卡点，不杜撰百分比或已完成状态，也不用审批表单腔；同一输入未变时复用本轮已读取参考和结果，不再机械串跑 `project-inspect → diagnose → build`；重试沿用原项目与导入回读规则。
 

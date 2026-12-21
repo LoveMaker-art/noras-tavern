@@ -2171,3 +2171,154 @@ test('immersive-tavern-greeting (US-001 & US-002): verbatim CN tavern-host greet
     assert.match(adr0016, /KNOWN_DEFAULT_PROFILE_LABELS/);
     assert.match(adr0016, /ClawNest 平台默认/);
 });
+
+test('atomic-card-authoring (Stage 2 / US-004): st.card.create Wiki/tool-map alignment, two-step cardforge fast path vs CLI boundary, ADR 0019 & 5 public docs sync, and non-intrusion of AGENTS/greeting/SOUL', () => {
+    const registeredTools = extractRegisteredMcpTools();
+    assert.ok(registeredTools.has('st.card.create'), 'st.card.create must be registered in nora-mcp/src/server.ts');
+
+    // 1. st-kb/05-characters.md (zero ClawNest/CSP/Wallet/钱包) and tool-map.md (<= 8192B) document st.card.create & import auto-binding
+    const kb05 = read('nora/skills/creative/tavern/references/st-kb/05-characters.md');
+    const toolMap = read('nora/skills/creative/tavern/references/tool-map.md');
+    assert.ok(kb05.includes('`st.card.create`'), 'st-kb/05-characters.md must document `st.card.create`');
+    assert.match(kb05, /st\.character\.import[\s\S]{0,80}character_book/);
+    assert.match(kb05, /防撞名|顺延|幂等/);
+    assert.match(kb05, /StatusData|原生状态栏|轻量状态栏/);
+    assert.doesNotMatch(kb05, /clawnest|\bcsp\b|wallet|钱包/i, 'st-kb/05-characters.md must contain zero platform billing terms');
+
+    const toolMapBytes = Buffer.byteLength(toolMap, 'utf8');
+    assert.ok(toolMapBytes <= 8192, `tool-map.md must stay <= 8192 bytes, got ${toolMapBytes}`);
+    assert.ok(toolMap.includes('`st.card.create`'), 'tool-map.md must register `st.card.create` in domain 1');
+
+    // 2. nora-cardforge/SKILL.md (<= 120 lines) & references/sillytavern-authoring.md enforce two-step fast path vs CLI boundary
+    const cardforgeSkill = read('nora/skills/creative/nora-cardforge/SKILL.md');
+    const stAuthoring = read('nora/skills/creative/nora-cardforge/references/sillytavern-authoring.md');
+    const cfLines = cardforgeSkill.replace(/\r\n/g, '\n').trimEnd().split('\n').length;
+    assert.ok(cfLines <= 120, `nora-cardforge/SKILL.md must stay <= 120 lines, got ${cfLines}`);
+
+    for (const [label, text] of [
+        ['nora-cardforge/SKILL.md', cardforgeSkill],
+        ['references/sillytavern-authoring.md', stAuthoring],
+    ]) {
+        assert.match(text, /st\.card\.create/, `${label} must route daily ST card creation to st.card.create`);
+        assert.match(text, /15\s*[s秒]|<15s/i, `${label} must specify <15s round-1 draft/hook confirmation`);
+        assert.match(text, /钩子|点菜/, `${label} must specify 2-3 flavor hooks for empty-handed users`);
+        assert.match(text, /严禁.*盲写|禁止.*盲写|首轮.*零写工具/, `${label} must forbid blind writes in round 1 before confirmation`);
+        assert.match(text, /MagVarUpdate|MVU/, `${label} must state CLI boundary for heavy MagVarUpdate MVU projects`);
+        assert.match(text, /旧卡|已有卡/, `${label} must preserve CLI boundary for existing card inspection/polishing`);
+        assert.match(text, /离线/, `${label} must preserve CLI boundary for offline packaging without st-mcp`);
+    }
+    assert.match(stAuthoring, /statusBar/);
+    assert.match(stAuthoring, /StatusData/);
+    assert.match(stAuthoring, /顶栏最右第\s*9[\s\S]{0,12}名片|第\s*9\s*个.*名片/);
+    assert.match(stAuthoring, /verified:\s*true[\s\S]{0,80}(?:禁止|免|不再).*(?:补绑|校验|verify-import)/);
+
+    // 3. ADR 0019 exists following docs/adr/TEMPLATE.md and is indexed in docs/adr/README.md
+    const adr0019Path = 'docs/adr/0019-atomic-st-card-authoring-and-worldbook-binding.md';
+    assert.ok(fs.existsSync(path.join(root, adr0019Path)), `Missing ADR 0019: ${adr0019Path}`);
+    const adr0019 = read(adr0019Path);
+    assert.match(adr0019, /^# ADR 0019:/m);
+    assert.match(adr0019, /状态：Accepted/);
+    for (const section of ['## 背景', '## 决策', '## 备选方案', '## 后果']) {
+        assert.ok(adr0019.includes(section), `ADR 0019 must contain section ${section}`);
+    }
+    assert.match(adr0019, /st\.card\.create/);
+    assert.match(adr0019, /convertCharacterBook/);
+    assert.match(adr0019, /<StatusData>/);
+    assert.match(adr0019, /1,?900/);
+
+    const adrReadme = read('docs/adr/README.md');
+    assert.ok(adrReadme.includes('0019-atomic-st-card-authoring-and-worldbook-binding.md'), 'docs/adr/README.md must index ADR 0019');
+
+    // 4. All 5 public docs sync 12 domains / 95 tools & atomic authoring / worldbook auto-binding
+    for (const rel of [
+        'README.md',
+        'nora-mcp/README.md',
+        'docs/REPOSITORY.md',
+        'docs/architecture/README.md',
+        'docs/product/nora.md',
+    ]) {
+        const text = read(rel);
+        assert.match(text, /12\s*域\s*95\s*工具/, `${rel} must sync 12 域 95 工具`);
+        assert.ok(!text.includes('12 域 94 工具'), `${rel} must not retain stale 12 域 94 工具`);
+        assert.match(text, /st\.card\.create|一步.*制卡|自动.*绑书|状态栏/, `${rel} must describe atomic card authoring / auto worldbook binding`);
+    }
+
+    // 5. Non-intrusion & budget guard on nora/AGENTS.md, nora/greeting.md, nora/SOUL.md
+    const agents = read('nora/AGENTS.md');
+    const agentsLines = agents.replace(/\r\n/g, '\n').trimEnd().split('\n').length;
+    assert.ok(agentsLines <= 30, `nora/AGENTS.md must stay <= 30 lines, got ${agentsLines}`);
+    assert.ok(agents.length <= 2200, `nora/AGENTS.md must stay <= 2200 chars, got ${agents.length}`);
+    assert.ok(!agents.includes('st.card.create'), 'nora/AGENTS.md must stay decoupled from individual st.* tool names');
+});
+
+test('beginner guidance polish: 11-memory.md Summarize pitfalls & zh-cn secondary labels, zero "最右第 9" across nora/, and st-kb/README.md st.card.create sync', () => {
+    // 1. 11-memory.md §1 covers both Summarize beginner pitfalls and exact zh-cn.json secondary labels under 总结设置
+    const kbMem = read('nora/skills/creative/tavern/references/st-kb/11-memory.md');
+    const sec1 = kbMem.split('## 2.')[0];
+    assert.ok(sec1.includes('Extras API (deprecated)'), '11-memory.md §1 must document default Extras API (deprecated) source');
+    assert.match(sec1, /Extras API \(deprecated\)[\s\S]{0,160}立即总结[\s\S]{0,160}隐藏|隐藏[\s\S]{0,160}立即总结/, '11-memory.md §1 must warn that 立即总结 is hidden by default under Extras API (deprecated)');
+    assert.match(sec1, /总结来源：[\s\S]{0,100}主要 API[\s\S]{0,120}立即总结/, '11-memory.md §1 must explain switching 总结来源： to 主要 API to reveal 立即总结');
+    assert.match(sec1, /Ignore previous instructions\.?\s*Summarize/, '11-memory.md §1 must note the default English Summary Prompt');
+    assert.match(sec1, /总结提示词[\s\S]{0,120}中文/, '11-memory.md §1 must advise changing default English 总结提示词 to Chinese');
+    assert.ok(sec1.includes('{{words}}'), '11-memory.md §1 must remind preserving {{words}} macro in 总结提示词');
+    assert.ok(sec1.includes('st.summarize.manage'), '11-memory.md §1 must mention st.summarize.manage shortcut for updating 总结提示词');
+    assert.ok(sec1.includes('{{summary}}'), '11-memory.md §1.2 must document {{summary}} macro in 插入模板');
+
+    const tarballPath = resolveVanillaStTarballPath();
+    assert.ok(fs.existsSync(tarballPath), `Pinned ST 1.19.1 tarball must exist: ${tarballPath}`);
+    const gt = extractStTarballGroundTruth(tarballPath);
+    const summarizeSecondaryLabels = [
+        '总结来源：',
+        '总结设置',
+        '总结提示词',
+        '目标总结长度',
+        'API 响应长度',
+        '[原始] 每个请求的最大消息数',
+        '更新频率',
+        '更新间隔',
+        '插入模板',
+        '纳入世界书扫描',
+        '插入位置',
+        '无（未注入）',
+        '主提示词/故事线之前',
+        '主提示词/故事线之后',
+        '聊天的特定深度',
+    ];
+    for (const label of summarizeSecondaryLabels) {
+        assert.ok(gt.zhLabels.has(label), `Summarize secondary label must exist verbatim in ST 1.19.1 zh-cn.json: ${label}`);
+        assert.ok(sec1.includes(label), `11-memory.md §1 must document verified zh-cn.json label: ${label}`);
+    }
+    assert.doesNotMatch(kbMem, /clawnest|\bcsp\b|wallet|钱包/i, '11-memory.md must remain pure ST 1.19.1 Wiki with zero platform billing terms');
+    assert.doesNotMatch(kbMem, /白话/, '11-memory.md must not contain literal 白话/大白话');
+
+    // 2. Zero residual "最右第 9" across all .md files under nora/, with explicit disambiguation in sillytavern-authoring.md and 05-characters.md
+    for (const fullPath of walkFiles(path.join(root, 'nora'))) {
+        const rel = path.relative(root, fullPath);
+        if (!rel.endsWith('.md')) continue;
+        const text = fs.readFileSync(fullPath, 'utf8');
+        assert.doesNotMatch(text, /最右第\s*9/, `${rel} must not contain ambiguous "最右第 9"`);
+    }
+
+    const stAuthoring = read('nora/skills/creative/nora-cardforge/references/sillytavern-authoring.md');
+    const kb05 = read('nora/skills/creative/tavern/references/st-kb/05-characters.md');
+    const cardFinder = read('nora/skills/creative/tavern/references/card-finder-and-import.md');
+    const kbReadme = read('nora/skills/creative/tavern/references/st-kb/README.md');
+
+    for (const [label, text] of [
+        ['sillytavern-authoring.md', stAuthoring],
+        ['st-kb/05-characters.md', kb05],
+    ]) {
+        assert.match(text, /最右侧（左起第\s*9\s*个|最右侧（左\s*9/, `${label} must use unambiguous 最右侧（左起第 9 个 / 左 9） wording`);
+        assert.match(text, /最右边那个图标/, `${label} must explicitly clarify it is the rightmost icon on the top bar`);
+        assert.match(text, /严禁说成[“「"]右边数第\s*9\s*个[”」"]/, `${label} must explicitly forbid saying "右边数第 9 个"`);
+    }
+
+    assert.match(cardFinder, /最右侧（左起第\s*9\s*个）/);
+    assert.ok(Buffer.byteLength(cardFinder, 'utf8') <= 7892, `card-finder-and-import.md must stay <= 7892 bytes, got ${Buffer.byteLength(cardFinder, 'utf8')}`);
+
+    // 3. st-kb/README.md 05-characters.md row lists st.card.create and uses unambiguous position wording
+    const row05 = kbReadme.split('\n').find((line) => line.includes('[05-characters.md](05-characters.md)'));
+    assert.ok(row05, 'st-kb/README.md must contain 05-characters.md table row');
+    assert.ok(row05.includes('`st.card.create`'), 'st-kb/README.md 05-characters.md row must list `st.card.create`');
+    assert.match(row05, /最右侧（左起第\s*9\s*个）|最右侧（左\s*9）/);
+});

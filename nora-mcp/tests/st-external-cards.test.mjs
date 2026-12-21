@@ -63,6 +63,7 @@ function createFakeVanillaPlane(root) {
         },
     };
     const importedChars = [];
+    const worldbooks = new Map();
     const httpMock = {
         get: async route => {
             if (route === '/api/extensions/discover') {
@@ -86,6 +87,17 @@ function createFakeVanillaPlane(root) {
                 return { file_name: avatar };
             }
             if (route === '/api/characters/all') return importedChars;
+            if (route === '/api/characters/merge-attributes') return 'OK';
+            if (route === '/api/worldinfo/list') {
+                return [...worldbooks.keys()].map((name) => ({ file_id: name, name, extensions: {} }));
+            }
+            if (route === '/api/worldinfo/get') {
+                return structuredClone(worldbooks.get(body.name) || { entries: {} });
+            }
+            if (route === '/api/worldinfo/edit') {
+                worldbooks.set(body.name, structuredClone(body.data));
+                return { ok: true };
+            }
             throw new Error(`unexpected POST ${route}`);
         },
     };

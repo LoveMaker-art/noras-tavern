@@ -1,6 +1,6 @@
 # st-mcp 0.4.0（兼容包名 `nora-mcp`）
 
-面向官方原版 SillyTavern `1.19.1` 的 **12 域 94 工具**受控 stdio→回环 HTTP MCP 控制面。逻辑与运行身份统一为 `st-mcp`，同时保留 `nora-mcp` bin 别名、`NORA_MCP_*` 环境变量回退与存量 1.x 兼容工具。
+面向官方原版 SillyTavern `1.19.1` 的 **12 域 95 工具**受控 stdio→回环 HTTP MCP 控制面。逻辑与运行身份统一为 `st-mcp`，同时保留 `nora-mcp` bin 别名、`NORA_MCP_*` 环境变量回退与存量 1.x 兼容工具。
 
 公开能力与安全边界见 [Nora 运行边界](../docs/product/nora.md#authorized-management) 与 [插件与扩展边界](../docs/product/nora.md#plugins)；实际实例可用工具清单始终以运行时 `tools/list` 为准。
 
@@ -8,7 +8,7 @@
 
 | 领域 | 核心能力 |
 | --- | --- |
-| 角色卡与找卡 | `st.character.*`（列表、检查、更新、导入、导出、删除、管理）、`st.card.preflight`、`st.card.search_public`、`st.card.fetch_public`（免登录暂存预检，不静默导入） |
+| 角色卡与找卡 | `st.card.create`（一步原子校验、双元数据 `.png` 备份、可选零插件 `<StatusData>` 原生状态栏编译与入库绑书）、`st.character.*`（列表、检查、更新、导入并自动提取防撞名绑定内嵌 `character_book`、导出、删除、管理）、`st.card.preflight`、`st.card.search_public`、`st.card.fetch_public`（免登录暂存预检，不静默导入） |
 | 世界书与标签 | `st.worldbook.*`（全局/条目读写与管理）、`st.tag.*` |
 | 预设、主题与外观 | `st.preset.*`、`st.theme.manage`、`st.appearance.*`、`st.background.*`、`st.advanced_ui.manage` |
 | 正则、快捷回复与 MVU | `st.regex.*`、`st.quick_reply.*`、`st.mvu.*`、`st.variables.manage` |

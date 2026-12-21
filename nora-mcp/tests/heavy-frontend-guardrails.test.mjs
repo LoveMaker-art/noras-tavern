@@ -791,6 +791,7 @@ test('Stage 2 (6): US-003 st.card.preflight classifies cardProfile and st.charac
         },
     };
     const characters = [];
+    const worldbooks = new Map();
     const mockHttp = {
         async get(route) {
             if (route === '/api/extensions/discover') return [{ name: 'third-party/JS-Slash-Runner' }];
@@ -803,6 +804,29 @@ test('Stage 2 (6): US-003 st.card.preflight classifies cardProfile and st.charac
             }
             if (route === '/api/characters/all') return structuredClone(characters);
             if (route === '/api/characters/get') return structuredClone(characters[0] || null);
+            if (route === '/api/characters/merge-attributes') {
+                if (characters[0] && body.data) {
+                    characters[0].data = {
+                        ...characters[0].data,
+                        ...body.data,
+                        extensions: {
+                            ...(characters[0].data?.extensions || {}),
+                            ...(body.data.extensions || {}),
+                        },
+                    };
+                }
+                return 'OK';
+            }
+            if (route === '/api/worldinfo/list') {
+                return [...worldbooks.keys()].map((name) => ({ file_id: name, name, extensions: {} }));
+            }
+            if (route === '/api/worldinfo/get') {
+                return structuredClone(worldbooks.get(body.name) || { entries: {} });
+            }
+            if (route === '/api/worldinfo/edit') {
+                worldbooks.set(body.name, structuredClone(body.data));
+                return { ok: true };
+            }
             if (route === '/api/settings/get') return { settings: JSON.stringify(settings) };
             if (route === '/api/settings/save') {
                 saveCalls += 1;
@@ -1187,6 +1211,7 @@ test('Bugfix (1): st.character.import handles ST 1.19.1 lazyLoadCharacters shall
                 },
             },
         };
+        const worldbooks = new Map();
         const mockHttp = {
             async get(route) {
                 if (route === '/api/extensions/discover') return [{ name: 'third-party/JS-Slash-Runner' }];
@@ -1199,6 +1224,17 @@ test('Bugfix (1): st.character.import handles ST 1.19.1 lazyLoadCharacters shall
                     getCardCalls += 1;
                     assert.equal(body.avatar_url, 'Heavy.png');
                     return structuredClone(heavyCard);
+                }
+                if (route === '/api/characters/merge-attributes') return 'OK';
+                if (route === '/api/worldinfo/list') {
+                    return [...worldbooks.keys()].map((name) => ({ file_id: name, name, extensions: {} }));
+                }
+                if (route === '/api/worldinfo/get') {
+                    return structuredClone(worldbooks.get(body.name) || { entries: {} });
+                }
+                if (route === '/api/worldinfo/edit') {
+                    worldbooks.set(body.name, structuredClone(body.data));
+                    return { ok: true };
                 }
                 if (route === '/api/settings/get') return { settings: JSON.stringify(settings) };
                 if (route === '/api/settings/save') {
@@ -1242,11 +1278,23 @@ test('Bugfix (1): st.character.import handles ST 1.19.1 lazyLoadCharacters shall
                 },
             },
         };
+        const worldbooks = new Map();
         const mockHttp = {
             async get() { return []; },
             async post(route, body) {
                 if (route === '/api/characters/import') return { file_name: 'Heavy' };
                 if (route === '/api/characters/all') return [structuredClone(shallowEntry)];
+                if (route === '/api/characters/merge-attributes') return 'OK';
+                if (route === '/api/worldinfo/list') {
+                    return [...worldbooks.keys()].map((name) => ({ file_id: name, name, extensions: {} }));
+                }
+                if (route === '/api/worldinfo/get') {
+                    return structuredClone(worldbooks.get(body.name) || { entries: {} });
+                }
+                if (route === '/api/worldinfo/edit') {
+                    worldbooks.set(body.name, structuredClone(body.data));
+                    return { ok: true };
+                }
                 if (route === '/api/settings/get') return { settings: JSON.stringify(settings) };
                 if (route === '/api/settings/save') {
                     saveCalls += 1;
@@ -1279,6 +1327,7 @@ test('Bugfix (1): st.character.import handles ST 1.19.1 lazyLoadCharacters shall
                 },
             },
         };
+        const worldbooks = new Map();
         const mockHttp = {
             async get() { return []; },
             async post(route, body) {
@@ -1293,6 +1342,17 @@ test('Bugfix (1): st.character.import handles ST 1.19.1 lazyLoadCharacters shall
                 if (route === '/api/characters/get') {
                     getCardCalls += 1;
                     return structuredClone(heavyCard);
+                }
+                if (route === '/api/characters/merge-attributes') return 'OK';
+                if (route === '/api/worldinfo/list') {
+                    return [...worldbooks.keys()].map((name) => ({ file_id: name, name, extensions: {} }));
+                }
+                if (route === '/api/worldinfo/get') {
+                    return structuredClone(worldbooks.get(body.name) || { entries: {} });
+                }
+                if (route === '/api/worldinfo/edit') {
+                    worldbooks.set(body.name, structuredClone(body.data));
+                    return { ok: true };
                 }
                 if (route === '/api/settings/get') return { settings: JSON.stringify(settings) };
                 if (route === '/api/settings/save') {

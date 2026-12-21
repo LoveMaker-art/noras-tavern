@@ -1,12 +1,12 @@
 # 05：角色卡、高级定义与标签管理（ST 1.19.1）
 
-> **定位与职责**：本篇唯一承载顶栏最右第 9【名片 `fa-address-card` · `角色管理`】的完整角色卡体系，包括顶部 4 图标（新建/本地导入/外部 URL/建群）、搜索与 11 种排序、网格视图与`快速热切换区`、`标签管理`文件夹与`批量编辑角色`、角色详情页操作排与`高级定义`（主/附加/聊天世界书、多开场白、角色备注与提示词覆盖），以及 `st.card.*` / `st.character.*` / `st.tag.*` 工具。玩家扮演马甲详见 [06-personas.md](06-personas.md)，群聊详见 [07-groups.md](07-groups.md)。
+> **定位与职责**：本篇唯一承载顶栏最右侧（左 9）【名片 `fa-address-card` · `角色管理`】的完整角色卡体系，包括顶部 4 图标（新建/本地导入/外部 URL/建群）、搜索与 11 种排序、网格视图与`快速热切换区`、`标签管理`文件夹与`批量编辑角色`、角色详情页操作排与`高级定义`（主/附加/聊天世界书、多开场白、角色备注与提示词覆盖），以及 `st.card.*` / `st.character.*` / `st.tag.*` 工具。玩家扮演马甲详见 [06-personas.md](06-personas.md)，群聊详见 [07-groups.md](07-groups.md)。
 
 ---
 
-## 1. 顶栏最右第 9 抽屉：`角色管理`（`#right-nav-panel`）
+## 1. 顶栏最右侧（左 9）抽屉：`角色管理`（`#right-nav-panel`）
 
-点击顶栏最右侧第 9 个**【带头像名片 `fa-address-card` · `角色管理`】**（未选角色时也可点欢迎页 `[角色管理]`），进入 **`选择/创建角色`** 面板。手机端抽屉会全屏覆蓋，选完或改完后**再点一下最右名片图标**收起回到聊天。
+点击顶栏最右侧（左起第 9 个，即顶栏最右边那个图标；严禁说成“右边数第 9 个”）**【带头像名片 `fa-address-card` · `角色管理`】**（未选角色时也可点欢迎页 `[角色管理]`），进入 **`选择/创建角色`** 面板。手机端抽屉会全屏覆蓋，选完或改完后**再点一下最右名片图标**收起回到聊天。
 
 ### 1.1 顶部 4 个核心操作图标（从左到右）
 
@@ -37,7 +37,7 @@
 
 ## 2. 角色详情页与 `高级定义`
 
-点进某张角色卡后，再次点击顶栏最右第 9 名片图标即可查看与编辑该角色详情（顶部实时显示 `Token 数` 与 `永久的` 常驻 Token 估算）：
+点进某张角色卡后，再次点击顶栏最右侧（左 9）名片图标即可查看与编辑该角色详情（顶部实时显示 `Token 数` 与 `永久的` 常驻 Token 估算）：
 
 ### 2.1 详情页顶部操作排
 
@@ -75,4 +75,7 @@
   - `st.card.preflight`（支持 PNG/JSON/CharX/YAML/BYAF，内存级安全检查依赖扩展、内嵌世界书与局部正则，零写入）。
 - **角色卡与标签管理**：
   - 只读：`st.character.list`、`st.character.inspect`（L1 摘要 + `runtimeReadiness`；L2 按需读指定字段/正则/脚本）、`st.character.chats`、`st.tag.list`；
-  - 写入（强制 `confirm: true`，自动落盘改前滚动快照，回执返回 `reloadRequired: true` 后自然提醒刷新页面生效）：`st.character.import`（自动提取并绑定内嵌 `character_book`）、`st.character.manage`（`create`/`rename`/`duplicate`/`edit_avatar` ≤12 MiB/`favorite`/`enable_card_runtime`）、`st.character.update`、`st.character.export`、`st.character.delete`（默认 `deleteChats: false` 保留聊天记录）、`st.tag.manage`（`create`/`update`/`delete`/`assign`/`unassign`/`set_favorite`）。
+  - 写入（强制 `confirm: true`，自动落盘改前滚动快照，回执返回 `reloadRequired: true` 后自然提醒刷新页面生效）：
+    - `st.card.create`（一步原子新建角色卡：静态校验必填项/敏感字段/世界书绿灯触发词/正则语法，生成含 `chara`+`ccv3` 双元数据的 `.png` 备份卡，可选编译零插件原生 `<StatusData>` 轻量状态栏——自动补齐第 0 楼开场白初值、`@D 0` 角色备注更新契约与三段 `<1,900` 字符局部正则，并一次完成官方导入、主世界书提取绑定、`character_allowed_regex` 放行与回读核验）；
+    - `st.character.import`（导入外部 `.png`/`.json`/`.charx`/`.yaml`/`.byaf` 卡片，含非空内嵌 `character_book` 时自动按上游规范落盘并绑定 `data.extensions.world`——同名同内容幂等复用，同名异内容自动防撞名顺延 `书名 (2)` 绝不覆盖既有世界书，并自动放行卡片正则/脚本白名单）；
+    - `st.character.manage`（`create`/`rename`/`duplicate`/`edit_avatar` ≤12 MiB/`favorite`/`enable_card_runtime`）、`st.character.update`、`st.character.export`、`st.character.delete`（默认 `deleteChats: false` 保留聊天记录）、`st.tag.manage`（`create`/`update`/`delete`/`assign`/`unassign`/`set_favorite`）。

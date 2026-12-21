@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -5,7 +6,17 @@ import { promisify } from "node:util";
 import type { NoraMcpConfig } from "../config.js";
 import { NoraRequestError } from "../errors.js";
 import type { NoraHttpClient } from "../http.js";
-import { parseCardForPreflight } from "./card-preflight.js";
+import {
+  buildAuthoredCardPng,
+  buildAuthoredSlug,
+  computeWorldbookEntriesDigest,
+  convertCharacterBookToWorldInfo,
+  type CreateAuthoredCardRequest,
+  hasValidImageMagic,
+  sanitizeWorldbookName,
+  validateAndPrepareAuthoredCard,
+} from "./card-authoring.js";
+import { parseCardForPreflight, readCardPayload } from "./card-preflight.js";
 import { assertNotCredentialPath, assertSafeRelativeSegment, buildAllowedImportRoots, resolveInsideAllowedRoots, resolveInsideRoot } from "./path-guard.js";
 import { redactSecrets } from "./redact.js";
 import {
@@ -46,7 +57,9 @@ const RESERVED_EXTENSION_NAMES = new Set([
 ]);
 
 const ALLOWED_CARD_EXTENSIONS = new Set([".png", ".json", ".charx", ".yaml", ".yml", ".byaf"]);
+const ALLOWED_AVATAR_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif"]);
 const MAX_CARD_IMPORT_BYTES = 64 * 1024 * 1024;
+const MAX_AVATAR_BYTES = 12 * 1024 * 1024;
 const MAX_PRESET_BYTES = 10 * 1024 * 1024;
 const MAX_THEME_BYTES = 2 * 1024 * 1024;
 const MAX_CSS_LENGTH = 50000;
@@ -505,7 +518,8 @@ export class VanillaStControlPlane {
     const initialProfile = classifyCardProfile(found);
     const needsFullCardCheck = isShallowCard
       || !foundHasData
-      || (!initialProfile.hasCharacterRegex && !initialProfile.hasTavernHelperScripts);
+      || (!initialProfile.hasCharacterRegex && !initialProfile.hasTavernHelperScripts)
+      || initialProfile.worldbookEntryCount === 0;
 
     let preflight: Awaited<ReturnType<typeof parseCardForPreflight>> | null = null;
     if (needsFullCardCheck) {
@@ -528,6 +542,104 @@ export class VanillaStControlPlane {
     const cardProfile = (hasHeavyFrontend || hasTavernHelperScripts)
       ? "heavy-frontend"
       : (hasRegexScripts ? "regex" : "standard");
+
+    const characterName = typeof found.name === "string" && found.name.trim()
+      ? found.name.trim()
+      : path.parse(importedAvatar).name;
+
+    // US-003: Extract & bind embedded data.character_book deterministically (idempotent reuse or non-colliding suffix)
+    const cardData = isRecord(cardForClassification.data) ? cardForClassification.data : {};
+    const cardExts = isRecord(cardData.extensions) ? cardData.extensions : {};
+    let embeddedBook: unknown = isRecord(cardData.character_book)
+      ? cardData.character_book
+      : (isRecord(cardForClassification.character_book) ? cardForClassification.character_book : null);
+    let currentBoundWorld = typeof cardExts.world === "string" ? cardExts.world.trim() : "";
+
+    if (!embeddedBook && preflight?.hasWorldbook) {
+      const localPayload = await readCardPayload(resolved).catch(() => null);
+      if (localPayload) {
+        const localData = isRecord(localPayload.rawCard.data) ? localPayload.rawCard.data : localPayload.rawCard;
+        if (isRecord(localData.character_book)) {
+          embeddedBook = localData.character_book;
+        }
+        if (!currentBoundWorld && isRecord(localData.extensions) && typeof localData.extensions.world === "string") {
+          currentBoundWorld = localData.extensions.world.trim();
+        }
+      }
+    }
+
+    const convertedBook = embeddedBook ? convertCharacterBookToWorldInfo(embeddedBook) : null;
+    let worldbook: string | null = currentBoundWorld || null;
+    let worldbookExtracted = false;
+    let worldbookBound = false;
+    let worldbookEntryCount = 0;
+
+    if (convertedBook && Object.keys(convertedBook.entries).length > 0) {
+      worldbookEntryCount = Object.keys(convertedBook.entries).length;
+      const embeddedName = isRecord(embeddedBook) && typeof embeddedBook.name === "string" ? embeddedBook.name : "";
+      const baseBookName = sanitizeWorldbookName(currentBoundWorld || embeddedName || characterName, characterName);
+      const targetDigest = computeWorldbookEntriesDigest(convertedBook.entries);
+
+      const listResp = await this.http.post("/api/worldinfo/list", {});
+      if (!Array.isArray(listResp)) {
+        throw new NoraRequestError("Worldbook list endpoint returned an invalid response.", "NORA_INVALID_RESPONSE");
+      }
+      const existingByLower = new Map<string, string>();
+      for (const item of listResp) {
+        if (!isRecord(item)) continue;
+        const name = String(item.file_id || item.name || "").trim();
+        if (name) existingByLower.set(name.toLowerCase(), name);
+      }
+
+      let resolvedBookName = baseBookName;
+      let reusedExisting = false;
+      let suffix = 1;
+      while (existingByLower.has(resolvedBookName.toLowerCase())) {
+        const existingActualName = existingByLower.get(resolvedBookName.toLowerCase())!;
+        const existingBook = await this.http.post("/api/worldinfo/get", { name: existingActualName }).catch(() => null);
+        const existingEntries = isRecord(existingBook) ? existingBook.entries : null;
+        if (existingEntries && computeWorldbookEntriesDigest(existingEntries) === targetDigest) {
+          resolvedBookName = existingActualName;
+          reusedExisting = true;
+          break;
+        }
+        suffix += 1;
+        if (suffix > 999) {
+          throw new NoraRequestError(`Could not allocate unique worldbook name for '${baseBookName}'.`, "NORA_WORLDBOOK_COLLISION");
+        }
+        resolvedBookName = assertSafeRelativeSegment(`${baseBookName} (${suffix})`, "worldbook name");
+      }
+
+      if (!reusedExisting) {
+        await this.http.post("/api/worldinfo/edit", {
+          name: resolvedBookName,
+          data: convertedBook,
+        });
+        const verifiedBook = await this.http.post("/api/worldinfo/get", { name: resolvedBookName });
+        if (!isRecord(verifiedBook) || !isRecord(verifiedBook.entries)) {
+          throw new NoraRequestError(`Extracted worldbook '${resolvedBookName}' failed readback verification.`, "NORA_WORLDBOOK_VERIFY_FAILED");
+        }
+      }
+
+      if (currentBoundWorld !== resolvedBookName) {
+        await this.http.post(
+          "/api/characters/merge-attributes",
+          {
+            avatar: importedAvatar,
+            data: {
+              extensions: {
+                world: resolvedBookName,
+              },
+            },
+          },
+          { acceptTextOk: true },
+        );
+      }
+
+      worldbook = resolvedBookName;
+      worldbookExtracted = !reusedExisting;
+      worldbookBound = true;
+    }
 
     let regexAllowed = false;
     let tavernHelperScriptAllowed = false;
@@ -552,12 +664,187 @@ export class VanillaStControlPlane {
       reloadRequired: true,
       fileName,
       avatar: importedAvatar,
-      characterName: typeof found.name === "string" ? found.name : path.parse(importedAvatar).name,
+      characterName,
       cardProfile,
+      worldbook,
+      worldbookExtracted,
+      worldbookBound,
+      worldbookEntryCount,
       regexAllowed,
       tavernHelperScriptAllowed,
       tavernHelperRenderEnabled,
       tavernHelperGlobalScriptsEnabled,
+    };
+  }
+
+  private async readValidatedAvatarForAuthoring(avatarFilePath: string): Promise<{
+    bytes: Buffer;
+    fileName: string;
+    isPng: boolean;
+  }> {
+    assertNotCredentialPath(avatarFilePath);
+    const resolved = await resolveInsideAllowedRoots(buildAllowedImportRoots(this.config), avatarFilePath, {
+      rejectSymlinkLeaf: true,
+      code: "NORA_IMPORT_PATH_DENIED",
+    });
+    const ext = path.extname(resolved).toLowerCase();
+    if (!ALLOWED_AVATAR_EXTENSIONS.has(ext)) {
+      throw new NoraRequestError("Avatar image must be a .png, .jpg/.jpeg, .webp, or .gif file.", "NORA_CARD_VALIDATION_FAILED");
+    }
+    const stat = await fs.stat(resolved);
+    if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_AVATAR_BYTES) {
+      throw new NoraRequestError("Avatar image must be a non-empty regular file up to 12 MiB.", "NORA_CARD_VALIDATION_FAILED");
+    }
+    const bytes = await fs.readFile(resolved);
+    const magic = hasValidImageMagic(bytes);
+    if (!magic.valid) {
+      throw new NoraRequestError("Avatar file content does not match a valid PNG/JPEG/WebP/GIF image.", "NORA_CARD_VALIDATION_FAILED");
+    }
+    return {
+      bytes,
+      fileName: assertSafeRelativeSegment(path.basename(resolved), "avatar filename"),
+      isPng: magic.isPng,
+    };
+  }
+
+  /**
+   * US-001 & US-002: One-step atomic character card authoring, dual-metadata PNG backup,
+   * official ST import, automatic worldbook extraction/binding, zero-plugin <StatusData> status bar
+   * compilation, character_allowed_regex authorization, pre-write snapshot, and readback verification.
+   */
+  async createAuthoredCard(request: CreateAuthoredCardRequest): Promise<Record<string, unknown>> {
+    assertConfirmed(request.confirm);
+
+    const prepared = validateAndPrepareAuthoredCard(request);
+    const avatarImage = request.avatarFilePath
+      ? await this.readValidatedAvatarForAuthoring(request.avatarFilePath)
+      : null;
+
+    // Build PNG bytes in memory first so corrupt custom PNG fails before any snapshot or write
+    const pngBytes = buildAuthoredCardPng(prepared.cardV2, avatarImage?.isPng ? avatarImage.bytes : undefined);
+
+    const preEditSnapshot = await capturePreEditSnapshot({
+      stateRoot: resolveSnapshotStateRoot(this.config),
+      domain: "character",
+      targetKey: prepared.name,
+      operation: "st.card.create",
+      state: {
+        action: "create_authored_card",
+        name: prepared.name,
+        worldbookName: prepared.worldbookName,
+        worldbookEntryCount: prepared.worldbookEntryCount,
+        regexScriptCount: prepared.regexScripts.length,
+        statusBarEnabled: prepared.statusBarEnabled,
+      },
+    });
+
+    const uploadBase = this.config.uploadRoot || resolveSnapshotStateRoot(this.config);
+    const authoredDir = path.join(uploadBase, "authored");
+    await fs.mkdir(authoredDir, { recursive: true, mode: 0o700 });
+
+    const slug = buildAuthoredSlug(prepared.name);
+    let artifactFileName = assertSafeRelativeSegment(`${slug}.png`, "authored artifact");
+    let artifactPath = await resolveInsideRoot(authoredDir, artifactFileName, {
+      mustExist: false,
+      rejectSymlinkLeaf: true,
+    });
+    const alreadyExists = await fs.access(artifactPath).then(() => true, () => false);
+    if (alreadyExists) {
+      artifactFileName = assertSafeRelativeSegment(
+        `${slug}-${Date.now()}-${crypto.randomBytes(2).toString("hex")}.png`,
+        "authored artifact",
+      );
+      artifactPath = await resolveInsideRoot(authoredDir, artifactFileName, {
+        mustExist: false,
+        rejectSymlinkLeaf: true,
+      });
+    }
+
+    const tmpPath = `${artifactPath}.tmp-${process.pid}-${crypto.randomUUID()}`;
+    const fh = await fs.open(tmpPath, "wx", 0o600);
+    try {
+      await fh.writeFile(pngBytes);
+      await fh.sync();
+    } finally {
+      await fh.close();
+    }
+    try {
+      await fs.rename(tmpPath, artifactPath);
+    } catch (error) {
+      await fs.unlink(tmpPath).catch(() => {});
+      throw error;
+    }
+
+    // Import via unified ST official import + worldbook extraction/binding + regex allowlist pipeline
+    // Omit preservedName so ST automatically disambiguates duplicate names without overwriting existing cards.
+    const importRes = await this.importCharacter({
+      filePath: artifactPath,
+      confirm: true,
+    });
+    const importedAvatar = String(importRes.avatar);
+
+    // If user supplied a non-PNG custom cover (JPG/WebP/GIF), apply it via /api/characters/edit-avatar
+    if (avatarImage && !avatarImage.isPng) {
+      const form = new FormData();
+      form.set("avatar", new Blob([new Uint8Array(avatarImage.bytes)]), avatarImage.fileName);
+      form.set("avatar_url", importedAvatar);
+      await this.http.post("/api/characters/edit-avatar", form, { acceptTextOk: true });
+    }
+
+    // Full readback verification of both character card and bound worldbook
+    const readback = await fetchCharacterCard(this.http, importedAvatar).catch(() => null);
+    if (!readback || !isRecord(readback.card)) {
+      throw new NoraRequestError(`Created character '${importedAvatar}' failed readback verification.`, "NORA_CARD_VERIFY_FAILED");
+    }
+    const readbackData = isRecord(readback.card.data) ? readback.card.data : {};
+    const readbackExts = isRecord(readbackData.extensions) ? readbackData.extensions : {};
+
+    const boundBook = typeof importRes.worldbook === "string" && importRes.worldbook ? importRes.worldbook : null;
+    if (boundBook) {
+      if (readbackExts.world !== boundBook) {
+        throw new NoraRequestError(
+          `Created character '${importedAvatar}' worldbook binding mismatch on readback.`,
+          "NORA_CARD_VERIFY_FAILED",
+        );
+      }
+      const verifiedBook = await this.http.post("/api/worldinfo/get", { name: boundBook }).catch(() => null);
+      if (!isRecord(verifiedBook) || !isRecord(verifiedBook.entries)) {
+        throw new NoraRequestError(
+          `Bound worldbook '${boundBook}' could not be verified on readback.`,
+          "NORA_CARD_VERIFY_FAILED",
+        );
+      }
+    }
+
+    if (prepared.regexScripts.length > 0) {
+      const actualRegex = Array.isArray(readbackExts.regex_scripts) ? readbackExts.regex_scripts : [];
+      if (actualRegex.length < prepared.regexScripts.length) {
+        throw new NoraRequestError(
+          `Created character '${importedAvatar}' regex scripts failed readback verification.`,
+          "NORA_CARD_VERIFY_FAILED",
+        );
+      }
+    }
+
+    return {
+      ok: true,
+      saved: true,
+      verified: true,
+      reloadRequired: true,
+      avatar: importedAvatar,
+      characterName: typeof readback.card.name === "string" && readback.card.name.trim()
+        ? readback.card.name.trim()
+        : prepared.name,
+      worldbook: boundBook,
+      worldbookExtracted: importRes.worldbookExtracted === true,
+      worldbookBound: importRes.worldbookBound === true,
+      worldbookEntryCount: typeof importRes.worldbookEntryCount === "number" ? importRes.worldbookEntryCount : 0,
+      regexScriptCount: prepared.regexScripts.length,
+      regexAllowed: importRes.regexAllowed === true,
+      statusBarEnabled: prepared.statusBarEnabled,
+      customAvatarApplied: Boolean(avatarImage),
+      artifactPath,
+      preEditSnapshot,
     };
   }
 
