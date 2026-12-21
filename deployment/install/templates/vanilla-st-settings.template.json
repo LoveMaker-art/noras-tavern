@@ -6,6 +6,13 @@
   "amount_gen": 512,
   "max_context": 32768,
   "swipes": true,
+  "background": {
+    "name": "__transparent.png",
+    "url": "url(\"backgrounds/__transparent.png\")",
+    "fitting": "classic",
+    "animation": false,
+    "sortOrder": "az"
+  },
   "power_user": {
     "theme": "Nora Mobile Comfort",
     "font_scale": 1.05,
@@ -46,6 +53,229 @@
     "top_p_openai": 0.95,
     "freq_pen_openai": 0,
     "pres_pen_openai": 0,
-    "top_k_openai": 0
+    "top_k_openai": 0,
+    "prompts": [
+      {
+        "name": "Main Prompt",
+        "system_prompt": true,
+        "role": "system",
+        "content": "Write {{char}}'s next reply in a fictional chat between {{char}} and {{user}}.",
+        "identifier": "main"
+      },
+      {
+        "name": "Auxiliary Prompt",
+        "system_prompt": true,
+        "role": "system",
+        "content": "",
+        "identifier": "nsfw"
+      },
+      {
+        "identifier": "dialogueExamples",
+        "name": "Chat Examples",
+        "system_prompt": true,
+        "marker": true
+      },
+      {
+        "name": "Post-History Instructions",
+        "system_prompt": true,
+        "role": "system",
+        "content": "",
+        "identifier": "jailbreak"
+      },
+      {
+        "identifier": "chatHistory",
+        "name": "Chat History",
+        "system_prompt": true,
+        "marker": true
+      },
+      {
+        "identifier": "worldInfoAfter",
+        "name": "World Info (after)",
+        "system_prompt": true,
+        "marker": true
+      },
+      {
+        "identifier": "worldInfoBefore",
+        "name": "World Info (before)",
+        "system_prompt": true,
+        "marker": true
+      },
+      {
+        "identifier": "enhanceDefinitions",
+        "role": "system",
+        "name": "Enhance Definitions",
+        "content": "If you have more knowledge of {{char}}, add to the character's lore and personality to enhance them but keep the Character Sheet's definitions absolute.",
+        "system_prompt": true,
+        "marker": false
+      },
+      {
+        "identifier": "charDescription",
+        "name": "Char Description",
+        "system_prompt": true,
+        "marker": true
+      },
+      {
+        "identifier": "charPersonality",
+        "name": "Char Personality",
+        "system_prompt": true,
+        "marker": true
+      },
+      {
+        "identifier": "scenario",
+        "name": "Scenario",
+        "system_prompt": true,
+        "marker": true
+      },
+      {
+        "identifier": "personaDescription",
+        "name": "Persona Description",
+        "system_prompt": true,
+        "marker": true
+      }
+    ],
+    "prompt_order": [
+      {
+        "character_id": 100000,
+        "order": [
+          {
+            "identifier": "main",
+            "enabled": true
+          },
+          {
+            "identifier": "worldInfoBefore",
+            "enabled": true
+          },
+          {
+            "identifier": "charDescription",
+            "enabled": true
+          },
+          {
+            "identifier": "charPersonality",
+            "enabled": true
+          },
+          {
+            "identifier": "scenario",
+            "enabled": true
+          },
+          {
+            "identifier": "enhanceDefinitions",
+            "enabled": false
+          },
+          {
+            "identifier": "nsfw",
+            "enabled": true
+          },
+          {
+            "identifier": "worldInfoAfter",
+            "enabled": true
+          },
+          {
+            "identifier": "dialogueExamples",
+            "enabled": true
+          },
+          {
+            "identifier": "chatHistory",
+            "enabled": true
+          },
+          {
+            "identifier": "jailbreak",
+            "enabled": true
+          }
+        ]
+      },
+      {
+        "character_id": 100001,
+        "order": [
+          {
+            "identifier": "main",
+            "enabled": true
+          },
+          {
+            "identifier": "worldInfoBefore",
+            "enabled": true
+          },
+          {
+            "identifier": "personaDescription",
+            "enabled": true
+          },
+          {
+            "identifier": "charDescription",
+            "enabled": true
+          },
+          {
+            "identifier": "charPersonality",
+            "enabled": true
+          },
+          {
+            "identifier": "scenario",
+            "enabled": true
+          },
+          {
+            "identifier": "enhanceDefinitions",
+            "enabled": false
+          },
+          {
+            "identifier": "nsfw",
+            "enabled": true
+          },
+          {
+            "identifier": "worldInfoAfter",
+            "enabled": true
+          },
+          {
+            "identifier": "dialogueExamples",
+            "enabled": true
+          },
+          {
+            "identifier": "chatHistory",
+            "enabled": true
+          },
+          {
+            "identifier": "jailbreak",
+            "enabled": true
+          }
+        ]
+      }
+    ],
+    "send_if_empty": "",
+    "impersonation_prompt": "[Write your next reply from the point of view of {{user}}, using the chat history so far as a guideline for the writing style of {{user}}. Write 1 reply only in internet RP style. Don't write as {{char}} or system. Don't describe actions of {{char}}.]",
+    "new_chat_prompt": "[Start a new Chat]",
+    "new_group_chat_prompt": "[Start a new group chat. Group members: {{group}}]",
+    "new_example_chat_prompt": "[Example Chat]",
+    "continue_nudge_prompt": "[Continue your last message without repeating its original content.]",
+    "group_nudge_prompt": "[Write the next reply only as {{char}}.]",
+    "wi_format": "{0}",
+    "scenario_format": "{{scenario}}",
+    "personality_format": "{{personality}}",
+    "assistant_prefill": "",
+    "assistant_impersonation": "",
+    "use_sysprompt": false,
+    "squash_system_messages": false,
+    "bias_preset_selected": "Default (none)",
+    "bias_presets": {
+      "Default (none)": [],
+      "Anti-bond": [
+        {
+          "id": "22154f79-dd98-41bc-8e34-87015d6a0eaf",
+          "text": " bond",
+          "value": -50
+        },
+        {
+          "id": "8ad2d5c4-d8ef-49e4-bc5e-13e7f4690e0f",
+          "text": " future",
+          "value": -50
+        },
+        {
+          "id": "52a4b280-0956-4940-ac52-4111f83e4046",
+          "text": " bonding",
+          "value": -50
+        },
+        {
+          "id": "e63037c7-c9d1-4724-ab2d-7756008b433b",
+          "text": " connection",
+          "value": -25
+        }
+      ]
+    }
   }
 }

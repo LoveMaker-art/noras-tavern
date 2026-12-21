@@ -1,10 +1,13 @@
 """Automated tests for US-001: manifest-driven vanilla SillyTavern 1.19.1 template."""
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
+import os
 import socket
 import sys
+import tarfile
 import tempfile
 from pathlib import Path
 import unittest
@@ -375,6 +378,358 @@ class VanillaStTemplateTests(unittest.TestCase):
         template_path = mod._template_path(manifest["settingsTemplateFile"])
         template_settings = json.loads(template_path.read_text(encoding="utf-8"))
         self.assertNotIn("tavern_helper", template_settings.get("extension_settings", {}))
+
+    @staticmethod
+    def _resolve_vanilla_st_archive() -> Path:
+        env_archive = os.environ.get("NORA_VANILLA_ST_ARCHIVE")
+        if env_archive:
+            candidate = Path(env_archive).expanduser().resolve()
+            if candidate.is_file():
+                return candidate
+        cache_dir = Path(os.environ.get("NORA_VANILLA_ST_CACHE") or (ROOT / ".cache/vanilla-st")).expanduser().resolve()
+        candidate = cache_dir / "nora-vanilla-st-1.19.1.tar.gz"
+        if candidate.is_file():
+            return candidate
+        fallback = ROOT / ".cache/vanilla-st/nora-vanilla-st-1.19.1.tar.gz"
+        if fallback.is_file():
+            return fallback
+        raise FileNotFoundError(
+            f"Locked vanilla ST archive not found at {candidate} (set NORA_VANILLA_ST_CACHE or NORA_VANILLA_ST_ARCHIVE)"
+        )
+
+    @classmethod
+    def _extract_upstream_content_tree(cls, dest_root: Path) -> Path:
+        archive = cls._resolve_vanilla_st_archive()
+        with tarfile.open(archive, "r:gz") as tf:
+            top_prefix = None
+            selected = []
+            for member in tf.getmembers():
+                parts = Path(member.name).parts
+                if not parts:
+                    continue
+                if top_prefix is None:
+                    top_prefix = parts[0]
+                rel = "/".join(parts[1:])
+                if rel in ("package.json", "server.js") or rel == "default/content" or rel.startswith("default/content/"):
+                    selected.append(member)
+            if not top_prefix:
+                raise RuntimeError(f"Empty vanilla ST archive: {archive}")
+            try:
+                tf.extractall(dest_root, members=selected, filter="data")
+            except TypeError:
+                tf.extractall(dest_root, members=selected)
+        return dest_root / top_prefix
+
+    def test_us001_locked_archive_full_non_demo_assets_and_settings_baseline(self):
+        """US-001: reconcile 100% of 16 non-demo types (165 files), standard dirs, and settings baseline against locked ST 1.19.1."""
+        mod = load_template_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            st_src = self._extract_upstream_content_tree(root / "upstream")
+            index_items = json.loads((st_src / "default/content/index.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(index_items), 169)
+
+            # Seed fake extension sources
+            src = root / "src"
+            for rel in ("app/native-extensions/JS-Slash-Runner-vanilla", "app/native-extensions/ST-Prompt-Template"):
+                (src / rel).mkdir(parents=True, exist_ok=True)
+                (src / rel / "manifest.json").write_text('{"display_name":"ext","js":"index.js"}', encoding="utf-8")
+
+            data_root = root / "vanilla-data"
+            report = mod.provision_vanilla_st_data(
+                data_root,
+                source_root=src,
+                st_source_dir=st_src,
+                port=8000,
+                config_path=root / "config.yaml",
+            )
+            self.assertTrue(report["ok"])
+            user_dir = data_root / "default-user"
+
+            # 1. All required ST 1.19.1 standard user directories exist
+            required_dirs = (
+                "characters",
+                "chats",
+                "worlds",
+                "User Avatars",
+                "backgrounds",
+                "OpenAI Settings",
+                "NovelAI Settings",
+                "KoboldAI Settings",
+                "TextGen Settings",
+                "themes",
+                "extensions",
+                "instruct",
+                "context",
+                "sysprompt",
+                "reasoning",
+                "backups",
+                "QuickReplies",
+                "movingUI",
+                "groups",
+                "group chats",
+                "assets",
+                "vectors",
+                "user",
+                "user/images",
+                "user/files",
+                "user/workflows",
+            )
+            for rel_dir in required_dirs:
+                self.assertIn(rel_dir, mod.STANDARD_USER_DIRECTORIES)
+                self.assertTrue((user_dir / rel_dir).is_dir(), f"Missing standard user dir: {rel_dir}")
+
+            # 2. Exact 1:1 reconciliation against default/content/index.json (excluding 4 demo/settings types)
+            excluded_types = {"character", "sprites", "world", "settings"}
+            user_type_map = {
+                "background": "backgrounds",
+                "avatar": "User Avatars",
+                "theme": "themes",
+                "workflow": "user/workflows",
+                "kobold_preset": "KoboldAI Settings",
+                "openai_preset": "OpenAI Settings",
+                "novel_preset": "NovelAI Settings",
+                "textgen_preset": "TextGen Settings",
+                "instruct": "instruct",
+                "context": "context",
+                "moving_ui": "movingUI",
+                "quick_replies": "QuickReplies",
+                "sysprompt": "sysprompt",
+                "reasoning": "reasoning",
+            }
+            global_type_map = {
+                "error_page": "_errors",
+                "stylesheet": "_css",
+            }
+            reconciled_count = 0
+            reconciled_types = set()
+            for entry in index_items:
+                ctype = entry["type"]
+                rel_fn = entry["filename"]
+                if ctype in excluded_types:
+                    continue
+                reconciled_types.add(ctype)
+                src_file = st_src / "default/content" / rel_fn
+                if ctype in user_type_map:
+                    dst_file = user_dir / user_type_map[ctype] / Path(rel_fn).name
+                elif ctype in global_type_map:
+                    dst_file = data_root / global_type_map[ctype] / Path(rel_fn).name
+                else:
+                    self.fail(f"Unexpected index.json type: {ctype}")
+                self.assertTrue(dst_file.is_file(), f"Missing seeded official asset ({ctype}): {dst_file}")
+                self.assertFalse(dst_file.is_symlink(), f"Seeded asset must not be a symlink: {dst_file}")
+                self.assertEqual(dst_file.read_bytes(), src_file.read_bytes(), f"Content mismatch for {rel_fn}")
+                reconciled_count += 1
+
+            self.assertEqual(len(reconciled_types), 16)
+            self.assertEqual(reconciled_count, 165)
+            self.assertEqual(report["seededAssets"]["filesAdded"], 165)
+
+            # Spot-check key official files explicitly referenced by US-001
+            self.assertTrue((user_dir / "OpenAI Settings/Default.json").is_file())
+            self.assertTrue((user_dir / "reasoning/DeepSeek.json").is_file())
+            self.assertTrue((user_dir / "themes/Dark Lite.json").is_file())
+            self.assertTrue((user_dir / "QuickReplies/Default.json").is_file())
+            self.assertTrue((user_dir / "movingUI/Default.json").is_file())
+            self.assertTrue((data_root / "_errors/unauthorized.html").is_file())
+            self.assertTrue((data_root / "_css/user.css").is_file())
+
+            # 3. Zero English demo character cards, sprites, or worlds copied
+            self.assertEqual(list((user_dir / "characters").iterdir()), [])
+            self.assertEqual(list((user_dir / "worlds").iterdir()), [])
+
+            # 4. settings.json carries full 12-block prompts, prompt_order, auxiliary format prompts,
+            #    bias_presets (Default (none) + Anti-bond), background defaults, and Nora cloud comfort params
+            settings = json.loads((user_dir / "settings.json").read_text(encoding="utf-8"))
+            self.assertEqual(settings["power_user"]["theme"], "Nora Mobile Comfort")
+            self.assertIs(settings["extension_settings"]["autoConnect"], False)
+
+            bg = settings.get("background")
+            self.assertIsInstance(bg, dict)
+            self.assertEqual(bg.get("name"), "__transparent.png")
+            self.assertEqual(bg.get("fitting"), "classic")
+
+            oai = settings["oai_settings"]
+            self.assertEqual(oai["preset_settings_openai"], "Default")
+            self.assertEqual(oai["openai_max_context"], 32768)
+            self.assertEqual(oai["openai_max_tokens"], 4096)
+
+            upstream_default_oai = json.loads(
+                (st_src / "default/content/presets/openai/Default.json").read_text(encoding="utf-8")
+            )
+            upstream_settings = json.loads(
+                (st_src / "default/content/settings.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(len(oai.get("prompts", [])), 12)
+            self.assertEqual(
+                [p["identifier"] for p in oai["prompts"]],
+                [p["identifier"] for p in upstream_default_oai["prompts"]],
+            )
+            self.assertEqual(oai.get("prompt_order"), upstream_default_oai["prompt_order"])
+            for aux_key in (
+                "send_if_empty",
+                "impersonation_prompt",
+                "new_chat_prompt",
+                "new_group_chat_prompt",
+                "new_example_chat_prompt",
+                "continue_nudge_prompt",
+                "wi_format",
+                "assistant_prefill",
+                "assistant_impersonation",
+                "use_sysprompt",
+                "squash_system_messages",
+            ):
+                self.assertEqual(oai.get(aux_key), upstream_settings["oai_settings"][aux_key])
+            for fmt_key in ("scenario_format", "personality_format", "group_nudge_prompt"):
+                self.assertEqual(oai.get(fmt_key), upstream_default_oai[fmt_key])
+            self.assertEqual(oai.get("bias_preset_selected"), "Default (none)")
+            self.assertIn("Default (none)", oai.get("bias_presets", {}))
+            self.assertIn("Anti-bond", oai.get("bias_presets", {}))
+            self.assertEqual(
+                oai["bias_presets"]["Anti-bond"],
+                upstream_settings["oai_settings"]["bias_presets"]["Anti-bond"],
+            )
+
+    def test_us001_incremental_rerun_preserves_user_modified_official_files_byte_for_byte(self):
+        """US-001: existing user-modified Default.json / Dark Lite.json / user.css must never be overwritten on upgrade."""
+        mod = load_template_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            st_src = self._extract_upstream_content_tree(root / "upstream")
+            src = root / "src"
+            for rel in ("app/native-extensions/JS-Slash-Runner-vanilla", "app/native-extensions/ST-Prompt-Template"):
+                (src / rel).mkdir(parents=True, exist_ok=True)
+                (src / rel / "manifest.json").write_text('{"display_name":"ext","js":"index.js"}', encoding="utf-8")
+
+            data_root = root / "vanilla-data"
+            user_dir = data_root / "default-user"
+            # Pre-seed user-customized versions of 3 official files before incremental upgrade
+            custom_default = user_dir / "OpenAI Settings/Default.json"
+            custom_theme = user_dir / "themes/Dark Lite.json"
+            custom_css = data_root / "_css/user.css"
+            custom_default.parent.mkdir(parents=True, exist_ok=True)
+            custom_theme.parent.mkdir(parents=True, exist_ok=True)
+            custom_css.parent.mkdir(parents=True, exist_ok=True)
+            custom_default.write_text('{"temperature": 0.77, "custom_marker": "user-owned"}\n', encoding="utf-8")
+            custom_theme.write_text('{"name": "Dark Lite", "main_text_color": "rgba(1,2,3,1)"}\n', encoding="utf-8")
+            custom_css.write_text("/* user-owned global css */\n", encoding="utf-8")
+
+            hashes_before = {
+                p: hashlib.sha256(p.read_bytes()).hexdigest()
+                for p in (custom_default, custom_theme, custom_css)
+            }
+
+            # Pre-seed a legacy beta.18 minimal settings.json with user customizations
+            legacy_settings = {
+                "username": "CustomUser",
+                "main_api": "openai",
+                "power_user": {"theme": "Dark Lite"},
+                "oai_settings": {
+                    "preset_settings_openai": "Default",
+                    "chat_completion_source": "custom",
+                    "custom_url": "https://my-proxy.example/v1",
+                    "openai_max_context": 65536,
+                    "temp_openai": 0.72,
+                },
+            }
+            (user_dir / "settings.json").write_text(json.dumps(legacy_settings), encoding="utf-8")
+
+            report = mod.provision_vanilla_st_data(
+                data_root,
+                source_root=src,
+                st_source_dir=st_src,
+                port=8000,
+                config_path=root / "config.yaml",
+                existing_mode="incremental",
+            )
+            self.assertTrue(report["ok"])
+            # 165 - 3 pre-existing files = 162 newly supplemented files
+            self.assertEqual(report["seededAssets"]["filesAdded"], 162)
+            for p, expected_hash in hashes_before.items():
+                self.assertEqual(hashlib.sha256(p.read_bytes()).hexdigest(), expected_hash)
+            # Missing official files were supplemented
+            self.assertTrue((user_dir / "reasoning/DeepSeek.json").is_file())
+            self.assertTrue((user_dir / "QuickReplies/Default.json").is_file())
+            self.assertTrue((data_root / "_errors/unauthorized.html").is_file())
+            # Legacy settings supplemented with 12-block prompts/background while keeping user overrides
+            upgraded_settings = json.loads((user_dir / "settings.json").read_text(encoding="utf-8"))
+            self.assertEqual(upgraded_settings["username"], "CustomUser")
+            self.assertEqual(upgraded_settings["power_user"]["theme"], "Dark Lite")
+            self.assertEqual(upgraded_settings["oai_settings"]["custom_url"], "https://my-proxy.example/v1")
+            self.assertEqual(upgraded_settings["oai_settings"]["openai_max_context"], 65536)
+            self.assertEqual(upgraded_settings["oai_settings"]["temp_openai"], 0.72)
+            self.assertEqual(len(upgraded_settings["oai_settings"]["prompts"]), 12)
+            self.assertEqual(upgraded_settings["background"]["name"], "__transparent.png")
+
+            # Second incremental run adds 0 files
+            report2 = mod.provision_vanilla_st_data(
+                data_root,
+                source_root=src,
+                st_source_dir=st_src,
+                port=8000,
+                config_path=root / "config.yaml",
+                existing_mode="incremental",
+            )
+            self.assertEqual(report2["seededAssets"]["filesAdded"], 0)
+            for p, expected_hash in hashes_before.items():
+                self.assertEqual(hashlib.sha256(p.read_bytes()).hexdigest(), expected_hash)
+
+    def test_us001_seed_default_assets_rejects_symlinks_and_path_traversal(self):
+        """US-001 security: index.json entries pointing to symlinks or escaping default/content must be rejected."""
+        mod = load_template_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            secret = root / "outside-secret.txt"
+            secret.write_text("SECRET_DO_NOT_COPY", encoding="utf-8")
+
+            # Case 1: path traversal in index.json
+            st_escape = root / "st-escape"
+            (st_escape / "default/content").mkdir(parents=True)
+            (st_escape / "default/content/index.json").write_text(
+                json.dumps([{"filename": "../../outside-secret.txt", "type": "theme"}]),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(RuntimeError, "escape|unsafe|traversal|逃逸|非法"):
+                mod.seed_default_assets(st_escape, root / "data1/default-user")
+
+            # Case 2: symlinked source file in default/content
+            st_symlink = root / "st-symlink"
+            (st_symlink / "default/content/themes").mkdir(parents=True)
+            link_src = st_symlink / "default/content/themes/Evil.json"
+            os.symlink(secret, link_src)
+            (st_symlink / "default/content/index.json").write_text(
+                json.dumps([{"filename": "themes/Evil.json", "type": "theme"}]),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(RuntimeError, "symlink|软链"):
+                mod.seed_default_assets(st_symlink, root / "data2/default-user")
+
+            # Case 3: symlinked target directory must be rejected
+            st_clean = root / "st-clean"
+            (st_clean / "default/content/themes").mkdir(parents=True)
+            (st_clean / "default/content/themes/Dark Lite.json").write_text('{"name":"Dark Lite"}', encoding="utf-8")
+            (st_clean / "default/content/index.json").write_text(
+                json.dumps([{"filename": "themes/Dark Lite.json", "type": "theme"}]),
+                encoding="utf-8",
+            )
+            outside_dir = root / "outside-dir"
+            outside_dir.mkdir()
+            data3_user = root / "data3/default-user"
+            data3_user.mkdir(parents=True)
+            os.symlink(outside_dir, data3_user / "themes")
+            with self.assertRaisesRegex(RuntimeError, "symlink|软链"):
+                mod.seed_default_assets(st_clean, data3_user)
+            self.assertFalse((outside_dir / "Dark Lite.json").exists())
+
+            # Case 4: dangling symlink at destination file is never overwritten or followed
+            data4_user = root / "data4/default-user"
+            (data4_user / "themes").mkdir(parents=True)
+            dangling_target = root / "never-create-me.json"
+            os.symlink(dangling_target, data4_user / "themes/Dark Lite.json")
+            res4 = mod.seed_default_assets(st_clean, data4_user)
+            self.assertEqual(res4["filesAdded"], 0)
+            self.assertTrue((data4_user / "themes/Dark Lite.json").is_symlink())
+            self.assertFalse(dangling_target.exists())
 
 
 if __name__ == "__main__":
