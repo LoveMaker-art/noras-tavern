@@ -161,7 +161,7 @@ class FirstInstallJournal:
     VANILLA_STATE = {'vanilla-st', 'vanilla-st-runtime', 'vanilla-st-mode.json'}
     STATE = {name.removeprefix('tavern-state/') for name in TAVERN if name.startswith('tavern-state/')}
     LEGACY_STATE = STATE - VANILLA_STATE
-    HERMES = _recovery.MANAGED | {'config.yaml', 'AGENTS.md', 'AGENTS.md.bak', 'nora-instance.json',
+    HERMES = _recovery.MANAGED | {'config.yaml', '.ignore', 'AGENTS.md', 'AGENTS.md.bak', 'nora-instance.json',
         'hooks/tavern-liveware-register', 'plugins/nora-voice-echo', 'plugins/nora-st-wiki', 'clawchat/greeting.md', 'clawchat/nora-greeting.json',
         'clawchat/greeting.nora-example.md', 'plugins/clawchat/clawchat_gateway/adapter.py',
         'plugins/clawchat/clawchat_gateway/storage.py'} | {'skills/' + name for name in _recovery.SKILLS}
@@ -703,7 +703,7 @@ class FirstInstallJournal:
                 or item['path'] in {'tavern-state/native-runtime/runs', 'tavern-state/native-runtime/dependencies.json',
                     'tavern-state/native-runtime/ready.json', 'tavern-state/vanilla-st',
                     'tavern-state/vanilla-st-runtime', 'tavern-state/vanilla-st-mode.json'})
-        return item['path'] in self.HERMES - {'config.yaml', 'AGENTS.md', 'AGENTS.md.bak', 'SOUL.md', 'SOUL.md.bak',
+        return item['path'] in self.HERMES - {'config.yaml', '.ignore', 'AGENTS.md', 'AGENTS.md.bak', 'SOUL.md', 'SOUL.md.bak',
             'SOUL.nora-tavern.example.md', 'clawchat/greeting.md', 'clawchat/greeting.nora-example.md', 'cron/jobs.json'}
 
     def restore(self, *, stop=None):
@@ -1650,6 +1650,7 @@ def _install(args, operation_id, context_ref) -> dict:
             ]
         hermes_targets = [
             hermes_home / "config.yaml",
+            hermes_home / ".ignore",
             hermes_home / "AGENTS.md",
             hermes_home / "AGENTS.md.bak",
             hermes_home / "SOUL.md",
@@ -1703,6 +1704,28 @@ def _install(args, operation_id, context_ref) -> dict:
                 if vanilla_mode else render_mcp(hermes_home, install_root, args.port)
             )
             journal.apply_bytes(hermes_home / "config.yaml", mcp_bytes, mode=0o600)
+            hygiene_path = HERE.parent / "updater/hermes_context_hygiene.py"
+            if not hygiene_path.is_file():
+                hygiene_path = HERE.parent / "shared/hermes_context_hygiene.py"
+            if hygiene_path.is_file():
+                hygiene_mod = module_at("first_install_hermes_context_hygiene", hygiene_path)
+                if hasattr(hygiene_mod, "render_hermes_ignore_text"):
+                    ignore_target = hermes_home / ".ignore"
+                    if ignore_target.is_symlink():
+                        raise RuntimeError("Hermes .ignore must not be a symlink")
+                    if not ignore_target.resolve().is_relative_to(hermes_home.resolve()):
+                        raise RuntimeError("Hermes .ignore path must stay inside Hermes home")
+                    if ignore_target.exists() and not ignore_target.is_file():
+                        raise RuntimeError("Hermes .ignore must be a regular file")
+                    existing_ignore = (
+                        ignore_target.read_text(encoding="utf-8", errors="replace")
+                        if ignore_target.is_file() else None
+                    )
+                    journal.apply_bytes(
+                        ignore_target,
+                        hygiene_mod.render_hermes_ignore_text(existing_ignore).encode("utf-8"),
+                        mode=0o644,
+                    )
             soul = install_soul(hermes_home, source, replace=args.replace_soul, dedicated=dedicated, journal=journal)
             if dedicated:
                 system = module_at("nora_install_system", HERE / "nora_system.py")

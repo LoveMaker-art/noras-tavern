@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | `AGENTS.md` | `shared/managed_context.py::install_agents` | 拒绝空文档／旧片段；变化前原子写 `.bak` |
 | `SOUL.md` / `greeting.md` | `shared/managed_context.py::prepare_soul`、`prepare_greeting` | 规范化 SHA-256 精确命中已知官方稿或上游默认才备份升级；用户改 1 字即 100% 保留并落旁侧参考稿 |
-| `config.yaml` 上下文瘦身 | `shared/hermes_context_hygiene.py::apply_hermes_context_hygiene` | 幂等关编程纪律、6 工具集与 57 技能，条件关 `holographic`（`facts==0`），注册 `nora-voice-echo` 与 `nora-st-wiki`（各自独立尊重 `plugins.disabled`），并在未自配搜索后端/第三方密钥时默认收敛 `web.backend: "exa"` 走免密钥免费搜索环（不默认消耗平台计费搜索） |
+| `config.yaml` 上下文瘦身与 `.ignore` 隔离 | `shared/hermes_context_hygiene.py::apply_hermes_context_hygiene` | 幂等关编程纪律、6 工具集（禁用云端必崩 `browser`，放行受控单层 `delegation` 且缺省补齐 `max_spawn_depth: 1`/`inherit_mcp_toolsets: true`）与 57 技能，条件关 `holographic`（`facts==0`），注册 `nora-voice-echo` 与 `nora-st-wiki`（独立尊重 `plugins.disabled`），默认收敛 `web.backend: "exa"` 免密钥免费搜索环，并幂等维护受管 `HERMES_HOME/.ignore`（排除 `apps/`、`ops/`、`logs/`、`tavern-state/`、`backups/`、`tavern-backups/`、`tavern-updates/`、`installer/`、`sessions/`、`cache/`，拒软链逃逸且保留用户行） |
 | 云端空白 ST 默认 API | `runtime/vanilla-st-default-api.mjs::ensureDefaultVanillaStApi` | 启动 ST 前同步预接 `providers.clawling`；老用户 100% 跳过，改配即永久 `userOverridden: true` |
 
 ## 脚本状态清册（按源码核对）
@@ -47,7 +47,7 @@
 | 文件 | 状态 | 职责说明 |
 | --- | --- | --- |
 | `managed_context.py` | v3.0 在役 | `AGENTS.md` 全文托管、`SOUL.md`／`greeting.md` 无损升级与 `.bak` 事务 |
-| `hermes_context_hygiene.py` | v3.0 在役 | Hermes `config.yaml` 幂等上下文瘦身、`nora-voice-echo`／`nora-st-wiki` 注册与默认免密钥 `exa` 免费搜索环收敛（未自配搜索后端/密钥时不默认消耗平台计费搜索；[ADR 0017](../docs/adr/0017-hermes-native-context-hygiene-and-lossless-soul-upgrade.md)、[ADR 0018](../docs/adr/0018-section-level-bm25-st-wiki-search-plugin.md)） |
+| `hermes_context_hygiene.py` | v3.0 在役 | Hermes `config.yaml` 幂等上下文瘦身、受控单层 `delegation` 放行与 `browser` 禁用、`HERMES_HOME/.ignore` 物理搜索隔离、`nora-voice-echo`／`nora-st-wiki` 注册与默认免密钥 `exa` 免费搜索环收敛（[ADR 0017](../docs/adr/0017-hermes-native-context-hygiene-and-lossless-soul-upgrade.md)、[ADR 0018](../docs/adr/0018-section-level-bm25-st-wiki-search-plugin.md)、[ADR 0021](../docs/adr/0021-background-heavy-delegation-and-typed-st-settings.md)） |
 | `nora_system.py` | v3.0 在役 | 实例配置、MCP、插件与受管内容编排及健康核验 |
 | `liveware_integration.py` / `liveware_notice.py` | v3.0 在役 | 单一私有 `SillyTavern` Liveware 注册、核验与通知构造 |
 | `service_manager.py` / `runtime_process.py` | v3.0 在役 | `supervisord`/本机服务启停、进程身份与文件锁 |

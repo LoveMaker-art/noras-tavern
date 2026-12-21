@@ -18,15 +18,35 @@ MANAGED_AGENT_FLAGS = {
     "parallel_tool_call_guidance": True,
 }
 
-# 6 pure coding / desktop-automation toolsets disabled for Nora Tavern.
-# Retains browser, cronjob, web, vision, terminal, file, memory, skills, nora-mcp.
+# 6 coding / desktop-automation / headless-browser toolsets disabled for Nora Tavern.
+# Retains delegation (controlled single-depth async heavy tasks), cronjob, web, vision, terminal, file, memory, skills, nora-mcp.
 MANAGED_DISABLED_TOOLSETS = (
     "code_execution",
-    "delegation",
+    "browser",
     "todo",
     "kanban",
     "desktop_ui",
     "computer_use",
+)
+
+MANAGED_DELEGATION_DEFAULTS = {
+    "max_spawn_depth": 1,
+    "inherit_mcp_toolsets": True,
+}
+
+MANAGED_IGNORE_BEGIN = "# BEGIN NORA TAVERN MANAGED IGNORE"
+MANAGED_IGNORE_END = "# END NORA TAVERN MANAGED IGNORE"
+MANAGED_IGNORE_ENTRIES = (
+    "apps/",
+    "ops/",
+    "logs/",
+    "tavern-state/",
+    "backups/",
+    "tavern-backups/",
+    "tavern-updates/",
+    "installer/",
+    "sessions/",
+    "cache/",
 )
 
 MANAGED_SKILLS_CREATION_NUDGE_INTERVAL = 0
@@ -398,11 +418,33 @@ def merge_hermes_context_hygiene(
     else:
         raise RuntimeError("Hermes 配置格式无效，未修改配置")
 
-    # 1. Agent discipline switches + 6 disabled programming/desktop toolsets
+    # 1. Agent discipline switches + 6 disabled coding/desktop/browser toolsets
+    #    Smoothly unblock legacy managed "delegation" unless user explicitly set delegation.enabled: false.
+    raw_delegation = merged.get("delegation")
+    if raw_delegation is not None and not isinstance(raw_delegation, dict):
+        raise RuntimeError("Hermes 配置项 delegation 格式无效，未修改配置")
+    delegation_explicitly_disabled = (
+        isinstance(raw_delegation, dict) and raw_delegation.get("enabled") is False
+    )
+
     agent = _ensure_mapping(merged, "agent")
     for flag, flag_value in MANAGED_AGENT_FLAGS.items():
         agent[flag] = flag_value
-    _merge_unique_list(agent, "disabled_toolsets", MANAGED_DISABLED_TOOLSETS)
+    disabled_toolsets = _merge_unique_list(agent, "disabled_toolsets", MANAGED_DISABLED_TOOLSETS)
+    if delegation_explicitly_disabled:
+        delegation_action = "respected-user-disabled"
+    elif "delegation" in disabled_toolsets:
+        agent["disabled_toolsets"] = [t for t in disabled_toolsets if t != "delegation"]
+        delegation_action = "unblocked-legacy"
+    else:
+        delegation_action = "enabled"
+
+    # Controlled single-depth delegation defaults (only when keys are absent; never overwrite user values,
+    # never touch reasoning_effort, and never inject hardcoded status_phrases).
+    delegation = _ensure_mapping(merged, "delegation")
+    for d_key, d_default in MANAGED_DELEGATION_DEFAULTS.items():
+        if d_key not in delegation:
+            delegation[d_key] = d_default
 
     # 2. Skills creation nudge off + exact 45 unrelated built-in skills disabled
     skills = _ensure_mapping(merged, "skills")
@@ -478,8 +520,61 @@ def merge_hermes_context_hygiene(
         "voiceEchoPlugin": voice_echo_status,
         "stWikiPlugin": st_wiki_status,
         "webBackendAction": web_backend_action,
+        "delegationAction": delegation_action,
     }
     return merged, report
+
+
+def render_hermes_ignore_text(existing_text: str | None = None) -> str:
+    """Idempotently render HERMES_HOME/.ignore preserving user custom lines outside the managed block."""
+    managed_block = "\n".join([
+        MANAGED_IGNORE_BEGIN,
+        "# Managed by Nora Tavern — keeps Hermes search_files out of runtime packages, logs, and ST state.",
+        *MANAGED_IGNORE_ENTRIES,
+        MANAGED_IGNORE_END,
+    ])
+    if not existing_text:
+        return managed_block + "\n"
+
+    normalized = existing_text.replace("\r\n", "\n")
+    begin_idx = normalized.find(MANAGED_IGNORE_BEGIN)
+    end_idx = normalized.find(MANAGED_IGNORE_END, begin_idx) if begin_idx >= 0 else -1
+    if begin_idx >= 0 and end_idx >= begin_idx:
+        before = normalized[:begin_idx]
+        after = normalized[end_idx + len(MANAGED_IGNORE_END):]
+        combined = before + managed_block + after
+        return combined if combined.endswith("\n") else combined + "\n"
+
+    base = normalized.rstrip("\n")
+    return f"{base}\n\n{managed_block}\n"
+
+
+def sync_hermes_ignore(hermes_home: str | Path) -> dict:
+    """Idempotently maintain HERMES_HOME/.ignore with symlink-escape rejection and 0o644 atomic write."""
+    home = Path(hermes_home).resolve()
+    target = home / ".ignore"
+    if target.is_symlink():
+        raise RuntimeError("Hermes .ignore must not be a symlink")
+    try:
+        resolved = target.resolve()
+    except OSError as error:
+        raise RuntimeError(f"无法解析 Hermes .ignore 路径: {error}") from error
+    if not resolved.is_relative_to(home):
+        raise RuntimeError("Hermes .ignore path must stay inside Hermes home")
+    if target.exists() and not target.is_file():
+        raise RuntimeError("Hermes .ignore must be a regular file")
+
+    existed = target.is_file()
+    existing_bytes = target.read_bytes() if existed else None
+    existing_text = existing_bytes.decode("utf-8", errors="replace") if existing_bytes is not None else None
+    rendered_bytes = render_hermes_ignore_text(existing_text).encode("utf-8")
+    changed = (not existed) or (existing_bytes != rendered_bytes)
+    if changed:
+        _atomic_write(target, rendered_bytes, mode=0o644)
+    return {
+        "path": str(target),
+        "changed": changed,
+    }
 
 
 def apply_hermes_context_hygiene(
@@ -487,7 +582,7 @@ def apply_hermes_context_hygiene(
     *,
     config_path: str | Path | None = None,
 ) -> dict:
-    """Read, merge, and atomically write HERMES_HOME/config.yaml if changed."""
+    """Read, merge, and atomically write HERMES_HOME/config.yaml and HERMES_HOME/.ignore if changed."""
     home = Path(hermes_home).resolve()
     if config_path is None:
         target = home / "config.yaml"
@@ -510,12 +605,18 @@ def apply_hermes_context_hygiene(
     merged, report = merge_hermes_context_hygiene(parsed, home)
     rendered = yaml.safe_dump(merged, allow_unicode=True, sort_keys=False).encode("utf-8")
 
-    changed = (not existed) or (parsed != merged)
-    if changed:
+    config_changed = (not existed) or (parsed != merged)
+    if config_changed:
         _atomic_write(target, rendered, mode=0o600)
+
+    ignore_report = sync_hermes_ignore(home)
+    changed = config_changed or ignore_report["changed"]
 
     return {
         **report,
         "changed": changed,
+        "configChanged": config_changed,
+        "ignoreChanged": ignore_report["changed"],
+        "ignorePath": ignore_report["path"],
         "path": str(target),
     }

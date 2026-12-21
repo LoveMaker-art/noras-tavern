@@ -5,6 +5,8 @@ import { assertSafeRelativeSegment } from "./path-guard.js";
 import { asStringArray, assertNoSensitiveFields, isRecord, isSensitiveKeyName } from "./st-helpers.js";
 
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+export const NORA_PLACEHOLDER_AVATAR_KEYWORD = "nora_placeholder_avatar";
+export const NORA_PLACEHOLDER_AVATAR_VALUE = "1";
 const DEFAULT_WI_DEPTH = 4;
 const DEFAULT_WI_WEIGHT = 100;
 const STATUS_BAR_MAX_FIELDS = 8;
@@ -46,6 +48,7 @@ export interface AuthoredWorldbookEntryInput {
   secondary_keys?: string[];
   keysecondary?: string[];
   comment?: string;
+  title?: string;
   name?: string;
   content: string;
   constant?: boolean;
@@ -339,6 +342,83 @@ export function generateDefaultCoverPng(seedText = "Nora"): Buffer {
     PNG_SIGNATURE,
     encodePngChunk("IHDR", ihdr),
     encodePngChunk("IDAT", idat),
+    encodePngTextChunk(NORA_PLACEHOLDER_AVATAR_KEYWORD, NORA_PLACEHOLDER_AVATAR_VALUE),
+    encodePngChunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+/**
+ * Inspect whether a PNG buffer carries Nora's read-only placeholder avatar marker
+ * (`tEXt` chunk `nora_placeholder_avatar="1"`). Never throws on non-PNG or malformed input.
+ */
+export function hasPlaceholderAvatarMarker(buffer: Buffer): boolean {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 24) return false;
+  if (!buffer.subarray(0, 8).equals(PNG_SIGNATURE)) return false;
+
+  let offset = 8;
+  while (offset + 12 <= buffer.length) {
+    const len = buffer.readUInt32BE(offset);
+    const type = buffer.subarray(offset + 4, offset + 8).toString("latin1");
+    const dataStart = offset + 8;
+    const dataEnd = dataStart + len;
+    if (dataEnd + 4 > buffer.length) return false;
+
+    if (type === "tEXt") {
+      const data = buffer.subarray(dataStart, dataEnd);
+      const sep = data.indexOf(0);
+      if (sep > 0) {
+        const keyword = data.subarray(0, sep).toString("latin1");
+        const value = data.subarray(sep + 1).toString("latin1");
+        if (keyword === NORA_PLACEHOLDER_AVATAR_KEYWORD && value === NORA_PLACEHOLDER_AVATAR_VALUE) {
+          return true;
+        }
+      }
+    }
+    if (type === "IEND") break;
+    offset = dataEnd + 4;
+  }
+  return false;
+}
+
+/**
+ * Non-destructively append Nora's read-only `nora_placeholder_avatar="1"` `tEXt` chunk
+ * right before `IEND` in a valid PNG buffer (preserving all existing pixel/chara/ccv3 chunks).
+ */
+export function stampPlaceholderAvatarChunk(pngBytes: Buffer): Buffer {
+  if (hasPlaceholderAvatarMarker(pngBytes)) return pngBytes;
+  if (!Buffer.isBuffer(pngBytes) || pngBytes.length < 24 || !pngBytes.subarray(0, 8).equals(PNG_SIGNATURE)) {
+    throw validationError("Cannot stamp placeholder avatar marker onto non-PNG data.");
+  }
+  const keptChunks: Buffer[] = [];
+  let sawIhdr = false;
+  let sawIend = false;
+  let offset = 8;
+  while (offset < pngBytes.length) {
+    if (offset + 12 > pngBytes.length) {
+      throw validationError("Corrupt PNG chunk table while stamping placeholder avatar marker.");
+    }
+    const len = pngBytes.readUInt32BE(offset);
+    const type = pngBytes.subarray(offset + 4, offset + 8).toString("latin1");
+    const dataStart = offset + 8;
+    const dataEnd = dataStart + len;
+    if (dataEnd + 4 > pngBytes.length) {
+      throw validationError(`Corrupt PNG chunk length for ${type}.`);
+    }
+    if (type === "IHDR") sawIhdr = true;
+    if (type === "IEND") {
+      sawIend = true;
+      break;
+    }
+    keptChunks.push(pngBytes.subarray(offset, dataEnd + 4));
+    offset = dataEnd + 4;
+  }
+  if (!sawIhdr || !sawIend) {
+    throw validationError("PNG avatar is missing IHDR or IEND chunk.");
+  }
+  return Buffer.concat([
+    PNG_SIGNATURE,
+    ...keptChunks,
+    encodePngTextChunk(NORA_PLACEHOLDER_AVATAR_KEYWORD, NORA_PLACEHOLDER_AVATAR_VALUE),
     encodePngChunk("IEND", Buffer.alloc(0)),
   ]);
 }
@@ -485,7 +565,9 @@ export function convertCharacterBookToWorldInfo(characterBook: unknown): Convert
       : (Array.isArray(entry.keysecondary) ? asStringArray(entry.keysecondary) : []);
     const comment = typeof entry.comment === "string"
       ? entry.comment
-      : (typeof entry.name === "string" ? entry.name : "");
+      : (typeof entry.title === "string"
+        ? entry.title
+        : (typeof entry.name === "string" ? entry.name : ""));
     const content = typeof entry.content === "string" ? entry.content : "";
 
     const order = typeof entry.insertion_order === "number" && Number.isFinite(entry.insertion_order)
@@ -957,7 +1039,9 @@ function normalizeAuthoredWorldbook(
 
     const comment = typeof raw.comment === "string"
       ? raw.comment
-      : (typeof raw.name === "string" ? raw.name : "");
+      : (typeof raw.title === "string"
+        ? raw.title
+        : (typeof raw.name === "string" ? raw.name : ""));
 
     const rawExtensions = isRecord(raw.extensions) ? structuredClone(raw.extensions) : {};
     if (typeof raw.position === "number" && Number.isInteger(raw.position)) {

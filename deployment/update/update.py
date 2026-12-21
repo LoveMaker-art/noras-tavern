@@ -2764,6 +2764,8 @@ def _install_vanilla_st(
                 install_agents(hermes_home, desired_agents)
             if config_changed:
                 atomic(config_path, mcp_config, before_replace=lambda: require_config_input(config_path, config_source))
+            if hasattr(_hermes_context_hygiene, "sync_hermes_ignore"):
+                _hermes_context_hygiene.sync_hermes_ignore(hermes_home)
 
             # Normalize nora-instance.json so pilot installs (e.g. apps/sillytavern-standalone) align with apps/sillytavern-vanilla
             instance_marker = hermes_home / "nora-instance.json"
@@ -2877,6 +2879,8 @@ def _install_vanilla_st(
             # Normalize full 2.0 MCP config (preserving 8000, TAVERN_BASE_URL, NORA_MCP_RUNTIME_MODE, NORA_MCP_HERMES_HOME)
             final_mcp = render_mcp(hermes_home, install_root, target_port, runtime_mode="vanilla-st")
             atomic(config_path, final_mcp)
+            if hasattr(_hermes_context_hygiene, "sync_hermes_ignore"):
+                _hermes_context_hygiene.sync_hermes_ignore(hermes_home)
             migration = mig_result
             liveware = mig_result.get("liveware") or {"status": "updated", "mode": "vanilla-st"}
             health = mig_result.get("health") or {"ok": True}

@@ -26,6 +26,7 @@ ADR 保留作出决策时的背景、备选项和取舍。当前适用范围同�
 | [ADR 0018: 基于零依赖小节级加权 BM25 插件的 SillyTavern 1.19.1 Wiki 自动检索与 AGENTS.md 零文件名解耦](0018-section-level-bm25-st-wiki-search-plugin.md) | Accepted；新增零依赖受管插件 `nora-st-wiki`（首轮直出 `st_wiki_search`，`mtime_ns` 热刷新 + 加权 BM25 + 俗称同义词 + `queries` 跨篇聚合 + 宽泛保底），彻底清除 `nora/AGENTS.md` 死文件名列表并收敛回 `<= 30` 行 / `<= 2,200` 字符。 |
 | [ADR 0019: 原版 SillyTavern 一步原子制卡入库、零插件原生状态栏编译与导卡自动绑书](0019-atomic-st-card-authoring-and-worldbook-binding.md) | Accepted；新增 `st.card.create` 一步原子制卡与零插件 `<StatusData>` 原生状态栏编译（`<1,900` 字符三段局部正则 + `@D 0` `depth_prompt`），修复 `st.character.import` 按 ST `1.19.1` `convertCharacterBook` 1:1 自动提取与防撞名真绑主世界书，并在 `nora-cardforge` 实施轻重分流。 |
 | [ADR 0020: 跨重启持久恢复身份契约、3.0 独立更新事务状态机与单一真源发布渠道解析](0020-cross-restart-recovery-identity-and-v3-updater-state-machine.md) | Accepted；区分同进程 `st_dev` 防竞态与跨重启一致单射 `device_map + st_ino + SHA-256` 持久身份；落地 2.x 历史已落地失败事务 6 重全量核验归档、3.0 `vanilla-st` `schema: 2` 独立状态机与 `recover_vanilla_st`、声明式 `SwapItem`、1.x→2.0 退场后置逆序回滚及单一真源 `release_channel.py` 4 级解析契约。 |
+| [ADR 0021: 重活后台受控异步交办、全仓 ST 内置设置强类型水合与平台边界收口](0021-background-heavy-delegation-and-typed-st-settings.md) | Accepted；放开受控单层 Hermes `delegation`（`max_spawn_depth: 1`、`inherit_mcp_toolsets: true`）、禁用云端必崩 `browser` 并受管维护 `HERMES_HOME/.ignore`；集中实现 7 个 ST `1.19.1` 内置配置工具默认值内存水合、强类型 Schema 与 `NORA_*_UNKNOWN_KEYS` 未知键硬拦；收敛 `st.card.create` 纯创作参数面并新增占位头像 `avatarStatus` 自解释；确立平台默认线路换模型方案 A 与 Milo 首次提及入口定语。 |
 
 <a id="core-scope"></a>
 ## 核心适用范围与来源

@@ -27,6 +27,7 @@ import {
   stripSensitiveFields,
   truncateText,
 } from "./st-helpers.js";
+import { validatePresetPayload } from "./st-builtin-defaults.js";
 
 export type PresetApiId =
   | "openai"
@@ -638,6 +639,7 @@ export class StPresetsRegexQrPlane {
 
     if (request.preset !== undefined) {
       assertNoSensitiveFields(request.preset, "preset");
+      validatePresetPayload(apiId, request.preset);
     }
     if (request.sampling !== undefined) {
       assertNoSensitiveFields(request.sampling, "sampling");

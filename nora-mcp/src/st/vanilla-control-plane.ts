@@ -12,10 +12,13 @@ import {
   computeWorldbookEntriesDigest,
   convertCharacterBookToWorldInfo,
   type CreateAuthoredCardRequest,
+  hasPlaceholderAvatarMarker,
   hasValidImageMagic,
   sanitizeWorldbookName,
+  stampPlaceholderAvatarChunk,
   validateAndPrepareAuthoredCard,
 } from "./card-authoring.js";
+import { ST_THEME_DEFAULT_SETTINGS, validateThemePayload } from "./st-builtin-defaults.js";
 import { parseCardForPreflight, readCardPayload } from "./card-preflight.js";
 import { assertNotCredentialPath, assertSafeRelativeSegment, buildAllowedImportRoots, resolveInsideAllowedRoots, resolveInsideRoot } from "./path-guard.js";
 import { redactSecrets } from "./redact.js";
@@ -783,12 +786,43 @@ export class VanillaStControlPlane {
     });
     const importedAvatar = String(importRes.avatar);
 
-    // If user supplied a non-PNG custom cover (JPG/WebP/GIF), apply it via /api/characters/edit-avatar
+    // If user supplied a non-PNG custom cover (JPG/WebP/GIF), apply it via /api/characters/edit-avatar.
+    // Otherwise, when Nora's default placeholder cover was used, real SillyTavern's Jimp re-encoding
+    // during /api/characters/import strips ancillary tEXt chunks — re-stamp ONLY the read-only
+    // `nora_placeholder_avatar="1"` tEXt marker onto the imported PNG without altering pixels/chara/ccv3.
     if (avatarImage && !avatarImage.isPng) {
       const form = new FormData();
       form.set("avatar", new Blob([new Uint8Array(avatarImage.bytes)]), avatarImage.fileName);
       form.set("avatar_url", importedAvatar);
       await this.http.post("/api/characters/edit-avatar", form, { acceptTextOk: true });
+    } else if (!avatarImage) {
+      try {
+        const charactersDir = path.join(this.config.userDataRoot, "characters");
+        const importedPngPath = await resolveInsideRoot(charactersDir, importedAvatar, {
+          mustExist: true,
+          rejectSymlinkLeaf: true,
+        });
+        const importedBytes = await fs.readFile(importedPngPath);
+        if (!hasPlaceholderAvatarMarker(importedBytes)) {
+          const stamped = stampPlaceholderAvatarChunk(importedBytes);
+          const stampTmp = `${importedPngPath}.tmp-${process.pid}-${crypto.randomUUID()}`;
+          const stampFh = await fs.open(stampTmp, "wx", 0o644);
+          try {
+            await stampFh.writeFile(stamped);
+            await stampFh.sync();
+          } finally {
+            await stampFh.close();
+          }
+          try {
+            await fs.rename(stampTmp, importedPngPath);
+          } catch (renameErr) {
+            await fs.unlink(stampTmp).catch(() => {});
+            throw renameErr;
+          }
+        }
+      } catch {
+        // Pure HTTP mock or remote character store without local disk file: gracefully skip.
+      }
     }
 
     // Full readback verification of both character card and bound worldbook
@@ -1054,9 +1088,10 @@ export class VanillaStControlPlane {
         ok: true,
         readOnly: true,
         action: "list",
-        activeTheme: typeof powerUser.theme === "string" ? powerUser.theme : null,
+        activeTheme: typeof powerUser.theme === "string" ? powerUser.theme : ST_THEME_DEFAULT_SETTINGS.name,
         themeCount: themes.length,
         themes,
+        defaultTheme: structuredClone(ST_THEME_DEFAULT_SETTINGS),
       };
     }
 
@@ -1150,6 +1185,7 @@ export class VanillaStControlPlane {
         throw new NoraRequestError(`Theme payload cannot include non-theme settings key '${key}'.`, "NORA_WHITELIST_FIELD_DENIED");
       }
     }
+    validateThemePayload(rawTheme);
     if (typeof rawTheme.custom_css === "string") {
       if (rawTheme.custom_css.length > MAX_CSS_LENGTH || UNSAFE_CSS_PATTERN.test(rawTheme.custom_css)) {
         throw new NoraRequestError("Theme custom_css exceeds safety limits or contains disallowed script/import patterns.", "NORA_CSS_UNSAFE");

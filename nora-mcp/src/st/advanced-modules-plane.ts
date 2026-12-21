@@ -21,6 +21,20 @@ import {
   saveStSettings,
   stripSensitiveFields,
 } from "./st-helpers.js";
+import {
+  hydrateCfgSettings,
+  hydrateSpritesSettings,
+  hydrateSummarizeSettings,
+  hydrateTranslateSettings,
+  hydrateVectorsSettings,
+  validateCfgPatch,
+  validateExpressionOverrides,
+  validateMovingUiState,
+  validateSpritesExpressionsPatch,
+  validateSummarizePatch,
+  validateTranslatePatch,
+  validateVectorsPatch,
+} from "./st-builtin-defaults.js";
 
 const MAX_UPLOAD_BYTES = 12 * 1024 * 1024;
 const MAX_CONFIG_YAML_BYTES = 2 * 1024 * 1024;
@@ -566,8 +580,8 @@ export class StAdvancedModulesPlane {
     if (request.action === "get_settings") {
       const { settings } = await readStSettings(this.http);
       const ext = isRecord(settings.extension_settings) ? settings.extension_settings : {};
-      const rawMemory = isRecord(ext.memory) ? ext.memory : {};
-      const { sanitized, redactedKeys } = stripSensitiveFields(rawMemory);
+      const hydratedMemory = hydrateSummarizeSettings(ext.memory);
+      const { sanitized, redactedKeys } = stripSensitiveFields(hydratedMemory);
       const bounded = boundJsonValue(deepRedact(sanitized), { maxTotalChars: maxChars });
       return {
         ok: true,
@@ -618,6 +632,7 @@ export class StAdvancedModulesPlane {
         throw new NoraRequestError("Non-empty patch object is required for update_settings.", "NORA_SUMMARIZE_INVALID");
       }
       assertNoSensitiveFields(request.patch, "extension_settings.memory");
+      validateSummarizePatch(request.patch);
       const { settings } = await readStSettings(this.http);
       const ext = isRecord(settings.extension_settings) ? { ...settings.extension_settings } : {};
       const currentMemory = isRecord(ext.memory) ? ext.memory : {};
@@ -740,8 +755,8 @@ export class StAdvancedModulesPlane {
     if (request.action === "get_settings") {
       const { settings } = await readStSettings(this.http);
       const ext = isRecord(settings.extension_settings) ? settings.extension_settings : {};
-      const rawVectors = isRecord(ext.vectors) ? ext.vectors : {};
-      const { sanitized, redactedKeys } = stripSensitiveFields(rawVectors);
+      const hydratedVectors = hydrateVectorsSettings(ext.vectors);
+      const { sanitized, redactedKeys } = stripSensitiveFields(hydratedVectors);
       const bounded = boundJsonValue(deepRedact(sanitized), { maxTotalChars: maxChars });
       return {
         ok: true,
@@ -800,6 +815,7 @@ export class StAdvancedModulesPlane {
         throw new NoraRequestError("Non-empty patch object is required for update_settings.", "NORA_VECTORS_INVALID");
       }
       assertNoSensitiveFields(request.patch, "extension_settings.vectors");
+      validateVectorsPatch(request.patch);
       const { settings } = await readStSettings(this.http);
       const ext = isRecord(settings.extension_settings) ? { ...settings.extension_settings } : {};
       const currentVectors = isRecord(ext.vectors) ? ext.vectors : {};
@@ -893,8 +909,8 @@ export class StAdvancedModulesPlane {
     if (request.action === "get_settings") {
       const { settings } = await readStSettings(this.http);
       const ext = isRecord(settings.extension_settings) ? settings.extension_settings : {};
-      const rawTranslate = isRecord(ext.translate) ? ext.translate : {};
-      const { sanitized, redactedKeys } = stripSensitiveFields(rawTranslate);
+      const hydratedTranslate = hydrateTranslateSettings(ext.translate);
+      const { sanitized, redactedKeys } = stripSensitiveFields(hydratedTranslate);
       const bounded = boundJsonValue(deepRedact(sanitized), { maxTotalChars: maxChars });
       return {
         ok: true,
@@ -913,6 +929,7 @@ export class StAdvancedModulesPlane {
       throw new NoraRequestError("Non-empty patch object is required for update_settings.", "NORA_TRANSLATE_INVALID");
     }
     assertNoSensitiveFields(request.patch, "extension_settings.translate");
+    validateTranslatePatch(request.patch);
     const { settings } = await readStSettings(this.http);
     const ext = isRecord(settings.extension_settings) ? { ...settings.extension_settings } : {};
     const currentTranslate = isRecord(ext.translate) ? ext.translate : {};
@@ -981,9 +998,9 @@ export class StAdvancedModulesPlane {
 
       const { settings } = await readStSettings(this.http);
       const ext = isRecord(settings.extension_settings) ? settings.extension_settings : {};
-      const rawExpr = isRecord(ext.expressions) ? ext.expressions : {};
+      const hydratedExpr = hydrateSpritesSettings(ext.expressions);
       const rawOverrides = Array.isArray(ext.expressionOverrides) ? ext.expressionOverrides : [];
-      const strippedExpr = stripSensitiveFields(rawExpr);
+      const strippedExpr = stripSensitiveFields(hydratedExpr);
       const strippedOverrides = stripSensitiveFields(rawOverrides);
       const bounded = boundJsonValue(
         {
@@ -1105,12 +1122,14 @@ export class StAdvancedModulesPlane {
         throw new NoraRequestError("expressions must be a plain object.", "NORA_SPRITE_INVALID");
       }
       assertNoSensitiveFields(request.expressions, "extension_settings.expressions");
+      validateSpritesExpressionsPatch(request.expressions);
     }
     if (request.expressionOverrides !== undefined) {
       if (!Array.isArray(request.expressionOverrides)) {
         throw new NoraRequestError("expressionOverrides must be an array.", "NORA_SPRITE_INVALID");
       }
       assertNoSensitiveFields(request.expressionOverrides, "extension_settings.expressionOverrides");
+      validateExpressionOverrides(request.expressionOverrides);
     }
 
     const { settings } = await readStSettings(this.http);
@@ -1389,13 +1408,13 @@ export class StAdvancedModulesPlane {
       const pu = isRecord(settings.power_user) ? settings.power_user : {};
       const rawSnapshot = {
         logitBias: {
-          bias_preset_selected: oai.bias_preset_selected ?? null,
-          bias_presets: isRecord(oai.bias_presets) ? oai.bias_presets : {},
+          bias_preset_selected: oai.bias_preset_selected ?? "Default (none)",
+          bias_presets: isRecord(oai.bias_presets) ? oai.bias_presets : { "Default (none)": [] },
         },
-        cfg: isRecord(ext.cfg) ? ext.cfg : {},
+        cfg: hydrateCfgSettings(ext.cfg),
         movingUi: {
           movingUI: Boolean(pu.movingUI),
-          movingUIPreset: typeof pu.movingUIPreset === "string" ? pu.movingUIPreset : null,
+          movingUIPreset: typeof pu.movingUIPreset === "string" ? pu.movingUIPreset : "",
           movingUIState: isRecord(pu.movingUIState) ? pu.movingUIState : {},
         },
       };
@@ -1499,6 +1518,7 @@ export class StAdvancedModulesPlane {
         throw new NoraRequestError("Non-empty cfg object is required for update_cfg.", "NORA_ADVANCED_UI_INVALID");
       }
       assertNoSensitiveFields(request.cfg, "extension_settings.cfg");
+      validateCfgPatch(request.cfg);
       const { settings } = await readStSettings(this.http);
       const ext = isRecord(settings.extension_settings) ? { ...settings.extension_settings } : {};
       const currentCfg = isRecord(ext.cfg) ? ext.cfg : {};
@@ -1509,7 +1529,8 @@ export class StAdvancedModulesPlane {
         operation: "st.advanced_ui.manage:update_cfg",
         state: { cfg: currentCfg },
       });
-      const nextCfg = deepMergePlainObjects(currentCfg, request.cfg);
+      const baseCfg = hydrateCfgSettings(currentCfg);
+      const nextCfg = deepMergePlainObjects(baseCfg, request.cfg);
       ext.cfg = nextCfg;
       await saveStSettings(this.http, { ...settings, extension_settings: ext });
       const after = await readStSettings(this.http);
@@ -1546,6 +1567,7 @@ export class StAdvancedModulesPlane {
     }
     if (request.movingUIState !== undefined) {
       assertNoSensitiveFields(request.movingUIState, "power_user.movingUIState");
+      validateMovingUiState(request.movingUIState);
     }
     if (request.movingUIPreset !== undefined) {
       assertNoSensitiveFields(request.movingUIPreset, "power_user.movingUIPreset");
