@@ -42,6 +42,9 @@ MANAGED_IGNORE_ENTRIES = (
     "logs/",
     "tavern-state/",
     "backups/",
+    "tavern-backups/",
+    "tavern-updates/",
+    "installer/",
     "sessions/",
     "cache/",
 )

@@ -462,7 +462,18 @@ class HermesContextHygieneTests(unittest.TestCase):
         ignore_after_first = (self.home / ".ignore").read_text(encoding="utf-8")
         self.assertIn("my-private-notes/", ignore_after_first)
         self.assertIn("*.tmp", ignore_after_first)
-        for excluded in ("apps/", "ops/", "logs/", "tavern-state/", "backups/", "sessions/", "cache/"):
+        for excluded in (
+            "apps/",
+            "ops/",
+            "logs/",
+            "tavern-state/",
+            "backups/",
+            "tavern-backups/",
+            "tavern-updates/",
+            "installer/",
+            "sessions/",
+            "cache/",
+        ):
             self.assertIn(excluded, ignore_after_first)
 
         # Second call is completely idempotent
@@ -471,14 +482,25 @@ class HermesContextHygieneTests(unittest.TestCase):
         self.assertFalse(second["ignoreChanged"])
         self.assertEqual((self.home / ".ignore").read_text(encoding="utf-8"), ignore_after_first)
 
-        # Updating managed block inside existing file preserves lines before & after
-        with_trailing = ignore_after_first + "# trailing user line\ncustom-after/\n"
-        (self.home / ".ignore").write_text(with_trailing, encoding="utf-8")
-        third = self.hygiene.apply_hermes_context_hygiene(self.home)
-        self.assertFalse(third["ignoreChanged"])
+        # Upgrading an older 7-entry managed block refreshes to include tavern-backups/, tavern-updates/, installer/ while preserving user lines
+        legacy_managed_ignore = (
+            "# before user line\nmy-private-notes/\n\n"
+            "# BEGIN NORA TAVERN MANAGED IGNORE\n"
+            "# Managed by Nora Tavern — keeps Hermes search_files out of runtime packages, logs, and ST state.\n"
+            "apps/\nops/\nlogs/\ntavern-state/\nbackups/\nsessions/\ncache/\n"
+            "# END NORA TAVERN MANAGED IGNORE\n"
+            "# trailing user line\ncustom-after/\n"
+        )
+        (self.home / ".ignore").write_text(legacy_managed_ignore, encoding="utf-8")
+        upgraded = self.hygiene.apply_hermes_context_hygiene(self.home)
+        self.assertTrue(upgraded["ignoreChanged"])
         final_ignore = (self.home / ".ignore").read_text(encoding="utf-8")
         self.assertIn("my-private-notes/", final_ignore)
         self.assertIn("custom-after/", final_ignore)
+        for added in ("tavern-backups/", "tavern-updates/", "installer/"):
+            self.assertIn(added, final_ignore)
+        self.assertEqual(final_ignore.count("# BEGIN NORA TAVERN MANAGED IGNORE"), 1)
+        self.assertFalse(self.hygiene.apply_hermes_context_hygiene(self.home)["ignoreChanged"])
 
         # Symlink escape on .ignore must be rejected without modifying outside target
         sym_home = self.root / "hermes-ignore-symlink"

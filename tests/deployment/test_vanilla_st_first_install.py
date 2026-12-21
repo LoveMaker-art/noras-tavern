@@ -237,8 +237,8 @@ class VanillaStFirstInstallTests(unittest.TestCase):
             self.assertTrue((home / ".ignore").is_file())
             ignore_text = (home / ".ignore").read_text(encoding="utf-8")
             self.assertIn("# BEGIN NORA TAVERN MANAGED IGNORE", ignore_text)
-            self.assertIn("apps/", ignore_text)
-            self.assertIn("tavern-state/", ignore_text)
+            for excluded in ("apps/", "tavern-state/", "tavern-backups/", "tavern-updates/", "installer/"):
+                self.assertIn(excluded, ignore_text)
             self.assertTrue((home / "hooks/tavern-liveware-register/handler.py").is_file())
             self.assertEqual(len(started_calls), 1)
             self.assertEqual(started_calls[0][2], 8000)

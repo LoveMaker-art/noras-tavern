@@ -2431,6 +2431,9 @@ test('async-authoring-and-typed-st-surface (Stage 2 / US-001 & US-003): controll
         'inherit_mcp_toolsets',
         'browser',
         '.ignore',
+        'tavern-backups/',
+        'tavern-updates/',
+        'installer/',
         'reasoning_effort',
         'status_phrases',
     ]) {
@@ -2454,12 +2457,18 @@ test('async-authoring-and-typed-st-surface (Stage 2 / US-001 & US-003): controll
 
     const deployReadme = read('deployment/README.md');
     assert.match(deployReadme, /\.ignore/);
+    assert.ok(deployReadme.includes('tavern-backups/'), 'deployment/README.md must list tavern-backups/ in .ignore exclusions');
+    assert.ok(deployReadme.includes('tavern-updates/'), 'deployment/README.md must list tavern-updates/ in .ignore exclusions');
+    assert.ok(deployReadme.includes('installer/'), 'deployment/README.md must list installer/ in .ignore exclusions');
     assert.match(deployReadme, /delegation|browser/);
     assert.ok(deployReadme.includes('0021-background-heavy-delegation-and-typed-st-settings.md'), 'deployment/README.md must link ADR 0021');
 
     const productNora = read('docs/product/nora.md');
     assert.match(productNora, /delegate_task|后台异步/);
     assert.match(productNora, /\.ignore/);
+    assert.ok(productNora.includes('tavern-backups/'), 'docs/product/nora.md must list tavern-backups/ in .ignore exclusions');
+    assert.ok(productNora.includes('tavern-updates/'), 'docs/product/nora.md must list tavern-updates/ in .ignore exclusions');
+    assert.ok(productNora.includes('installer/'), 'docs/product/nora.md must list installer/ in .ignore exclusions');
     assert.match(productNora, /7\s*个.*内置|强类型/);
     assert.ok(productNora.includes('0021-background-heavy-delegation-and-typed-st-settings.md'), 'docs/product/nora.md must link ADR 0021');
 });

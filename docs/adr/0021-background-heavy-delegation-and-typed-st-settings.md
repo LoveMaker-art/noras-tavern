@@ -19,7 +19,7 @@
 1. **放开受控单层后台委托、禁用云端必崩 `browser` 并受管维护 `HERMES_HOME/.ignore`**：
    - 在 `deployment/shared/hermes_context_hygiene.py` 中将 `"delegation"` 移出 `MANAGED_DISABLED_TOOLSETS`（升级存量配置时若原受管禁用列表含 `"delegation"` 且用户未显式设 `delegation.enabled: false`，幂等移除以平滑解封），并将云端无头 Chromium 必崩的 `"browser"` 加入 `MANAGED_DISABLED_TOOLSETS`；
    - 对 `delegation` 仅在键缺失时幂等补齐 `max_spawn_depth: 1` 与 `inherit_mcp_toolsets: True`（100% 尊重用户既有显式配置），**严禁触碰 `reasoning_effort`、严禁写入任何硬编码 `status_phrases`**；
-   - 在 `apply_hermes_context_hygiene` 中通过 `sync_hermes_ignore` 以 `0o644` 原子写入受管标记块维护 `HERMES_HOME/.ignore`（拒绝软链与目录逃逸、保留用户自定义行，排除 `apps/`、`ops/`、`logs/`、`tavern-state/`、`backups/`、`sessions/`、`cache/`）。
+   - 在 `apply_hermes_context_hygiene` 中通过 `sync_hermes_ignore` 以 `0o644` 原子写入受管标记块维护 `HERMES_HOME/.ignore`（拒绝软链与目录逃逸、保留用户自定义行，排除 `apps/`、`ops/`、`logs/`、`tavern-state/`、`backups/`、`tavern-backups/`、`tavern-updates/`、`installer/`、`sessions/`、`cache/`）。
 2. **集中式深模块实现全仓 7 个 ST `1.19.1` 内置配置工具强类型水合与未知键硬拦**：
    - 新增 `nora-mcp/src/st/st-builtin-defaults.ts`，集中维护与锁定上游 ST `1.19.1` Tarball 1:1 对账的默认配置表、显式强类型 Zod Schema 与未知键白名单校验器，覆盖全部 7 个内置配置工具：`st.summarize.manage`、`st.vectors.manage`、`st.translate.manage`、`st.sprites.manage`、`st.advanced_ui.manage`、`st.theme.manage`、`st.preset.save`；
    - 读操作（`get_settings`/`get`/`list`）仅在内存中用官方默认值水合缺省项，绝不偷写磁盘；写操作遇未知键直接抛出结构化错误 `NORA_*_UNKNOWN_KEYS`（`NORA_SUMMARIZE_UNKNOWN_KEYS`、`NORA_VECTORS_UNKNOWN_KEYS`、`NORA_TRANSLATE_UNKNOWN_KEYS`、`NORA_SPRITES_UNKNOWN_KEYS`、`NORA_ADVANCED_UI_UNKNOWN_KEYS`、`NORA_THEME_UNKNOWN_KEYS`、`NORA_PRESET_UNKNOWN_KEYS`），携带 `unknownKeys` 与 `allowedKeys` 且 `settings.json` 零脏写入；

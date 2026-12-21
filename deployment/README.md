@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | `AGENTS.md` | `shared/managed_context.py::install_agents` | 拒绝空文档／旧片段；变化前原子写 `.bak` |
 | `SOUL.md` / `greeting.md` | `shared/managed_context.py::prepare_soul`、`prepare_greeting` | 规范化 SHA-256 精确命中已知官方稿或上游默认才备份升级；用户改 1 字即 100% 保留并落旁侧参考稿 |
-| `config.yaml` 上下文瘦身与 `.ignore` 隔离 | `shared/hermes_context_hygiene.py::apply_hermes_context_hygiene` | 幂等关编程纪律、6 工具集（禁用云端必崩 `browser`，放行受控单层 `delegation` 且缺省补齐 `max_spawn_depth: 1`/`inherit_mcp_toolsets: true`）与 57 技能，条件关 `holographic`（`facts==0`），注册 `nora-voice-echo` 与 `nora-st-wiki`（独立尊重 `plugins.disabled`），默认收敛 `web.backend: "exa"` 免密钥免费搜索环，并幂等维护受管 `HERMES_HOME/.ignore`（排除 `apps/`、`ops/`、`logs/`、`tavern-state/`、`backups/`、`sessions/`、`cache/`，拒软链逃逸且保留用户行） |
+| `config.yaml` 上下文瘦身与 `.ignore` 隔离 | `shared/hermes_context_hygiene.py::apply_hermes_context_hygiene` | 幂等关编程纪律、6 工具集（禁用云端必崩 `browser`，放行受控单层 `delegation` 且缺省补齐 `max_spawn_depth: 1`/`inherit_mcp_toolsets: true`）与 57 技能，条件关 `holographic`（`facts==0`），注册 `nora-voice-echo` 与 `nora-st-wiki`（独立尊重 `plugins.disabled`），默认收敛 `web.backend: "exa"` 免密钥免费搜索环，并幂等维护受管 `HERMES_HOME/.ignore`（排除 `apps/`、`ops/`、`logs/`、`tavern-state/`、`backups/`、`tavern-backups/`、`tavern-updates/`、`installer/`、`sessions/`、`cache/`，拒软链逃逸且保留用户行） |
 | 云端空白 ST 默认 API | `runtime/vanilla-st-default-api.mjs::ensureDefaultVanillaStApi` | 启动 ST 前同步预接 `providers.clawling`；老用户 100% 跳过，改配即永久 `userOverridden: true` |
 
 ## 脚本状态清册（按源码核对）
