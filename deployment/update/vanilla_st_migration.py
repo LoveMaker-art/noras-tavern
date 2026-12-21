@@ -1251,6 +1251,125 @@ def _default_liveware_handler(install_root: Path, hermes_home: Path, target_port
     return handle
 
 
+def rollback_vanilla_st_migration(context: dict, *, reason: str = "migration rollback") -> dict:
+    """Deterministically roll back a switched 1.x->2.0 vanilla-st migration.
+
+    Stops 8000 -> removes new drop-in / restores old supervisord snapshot ->
+    restores nora-instance.json / config.yaml / mode marker -> starts legacy 8799 ->
+    verifies legacyHealthy & legacyLivewareRestored.
+    """
+    rollback_info = {
+        "triggered": True,
+        "restored": False,
+        "legacyHealthy": None,
+        "reason": redact_error(reason),
+    }
+    try:
+        service_manager = context.get("service_manager")
+        sup_snapshot = context.get("sup_snapshot")
+        dropin_mode = bool(context.get("dropin_mode"))
+        stop_vanilla_fn = context.get("stop_vanilla_fn")
+        start_legacy_fn = context.get("start_legacy_fn")
+        legacy_port = int(context.get("legacy_port", 8799))
+        target_port = int(context.get("target_port", 8000))
+        health_fn = context.get("health_fn") or verify_vanilla_st_health
+        lw_handler = context.get("lw_handler")
+        legacy_liveware_unregistered = bool(context.get("legacy_liveware_unregistered"))
+        legacy_liveware_snapshot = context.get("legacy_liveware_snapshot")
+
+        if service_manager is None and stop_vanilla_fn is None:
+            install_root_val = context.get("install_root")
+            hermes_home_val = context.get("hermes_home")
+            if install_root_val is not None:
+                sm_mod = _load_service_manager_module()
+                ir = Path(install_root_val)
+                hh = Path(hermes_home_val) if hermes_home_val is not None else ir
+                service_manager = sm_mod.ManagedService.discover(ir, ir / "apps/sillytavern-vanilla")
+                if service_manager is None:
+                    service_manager = _discover_clawnest_dropin_service(
+                        ir,
+                        vanilla_data=ir / "tavern-state/vanilla-st",
+                        sm_mod=sm_mod,
+                        require_legacy_lifecycle=False,
+                        hermes_home=hh,
+                    )
+        if lw_handler is None and legacy_liveware_unregistered and context.get("install_root") and context.get("hermes_home"):
+            lw_handler = _default_liveware_handler(
+                Path(context["install_root"]),
+                Path(context["hermes_home"]),
+                target_port,
+                legacy_port,
+            )
+
+        if service_manager is not None:
+            try:
+                service_manager.stop()
+            except Exception:
+                pass
+        elif stop_vanilla_fn is not None:
+            try:
+                stop_vanilla_fn()
+            except Exception:
+                pass
+
+        if service_manager is not None and sup_snapshot is not None:
+            service_manager.restore(sup_snapshot)
+
+        for path_key, snap_key in (
+            ("instance_path", "instance_snapshot"),
+            ("hermes_cfg_path", "hermes_cfg_snapshot"),
+            ("mode_marker_path", "mode_marker_snapshot"),
+        ):
+            target_path = context.get(path_key)
+            if target_path is not None and snap_key in context:
+                _restore_file_snapshot(Path(target_path), context[snap_key])
+
+        if start_legacy_fn is not None:
+            start_legacy_fn()
+        elif service_manager is not None and not dropin_mode:
+            service_manager.start()
+
+        legacy_health = health_fn(legacy_port, timeout_seconds=30)
+        legacy_healthy = bool(isinstance(legacy_health, dict) and legacy_health.get("ok") is True)
+        rollback_info["legacyHealthy"] = legacy_healthy
+
+        liveware_restored = True
+        lw_restore_err = ""
+        if legacy_liveware_unregistered:
+            if lw_handler is None:
+                liveware_restored = False
+                lw_restore_err = "missing liveware rollback handler"
+            else:
+                lw_restore = lw_handler(action="restore_legacy", snapshot=legacy_liveware_snapshot)
+                liveware_restored = bool(isinstance(lw_restore, dict) and lw_restore.get("ok") is True)
+                if not liveware_restored:
+                    lw_restore_err = redact_error(
+                        (lw_restore.get("warnings") or lw_restore.get("error") or lw_restore.get("status"))
+                        if isinstance(lw_restore, dict)
+                        else "restore_legacy returned non-ok"
+                    )
+            rollback_info["legacyLivewareRestored"] = liveware_restored
+
+        rollback_info["restored"] = bool(legacy_healthy and liveware_restored)
+        if not rollback_info["restored"]:
+            rb_issues = []
+            if not legacy_healthy:
+                rb_issues.append(
+                    redact_error(
+                        (legacy_health or {}).get("error")
+                        if isinstance(legacy_health, dict)
+                        else "legacy health check failed"
+                    )
+                )
+            if not liveware_restored:
+                rb_issues.append(lw_restore_err or "legacy Liveware restore failed")
+            rollback_info["rollbackError"] = "; ".join(item for item in rb_issues if item)
+    except Exception as rb_err:
+        rollback_info["restored"] = False
+        rollback_info["rollbackError"] = redact_error(rb_err)
+    return rollback_info
+
+
 def migrate_to_vanilla_st(
     *,
     install_root: str | Path,
@@ -1276,6 +1395,7 @@ def migrate_to_vanilla_st(
     stop_vanilla_fn=None,
     start_vanilla_fn=None,
     allow_inflight_update: bool = False,
+    rollback_out: dict | None = None,
 ) -> dict:
     """Execute single-process smooth replacement to vanilla SillyTavern 1.19.1 with automatic rollback."""
     if authorized is not True:
@@ -1529,6 +1649,29 @@ def migrate_to_vanilla_st(
                 raise RuntimeError(redact_error(lw_res.get("warnings") or lw_res.get("error") or "Liveware SillyTavern 注册失败"))
 
             record_stage("completed", status="completed", errorCode=None)
+            if isinstance(rollback_out, dict):
+                rollback_out.clear()
+                rollback_out.update({
+                    "service_manager": service_manager,
+                    "sup_snapshot": sup_snapshot,
+                    "dropin_mode": dropin_mode,
+                    "stop_vanilla_fn": stop_vanilla_fn,
+                    "start_legacy_fn": start_legacy_fn,
+                    "legacy_port": int(legacy_port),
+                    "target_port": int(target_port),
+                    "health_fn": health_fn,
+                    "lw_handler": lw_handler,
+                    "legacy_liveware_unregistered": legacy_liveware_unregistered,
+                    "legacy_liveware_snapshot": legacy_liveware_snapshot,
+                    "instance_path": instance_path,
+                    "instance_snapshot": instance_snapshot,
+                    "hermes_cfg_path": hermes_cfg_path,
+                    "hermes_cfg_snapshot": hermes_cfg_snapshot,
+                    "mode_marker_path": mode_marker_path,
+                    "mode_marker_snapshot": mode_marker_snapshot,
+                    "install_root": install_root,
+                    "hermes_home": hermes_home,
+                })
             return {
                 "ok": True,
                 "taskId": task_id,
@@ -1550,65 +1693,30 @@ def migrate_to_vanilla_st(
                 "reason": safe_reason,
             }
             if legacy_stopped or control_plane_mutated or legacy_liveware_unregistered:
-                rollback_info["triggered"] = True
-                try:
-                    if service_manager is not None:
-                        try:
-                            service_manager.stop()
-                        except Exception:
-                            pass
-                    elif stop_vanilla_fn is not None:
-                        try:
-                            stop_vanilla_fn()
-                        except Exception:
-                            pass
-
-                    if service_manager is not None and sup_snapshot is not None:
-                        service_manager.restore(sup_snapshot)
-
-                    _restore_file_snapshot(instance_path, instance_snapshot)
-                    _restore_file_snapshot(hermes_cfg_path, hermes_cfg_snapshot)
-                    _restore_file_snapshot(mode_marker_path, mode_marker_snapshot)
-
-                    if start_legacy_fn is not None:
-                        start_legacy_fn()
-                    elif service_manager is not None and not dropin_mode:
-                        service_manager.start()
-
-                    legacy_health = health_fn(legacy_port, timeout_seconds=30)
-                    legacy_healthy = bool(isinstance(legacy_health, dict) and legacy_health.get("ok") is True)
-                    rollback_info["legacyHealthy"] = legacy_healthy
-
-                    liveware_restored = True
-                    lw_restore_err = ""
-                    if legacy_liveware_unregistered:
-                        lw_restore = lw_handler(action="restore_legacy", snapshot=legacy_liveware_snapshot)
-                        liveware_restored = bool(isinstance(lw_restore, dict) and lw_restore.get("ok") is True)
-                        rollback_info["legacyLivewareRestored"] = liveware_restored
-                        if not liveware_restored:
-                            lw_restore_err = redact_error(
-                                (lw_restore.get("warnings") or lw_restore.get("error") or lw_restore.get("status"))
-                                if isinstance(lw_restore, dict)
-                                else "restore_legacy returned non-ok"
-                            )
-
-                    rollback_info["restored"] = bool(legacy_healthy and liveware_restored)
-                    if not rollback_info["restored"]:
-                        rb_issues = []
-                        if not legacy_healthy:
-                            rb_issues.append(
-                                redact_error(
-                                    (legacy_health or {}).get("error")
-                                    if isinstance(legacy_health, dict)
-                                    else "legacy health check failed"
-                                )
-                            )
-                        if not liveware_restored:
-                            rb_issues.append(lw_restore_err or "legacy Liveware restore failed")
-                        rollback_info["rollbackError"] = "; ".join(item for item in rb_issues if item)
-                except Exception as rb_err:
-                    rollback_info["restored"] = False
-                    rollback_info["rollbackError"] = redact_error(rb_err)
+                rollback_info = rollback_vanilla_st_migration(
+                    {
+                        "service_manager": service_manager,
+                        "sup_snapshot": sup_snapshot,
+                        "dropin_mode": dropin_mode,
+                        "stop_vanilla_fn": stop_vanilla_fn,
+                        "start_legacy_fn": start_legacy_fn,
+                        "legacy_port": int(legacy_port),
+                        "target_port": int(target_port),
+                        "health_fn": health_fn,
+                        "lw_handler": lw_handler,
+                        "legacy_liveware_unregistered": legacy_liveware_unregistered,
+                        "legacy_liveware_snapshot": legacy_liveware_snapshot,
+                        "instance_path": instance_path,
+                        "instance_snapshot": instance_snapshot,
+                        "hermes_cfg_path": hermes_cfg_path,
+                        "hermes_cfg_snapshot": hermes_cfg_snapshot,
+                        "mode_marker_path": mode_marker_path,
+                        "mode_marker_snapshot": mode_marker_snapshot,
+                        "install_root": install_root,
+                        "hermes_home": hermes_home,
+                    },
+                    reason=safe_reason,
+                )
 
             final_status = "rolled_back" if rollback_info["restored"] else "failed"
             error_code = getattr(exc, "code", None) or failure_stage.upper().replace("-", "_")

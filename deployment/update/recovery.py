@@ -16,7 +16,7 @@ import uuid
 
 RECEIPT = 'nora-update-backup.json'
 MAX_TRANSACTION_BYTES = 64 * 1024 * 1024
-RECOVERABLE_STATES = ('prepared', 'recovery-failed')
+RECOVERABLE_STATES = ('prepared', 'recovery-failed', 'failed')
 LEGACY_MANAGED_EXTENSIONS = ('JS-Slash-Runner', 'ST-Prompt-Template', 'nora-mvu', 'nora-ui', 'nora-ledger',
                              'nora-shell', 'nora-character-status')
 SKILLS = {'creative/tavern','creative/tavern-ops','creative/nora-cardforge',
@@ -387,6 +387,67 @@ def identity(path):
     return [value.st_dev,value.st_ino]
 
 
+def _valid_identity(value):
+    return (isinstance(value,list) and len(value)==2
+            and type(value[0]) is int and type(value[1]) is int
+            and value[0]>=0 and value[1]>0)
+
+
+class _DeviceMap:
+    """Transaction-scoped bijective st_dev remapping table attested by SHA-256."""
+
+    def __init__(self):
+        self._old_to_new={}
+        self._new_to_old={}
+        self._attested=set()
+        self._verified_digests=set()
+
+    def _compatible(self,old_dev,new_dev):
+        if old_dev in self._old_to_new and self._old_to_new[old_dev]!=new_dev:return False
+        if new_dev in self._new_to_old and self._new_to_old[new_dev]!=old_dev:return False
+        return True
+
+    def _bind(self,old_dev,new_dev,*,attested=False):
+        self._old_to_new[old_dev]=new_dev
+        self._new_to_old[new_dev]=old_dev
+        if attested:self._attested.add((old_dev,new_dev))
+
+    def _digest_matches(self,path,actual_id,expected_digest):
+        key=(os.fspath(path),actual_id[0],actual_id[1],expected_digest)
+        if key in self._verified_digests:return True
+        if digest(path)!=expected_digest:return False
+        self._verified_digests.add(key)
+        return True
+
+    def match(self,path,actual_id,expected_id,*,expected_digest=None,verify_digest=False,
+              require_no_links=False,on_digest_mismatch=None):
+        if not _valid_identity(actual_id) or not _valid_identity(expected_id):return False
+        if actual_id[1]!=expected_id[1]:return False
+        old_dev,new_dev=expected_id[0],actual_id[0]
+        if not self._compatible(old_dev,new_dev):return False
+        if old_dev==new_dev:
+            if verify_digest and expected_digest is not None:
+                if not self._digest_matches(path,actual_id,expected_digest):
+                    if on_digest_mismatch is not None:on_digest_mismatch()
+                    return False
+                self._bind(old_dev,new_dev,attested=True)
+            else:
+                self._bind(old_dev,new_dev,attested=False)
+            return True
+        # Cross-restart st_dev drift: inode matches, device number changed.
+        if linked(path):return False
+        if require_no_links:reject_links(path)
+        if expected_digest is not None:
+            if not self._digest_matches(path,actual_id,expected_digest):
+                if on_digest_mismatch is not None:on_digest_mismatch()
+                return False
+            self._bind(old_dev,new_dev,attested=True)
+            return True
+        # Without a content digest, accept a drifted st_dev only if already
+        # attested by a SHA-256-verified entry on the same device pair.
+        return (old_dev,new_dev) in self._attested
+
+
 def safe_path(root, relative):
     if not isinstance(relative,str) or '\\' in relative or ':' in relative:
         raise RuntimeError('恢复计划路径无效')
@@ -611,6 +672,14 @@ class Journal:
             raise RuntimeError('更新记录缺少完整恢复计划，已保留现场')
         self.plan=record['recoveryPlan'];self.backup=Path(record['backup'])
         self.file=self.root/'tavern-updates/transaction.json'
+        self._device_map=_DeviceMap()
+
+    def _match_identity(self,path,actual_id,expected_id,*,expected_digest=None,verify_digest=False,
+                        require_no_links=False,on_digest_mismatch=None):
+        return self._device_map.match(
+            path,actual_id,expected_id,expected_digest=expected_digest,
+            verify_digest=verify_digest,require_no_links=require_no_links,
+            on_digest_mismatch=on_digest_mismatch)
 
     def tree_storage(self, item, kind='saved', *, state=False, create=False):
         if 'targetVolume' in item and item['targetVolume'] is not True:
@@ -682,7 +751,7 @@ class Journal:
         observed = identity(staged)
         if observed is None:
             return None
-        if observed != expected or not _io_path(staged).is_dir():
+        if not self._match_identity(staged, observed, expected, require_no_links=True) or not _io_path(staged).is_dir():
             raise RuntimeError('正式程序暂存目录身份未知，已保留现场。')
         return staged
 
@@ -774,6 +843,7 @@ class Journal:
         return safe_path(self.root if item['namespace']=='install' else self.home,item['relative'])
 
     def validate(self,*,full=True):
+        self._device_map=_DeviceMap()
         if (type(self.record.get('schema')) is not int or self.record['schema']!=1
                 or type(self.plan.get('schema')) is not int or self.plan['schema']!=1):
             raise RuntimeError('更新记录缺少完整恢复计划，已保留现场')
@@ -879,10 +949,35 @@ class Journal:
             pair=(item['namespace'],item['relative'])
             if item['name'] in names or pair in paths:raise RuntimeError('恢复计划包含重复目标')
             names.add(item['name']);paths.add(pair)
-            self.checked_program_stage(item)
-            self.check_tree(item,self.target(item),self.tree_storage(item),full=full)
+        # Pre-attest consistent st_dev mappings from SHA-256-backed entries
+        # before verifying digest-less targets (such as newly created targets).
+        for item in self.plan['targets']:
+            saved=self.tree_storage(item);saved_id=identity(saved)
+            old=item.get('oldIdentity');expected=item.get('oldDigest')
+            if saved_id is not None:
+                if not self._match_identity(saved,saved_id,old,expected_digest=expected,verify_digest=full):
+                    raise RuntimeError('旧文件备份身份或内容不一致')
+            elif old is not None and _valid_identity(old):
+                target=self.target(item);current_id=identity(target)
+                if current_id is not None and current_id[1]==old[1]:
+                    if current_id[0]!=old[0]:
+                        if expected is not None:
+                            self._match_identity(target,current_id,old,expected_digest=expected,verify_digest=True)
+                    else:
+                        self._match_identity(target,current_id,old,verify_digest=False)
         state=self.plan.get('state')
         if state is not None and not isinstance(state,dict):raise RuntimeError('剧情状态恢复计划格式无效')
+        if state and not self.preserves_legacy_state() and state.get('phase') not in ('pending','copying','untouched'):
+            saved=self.state_backup();saved_id=identity(saved)
+            old=state.get('savedIdentity') if state.get('mode')=='copy' else state.get('oldIdentity')
+            expected=state.get('savedDigest') if state.get('mode')=='copy' else state.get('oldDigest')
+            if saved_id is not None:
+                if not self._match_identity(saved,saved_id,old,expected_digest=expected,
+                                            verify_digest=full,require_no_links=True):
+                    raise RuntimeError('旧文件备份身份或内容不一致')
+        for item in self.plan['targets']:
+            self.checked_program_stage(item)
+            self.check_tree(item,self.target(item),self.tree_storage(item),full=full)
         if state:
             if 'nativeConfigRestoreDigest' in state:
                 before_config = state['nativeConfigRestoreDigest']
@@ -895,7 +990,10 @@ class Journal:
             else:
                 active=self.state_root();saved=self.state_backup()
                 if state.get('phase') in ('pending','copying','untouched'):
-                    if identity(active)!=state.get('oldIdentity'):raise RuntimeError('未完成状态备份且原数据身份已变化')
+                    if not self._match_identity(active,identity(active),state.get('oldIdentity'),
+                                                expected_digest=state.get('oldDigest'),verify_digest=False,
+                                                require_no_links=True):
+                        raise RuntimeError('未完成状态备份且原数据身份已变化')
                 else:self.check_tree(state,active,saved,state=True,full=full)
         return self
 
@@ -916,7 +1014,7 @@ class Journal:
         if current is None and state.get('phase') in ('restoring', 'restored'):
             failed = self.tree_storage(state, 'failed', state=True)
             archived = identity(failed)
-            if archived is None or archived != state.get('oldIdentity') or not _io_path(failed).is_dir():
+            if archived is None or not self._match_identity(failed, archived, state.get('oldIdentity'), require_no_links=True) or not _io_path(failed).is_dir():
                 raise RuntimeError('旧恢复移动的数据目录归属无法确认，已保留现场')
         return target, failed
 
@@ -930,9 +1028,11 @@ class Journal:
                 saved = self.state_backup()
             except (OSError, RuntimeError):
                 archived = None  # The optional archive never replaces an extant current tree.
-            if (archived is not None and archived == state.get('oldIdentity')
+            if (archived is not None and self._match_identity(failed, archived, state.get('oldIdentity'), require_no_links=True)
                     and _io_path(failed).is_dir()
-                    and identity(target) == state.get('savedIdentity')
+                    and self._match_identity(target, identity(target), state.get('savedIdentity'),
+                                             expected_digest=state.get('savedDigest'), verify_digest=False,
+                                             require_no_links=True)
                     and not os.path.lexists(_io_path(saved))):
                 try:
                     untouched_snapshot = digest(target) == state.get('savedDigest')
@@ -941,7 +1041,7 @@ class Journal:
                 if untouched_snapshot:
                     state['comparePublishedCopy'] = True
                     self.save()
-                    if identity(target) != state.get('savedIdentity'):
+                    if not self._match_identity(target, identity(target), state.get('savedIdentity'), require_no_links=True):
                         raise RuntimeError('活动数据目录已变化，已保留现有文件')
                     _recovery_rename(target, saved)
                 else:
@@ -952,7 +1052,7 @@ class Journal:
             source = failed
             if state.get('comparePublishedCopy') is True:
                 saved = self.state_backup()
-                if identity(saved) != state.get('savedIdentity'):
+                if not self._match_identity(saved, identity(saved), state.get('savedIdentity'), require_no_links=True):
                     raise RuntimeError('暂存的活动数据目录归属无法确认，已保留现场')
                 try:
                     unchanged = digest(saved) == state.get('savedDigest')
@@ -1015,15 +1115,32 @@ class Journal:
         expected=item.get('savedDigest') if state and item.get('mode')=='copy' else item.get('oldDigest')
         saved_id=identity(saved);current_id=identity(target)
         if saved_id is not None:
-            if saved_id!=old or (full and digest(saved)!=expected):raise RuntimeError('旧文件备份身份或内容不一致')
+            if not self._match_identity(saved,saved_id,old,expected_digest=expected,
+                                        verify_digest=full,require_no_links=state):
+                raise RuntimeError('旧文件备份身份或内容不一致')
             accepted=(item.get('newIdentity'),item.get('oldIdentity')) if state else (item.get('newIdentity'),)
-            if current_id is not None and current_id not in accepted:raise RuntimeError('当前目标身份未知，未覆盖文件')
+            if current_id is not None and not any(
+                    self._match_identity(target,current_id,candidate,require_no_links=state)
+                    for candidate in accepted if candidate is not None):
+                raise RuntimeError('当前目标身份未知，未覆盖文件')
         elif old is not None:
-            if current_id!=old:raise RuntimeError('旧备份缺失且原目标尚未安全恢复')
-            if verify_current and state and item.get('phase')=='restored':
-                self.verify_story_inventory(target)
-            elif verify_current and digest(target)!=expected:raise RuntimeError('原目标内容与旧备份不一致')
-        elif current_id is not None and current_id!=item.get('newIdentity'):
+            if state and item.get('phase')=='restored':
+                if not self._match_identity(target,current_id,old,require_no_links=state):
+                    raise RuntimeError('旧备份缺失且原目标尚未安全恢复')
+                if verify_current:
+                    self.verify_story_inventory(target)
+            else:
+                def digest_mismatch():
+                    if verify_current:
+                        raise RuntimeError('原目标内容与旧备份不一致')
+                if not self._match_identity(
+                        target,current_id,old,
+                        expected_digest=None if (state and self.story_writes_released()) else expected,
+                        verify_digest=verify_current,require_no_links=state,
+                        on_digest_mismatch=digest_mismatch):
+                    raise RuntimeError('旧备份缺失且原目标尚未安全恢复')
+        elif current_id is not None and not self._match_identity(
+                target,current_id,item.get('newIdentity'),require_no_links=state):
             raise RuntimeError('新建目标身份未知，未覆盖文件')
 
     def story_checkpoint(self):
@@ -1388,8 +1505,10 @@ class Journal:
             raise RuntimeError('配置恢复快照与检查点不一致')
         archive=self.metadata_archive(target,entry);archived=_io_path(archive).exists()
         if archived:
-            if (entry['currentDigest'] is None or identity(archive)!=entry['currentIdentity']
-                    or digest(archive)!=entry['currentDigest']):
+            if (entry['currentDigest'] is None
+                    or not self._match_identity(archive,identity(archive),entry['currentIdentity'],
+                                                expected_digest=entry['currentDigest'],verify_digest=True,
+                                                require_no_links=True)):
                 raise RuntimeError('配置恢复归档身份或内容已变化，已保留现场。')
         elif entry['currentDigest'] is not None and (entry['phase']!='intent' or not _io_path(target).exists()):
             raise RuntimeError('配置恢复归档缺失，已保留现场。')
@@ -1411,7 +1530,10 @@ class Journal:
             if restoring['phase']=='restored':return  # Never overwrite later user edits on retry.
             if current==restoring['savedDigest']:return
             if archived and current is None:return
-            if not archived and current==restoring['currentDigest'] and identity(target)==restoring['currentIdentity']:return
+            if (not archived and current==restoring['currentDigest']
+                    and self._match_identity(target,identity(target),restoring['currentIdentity'],
+                                             expected_digest=restoring['currentDigest'],verify_digest=True,
+                                             require_no_links=True)):return
             owner,kind=self.metadata_role(target)
             error=RuntimeError('配置恢复期间出现未归属的变化，当前配置已保留。 '
                 f'[path={key}; owner={owner}; type={kind}; expected={restoring["savedDigest"]}; after={current}]')
@@ -1475,7 +1597,7 @@ class Journal:
             item['phase']='untouched';self.save();return
         self.check_tree(item,target,saved,state=state)
         old=item.get('savedIdentity') if state and item.get('mode')=='copy' else item.get('oldIdentity')
-        if identity(saved) is None and identity(target)==old:
+        if identity(saved) is None and self._match_identity(target,identity(target),old,require_no_links=state):
             item['phase']='restored';self.save();return
         item['phase']='restoring';self.save()
         if identity(target) is not None:
@@ -1486,7 +1608,9 @@ class Journal:
         if identity(saved) is not None:
             failed_identity = identity(failed) if 'nativeConfigRestoreDigest' in item else None
             if failed_identity is not None:
-                if failed_identity not in (item.get('oldIdentity'), item.get('newIdentity')):
+                if not any(self._match_identity(failed, failed_identity, candidate, require_no_links=state)
+                           for candidate in (item.get('oldIdentity'), item.get('newIdentity'))
+                           if candidate is not None):
                     raise RuntimeError('部分安装的暂存数据目录身份无法核验，已保留现场。')
                 try:
                     self.check_partial_exchange_config(item, failed)
@@ -1598,6 +1722,7 @@ def retire_volume_backups(home,root,backup,state):
     value=read_object(index)
     if value.get('schema')!=1 or not isinstance(value.get('entries'),list):
         raise RuntimeError('目标卷备份索引无效，保留旧备份。')
+    device_map=_DeviceMap()
     folders=[]
     for entry in value['entries']:
         if entry.get('state') is True:
@@ -1606,7 +1731,10 @@ def retire_volume_backups(home,root,backup,state):
             target=safe_path(root if entry['namespace']=='install' else home,entry['relative'])
         else:raise RuntimeError('目标卷备份目标无法确认，保留旧备份。')
         folder=_volume_workspace(root,backup,target)
-        if folder in folders or identity(folder)!=entry.get('identity') or digest(folder)!=entry.get('digest'):
+        if (folder in folders
+                or not device_map.match(folder,identity(folder),entry.get('identity'),
+                                        expected_digest=entry.get('digest'),verify_digest=True,
+                                        require_no_links=entry.get('state') is True)):
             raise RuntimeError('目标卷备份已变化，保留旧备份。')
         folders.append(folder)
     for folder in folders:shutil.rmtree(_io_path(folder))

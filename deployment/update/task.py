@@ -18,6 +18,23 @@ def path_module():
     return module
 
 
+def release_channel_module(ops=None):
+    here = Path(__file__).resolve()
+    candidates = [
+        here.with_name('release_channel.py'),
+        here.parents[1] / 'shared/release_channel.py',
+    ]
+    if ops is not None:
+        candidates.append(Path(ops) / 'updater/release_channel.py')
+    for entry in candidates:
+        if entry.is_file():
+            spec = importlib.util.spec_from_file_location('nora_task_release_channel', entry)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module
+    raise RuntimeError('当前更新器缺少发布渠道解析模块，未修改数据。')
+
+
 def installation(home, root=None):
     module = path_module()
     home = Path(home).expanduser().resolve()
@@ -123,10 +140,15 @@ def main():
     action = 'status' if args.status else 'wait' if args.wait else 'check' if args.check else 'recover' if args.recover else 'update'
     if binding:
         owner = Path(binding['noraHome'])
+    channel = release_channel_module(ops).resolve_release_channel(
+        tag=args.tag,
+        hermes_home=home,
+        install_root=root,
+    )
     payload = {'action': action, 'noraHome': str(owner), 'hermesHome': str(home), 'installRoot': str(root),
                'port': port, 'python': sys.executable, 'node': node_for(home), 'opsRoot': node_path(ops),
                'venvHome': sys.prefix, 'managedPythonRoot': sys.base_prefix,
-               'channel': os.environ.get('NORA_RELEASE_CHANNEL', 'stable'),
+               'channel': channel,
                'hermesInstallDir': (binding or {}).get('hermesInstallDir') or os.environ.get('HERMES_INSTALL_DIR', str(home / 'hermes-agent'))}
     if args.allow_candidate:
         payload['allowCandidate'] = True

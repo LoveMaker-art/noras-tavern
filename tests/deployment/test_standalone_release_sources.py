@@ -391,6 +391,95 @@ class StandaloneReleaseSources(unittest.TestCase):
                 with self.subTest(entry=entry, target=target), self.assertRaisesRegex(RuntimeError, "受信任"):
                     module.ReleaseRedirect().redirect_request(module.urllib.request.Request(source), None, 302, "", {}, target)
 
+    def test_us006_release_channel_single_source_four_level_contract(self):
+        rc = module_at("ops/updater/release_channel.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / "tavern-updates").mkdir(parents=True)
+            # 2.7.3 flat cloud instance (no nora-instance.json, no env)
+            (root / "tavern-updates/installed.json").write_text(json.dumps({"version": "2.7.3"}))
+            self.assertEqual(rc.resolve_release_channel(tag="v3.0.0-beta.17", env_channel=None, hermes_home=root, install_root=root), "beta")
+            self.assertEqual(rc.resolve_release_channel(tag="v3.0.0", env_channel=None, hermes_home=root, install_root=root), "stable")
+            self.assertEqual(rc.resolve_release_channel(tag=None, env_channel=None, hermes_home=root, install_root=root), "stable")
+            # Conflict between explicit --tag and explicit NORA_RELEASE_CHANNEL
+            with self.assertRaisesRegex(ValueError, "冲突"):
+                rc.resolve_release_channel(tag="v3.0.0-beta.17", env_channel="stable", hermes_home=root, install_root=root)
+            with self.assertRaisesRegex(ValueError, "冲突"):
+                rc.resolve_release_channel(tag="v3.0.0", env_channel="beta", hermes_home=root, install_root=root)
+            # Invalid env value never silently falls back
+            with self.assertRaisesRegex(ValueError, "无效"):
+                rc.resolve_release_channel(tag=None, env_channel="nightly", hermes_home=root, install_root=root)
+            # Flat beta instance auto-continues beta without nora-instance.json
+            (root / "tavern-updates/installed.json").write_text(json.dumps({"version": "3.0.0-beta.16"}))
+            self.assertEqual(rc.resolve_release_channel(tag=None, env_channel=None, hermes_home=root, install_root=root), "beta")
+            self.assertFalse((root / "nora-instance.json").exists())
+            # Beta instance switching back to stable via explicit --tag or env
+            self.assertEqual(rc.resolve_release_channel(tag="v3.0.0", env_channel=None, hermes_home=root, install_root=root), "stable")
+            self.assertEqual(rc.resolve_release_channel(tag=None, env_channel="stable", hermes_home=root, install_root=root), "stable")
+            # Existing nora-instance.json releaseChannel takes priority over installed.json
+            (root / "nora-instance.json").write_text(json.dumps({"schema": 1, "releaseChannel": "stable"}))
+            self.assertEqual(rc.resolve_release_channel(tag=None, env_channel=None, hermes_home=root, install_root=root), "stable")
+
+    def test_us006_task_and_update_checker_converge_on_flat_beta_and_explicit_tag(self):
+        task_mod = module_at("ops/updater/task.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / "tavern-updates").mkdir(parents=True)
+            (root / "tavern-updates/installed.json").write_text(json.dumps({"version": "2.7.3"}))
+            (root / "config.yaml").write_text(
+                f"mcp_servers:\n  nora:\n    args:\n      - {root}/apps/nora-mcp/dist/server.js\n    env:\n      NORA_MCP_PROJECT_ROOT: {root}/apps/tavern-runtime\n      NORA_MCP_STATE_ROOT: {root}/tavern-state\n      NORA_MCP_BASE_URL: http://127.0.0.1:8799\n"
+            )
+
+            def invoke_task(argv, env):
+                captured = {}
+
+                def fake_run(cmd, *, input=None, **_kw):
+                    captured["payload"] = json.loads(input)
+                    return types.SimpleNamespace(returncode=0)
+
+                with patch.dict(os.environ, env, clear=True), \
+                        patch.object(sys, "argv", ["task.py", *argv]), \
+                        patch.object(task_mod, "installation", return_value=(root, root, root)), \
+                        patch.object(task_mod, "node_for", return_value="/usr/bin/node"), \
+                        patch.object(task_mod.subprocess, "run", side_effect=fake_run):
+                    with self.assertRaises(SystemExit) as ex:
+                        task_mod.main()
+                    self.assertEqual(ex.exception.code, 0)
+                return captured["payload"]
+
+            # 2.7.3 flat instance + --tag v3.0.0-beta.17 without env -> channel='beta'
+            p1 = invoke_task(["--apply", "--confirm", "--hermes-home", str(root), "--tag", "v3.0.0-beta.17"], {})
+            self.assertEqual(p1["channel"], "beta")
+            self.assertFalse((root / "nora-instance.json").exists())
+
+            # Conflict: --tag v3.0.0-beta.17 + NORA_RELEASE_CHANNEL=stable -> raises ValueError
+            with patch.dict(os.environ, {"NORA_RELEASE_CHANNEL": "stable"}, clear=True), \
+                    patch.object(sys, "argv", ["task.py", "--apply", "--confirm", "--hermes-home", str(root), "--tag", "v3.0.0-beta.17"]), \
+                    patch.object(task_mod, "installation", return_value=(root, root, root)), \
+                    patch.object(task_mod, "node_for", return_value="/usr/bin/node"):
+                with self.assertRaisesRegex(ValueError, "冲突"):
+                    task_mod.main()
+
+            # Flat 3.0.0-beta.16 instance without env/tag -> both task.py & nora-tavern-update-check.py resolve 'beta'
+            (root / "tavern-updates/installed.json").write_text(json.dumps({"version": "3.0.0-beta.16"}))
+            p2 = invoke_task(["--check", "--hermes-home", str(root)], {})
+            self.assertEqual(p2["channel"], "beta")
+            p3 = invoke_task(["--apply", "--confirm", "--hermes-home", str(root), "--tag", "v3.0.0"], {})
+            self.assertEqual(p3["channel"], "stable")
+
+            with patch.dict(os.environ, {"HERMES_HOME": str(root), "TAVERN_DATA_ROOT": str(root)}, clear=True):
+                checker = module_at("ops/scripts/nora-tavern-update-check.py", JIHULAB)
+            self.assertEqual(checker.CHANNEL, "beta")
+            self.assertFalse((root / "nora-instance.json").exists())
+
+            with patch.dict(os.environ, {"HERMES_HOME": str(root), "TAVERN_DATA_ROOT": str(root), "NORA_RELEASE_CHANNEL": "stable"}, clear=True):
+                checker_stable = module_at("ops/scripts/nora-tavern-update-check.py", JIHULAB)
+            self.assertEqual(checker_stable.CHANNEL, "stable")
+
+            with patch.dict(os.environ, {"HERMES_HOME": str(root), "TAVERN_DATA_ROOT": str(root), "NORA_RELEASE_CHANNEL": "nightly"}, clear=True):
+                with self.assertRaisesRegex(ValueError, "无效"):
+                    module_at("ops/scripts/nora-tavern-update-check.py", JIHULAB)
+
 
 if __name__ == "__main__":
     unittest.main()

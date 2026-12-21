@@ -2,6 +2,7 @@
 """Direct Tavern updater: backup, replace, start."""
 import argparse
 from contextlib import contextmanager
+from dataclasses import dataclass
 import errno
 import hashlib
 import importlib.util
@@ -69,6 +70,19 @@ VOICE_ECHO_PLUGIN = Path("plugins/nora-voice-echo")
 ST_WIKI_PLUGIN = Path("plugins/nora-st-wiki")
 MANAGED_BACKUP_FILES = ("SOUL.md", "SOUL.md.bak", "SOUL.nora-tavern.example.md",
                         "nora-installation.json", "cron/jobs.json", "clawchat-skills")
+
+
+@dataclass(frozen=True)
+class SwapItem:
+    """Declarative file/tree swap descriptor with explicit Hermes gateway reload intent."""
+
+    name: str
+    prepared: object
+    target: Path
+    reload_gateway: bool = False
+
+    def as_triple(self):
+        return (self.name, self.prepared, self.target)
 
 
 def log(message):
@@ -244,7 +258,8 @@ def update_space_tasks(hermes_home, install_root, backup, work, *, managed, stan
     tasks = []
     recovery = recovery_module()
     device = recovery.filesystem_device
-    for name, source, target in swaps:
+    for item in swaps:
+        name, source, target = item.as_triple() if isinstance(item, SwapItem) else item
         publish = recovery.needs_program_publication(name)
         if source is not None and (publish or device(source) != device(Path(target).parent)):
             tasks.append({'source': source, 'destination': Path(target).parent / '.nora-space-stage',
@@ -1496,6 +1511,14 @@ def run_vanilla_st_migration(*, ops_root=None, **kwargs):
     return mig_mod.migrate_to_vanilla_st(**kwargs)
 
 
+def rollback_vanilla_st_migration(*, ops_root=None, rollback_context, reason="post-migration failure"):
+    mig_path = (Path(ops_root) / "updater/vanilla_st_migration.py") if ops_root else (HERE / "vanilla_st_migration.py")
+    if not mig_path.is_file():
+        mig_path = HERE / "vanilla_st_migration.py"
+    mig_mod = module_at("update_vanilla_st_migration_rollback", mig_path)
+    return mig_mod.rollback_vanilla_st_migration(rollback_context, reason=reason)
+
+
 def render_mcp(hermes_home, install_root, port=None, *, config_source=..., runtime_mode=None):
     try:
         yaml = _import_yaml()
@@ -1826,8 +1849,193 @@ def restore_standalone_running_state(root, before):
         raise RuntimeError('新版已通过检查，但未恢复原有停止状态。')
 
 
+def _self_updater_module():
+    current = sys.modules.get(__name__)
+    if current is not None:
+        return current
+
+    class _UpdaterModuleView:
+        def __getattr__(self, name):
+            try:
+                return globals()[name]
+            except KeyError as attr_err:
+                raise AttributeError(name) from attr_err
+
+    return _UpdaterModuleView()
+
+
+def _vanilla_swap_record(name, target, saved, hermes_home, install_root):
+    target_path = Path(target)
+    if name in ("ops", "nora-mcp", "vanilla-st"):
+        namespace = "install"
+        owner = Path(install_root)
+    else:
+        namespace = "hermes"
+        owner = Path(hermes_home)
+    return {
+        "name": name,
+        "namespace": namespace,
+        "relative": target_path.relative_to(owner).as_posix(),
+        "hadOriginal": bool(Path(saved).exists()),
+    }
+
+
+def recover_vanilla_st(home, root, *, helper=None):
+    """Recover an interrupted (applying) or start-failed 3.0 vanilla-st transaction."""
+    home, root = Path(home).resolve(), Path(root).resolve()
+    helper = helper or recovery_module()
+    tx_file = helper.safe_path(root, "tavern-updates/transaction.json")
+    tx = helper.read_object(tx_file)
+    if tx.get("runtimeMode") != "vanilla-st" or tx.get("schema") not in (1, 2):
+        raise RuntimeError("当前事务不是可恢复的 3.0 vanilla-st 事务，已保留现场。")
+    tx_status = tx.get("status")
+    tx_recovery = tx.get("recovery")
+    is_applying = tx.get("schema") == 2 and tx_status == "applying"
+    is_start_failed = (
+        tx_status == "restored"
+        and isinstance(tx_recovery, str)
+        and tx_recovery.startswith("files-restored-start-failed")
+    )
+    if not is_applying and not is_start_failed:
+        raise RuntimeError("当前 3.0 更新事务状态不支持自动恢复，已保留现场。")
+    backup_str = tx.get("backup")
+    if not isinstance(backup_str, str) or not Path(backup_str).is_absolute():
+        raise RuntimeError("3.0 恢复备份路径无效，已保留现场。")
+    backup = Path(backup_str)
+    if backup.parent != root / "tavern-backups" or not backup.is_dir() or backup.is_symlink():
+        raise RuntimeError("3.0 恢复备份缺失或越过安装目录，已保留现场。")
+    helper.safe_path(root, "tavern-backups/" + backup.name)
+    if backup_receipt(root, backup) is None:
+        raise RuntimeError("3.0 恢复备份归属无法确认，已保留现场。")
+
+    def _mark_recovery_failed(phase_name, error_message):
+        try:
+            json_write(tx_file, {
+                **tx,
+                "status": "recovery-failed",
+                "phase": phase_name,
+                "recovery": "incomplete",
+                "error": error_message,
+            })
+            record_backup(root, backup, "recovery-failed")
+        except Exception:
+            pass
+
+    validated = []
+    if is_applying:
+        applied_swaps = tx.get("appliedSwaps")
+        if not isinstance(applied_swaps, list):
+            raise RuntimeError("3.0 事务缺少已替换目标记录，已保留现场。")
+        for entry in applied_swaps:
+            if not isinstance(entry, dict):
+                raise RuntimeError("3.0 事务替换条目格式无效，已保留现场。")
+            name = entry.get("name")
+            namespace = entry.get("namespace")
+            relative = entry.get("relative")
+            if not helper.allowed_target(name, namespace, relative):
+                raise RuntimeError(f"3.0 恢复目标不在受管范围：{name}")
+            owner = root if namespace == "install" else home
+            target = helper.safe_path(owner, relative)
+            saved = helper.safe_path(backup, "trees/" + name)
+            failed = helper.safe_path(backup, "failed-new/" + name)
+            if entry.get("hadOriginal") is True and not saved.exists():
+                msg = f"3.0 恢复备份树缺失，拒绝覆盖活安装目录：{name} ({saved})"
+                _mark_recovery_failed("restoring", msg)
+                raise RuntimeError(f"{msg}; backup={backup}")
+            validated.append((name, target, saved, failed))
+
+    saved_service = backup / "host/service.json"
+    service_snapshot = json.loads(saved_service.read_text(encoding="utf-8")) if saved_service.is_file() else None
+    service_mod_path = HERE / "service_manager.py"
+    service_module = module_at("vanilla_recover_service_manager", service_mod_path) if service_mod_path.is_file() else None
+    service = (
+        discover_vanilla_st_service(root, root / "apps/sillytavern-vanilla", service_module, hermes_home=home)
+        if service_module is not None else None
+    )
+
+    if service is not None:
+        service.stop()
+
+    if is_applying:
+        try:
+            for _name, target, saved, failed in reversed(validated):
+                restore_tree(target, saved, failed)
+            restore_host(home, root, backup, restore_config=True, restore_vanilla_meta=True)
+            agents_backup = Path(filesystem_path(backup / "agents-rollback"))
+            if agents_backup.is_dir():
+                restore_agents(home, agents_backup)
+        except BaseException as restore_error:
+            _mark_recovery_failed("restoring", str(restore_error))
+            raise RuntimeError(f"3.0 文件恢复失败：{restore_error}; backup={backup}") from restore_error
+
+    before_mode = tx.get("beforeRuntimeMode") or "vanilla-st"
+    before_running = tx.get("beforeRunning")
+    service_error = None
+    try:
+        if before_mode == "vanilla-st":
+            if service is not None and service_snapshot is not None:
+                service.restore(service_snapshot)
+                if before_running is not False:
+                    service.start()
+                    active_port = standalone_port(home, root)
+                    health = verify_vanilla_st_health(active_port, timeout_seconds=10.0)
+                    if not (isinstance(health, dict) and health.get("ok") is True):
+                        raise RuntimeError("恢复后原版 SillyTavern 健康检查未通过：" + str((health or {}).get("error") or "unknown"))
+        else:
+            legacy_service = (
+                service_module.ManagedService.discover(root, root / "apps/tavern-runtime")
+                if service_module is not None else None
+            )
+            if legacy_service is not None and service_snapshot is not None:
+                legacy_service.restore(service_snapshot)
+                if before_running is not False:
+                    legacy_service.start()
+    except Exception as start_err:
+        service_error = start_err
+
+    try:
+        backend = module_at("nora_update_task_backend", HERE / "task_backend.py")
+        receipt, _ = backend.installed_identity(_self_updater_module(), root, verify_contents=True)
+        if tx.get("schema") == 2 and tx.get("beforeVersion") is not None and receipt.get("version") != tx["beforeVersion"]:
+            raise RuntimeError(
+                f"3.0 恢复后版本收据与更新前版本不一致（expected={tx['beforeVersion']}, actual={receipt.get('version')}），已保留现场。"
+            )
+    except BaseException as verify_error:
+        detail = str(verify_error)
+        if service_error is not None:
+            detail = f"{detail}; service_error={service_error}"
+        _mark_recovery_failed("verifying", detail)
+        raise RuntimeError(f"3.0 恢复后核验失败：{detail}; backup={backup}") from verify_error
+
+    if service_error is not None:
+        recovery_msg = "files-restored-start-failed: " + str(service_error)
+        json_write(tx_file, {
+            **tx,
+            "status": "restored",
+            "phase": "restored",
+            "recovery": recovery_msg,
+            "error": str(service_error),
+        })
+        record_backup(root, backup, "restored")
+        raise RuntimeError(f"旧版本文件已恢复，但服务启动失败：{service_error}; backup={backup}") from service_error
+
+    updated_tx = {**tx, "status": "restored", "phase": "restored", "recovery": "restored"}
+    updated_tx.pop("error", None)
+    json_write(tx_file, updated_tx)
+    record_backup(root, backup, "restored")
+    return {"status": "restored", "runtimeMode": before_mode, "version": receipt["version"], "backup": str(backup)}
+
+
 def recover_standalone(home, root, *, helper=None):
     helper = helper or recovery_module()
+    tx_file = Path(root).resolve() / "tavern-updates/transaction.json"
+    if tx_file.is_file() and not tx_file.is_symlink():
+        try:
+            raw_tx = json.loads(tx_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raw_tx = None
+        if isinstance(raw_tx, dict) and raw_tx.get("runtimeMode") == "vanilla-st":
+            return recover_vanilla_st(home, root, helper=helper)
     journal = helper.load(home, root)
     if journal.plan['before'].get('scope') != 'standalone-tavern':
         raise RuntimeError('历史事务不属于可核验的独立更新，已保留日志和备份。')
@@ -2406,41 +2614,54 @@ def _install_vanilla_st(
     swaps = []
     context = module_at("release_managed_context", source / "ops/updater/managed_context.py")
     context_swaps, greeting_report = context.prepare_greeting(hermes_home, source, work / "greeting")
-    swaps.extend(context_swaps)
+    swaps.extend(SwapItem(n, p, t, reload_gateway=True) for n, p, t in context_swaps)
     if (source / "ops/installer/templates/SOUL.md").is_file() and hasattr(context, "prepare_soul"):
         soul_swaps, _soul_report = context.prepare_soul(hermes_home, source, work / "soul")
-        swaps.extend(soul_swaps)
+        swaps.extend(SwapItem(n, p, t, reload_gateway=True) for n, p, t in soul_swaps)
     if ops_changed:
-        swaps.append(("ops", source / "ops", roots["ops"]))
+        swaps.append(SwapItem("ops", source / "ops", roots["ops"], reload_gateway=False))
     if mcp_changed:
-        swaps.append(("nora-mcp", source / "nora-mcp", roots["nora-mcp"]))
+        swaps.append(SwapItem("nora-mcp", source / "nora-mcp", roots["nora-mcp"], reload_gateway=True))
     if vanilla_candidate is not None:
-        swaps.append(("vanilla-st", vanilla_candidate, install_root / "apps/sillytavern-vanilla"))
+        swaps.append(SwapItem("vanilla-st", vanilla_candidate, install_root / "apps/sillytavern-vanilla", reload_gateway=False))
     host_hook = prepare_host_hook_swap(hermes_home, source, work / "host-hooks")
     if host_hook:
-        swaps.append(host_hook)
+        swaps.append(SwapItem(*host_hook, reload_gateway=True))
     voice_echo_plugin = prepare_voice_echo_plugin_swap(hermes_home, source, work / "managed-plugins")
     if voice_echo_plugin:
-        swaps.append(voice_echo_plugin)
+        swaps.append(SwapItem(*voice_echo_plugin, reload_gateway=True))
     st_wiki_plugin = prepare_st_wiki_plugin_swap(hermes_home, source, work / "managed-plugins")
     if st_wiki_plugin:
-        swaps.append(st_wiki_plugin)
+        swaps.append(SwapItem(*st_wiki_plugin, reload_gateway=True))
     gateway_patch = module_at("release_clawchat_greeting_patch", source / "ops/updater/clawchat_greeting_patch.py")
     gateway_swaps, gateway_report = gateway_patch.prepare(hermes_home, work / "clawchat-greeting")
-    swaps.extend(gateway_swaps)
+    swaps.extend(SwapItem(n, p, t, reload_gateway=True) for n, p, t in gateway_swaps)
     if gateway_report.get("status") == "pending":
         log("ClawChat 欢迎消息顺序补丁未应用，插件保留原状：" + "; ".join(gateway_report.get("warnings", [])))
     for relative, prepared in skills.items():
         target = hermes_home / "skills" / relative
         if not trees_equal(prepared, target):
-            swaps.append(("skill-" + relative.replace("/", "-"), prepared, target))
+            swaps.append(SwapItem("skill-" + relative.replace("/", "-"), prepared, target, reload_gateway=True))
     for retired in getattr(module_at("simple_skill_names", source / "ops/scripts/install-hermes-skills.py"), "RETIRED"):
         target = (hermes_home / "skills" / retired) if "/" in retired else (hermes_home / "skills/creative" / retired)
         if target.exists():
-            swaps.append(("retired-" + retired.replace("/", "-"), None, target))
+            swaps.append(SwapItem("retired-" + retired.replace("/", "-"), None, target, reload_gateway=True))
+
+    before_version = None
+    before_commit = None
+    installed_file = update_root / "installed.json"
+    if installed_file.is_file() and not installed_file.is_symlink():
+        try:
+            prev_receipt = json.loads(installed_file.read_text(encoding="utf-8"))
+            if isinstance(prev_receipt, dict):
+                before_version = prev_receipt.get("version")
+                before_commit = prev_receipt.get("commit")
+        except (OSError, ValueError):
+            pass
+    receipt_matches = (before_version == version and before_commit == manifest["commit"])
 
     host_changed = agents_changed or config_changed
-    if not is_sunset_migration and not swaps and not host_changed:
+    if not is_sunset_migration and not swaps and not host_changed and receipt_matches:
         result = {
             "status": "up-to-date",
             "runtimeMode": "vanilla-st",
@@ -2474,33 +2695,60 @@ def _install_vanilla_st(
     applied = []
     runtime_stopped = False
     vanilla_committed = False
+    migration_switched = False
+    migration_rollback_ctx = {}
     gate = getattr(sys, "_nora_operation_delegate", None)
     active_operation_id = getattr(gate, "operation_id", None) or os.environ.get("NORA_OPERATION_ID")
+    if service is not None and hasattr(service, "running"):
+        before_running = bool(service.running)
+    elif service is not None and hasattr(service, "info"):
+        try:
+            svc_info = service.info()
+            before_running = isinstance(svc_info, dict) and str(svc_info.get("statename", "")).upper() == "RUNNING"
+        except Exception:
+            before_running = port_open(legacy_port if is_sunset_migration else target_port)
+    else:
+        before_running = port_open(legacy_port if is_sunset_migration else target_port)
+    runtime_changed = bool(is_sunset_migration or vanilla_st_changed or ops_changed)
     transaction = {
-        "schema": 1,
-        "status": "prepared",
-        "version": version,
+        "schema": 2,
         "runtimeMode": "vanilla-st",
+        "status": "prepared",
+        "phase": "prepared",
+        "isSunsetMigration": bool(is_sunset_migration),
+        "beforeVersion": before_version,
+        "beforeCommit": before_commit,
+        "beforeRuntimeMode": current_runtime_mode,
+        "beforeRunning": bool(before_running),
+        "runtimeChanged": bool(runtime_changed),
+        "version": version,
+        "targetCommit": manifest["commit"],
         "backup": str(backup),
+        "appliedSwaps": [],
     }
     if isinstance(active_operation_id, str) and active_operation_id.strip():
         transaction["operationId"] = active_operation_id.strip()
     json_write(transaction_file, transaction)
 
     try:
+        transaction["status"] = "applying"
+        transaction["phase"] = "swapping"
+        json_write(transaction_file, transaction)
         if not is_sunset_migration:
-            runtime_changed = vanilla_st_changed or ops_changed
             if runtime_changed and service is not None:
                 log("停止原版 SillyTavern 以应用 2.0 就地升级")
                 service.stop()
                 runtime_stopped = True
-            for name, prepared, target in swaps:
+            for item in swaps:
+                name, prepared, target = item.as_triple()
                 saved = backup / "trees" / name
                 if prepared is None:
                     saved.parent.mkdir(parents=True, exist_ok=True)
                     if target.exists():
                         os.replace(target, saved)
                     applied.append((name, target, saved))
+                    transaction["appliedSwaps"].append(_vanilla_swap_record(name, target, saved, hermes_home, install_root))
+                    json_write(transaction_file, transaction)
                     continue
                 if recovery_module().needs_program_publication(name):
                     with recovery_module().stage_program_for_publication(prepared, target) as program:
@@ -2508,6 +2756,8 @@ def _install_vanilla_st(
                 else:
                     swap_tree(prepared, target, saved)
                 applied.append((name, target, saved))
+                transaction["appliedSwaps"].append(_vanilla_swap_record(name, target, saved, hermes_home, install_root))
+                json_write(transaction_file, transaction)
             if gateway_swaps:
                 gateway_report = {**gateway_report, "status": "installed"}
             if agents_changed:
@@ -2578,13 +2828,16 @@ def _install_vanilla_st(
             migration = {"status": "not-required"}
         else:
             # Branch A: Legacy 1.x -> 2.0 unified sunset replacement
-            for name, prepared, target in swaps:
+            for item in swaps:
+                name, prepared, target = item.as_triple()
                 saved = backup / "trees" / name
                 if prepared is None:
                     saved.parent.mkdir(parents=True, exist_ok=True)
                     if target.exists():
                         os.replace(target, saved)
                     applied.append((name, target, saved))
+                    transaction["appliedSwaps"].append(_vanilla_swap_record(name, target, saved, hermes_home, install_root))
+                    json_write(transaction_file, transaction)
                     continue
                 if recovery_module().needs_program_publication(name):
                     with recovery_module().stage_program_for_publication(prepared, target) as program:
@@ -2592,6 +2845,8 @@ def _install_vanilla_st(
                 else:
                     swap_tree(prepared, target, saved)
                 applied.append((name, target, saved))
+                transaction["appliedSwaps"].append(_vanilla_swap_record(name, target, saved, hermes_home, install_root))
+                json_write(transaction_file, transaction)
             if gateway_swaps:
                 gateway_report = {**gateway_report, "status": "installed"}
             if agents_changed:
@@ -2611,12 +2866,14 @@ def _install_vanilla_st(
                 vanilla_data_root=active_state / "vanilla-st",
                 vanilla_config_path=active_state / "vanilla-st-runtime/config.yaml",
                 allow_inflight_update=True,
+                rollback_out=migration_rollback_ctx,
             )
             if not (isinstance(mig_result, dict) and mig_result.get("ok") is True):
                 err_msg = (mig_result or {}).get("error") or (mig_result or {}).get("code") or "2.0 退场迁移失败"
                 err = RuntimeError("2.0 退场迁移失败：" + str(err_msg))
                 err.code = (mig_result or {}).get("code") or "VANILLA_ST_MIGRATION_FAILED"
                 raise err
+            migration_switched = True
             # Normalize full 2.0 MCP config (preserving 8000, TAVERN_BASE_URL, NORA_MCP_RUNTIME_MODE, NORA_MCP_HERMES_HOME)
             final_mcp = render_mcp(hermes_home, install_root, target_port, runtime_mode="vanilla-st")
             atomic(config_path, final_mcp)
@@ -2661,7 +2918,7 @@ def _install_vanilla_st(
         }
         json_write(update_root / "installed.json", installed)
         json_write(update_root / "installed-manifest.json", manifest)
-        json_write(transaction_file, {**transaction, "status": "committed"})
+        json_write(transaction_file, {**transaction, "status": "committed", "phase": "committed"})
         vanilla_committed = True
         try:
             record_backup(install_root, backup, "committed")
@@ -2675,9 +2932,10 @@ def _install_vanilla_st(
             }
             log(f"旧备份清理未完成，当前备份仍保留：{retention_error}")
         reload_required = (
-            mcp_changed or agents_changed or config_changed or is_sunset_migration
-            or bool(gateway_swaps) or bool(context_swaps)
-            or any(name.startswith(("skill-", "host-hook-")) for name, _, _ in swaps)
+            any(item.reload_gateway for item in swaps)
+            or agents_changed
+            or config_changed
+            or is_sunset_migration
         )
         if reload_required:
             try:
@@ -2732,6 +2990,21 @@ def _install_vanilla_st(
         if vanilla_committed:
             raise RuntimeError(f"更新已验证提交，但结果传递或收尾失败；请检查状态，不要重装：{error}; backup={backup}") from error
         log("2.0 更新未完成，恢复更新前版本")
+        sunset_rollback = None
+        if is_sunset_migration and migration_switched:
+            try:
+                sunset_rollback = rollback_vanilla_st_migration(
+                    ops_root=install_root / "apps/tavern-ops",
+                    rollback_context=migration_rollback_ctx or {
+                        "install_root": install_root,
+                        "hermes_home": hermes_home,
+                        "legacy_port": legacy_port,
+                        "target_port": target_port,
+                    },
+                    reason=str(error),
+                )
+            except Exception as sunset_rb_err:
+                sunset_rollback = {"triggered": True, "restored": False, "legacyHealthy": False, "rollbackError": str(sunset_rb_err)}
         if not is_sunset_migration and runtime_stopped and service is not None:
             try:
                 service.stop()
@@ -2744,22 +3017,41 @@ def _install_vanilla_st(
             restore_host(hermes_home, install_root, backup, restore_config=True, restore_vanilla_meta=True)
             restore_agents(hermes_home, agents_backup)
         except BaseException as restore_error:
+            try:
+                json_write(transaction_file, {
+                    **transaction,
+                    "status": "recovery-failed",
+                    "phase": "restoring",
+                    "recovery": "incomplete",
+                    "error": f"{error}; file_restore_error={restore_error}",
+                })
+                record_backup(install_root, backup, "recovery-failed")
+            except Exception:
+                pass
             raise RuntimeError(f"更新失败：{error}; 文件恢复失败：{restore_error}; recovery=incomplete; backup={backup}") from restore_error
         recovery = "restored"
-        if not is_sunset_migration and runtime_stopped and service is not None and service_snapshot is not None:
+        if is_sunset_migration and migration_switched:
+            if not (isinstance(sunset_rollback, dict)
+                    and sunset_rollback.get("restored") is True
+                    and sunset_rollback.get("legacyHealthy") is True):
+                detail = (sunset_rollback or {}).get("rollbackError") or "legacy service/liveware rollback unverified"
+                recovery = "sunset-rollback-failed: " + str(detail)
+        elif not is_sunset_migration and runtime_stopped and service is not None and service_snapshot is not None:
             try:
                 service.restore(service_snapshot)
                 service.start()
             except Exception as recovery_error:
                 recovery = "files-restored-start-failed: " + str(recovery_error)
+        tx_final_status = "restored" if (recovery == "restored" or recovery.startswith("files-restored-start-failed")) else "recovery-failed"
         json_write(transaction_file, {
             **transaction,
-            "status": "restored" if recovery == "restored" else "recovery-failed",
+            "status": tx_final_status,
+            "phase": "restored" if tx_final_status == "restored" else "restoring",
             "recovery": recovery,
             "error": str(error),
         })
         try:
-            record_backup(install_root, backup, "restored" if recovery == "restored" else "recovery-failed")
+            record_backup(install_root, backup, tx_final_status)
         except Exception as receipt_error:
             log(f"回退包状态记录未更新，保留恢复现场：{receipt_error}")
         failure = RuntimeError(f"{error}; recovery={recovery}; backup={backup}")
@@ -2806,20 +3098,67 @@ def install(args):
         closure_refs=recovery_module().effect_closure_refs(hermes_home,install_root) if instance else []
         if transaction_file.exists():
             previous = json.loads(transaction_file.read_text(encoding="utf-8"))
-            if (_standalone_execution is not None and previous.get('status') not in ('committed', 'restored')
-                    and previous.get('recoveryPlan', {}).get('before', {}).get('scope') == 'standalone-tavern'):
-                result = recover_standalone(hermes_home, install_root)
-                print(json.dumps(result, ensure_ascii=False, indent=2))
-                return
-            if instance:recovery_module().require_partial_history_before_replace(hermes_home,install_root,previous,closure_refs)
-            if previous.get("status") not in ("committed", "restored"):
-                previous_effects=recovery_module().effects(hermes_home,install_root)
-                if previous_effects['effectState']!='untouched':
-                    raise RuntimeError("上次更新事务未完成，禁止覆盖恢复现场；请保留备份：" + str(previous.get("backup", "")))
-                recovery_module().load(hermes_home,install_root,full=False).discard_program_stages()
-                # A trusted preparation with no remaining write effect is
-                # historical evidence, not a permanent lock on later updates.
-                json_write(Path(previous['backup'])/'transaction-retired.json',previous)
+            if previous.get("runtimeMode") == "vanilla-st":
+                backend = module_at("nora_update_task_backend", HERE / "task_backend.py")
+                active_op = (getattr(getattr(sys, "_nora_operation_delegate", None), "operation_id", None)
+                             or os.environ.get("NORA_OPERATION_ID"))
+                check_args = argparse.Namespace(
+                    nora_home=install_root,
+                    hermes_home=hermes_home,
+                    install_root=install_root,
+                    port=port,
+                    operation_id=active_op,
+                )
+                prev_effects = backend._vanilla_st_effects(
+                    check_args, _self_updater_module(), hermes_home, install_root, transaction_file, previous)
+                if prev_effects.get("effectState") == "untouched" and prev_effects.get("recoveryOutcome") == "not-required":
+                    if previous.get("status") == "prepared":
+                        archive_path = recovery_module().safe_path(
+                            Path(previous["backup"]), "transaction-retired.json")
+                        json_write(archive_path, previous)
+                else:
+                    raise RuntimeError(
+                        "上次 3.0 更新事务未完成，禁止覆盖恢复现场；请保留备份：" + str(previous.get("backup", ""))
+                    )
+            else:
+                superseded_prior = False
+                if (not instance and previous.get("status") not in ("committed", "restored")
+                        and previous.get("schema") == 1
+                        and previous.get("recoveryPlan", {}).get("before", {}).get("scope") == "standalone-tavern"):
+                    active_op = (getattr(getattr(sys, "_nora_operation_delegate", None), "operation_id", None)
+                                 or os.environ.get("NORA_OPERATION_ID"))
+                    if active_op is not None and active_op != previous.get("operationId"):
+                        backend = module_at("nora_update_task_backend", HERE / "task_backend.py")
+                        check_args = argparse.Namespace(
+                            nora_home=install_root,
+                            hermes_home=hermes_home,
+                            install_root=install_root,
+                            port=port,
+                            operation_id=active_op,
+                        )
+                        outcome, detail = backend.verify_prior_landed_installation(
+                            check_args, _self_updater_module(), hermes_home, install_root, transaction_file, previous)
+                        if outcome == "verified":
+                            detail.discard_program_stages()
+                            archive_path = recovery_module().safe_path(
+                                Path(previous["backup"]), "transaction-superseded.json")
+                            json_write(archive_path, previous)
+                            superseded_prior = True
+                if not superseded_prior:
+                    if (_standalone_execution is not None and previous.get('status') not in ('committed', 'restored')
+                            and previous.get('recoveryPlan', {}).get('before', {}).get('scope') == 'standalone-tavern'):
+                        result = recover_standalone(hermes_home, install_root)
+                        print(json.dumps(result, ensure_ascii=False, indent=2))
+                        return
+                    if instance:recovery_module().require_partial_history_before_replace(hermes_home,install_root,previous,closure_refs)
+                    if previous.get("status") not in ("committed", "restored"):
+                        previous_effects=recovery_module().effects(hermes_home,install_root)
+                        if previous_effects['effectState']!='untouched':
+                            raise RuntimeError("上次更新事务未完成，禁止覆盖恢复现场；请保留备份：" + str(previous.get("backup", "")))
+                        recovery_module().load(hermes_home,install_root,full=False).discard_program_stages()
+                        # A trusted preparation with no remaining write effect is
+                        # historical evidence, not a permanent lock on later updates.
+                        json_write(Path(previous['backup'])/'transaction-retired.json',previous)
         with tempfile.TemporaryDirectory(prefix="direct-", dir=filesystem_path(update_root)) as temporary:
             work = Path(temporary)
             source = work / "source"

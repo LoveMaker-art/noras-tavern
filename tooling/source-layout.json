@@ -102,6 +102,10 @@
       "ops/updater/clawchat-greeting-order.patch"
     ],
     [
+      "deployment/shared/release_channel.py",
+      "ops/updater/release_channel.py"
+    ],
+    [
       "tooling/runtime/clawchat-bundle-audit.py",
       "ops/installer/clawchat-bundle-audit.py"
     ],

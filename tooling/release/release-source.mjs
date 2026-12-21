@@ -39,7 +39,7 @@ export const NORA_SYSTEM_REQUIRED_FILES = [
     'ops/installer/operation_control.py', 'ops/installer/operation_cli.py', 'ops/installer/operation_node.mjs', 'ops/installer/operation_evidence.py', 'ops/installer/operation-budget.json',
     'ops/installer/desktop/operation-delegate.js', 'ops/installer/desktop/operation-history.js',
     'ops/installer/desktop/updater-task.js', 'ops/installer/desktop/updater-capability.js', 'ops/installer/desktop/updater-policy.js',
-    'ops/updater/task.py', 'ops/updater/task_backend.py',
+    'ops/updater/task.py', 'ops/updater/task_backend.py', 'ops/updater/release_channel.py',
     ...['receipt.json', 'package.json', 'package-lock.json'].map(name => `${UPDATER_DEPENDENCY_ROOT}/${name}`),
     'ops/installer/mcp_probe.mjs',
     'ops/updater/clawchat_greeting_patch.py', 'ops/updater/clawchat-greeting-order.patch',
