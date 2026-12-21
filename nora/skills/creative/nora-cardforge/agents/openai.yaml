@@ -1,7 +1,7 @@
 interface:
   display_name: "Nora CardForge"
-  short_description: "Create ST and Nora Tavern cards; assess and polish originals"
-  default_prompt: "Use $nora-cardforge to create a character card from my brief. Ask whether I want ST or NT if I have not specified a target, then deliver the target's actual files and report checks and remaining runtime tests."
+  short_description: "Create standard SillyTavern V2/V3 cards; assess and polish originals"
+  default_prompt: "Use $nora-cardforge to create a standard SillyTavern V2/V3 character card from my brief (defaulting to st.card.create two-step fast path, or CLI for heavy MVU/offline projects), then deliver verified results and report checks and remaining runtime tests."
 
 policy:
   allow_implicit_invocation: true

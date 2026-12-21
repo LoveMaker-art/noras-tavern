@@ -199,7 +199,7 @@ def managed_problems(home, root, port):
             data = card.get("data", {})
             if card.get("spec") != "chara_card_v2" or not all(data.get(key) for key in ("name", "description", "scenario", "first_mes")):
                 problems.append("内置故事卡内容不完整")
-    for name in ("references/starter-stories.md", "scripts/starter-story.py"):
+    for name in ("scripts/starter-story.py",):
         if not (home / "skills/creative/nora-cardforge" / name).is_file():
             problems.append("缺少故事按需导入组件：" + name)
     jobs = read_json(home / "cron/jobs.json").get("jobs", [])

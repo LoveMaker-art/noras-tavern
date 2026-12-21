@@ -47,22 +47,18 @@
 
 | 目标 | 源工程 | 内容和接入 |
 | --- | --- | --- |
-| NT | `resources/frontend-examples/window-reader/` | 独立世界人物、玩家、Nora世界书路由和nora-mvu/1 |
-| ST | `resources/frontend-examples/st-window-reader/` | 标准人物／性格／情境字段、世界书和基线MVU；不含Nora世界对象 |
+| **ST（3.0 默认）** | `resources/frontend-examples/st-window-reader/` | 标准 V2/V3 人物／性格／情境字段、世界书和基线 MVU；不含已退役 NT 世界对象 |
+| 存量 1.x NT（兼容归档） | `resources/frontend-examples/window-reader/` | 仅用于 [legacy-nt-authoring.md](legacy-nt-authoring.md) 存量 1.x NT 兼容场景 |
 
-两者复用窗光和植物的视觉方法，按所选目标读取一份。完整脚本阅读页依赖目标的TavernHelper／MVU；
-ST的基础Markdown／HTML卡片可独立制作。需要的增强条件不足时交付已完成文件并说明未运行项，
-保留用户请求的功能，不静默改成另一种产品或删除状态。
+原版 SillyTavern 默认直接读取 `resources/frontend-examples/st-window-reader/`。完整脚本阅读页依赖目标的 TavernHelper／MVU；ST 的基础 Markdown／HTML 卡片可独立制作。需要的增强条件不足时交付已完成文件并说明未运行项，保留用户请求的功能，不静默删除状态。
 
-源码在 `resources/frontend-examples/window-reader/`：card.md与世界人物配置为内容来源，
-features/mvu.json为唯一变量定义，features/statusbar.html承载正文与状态的完整阅读页，
-source/display-base.json只对助手消息的显示执行替换。原始聊天正文和模型上下文保留。
+源码在 `resources/frontend-examples/st-window-reader/`：`card.md` 为内容来源，`features/mvu.json` 为唯一变量定义，`features/statusbar.html` 承载正文与状态的完整阅读页，`source/display-base.json` 只对助手消息的显示执行替换。原始聊天正文和模型上下文保留。
 
 把整个示例复制到技能目录之外的创作项目再构建：
 
 ```sh
-cp -R resources/frontend-examples/window-reader /你的创作目录/window-reader
-node scripts/nora-cardforge.js build --project /你的创作目录/window-reader --profile release
+cp -R resources/frontend-examples/st-window-reader /你的创作目录/st-window-reader
+node scripts/nora-cardforge.js build --project /你的创作目录/st-window-reader --profile release
 ```
 
 示例以“日系清新”的窗光和植物构图为设计参考，主体HTML/CSS/SVG及消息读取逻辑为Nora适配。

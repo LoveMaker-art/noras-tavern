@@ -8,7 +8,7 @@
 
 | 领域 | 核心能力 |
 | --- | --- |
-| 角色卡与找卡 | `st.card.create`（纯故事创作者精简参数面、支持 `worldbook.entries[].title` 映射、一步原子校验、双元数据 `.png` 备份含只读占位头像标记 `nora_placeholder_avatar`、可选零插件 `<StatusData>` 原生状态栏编译与入库绑书）、`st.character.*`（列表与 `inspect` 返回只读 `avatarStatus` 占位头像自解释及 `st.character.manage` 换图指引、更新、导入并自动提取防撞名绑定内嵌 `character_book`、导出、删除、管理）、`st.card.preflight`、`st.card.search_public`、`st.card.fetch_public`（免登录暂存预检，不静默导入） |
+| 角色卡与找卡 | `st.card.create`（纯故事创作者精简参数面、支持 `worldbook.entries[].title` 映射、可选 `userPersona` 一步绑定锁卡专属玩家马甲 `setDefault: false`、一步原子校验、双元数据 `.png` 备份含只读占位头像标记 `nora_placeholder_avatar`、可选零插件 `<StatusData>` 原生状态栏编译与入库绑书）、`st.character.*`（列表与 `inspect` 返回只读 `avatarStatus` 占位头像自解释及 `st.character.manage` 换图与级联改名指引、更新、导入并自动提取防撞名绑定内嵌 `character_book`、导出至 `uploadRoot/exports/` 形成可再导入闭环、删除、管理）、`st.card.preflight`、`st.card.search_public`、`st.card.fetch_public`（免登录暂存预检，不静默导入） |
 | 世界书与标签 | `st.worldbook.*`（全局/条目读写与管理）、`st.tag.*` |
 | 预设、主题与外观 | `st.preset.*`、`st.theme.manage`、`st.appearance.*`、`st.background.*`、`st.advanced_ui.manage` |
 | 正则、快捷回复与 MVU | `st.regex.*`、`st.quick_reply.*`、`st.mvu.*`、`st.variables.manage` |
@@ -20,7 +20,7 @@
 - 默认 `read-only` 模式仅暴露只读工具；需写入时显式设置 `ST_MCP_MODE=operator`（或 `NORA_MCP_MODE=operator`），写工具强制要求 `confirm: true`。
 - 仅允许回环 HTTP origin，强制校验实例身份与路径边界（拒绝 `..` 与软链逃逸）。
 - 零明文密钥读取或回显；双写咽喉（`writeRegexList` & `updateCharacter`）强制保护已启用的重前端正则（`HEAVY_FRONTEND_REGEX_PROTECTED`，须显式 `allowDisableHeavyFrontend: true`）；写操作前自动滚动保留 5 份零密钥快照。
-- 7 个 ST `1.19.1` 内置配置工具（`st.summarize.manage`、`st.vectors.manage`、`st.translate.manage`、`st.sprites.manage`、`st.advanced_ui.manage`、`st.theme.manage`、`st.preset.save`）统一经 `st-builtin-defaults.ts` 做空状态内存默认值水合、显式强类型 Zod Schema 校验与未知键硬拦（抛 `NORA_*_UNKNOWN_KEYS` 并返回 `unknownKeys` + `allowedKeys`，零脏写入 `settings.json`，见 [ADR 0021](../docs/adr/0021-background-heavy-delegation-and-typed-st-settings.md)）。
+- 7 个 ST `1.19.1` 内置配置工具（`st.summarize.manage`、`st.vectors.manage`、`st.translate.manage`、`st.sprites.manage`、`st.advanced_ui.manage`、`st.theme.manage`、`st.preset.save`）统一经 `st-builtin-defaults.ts` 做空状态内存默认值水合、显式强类型 Zod Schema 校验与未知键硬拦（抛 `NORA_*_UNKNOWN_KEYS` 并返回 `unknownKeys` + `allowedKeys`，零脏写入 `settings.json`，见 [ADR 0021](../docs/adr/0021-background-heavy-delegation-and-typed-st-settings.md)）；并按上游 ST `1.19.1` 源码 1:1 对账实现只读水合（`activeSettings`/`activePresetsByApi`/`activePersona`/`__transparent.png`/39 项主题键 `st.theme.manage(get)`/正则白名单摘要）、预设与主题无损底板派生、`quickReplyV2.characterConfigs` 绑卡、全工具 `resolveCharacterAvatar` 解析、角色/世界书级联改名、`vertexai_auth_mode` 豁免、连接档绑定预设联动与真实 ST `1.19.1` 空白出厂端到端集成门禁（见 [ADR 0022](../docs/adr/0022-vanilla-st-baseline-parity-and-three-layer-skill-purification.md)）。
 - 云端默认 API 场景下，任一通过 `st-mcp` 的连接修改／删除均同步永久标记 `userOverridden: true`（见 [ADR 0016](../docs/adr/0016-cloud-default-st-api-seeding-and-user-override.md)）。
 
 <a id="实例配置"></a>
@@ -71,4 +71,4 @@ npm --prefix nora-mcp test
 npm --prefix nora-mcp run test:integration
 ```
 
-单元测试与 stdio→HTTP 集成测试均使用隔离临时目录与本地模拟 HTTP 夹具，不触碰真实用户数据或付费模型。
+单元测试与 stdio→HTTP 集成测试（含基于 `vanilla_st_template.py` + 锁定 ST `1.19.1` 真实进程的空白出厂基线端到端门禁）均使用隔离临时目录与本地回环端口，不触碰真实用户数据或付费模型。

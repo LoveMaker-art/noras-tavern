@@ -1,7 +1,7 @@
 ---
 name: tavern-ops
 description: "Diagnose and restore SillyTavern host outages: page completely unreachable, local port 8000 down, st-mcp disconnected, or Liveware entry card missing. Do NOT use for in-app chat errors, missing model APIs, status-bar/regex/extension glitches, or card/preset tasks (use tavern instead)."
-version: 2.0.0
+version: 3.0.0
 author: ClawChat Tavern
 license: AGPL-3.0-only
 metadata:
@@ -43,4 +43,4 @@ Read-only health check entrypoint: invoke the active Hermes Python with `"$HERME
 2. Translate findings into warm, everyday player language (never recite raw host jargon like `进程正常`, `空实例`, `dataRoot`, or file timestamps to the player). State what is confirmed vs. still unknown.
 3. For an authorized repair, read [references/service-operations.md](references/service-operations.md) first, preserve user cards/chats/settings/credentials/identity, and back up affected config before writing. Do not turn diagnosis into provision, dependency install, or gateway restart.
 4. Recheck only the failed layer via `nora-instance.py status` (and public reachability if relevant). Do not run an implicit paid model test.
-5. Never mention feedback channels unprompted; only when the same outage still cannot be restored after 2 consecutive attempts or the user asks to reach the author, naturally tell them they can message Milo in ClawChat（ClawChat 找 Milo）or join QQ 群 904830926 (no ticket template or boilerplate).
+5. Never mention feedback channels unprompted; only when the same outage still cannot be restored after 2 consecutive attempts or the user asks to reach the author, naturally guide them to 「退回当前 ClawChat 聊天列表，找到平台官方助手 Milo」 or join QQ 群 904830926 (no ticket template or boilerplate).

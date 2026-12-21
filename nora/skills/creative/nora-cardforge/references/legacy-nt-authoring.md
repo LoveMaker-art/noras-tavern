@@ -1,6 +1,6 @@
 # 存量 1.x NT 新卡：定义 → 制作 → 构建 → 交付
 
-> 本参考仅用于用户显式指定旧版 NT（Nora Tavern）世界卡，或当前实例仍运行存量 1.x Nora Tavern 的场景。2.0 原版 SillyTavern 默认走 [ST 制作与交付](sillytavern-authoring.md)。
+> 本参考仅用于用户显式指定旧版 NT（Nora Tavern）世界卡，或当前实例仍运行存量 1.x Nora Tavern 的场景。3.0 原版 SillyTavern 默认走 [ST 制作与交付](sillytavern-authoring.md)。
 
 沿用一个项目和一份需求清单；已有草稿先核对源文件及当前构建，不重新 `init`。
 清单记录所需玩法、角色、MVU、显示/交互及其验收方式，在会话或既有项目说明中

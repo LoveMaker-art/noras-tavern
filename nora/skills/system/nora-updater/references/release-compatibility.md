@@ -1,10 +1,10 @@
 # Direct release contract
 
-A 2.0 unified core release contains:
+A 3.0 unified core release contains:
 
 - `release-manifest.json` (including the `vanillaSt` descriptor for official SillyTavern `1.19.1`)
 - `SHA256SUMS`
-- `nora-vanilla-st-1.19.1.tar.gz` (official zero-modification SillyTavern archive verified by `vanillaSt.sha256` and `vanillaSt.size`)
+- `nora-vanilla-st-1.19.1.tar.gz` (official unmodified SillyTavern archive verified by `vanillaSt.sha256` and `vanillaSt.size`)
 - `nora-tavern-app.tar.gz`
 - `nora-tavern-ops.tar.gz`
 - `nora-tavern-nora-mcp.tar.gz`
@@ -15,7 +15,7 @@ A 2.0 unified core release contains:
 
 Releases without `vanillaSt` remain supported for legacy 1.x / desktop compatibility.
 
-## 2.0 unified cloud delivery, sunset replacement and in-place upgrade
+## 3.0 unified cloud delivery, sunset replacement and in-place upgrade
 
 When `release-manifest.json` includes `vanillaSt`:
 
@@ -29,7 +29,7 @@ When `release-manifest.json` includes `vanillaSt`:
   symlinks, hardlinks and special files), and prepares dependencies (reusing
   `apps/sillytavern-vanilla/node_modules` when `package-lock.json` SHA-256
   matches, otherwise running `npm ci --omit=dev --ignore-scripts --no-audit --no-fund`).
-- **Cloud 1.x → 2.0 unified sunset replacement**:
+- **Cloud 1.x → 3.0 unified sunset replacement**:
   1. Atomically updates `apps/tavern-ops`, `apps/nora-mcp`, managed skills,
      `AGENTS.md`, and `apps/sillytavern-vanilla` (recording `.nora-vanilla-st.json`).
   2. Executes `vanilla_st_migration.migrate_to_vanilla_st` to stop legacy `8799`,
@@ -45,7 +45,7 @@ When `release-manifest.json` includes `vanillaSt`:
   3. On any failure, rolls back both the migration and updated `ops`/`nora-mcp`/
      skills/`AGENTS.md`/`config.yaml`/`apps/sillytavern-vanilla` trees and
      restores legacy `8799`.
-- **Cloud 2.0 → 2.0 in-place upgrade**:
+- **Cloud 3.0 → 3.0 in-place upgrade**:
   1. Replaces changed `apps/sillytavern-vanilla`, `apps/tavern-ops`,
      `apps/nora-mcp`, managed skills and `AGENTS.md`.
   2. Keeps `runtimeMode: "vanilla-st"`, `port: 8000`,
@@ -56,10 +56,10 @@ When `release-manifest.json` includes `vanillaSt`:
      `SOUL.md`, `USER.md`, or `greeting.md`.
   4. Restarts `sillytavern-vanilla` through the service manager and re-verifies
      port `8000` health and CSRF; rolls back automatically on failure.
-- **Cloud 2.0 fresh first install**: Installs `apps/sillytavern-vanilla`,
+- **Cloud 3.0 fresh first install**: Installs `apps/sillytavern-vanilla`,
   `apps/tavern-ops`, `apps/nora-mcp`, managed skills, `AGENTS.md`, `SOUL.md`,
   `greeting.md`, startup hooks and update checks directly on port `8000` with
-  `runtimeMode: "vanilla-st"` and **does not install** legacy `apps/tavern-runtime`.
+  `runtimeMode: "vanilla-st"` and single `SillyTavern` entry, and **does not install** legacy `apps/tavern-runtime`.
 
 ## Legacy NoraTavern retirement, cold archive and disk cleanup
 
@@ -67,12 +67,12 @@ Legacy 1.x NoraTavern is permanently retired and is **never** distributed in
 `nora-skill-library` (which hosts only lightweight pure skills ≤10 MB):
 
 - **Legacy user data (`tavern-state/native`)**: Retained read-only in place
-  after 1.x → 2.0 migration and never deleted automatically. Owners can export a
+  after 1.x → 3.0 migration and never deleted automatically. Owners can export a
   verified archive anytime via
   `nora-instance.py archive-legacy-state --output <path.tar.gz>` (read-only,
   symlink-escape protected, reports size, entry count and SHA-256).
 - **Legacy runtime (`apps/tavern-runtime`)**: Retained temporarily during a
-  1.x → 2.0 switch so 60s rollback remains available. Once 2.0 is running
+  1.x → 3.0 switch so 60s rollback remains available. Once 3.0 is running
   stably, owners may explicitly free disk space via
   `nora-instance.py cleanup-legacy-runtime --confirm`. Cleanup enforces four
   hard gates (`--confirm`, `nora-instance.json` `runtimeMode == "vanilla-st"`,
