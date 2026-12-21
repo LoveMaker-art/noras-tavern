@@ -97,14 +97,82 @@ function extractPngTextChunks(buf) {
     return out;
 }
 
+function parsePaxRecords(buf) {
+    const records = {};
+    const text = buf.toString('utf8');
+    let i = 0;
+    while (i < text.length) {
+        const sp = text.indexOf(' ', i);
+        if (sp < 0) break;
+        const len = Number(text.slice(i, sp));
+        if (!Number.isSafeInteger(len) || len <= 0) break;
+        const entry = text.slice(sp + 1, i + len - 1);
+        const eq = entry.indexOf('=');
+        if (eq > 0) records[entry.slice(0, eq)] = entry.slice(eq + 1);
+        i += len;
+    }
+    return records;
+}
+
+function readTarGzFiles(archivePath) {
+    const tarBuf = zlib.gunzipSync(fsSync.readFileSync(archivePath));
+    const files = new Map();
+    let offset = 0;
+    let nextPax = null;
+    let nextLongName = null;
+    while (offset + 512 <= tarBuf.length) {
+        const header = tarBuf.subarray(offset, offset + 512);
+        let allZero = true;
+        for (let i = 0; i < 512; i++) {
+            if (header[i] !== 0) { allZero = false; break; }
+        }
+        if (allZero) break;
+        const typeflag = String.fromCharCode(header[156]);
+        const sizeField = header.subarray(124, 136).toString('latin1').replace(/\0.*$/, '').trim();
+        let size = sizeField ? parseInt(sizeField, 8) : 0;
+        if (nextPax?.size !== undefined) size = Number(nextPax.size);
+        const rawName = header.subarray(0, 100).toString('utf8').replace(/\0.*$/, '');
+        const rawPrefix = header.subarray(345, 500).toString('utf8').replace(/\0.*$/, '');
+        let name = rawPrefix ? `${rawPrefix}/${rawName}` : rawName;
+        if (nextLongName !== null) name = nextLongName;
+        if (nextPax?.path !== undefined) name = nextPax.path;
+
+        const dataStart = offset + 512;
+        const dataEnd = dataStart + size;
+        const payload = tarBuf.subarray(dataStart, dataEnd);
+        offset = dataStart + Math.ceil(size / 512) * 512;
+
+        if (typeflag === 'g') continue;
+        if (typeflag === 'x') {
+            nextPax = parsePaxRecords(payload);
+            continue;
+        }
+        if (typeflag === 'L') {
+            nextLongName = payload.toString('utf8').replace(/\0+$/, '');
+            continue;
+        }
+        nextPax = null;
+        nextLongName = null;
+        if (typeflag === '0' || typeflag === '\0') {
+            const normalized = name.replace(/^\.\//, '');
+            const slash = normalized.indexOf('/');
+            const rel = slash >= 0 ? normalized.slice(slash + 1) : normalized;
+            if (rel) files.set(rel, payload.toString('utf8'));
+        }
+    }
+    return files;
+}
+
 test('ST 1.19.1 Tarball truth reconciliation: built-in defaults match locked upstream ST 1.19.1 source', async () => {
-    const archivePath = path.join(REPO_ROOT, '.cache/vanilla-st/nora-vanilla-st-1.19.1.tar.gz');
+    const explicitArchive = process.env.NORA_VANILLA_ST_ARCHIVE || '';
+    const cacheDir = process.env.NORA_VANILLA_ST_CACHE || path.join(REPO_ROOT, '.cache/vanilla-st');
+    const archivePath = explicitArchive
+        ? path.resolve(explicitArchive)
+        : path.join(cacheDir, 'nora-vanilla-st-1.19.1.tar.gz');
     if (!fsSync.existsSync(archivePath)) {
         assert.fail(`Locked ST 1.19.1 tarball missing at ${archivePath}`);
     }
-    const { parseTarGzBytes } = await import('../../tooling/vanilla-st-input.mjs');
-    const parsed = parseTarGzBytes(fsSync.readFileSync(archivePath));
-    const files = new Map(parsed.entries.map((e) => [e.path, e.bytes.toString('utf8')]));
+    const files = readTarGzFiles(archivePath);
 
     const extractObjectLiteralKeys = (source, declPattern) => {
         const match = source.match(declPattern);
