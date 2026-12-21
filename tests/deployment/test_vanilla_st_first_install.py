@@ -231,9 +231,14 @@ class VanillaStFirstInstallTests(unittest.TestCase):
             self.assertEqual(env["NORA_MCP_NATIVE_DATA_ROOT"], str(home / "tavern-state/vanilla-st"))
             self.assertEqual(cfg["model"]["default"], "cloud-hermes-model")
 
-            # SOUL, AGENTS, hook, and Liveware in vanilla-st mode
+            # SOUL, AGENTS, .ignore, hook, and Liveware in vanilla-st mode
             self.assertTrue((home / "SOUL.md").is_file())
             self.assertTrue((home / "AGENTS.md").is_file())
+            self.assertTrue((home / ".ignore").is_file())
+            ignore_text = (home / ".ignore").read_text(encoding="utf-8")
+            self.assertIn("# BEGIN NORA TAVERN MANAGED IGNORE", ignore_text)
+            self.assertIn("apps/", ignore_text)
+            self.assertIn("tavern-state/", ignore_text)
             self.assertTrue((home / "hooks/tavern-liveware-register/handler.py").is_file())
             self.assertEqual(len(started_calls), 1)
             self.assertEqual(started_calls[0][2], 8000)
@@ -288,6 +293,7 @@ class VanillaStFirstInstallTests(unittest.TestCase):
             self.assertEqual(caught.exception.first_install_recovery["status"], "restored")
             self.assertEqual(stop_called, [home])
             self.assertEqual((home / "config.yaml").read_text(encoding="utf-8"), original_cfg)
+            self.assertFalse((home / ".ignore").exists())
             self.assertFalse((home / "nora-instance.json").exists())
             self.assertFalse((home / "apps/sillytavern-vanilla").exists())
             self.assertFalse((home / "apps/tavern-runtime").exists())
