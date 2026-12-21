@@ -6,6 +6,8 @@ import type { NoraMcpConfig } from "../config.js";
 import { NoraRequestError } from "../errors.js";
 import { StMcpError } from "./errors.js";
 import { StHttpClient } from "./http.js";
+import { hasPlaceholderAvatarMarker } from "./card-authoring.js";
+import { resolveInsideRoot } from "./path-guard.js";
 import {
   boundJsonValue,
   extractTavernHelperScripts,
@@ -20,12 +22,34 @@ import {
 export class StInspectionPlane {
   constructor(
     private readonly config: Pick<NoraMcpConfig, "baseUrl" | "configPath" | "mcpRoot" | "projectRoot" | "stRoot">
-      & Partial<Pick<NoraMcpConfig, "runtimeMode">>,
+      & Partial<Pick<NoraMcpConfig, "runtimeMode" | "userDataRoot">>,
     private readonly http: StHttpClient,
   ) {}
 
   private isVanillaSt(): boolean {
     return this.config.runtimeMode === "vanilla-st";
+  }
+
+  private async inspectAvatarStatus(avatar: string): Promise<{ isPlaceholder: boolean | null; replaceVia: string }> {
+    const replaceVia = "st.character.manage(action='edit_avatar', avatar, avatarFilePath, confirm=true)";
+    const userDataRoot = this.config.userDataRoot;
+    if (!userDataRoot || !avatar || !avatar.trim()) {
+      return { isPlaceholder: null, replaceVia };
+    }
+    try {
+      const charactersDir = path.join(userDataRoot, "characters");
+      const fullPath = await resolveInsideRoot(charactersDir, avatar.trim(), {
+        mustExist: true,
+        rejectSymlinkLeaf: true,
+      });
+      const bytes = await fs.readFile(fullPath);
+      return {
+        isPlaceholder: hasPlaceholderAvatarMarker(bytes),
+        replaceVia,
+      };
+    } catch {
+      return { isPlaceholder: null, replaceVia };
+    }
   }
 
   async doctor(): Promise<Record<string, unknown>> {
@@ -82,6 +106,7 @@ export class StInspectionPlane {
   ): Promise<unknown> {
     const { avatar: canonicalAvatar, card } = await fetchCharacterCard(this.http, avatar);
     const totalChars = measureJsonChars(card);
+    const avatarStatus = await this.inspectAvatarStatus(canonicalAvatar);
     const runtimeReadiness = this.isVanillaSt()
       ? await inspectCardRuntimeReadiness(this.http, canonicalAvatar, card)
       : undefined;
@@ -90,9 +115,9 @@ export class StInspectionPlane {
       ? {
         configurationAvailable: true,
         mutationTool: "st.character.update",
-        mutationTools: ["st.character.update", "st.character.delete", "st.character.export"],
+        mutationTools: ["st.character.update", "st.character.manage", "st.character.delete", "st.character.export"],
         requiresLiveClient: false,
-        reason: "Edit character cards directly via st.character.update, export via st.character.export, or delete via st.character.delete (requires confirm: true).",
+        reason: "Edit character cards via st.character.update, replace avatar or manage lifecycle via st.character.manage (e.g. action='edit_avatar'), export via st.character.export, or delete via st.character.delete (requires confirm: true).",
       }
       : {
         configurationAvailable: false,
@@ -148,6 +173,7 @@ export class StInspectionPlane {
         schema: "st-character-core/v1",
         mode: "regex-detail",
         avatar: canonicalAvatar,
+        avatarStatus,
         regexId: needle,
         script: boundedScript,
         truncated: detailTruncated,
@@ -191,6 +217,7 @@ export class StInspectionPlane {
         schema: "st-character-core/v1",
         mode: "tavern-helper-script-detail",
         avatar: canonicalAvatar,
+        avatarStatus,
         scriptId: needle,
         script: boundedScript,
         truncated: detailTruncated,
@@ -335,6 +362,7 @@ export class StInspectionPlane {
     const result: Record<string, unknown> = {
       schema: "st-character-core/v1",
       avatar: canonicalAvatar,
+      avatarStatus,
       card: boundedCard,
       coreFields: characterCoreFields(),
       truncated,
@@ -361,7 +389,7 @@ export class StInspectionPlane {
   async listCharacters(): Promise<unknown> {
     const characters = await this.http.post("/api/characters/all", {});
     if (!Array.isArray(characters)) throw new StMcpError("characters endpoint returned non-array response");
-    const summaries = characters.filter(isRecord).map((char) => {
+    const summaries = await Promise.all(characters.filter(isRecord).map(async (char) => {
       const data = isRecord(char.data) ? char.data : {};
       const exts = isRecord(data.extensions) ? data.extensions : {};
       const tags = Array.isArray(char.tags)
@@ -373,8 +401,11 @@ export class StInspectionPlane {
       const alternateGreetingCount = rawAlternateGreetings.filter(
         (item): item is string => typeof item === "string" && item.trim().length > 0,
       ).length;
+      const avatar = typeof char.avatar === "string" ? char.avatar : "";
+      const avatarStatus = await this.inspectAvatarStatus(avatar);
       return {
-        avatar: typeof char.avatar === "string" ? char.avatar : "",
+        avatar,
+        avatarStatus,
         name: typeof char.name === "string" ? char.name : (typeof data.name === "string" ? data.name : ""),
         creator: typeof data.creator === "string" ? data.creator : (typeof char.creator === "string" ? char.creator : ""),
         characterVersion: typeof data.character_version === "string" ? data.character_version : "",
@@ -388,7 +419,7 @@ export class StInspectionPlane {
         firstMesPreview: buildCharacterListPreview(data.first_mes, char.first_mes, 120),
         alternateGreetingCount,
       };
-    });
+    }));
     return {
       schema: "st-character-list/v1",
       count: summaries.length,

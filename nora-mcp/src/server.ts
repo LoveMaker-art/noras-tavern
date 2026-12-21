@@ -20,6 +20,18 @@ import { readSoulFile, updateSoulFile } from "./st/persona-soul.js";
 import { manageTelemetry } from "./st/telemetry-control.js";
 import { fetchPublicCardToStaging, searchPublicCards } from "./st/external-cards.js";
 import { manageSnapshots } from "./st/snapshots.js";
+import {
+  stCfgPatchSchema,
+  stChatMemoryObjectSchema,
+  stExpressionOverrideSchema,
+  stMovingUiPanelStateSchema,
+  stPresetPatchSchema,
+  stSpritesExpressionsPatchSchema,
+  stSummarizePatchSchema,
+  stThemeSchema,
+  stTranslatePatchSchema,
+  stVectorsPatchSchema,
+} from "./st/st-builtin-defaults.js";
 import { createToolRegistrar, visibleTools } from "./tool-policy.js";
 
 const config = loadConfig();
@@ -253,59 +265,14 @@ server.tool(
 );
 
 const authoredWorldbookEntrySchema = z.object({
-  id: z.number().int().min(0).optional(),
-  uid: z.number().int().min(0).optional(),
-  keys: z.array(z.string().max(500)).max(200).optional(),
-  key: z.array(z.string().max(500)).max(200).optional(),
-  secondaryKeys: z.array(z.string().max(500)).max(200).optional(),
-  secondary_keys: z.array(z.string().max(500)).max(200).optional(),
-  keysecondary: z.array(z.string().max(500)).max(200).optional(),
+  title: z.string().max(1000).optional(),
   comment: z.string().max(1000).optional(),
-  name: z.string().max(1000).optional(),
+  keys: z.array(z.string().max(500)).max(200).optional(),
   content: z.string().max(200000),
   constant: z.boolean().optional(),
-  selective: z.boolean().optional(),
-  selectiveLogic: z.number().int().min(0).max(3).optional(),
-  insertionOrder: z.number().int().min(0).max(10000).optional(),
-  insertion_order: z.number().int().min(0).max(10000).optional(),
+  position: z.enum(["before_char", "after_char"]).optional(),
   order: z.number().int().min(0).max(10000).optional(),
-  position: z.union([z.enum(["before_char", "after_char"]), z.number().int().min(0).max(7)]).optional(),
-  enabled: z.boolean().optional(),
-  disable: z.boolean().optional(),
   depth: z.number().int().min(0).max(1000).optional(),
-  role: z.number().int().min(0).max(2).optional(),
-  probability: z.number().int().min(0).max(100).optional(),
-  useProbability: z.boolean().optional(),
-  preventRecursion: z.boolean().optional(),
-  excludeRecursion: z.boolean().optional(),
-  delayUntilRecursion: z.boolean().optional(),
-  sticky: z.number().int().min(0).max(1000).nullable().optional(),
-  cooldown: z.number().int().min(0).max(1000).nullable().optional(),
-  delay: z.number().int().min(0).max(1000).nullable().optional(),
-  group: z.string().max(200).optional(),
-  groupOverride: z.boolean().optional(),
-  groupWeight: z.number().int().min(0).max(10000).optional(),
-  ignoreBudget: z.boolean().optional(),
-  caseSensitive: z.boolean().nullable().optional(),
-  matchWholeWords: z.boolean().nullable().optional(),
-  triggers: z.array(z.string().max(100)).max(20).optional(),
-  extensions: z.record(z.unknown()).optional(),
-});
-
-const authoredRegexScriptSchema = z.object({
-  id: z.string().min(1).max(160).optional(),
-  scriptName: z.string().max(200),
-  findRegex: z.string().max(20000),
-  replaceString: z.string().max(50000),
-  trimStrings: z.array(z.string().max(1000)).max(50).optional(),
-  placement: z.array(z.number().int().min(1).max(6)).max(10).optional(),
-  disabled: z.boolean().optional(),
-  markdownOnly: z.boolean().optional(),
-  promptOnly: z.boolean().optional(),
-  runOnEdit: z.boolean().optional(),
-  substituteRegex: z.union([z.literal(0), z.literal(1), z.literal(2)]).optional(),
-  minDepth: z.number().int().min(0).max(10000).nullable().optional(),
-  maxDepth: z.number().int().min(0).max(10000).nullable().optional(),
 });
 
 server.tool(
@@ -319,11 +286,7 @@ server.tool(
     scenario: z.string().max(100000).optional(),
     mesExample: z.string().max(100000).optional(),
     alternateGreetings: z.array(z.string().max(100000)).max(100).optional(),
-    systemPrompt: z.string().max(100000).optional(),
-    postHistoryInstructions: z.string().max(100000).optional(),
     creatorNotes: z.string().max(100000).optional(),
-    creator: z.string().max(200).optional(),
-    characterVersion: z.string().max(100).optional(),
     tags: z.array(z.string().max(100)).max(100).optional(),
     depthPrompt: z.object({
       prompt: z.string().max(100000),
@@ -345,7 +308,6 @@ server.tool(
       theme: z.enum(["warm-tavern", "minimal-dark", "glass-light"]).optional(),
       hideHistoryFromDepth: z.number().int().min(1).max(50).optional(),
     }).optional(),
-    regexScripts: z.array(authoredRegexScriptSchema).max(50).optional(),
     confirm: z.boolean().optional(),
   },
   async (request) => textResult(await vanilla.createAuthoredCard(request)),
@@ -392,11 +354,11 @@ server.tool(
 
 server.tool(
   "st.theme.manage",
-  "List themes (action: 'list', read-only) or save/import via /api/themes/save, delete via /api/themes/delete, or apply a SillyTavern theme (requires confirm: true, enforces sensitive-key & CSS guards and pre-edit snapshots).",
+  "List themes (action: 'list', read-only, includes ST 1.19.1 defaultTheme) or save/import via /api/themes/save, delete via /api/themes/delete, or apply a SillyTavern theme (requires confirm: true, enforces typed ST 1.19.1 theme keys, sensitive-key & CSS guards, and pre-edit snapshots).",
   {
     action: z.enum(["list", "save", "delete", "apply"]),
     name: z.string().min(1).max(160).optional(),
-    theme: z.record(z.unknown()).optional(),
+    theme: stThemeSchema.optional(),
     importFilePath: z.string().min(1).optional(),
     apply: z.boolean().optional(),
     confirm: z.boolean().optional(),
@@ -757,11 +719,11 @@ server.tool(
 
 server.tool(
   "st.preset.save",
-  "Create or merge-update a SillyTavern preset (sampling parameters and Prompt Manager blocks/ordering) via /api/presets/save with secret blocking and readback verification. Requires confirm: true.",
+  "Create or merge-update a SillyTavern preset (sampling parameters, typed preset fields per apiId, and Prompt Manager blocks/ordering) via /api/presets/save with unknown-key & secret blocking and readback verification. Requires confirm: true.",
   {
     name: z.string().min(1).max(200),
     apiId: presetApiEnum.optional(),
-    preset: z.record(z.unknown()).optional(),
+    preset: stPresetPatchSchema.optional(),
     sampling: z.object({
       temperature: z.number().min(0).max(5).optional(),
       top_p: z.number().min(0).max(1).optional(),
@@ -1373,14 +1335,14 @@ server.tool(
 
 server.tool(
   "st.summarize.manage",
-  "Manage SillyTavern Summarize settings (extension_settings.memory) and chat header memory (chat_metadata.memory): read-only get_settings/get_chat_memory, or confirmed update_settings/set_chat_memory with pre-edit snapshots. Never modifies chat messages and never triggers background model calls.",
+  "Manage SillyTavern Summarize settings (extension_settings.memory, hydrated with ST 1.19.1 defaults on read and validated against ST 1.19.1 keys on write) and chat header memory (chat_metadata.memory): read-only get_settings/get_chat_memory, or confirmed update_settings/set_chat_memory with pre-edit snapshots. Never modifies chat messages and never triggers background model calls.",
   {
     action: z.enum(["get_settings", "update_settings", "get_chat_memory", "set_chat_memory"]),
-    patch: z.record(z.unknown()).optional(),
+    patch: stSummarizePatchSchema.optional(),
     avatar: z.string().min(1).max(200).optional(),
     chatFile: z.string().min(1).max(260).optional(),
     isGroup: z.boolean().optional(),
-    memory: z.union([z.string().max(100000), z.record(z.unknown()), z.null()]).optional(),
+    memory: z.union([z.string().max(100000), stChatMemoryObjectSchema, z.null()]).optional(),
     maxChars: z.number().int().min(500).max(16000).optional(),
     confirm: z.boolean().optional(),
   },
@@ -1389,10 +1351,10 @@ server.tool(
 
 server.tool(
   "st.vectors.manage",
-  "Manage SillyTavern Vector Storage settings and collections: read-only get_settings & list (/api/vectors/list), or confirmed update_settings (non-secret extension_settings.vectors), delete (/api/vectors/delete), purge (/api/vectors/purge), and purge_all (/api/vectors/purge-all).",
+  "Manage SillyTavern Vector Storage settings (hydrated with ST 1.19.1 defaults on read and validated against ST 1.19.1 keys on write) and collections: read-only get_settings & list (/api/vectors/list), or confirmed update_settings (non-secret extension_settings.vectors), delete (/api/vectors/delete), purge (/api/vectors/purge), and purge_all (/api/vectors/purge-all).",
   {
     action: z.enum(["get_settings", "update_settings", "list", "delete", "purge", "purge_all"]),
-    patch: z.record(z.unknown()).optional(),
+    patch: stVectorsPatchSchema.optional(),
     collectionId: z.string().min(1).max(260).optional(),
     source: z.string().min(1).max(80).optional(),
     hashes: z.array(z.union([z.number(), z.string()])).max(1000).optional(),
@@ -1405,10 +1367,10 @@ server.tool(
 
 server.tool(
   "st.translate.manage",
-  "Manage SillyTavern Translate non-secret configuration (extension_settings.translate): read-only get_settings (strips all credentials) or confirmed update_settings (rejects sensitive keys, captures pre-edit snapshot). Zero external calls.",
+  "Manage SillyTavern Translate non-secret configuration (extension_settings.translate, hydrated with ST 1.19.1 defaults on read and validated against ST 1.19.1 keys on write): read-only get_settings (strips all credentials) or confirmed update_settings (rejects sensitive/unknown keys, captures pre-edit snapshot). Zero external calls.",
   {
     action: z.enum(["get_settings", "update_settings"]),
-    patch: z.record(z.unknown()).optional(),
+    patch: stTranslatePatchSchema.optional(),
     maxChars: z.number().int().min(500).max(16000).optional(),
     confirm: z.boolean().optional(),
   },
@@ -1417,15 +1379,15 @@ server.tool(
 
 server.tool(
   "st.sprites.manage",
-  "Manage SillyTavern character expression sprites & settings: read-only list (GET /api/sprites/get + expressions/expressionOverrides), or confirmed upload (<=12 MiB image via /api/sprites/upload), delete (/api/sprites/delete), and update_settings with pre-edit snapshots.",
+  "Manage SillyTavern character expression sprites & settings (hydrated with ST 1.19.1 defaults on read and validated against ST 1.19.1 keys on write): read-only list (GET /api/sprites/get + expressions/expressionOverrides), or confirmed upload (<=12 MiB image via /api/sprites/upload), delete (/api/sprites/delete), and update_settings with pre-edit snapshots.",
   {
     action: z.enum(["list", "upload", "delete", "update_settings"]),
     name: z.string().min(1).max(260).optional(),
     label: z.string().min(1).max(120).optional(),
     spriteName: z.string().min(1).max(120).optional(),
     filePath: z.string().min(1).optional(),
-    expressions: z.record(z.unknown()).optional(),
-    expressionOverrides: z.array(z.unknown()).max(500).optional(),
+    expressions: stSpritesExpressionsPatchSchema.optional(),
+    expressionOverrides: z.array(stExpressionOverrideSchema).max(500).optional(),
     limit: z.number().int().min(1).max(200).optional(),
     maxChars: z.number().int().min(500).max(16000).optional(),
     confirm: z.boolean().optional(),
@@ -1467,7 +1429,7 @@ server.tool(
 
 server.tool(
   "st.advanced_ui.manage",
-  "Manage SillyTavern Logit Bias presets (oai_settings.bias_preset*), CFG Scale (extension_settings.cfg), and MovingUI layout (power_user.movingUI*): read-only get, or confirmed update_logit_bias/update_cfg/update_moving_ui with whitelist merge and pre-edit snapshots.",
+  "Manage SillyTavern Logit Bias presets (oai_settings.bias_preset*), CFG Scale (extension_settings.cfg, hydrated with ST 1.19.1 defaults on read), and MovingUI layout (power_user.movingUI*): read-only get, or confirmed update_logit_bias/update_cfg/update_moving_ui with typed key validation and pre-edit snapshots.",
   {
     action: z.enum(["get", "update_logit_bias", "update_cfg", "update_moving_ui"]),
     biasPresetSelected: z.string().max(200).nullable().optional(),
@@ -1477,10 +1439,10 @@ server.tool(
       id: z.string().max(120).optional(),
     })).max(500)).optional(),
     deletePresetName: z.string().min(1).max(200).optional(),
-    cfg: z.record(z.unknown()).optional(),
+    cfg: stCfgPatchSchema.optional(),
     movingUI: z.boolean().optional(),
     movingUIPreset: z.string().max(200).optional(),
-    movingUIState: z.record(z.unknown()).optional(),
+    movingUIState: z.record(stMovingUiPanelStateSchema).optional(),
     resetMovingUIState: z.boolean().optional(),
     maxChars: z.number().int().min(500).max(16000).optional(),
     confirm: z.boolean().optional(),

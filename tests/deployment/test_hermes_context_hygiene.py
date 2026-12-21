@@ -60,7 +60,7 @@ def _load_yaml():
 
 EXPECTED_DISABLED_TOOLSETS = (
     "code_execution",
-    "delegation",
+    "browser",
     "todo",
     "kanban",
     "desktop_ui",
@@ -68,7 +68,7 @@ EXPECTED_DISABLED_TOOLSETS = (
 )
 
 PROTECTED_TOOLSETS = (
-    "browser",
+    "delegation",
     "cronjob",
     "web",
     "vision",
@@ -239,6 +239,13 @@ class HermesContextHygieneTests(unittest.TestCase):
         self.assertEqual(self.hygiene.MANAGED_DEFAULT_WEB_BACKEND, "exa")
         self.assertEqual(cfg["web"]["backend"], "exa")
         self.assertEqual(report["webBackendAction"], "defaulted-keyless-exa")
+        self.assertEqual(cfg["delegation"]["max_spawn_depth"], 1)
+        self.assertIs(cfg["delegation"]["inherit_mcp_toolsets"], True)
+        self.assertNotIn("reasoning_effort", cfg.get("model", {}))
+        self.assertNotIn("status_phrases", cfg)
+        ignore_text = (self.home / ".ignore").read_text(encoding="utf-8")
+        for excluded in ("apps/", "ops/", "logs/", "tavern-state/", "backups/", "sessions/", "cache/"):
+            self.assertIn(excluded, ignore_text)
 
     def test_zero_facts_memory_store_disables_holographic_in_both_locations(self):
         for rel in ("memory_store.db", "memories/memory_store.db"):
@@ -395,6 +402,94 @@ class HermesContextHygieneTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.hygiene.apply_hermes_context_hygiene(self.home)
         self.assertEqual(outside.read_text(encoding="utf-8"), "keep: true\n")
+
+    def test_delegation_unblocks_legacy_disabled_and_respects_explicit_user_disable(self):
+        # Legacy instance with "delegation" in agent.disabled_toolsets -> smoothly unblocked
+        (self.home / "config.yaml").write_text(
+            "agent:\n  disabled_toolsets:\n    - code_execution\n    - delegation\n    - custom_disabled\n",
+            encoding="utf-8",
+        )
+        report = self.hygiene.apply_hermes_context_hygiene(self.home)
+        self.assertEqual(report["delegationAction"], "unblocked-legacy")
+        cfg = self._read_config()
+        self.assertNotIn("delegation", cfg["agent"]["disabled_toolsets"])
+        self.assertIn("browser", cfg["agent"]["disabled_toolsets"])
+        self.assertIn("custom_disabled", cfg["agent"]["disabled_toolsets"])
+        self.assertEqual(cfg["delegation"]["max_spawn_depth"], 1)
+        self.assertIs(cfg["delegation"]["inherit_mcp_toolsets"], True)
+        self.assertNotIn("reasoning_effort", cfg.get("model", {}))
+        self.assertNotIn("status_phrases", cfg)
+
+        # User explicitly sets delegation.enabled: false -> preserve "delegation" in disabled_toolsets
+        opt_out_home = self.root / "hermes-delegation-optout"
+        opt_out_home.mkdir()
+        (opt_out_home / "config.yaml").write_text(
+            "agent:\n  disabled_toolsets:\n    - delegation\ndelegation:\n  enabled: false\n  max_spawn_depth: 2\n  inherit_mcp_toolsets: false\n",
+            encoding="utf-8",
+        )
+        opt_out_report = self.hygiene.apply_hermes_context_hygiene(opt_out_home)
+        self.assertEqual(opt_out_report["delegationAction"], "respected-user-disabled")
+        opt_out_cfg = self.yaml.safe_load((opt_out_home / "config.yaml").read_text(encoding="utf-8"))
+        self.assertIn("delegation", opt_out_cfg["agent"]["disabled_toolsets"])
+        self.assertIn("browser", opt_out_cfg["agent"]["disabled_toolsets"])
+        self.assertIs(opt_out_cfg["delegation"]["enabled"], False)
+        self.assertEqual(opt_out_cfg["delegation"]["max_spawn_depth"], 2)
+        self.assertIs(opt_out_cfg["delegation"]["inherit_mcp_toolsets"], False)
+
+        # Custom delegation settings when enabled are preserved
+        custom_home = self.root / "hermes-delegation-custom"
+        custom_home.mkdir()
+        (custom_home / "config.yaml").write_text(
+            "model:\n  default: deepseek-chat\n  reasoning_effort: high\ndelegation:\n  max_spawn_depth: 3\n  inherit_mcp_toolsets: false\n",
+            encoding="utf-8",
+        )
+        self.hygiene.apply_hermes_context_hygiene(custom_home)
+        custom_cfg = self.yaml.safe_load((custom_home / "config.yaml").read_text(encoding="utf-8"))
+        self.assertEqual(custom_cfg["delegation"]["max_spawn_depth"], 3)
+        self.assertIs(custom_cfg["delegation"]["inherit_mcp_toolsets"], False)
+        self.assertEqual(custom_cfg["model"]["reasoning_effort"], "high")
+        self.assertNotIn("status_phrases", custom_cfg)
+
+    def test_managed_ignore_is_idempotent_preserves_user_lines_and_rejects_symlink(self):
+        # Pre-existing user custom .ignore rules must be preserved alongside managed block
+        user_ignore = "# my custom ignores\nmy-private-notes/\n*.tmp\n"
+        (self.home / ".ignore").write_text(user_ignore, encoding="utf-8")
+        (self.home / "config.yaml").write_text("model:\n  default: test\n", encoding="utf-8")
+
+        first = self.hygiene.apply_hermes_context_hygiene(self.home)
+        self.assertTrue(first["changed"])
+        self.assertTrue(first["ignoreChanged"])
+        ignore_after_first = (self.home / ".ignore").read_text(encoding="utf-8")
+        self.assertIn("my-private-notes/", ignore_after_first)
+        self.assertIn("*.tmp", ignore_after_first)
+        for excluded in ("apps/", "ops/", "logs/", "tavern-state/", "backups/", "sessions/", "cache/"):
+            self.assertIn(excluded, ignore_after_first)
+
+        # Second call is completely idempotent
+        second = self.hygiene.apply_hermes_context_hygiene(self.home)
+        self.assertFalse(second["changed"])
+        self.assertFalse(second["ignoreChanged"])
+        self.assertEqual((self.home / ".ignore").read_text(encoding="utf-8"), ignore_after_first)
+
+        # Updating managed block inside existing file preserves lines before & after
+        with_trailing = ignore_after_first + "# trailing user line\ncustom-after/\n"
+        (self.home / ".ignore").write_text(with_trailing, encoding="utf-8")
+        third = self.hygiene.apply_hermes_context_hygiene(self.home)
+        self.assertFalse(third["ignoreChanged"])
+        final_ignore = (self.home / ".ignore").read_text(encoding="utf-8")
+        self.assertIn("my-private-notes/", final_ignore)
+        self.assertIn("custom-after/", final_ignore)
+
+        # Symlink escape on .ignore must be rejected without modifying outside target
+        sym_home = self.root / "hermes-ignore-symlink"
+        sym_home.mkdir()
+        outside_ignore = self.root / "outside.ignore"
+        outside_ignore.write_text("do-not-touch/\n", encoding="utf-8")
+        (sym_home / ".ignore").symlink_to(outside_ignore)
+        (sym_home / "config.yaml").write_text("model:\n  default: test\n", encoding="utf-8")
+        with self.assertRaises(RuntimeError):
+            self.hygiene.apply_hermes_context_hygiene(sym_home)
+        self.assertEqual(outside_ignore.read_text(encoding="utf-8"), "do-not-touch/\n")
 
     def test_web_backend_defaults_to_keyless_exa_on_clawnest_platform_firecrawl_env(self):
         cases = (

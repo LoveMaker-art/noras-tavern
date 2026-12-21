@@ -1703,6 +1703,28 @@ def _install(args, operation_id, context_ref) -> dict:
                 if vanilla_mode else render_mcp(hermes_home, install_root, args.port)
             )
             journal.apply_bytes(hermes_home / "config.yaml", mcp_bytes, mode=0o600)
+            hygiene_path = HERE.parent / "updater/hermes_context_hygiene.py"
+            if not hygiene_path.is_file():
+                hygiene_path = HERE.parent / "shared/hermes_context_hygiene.py"
+            if hygiene_path.is_file():
+                hygiene_mod = module_at("first_install_hermes_context_hygiene", hygiene_path)
+                if hasattr(hygiene_mod, "render_hermes_ignore_text"):
+                    ignore_target = hermes_home / ".ignore"
+                    if ignore_target.is_symlink():
+                        raise RuntimeError("Hermes .ignore must not be a symlink")
+                    if not ignore_target.resolve().is_relative_to(hermes_home.resolve()):
+                        raise RuntimeError("Hermes .ignore path must stay inside Hermes home")
+                    if ignore_target.exists() and not ignore_target.is_file():
+                        raise RuntimeError("Hermes .ignore must be a regular file")
+                    existing_ignore = (
+                        ignore_target.read_text(encoding="utf-8", errors="replace")
+                        if ignore_target.is_file() else None
+                    )
+                    journal.apply_bytes(
+                        ignore_target,
+                        hygiene_mod.render_hermes_ignore_text(existing_ignore).encode("utf-8"),
+                        mode=0o644,
+                    )
             soul = install_soul(hermes_home, source, replace=args.replace_soul, dedicated=dedicated, journal=journal)
             if dedicated:
                 system = module_at("nora_install_system", HERE / "nora_system.py")
