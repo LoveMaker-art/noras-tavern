@@ -4,8 +4,11 @@ from __future__ import annotations
 import copy
 import os
 from pathlib import Path
+import re
 import sqlite3
+import stat
 import tempfile
+from urllib.parse import urlsplit
 
 
 MANAGED_AGENT_FLAGS = {
@@ -104,6 +107,24 @@ MANAGED_PLUGINS = (
     MANAGED_VOICE_ECHO_PLUGIN,
     MANAGED_ST_WIKI_PLUGIN,
 )
+
+MANAGED_DEFAULT_WEB_BACKEND = "exa"
+
+_WEB_EXPLICIT_BACKEND_KEYS = ("backend", "search_backend", "extract_backend")
+_WEB_EXA_PLUGIN_NAMES = ("web-exa", "web_exa")
+_USER_WEB_CREDENTIAL_ENV_KEYS = (
+    "TAVILY_API_KEY",
+    "PERPLEXITY_API_KEY",
+    "EXA_API_KEY",
+    "PARALLEL_API_KEY",
+    "KEENABLE_API_KEY",
+    "SEARXNG_URL",
+    "BRAVE_SEARCH_API_KEY",
+)
+_CLAWNEST_PLATFORM_DOMAINS = ("clawling.io", "clawling.com")
+_CLAWNEST_PLATFORM_TOKEN_PREFIX = "sk-cr-"
+_ENV_LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$")
+_ENV_MAX_BYTES = 1024 * 1024
 
 
 def _import_yaml():
@@ -258,6 +279,113 @@ def count_holographic_facts(hermes_home: str | Path, config: dict | None = None)
     return total
 
 
+def _parse_env_value(raw: str) -> str:
+    value = raw.strip()
+    if not value:
+        return ""
+    if value[0] in ("'", '"'):
+        quote = value[0]
+        end = 1
+        while end < len(value):
+            if quote == '"' and value[end] == "\\" and end + 1 < len(value):
+                end += 2
+                continue
+            if value[end] == quote:
+                return value[1:end].strip()
+            end += 1
+        return value[1:].strip()
+    value = re.split(r"\s+#", value, maxsplit=1)[0]
+    return value.strip()
+
+
+def _is_clawnest_platform_url(raw_url: str) -> bool:
+    candidate = raw_url.strip()
+    if not candidate:
+        return False
+    try:
+        parsed = urlsplit(candidate if "://" in candidate else f"https://{candidate}")
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").rstrip(".").lower()
+    if not host:
+        return False
+    return any(
+        host == domain or host.endswith(f".{domain}")
+        for domain in _CLAWNEST_PLATFORM_DOMAINS
+    )
+
+
+def _has_user_web_credentials(hermes_home: str | Path | None) -> bool:
+    """Check whether HERMES_HOME/.env holds non-platform user web search credentials.
+
+    Read-only inspection that rejects symlinks/escaping paths and never exposes
+    any secret plaintext in logs, exceptions, or return values.
+    """
+    if hermes_home is None:
+        return False
+    home = Path(hermes_home).resolve()
+    env_path = home / ".env"
+    if env_path.is_symlink():
+        return False
+    try:
+        resolved = env_path.resolve()
+    except OSError:
+        return False
+    if not resolved.is_relative_to(home):
+        return False
+    if not env_path.exists():
+        return False
+
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(env_path, flags)
+    except OSError:
+        return False
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return False
+        with os.fdopen(fd, "rb") as stream:
+            fd = -1
+            raw_bytes = stream.read(_ENV_MAX_BYTES + 1)
+    except OSError:
+        return False
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+    if len(raw_bytes) > _ENV_MAX_BYTES:
+        raw_bytes = raw_bytes[:_ENV_MAX_BYTES]
+    text = raw_bytes.decode("utf-8", errors="replace").lstrip("\ufeff")
+
+    tracked_keys = set(_USER_WEB_CREDENTIAL_ENV_KEYS) | {"FIRECRAWL_API_KEY", "FIRECRAWL_API_URL"}
+    parsed_values: dict[str, str] = {}
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        match = _ENV_LINE_RE.match(line)
+        if not match:
+            continue
+        key = match.group(1)
+        if key in tracked_keys:
+            parsed_values[key] = _parse_env_value(match.group(2))
+
+    if any(bool(parsed_values.get(key)) for key in _USER_WEB_CREDENTIAL_ENV_KEYS):
+        return True
+
+    fc_key = parsed_values.get("FIRECRAWL_API_KEY", "")
+    fc_url = parsed_values.get("FIRECRAWL_API_URL", "")
+    if (
+        (fc_key or fc_url)
+        and not _is_clawnest_platform_url(fc_url)
+        and not fc_key.startswith(_CLAWNEST_PLATFORM_TOKEN_PREFIX)
+    ):
+        return True
+
+    return False
+
+
 def merge_hermes_context_hygiene(
     config: dict | None,
     hermes_home: str | Path | None = None,
@@ -318,11 +446,38 @@ def merge_hermes_context_hygiene(
     voice_echo_status = _register_managed_plugin(MANAGED_VOICE_ECHO_PLUGIN)
     st_wiki_status = _register_managed_plugin(MANAGED_ST_WIKI_PLUGIN)
 
+    # 5. Default keyless free web search/extract ring (exa -> parallel -> anonymous firecrawl -> keenable)
+    #    unless explicit web config or user-provided search credentials are present.
+    raw_web = merged.get("web")
+    if raw_web is not None and not isinstance(raw_web, dict):
+        raise RuntimeError("Hermes 配置项 web 格式无效，未修改配置")
+    web_view = raw_web or {}
+    has_explicit_web_config = (
+        any(
+            isinstance(web_view.get(key), str) and bool(web_view[key].strip())
+            for key in _WEB_EXPLICIT_BACKEND_KEYS
+        )
+        or web_view.get("keyless_fallback") is False
+        or any(
+            isinstance(item, str) and item.strip() in _WEB_EXA_PLUGIN_NAMES
+            for item in (disabled_plugins or ())
+        )
+    )
+    if has_explicit_web_config:
+        web_backend_action = "preserved-explicit-config"
+    elif _has_user_web_credentials(hermes_home):
+        web_backend_action = "preserved-user-credentials"
+    else:
+        web = _ensure_mapping(merged, "web")
+        web["backend"] = MANAGED_DEFAULT_WEB_BACKEND
+        web_backend_action = "defaulted-keyless-exa"
+
     report = {
         "holographicFacts": facts,
         "holographicAction": holographic_action,
         "voiceEchoPlugin": voice_echo_status,
         "stWikiPlugin": st_wiki_status,
+        "webBackendAction": web_backend_action,
     }
     return merged, report
 

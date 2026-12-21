@@ -236,6 +236,9 @@ class HermesContextHygieneTests(unittest.TestCase):
         self.assertIn("nora-voice-echo", cfg["plugins"]["enabled"])
         self.assertIn("nora-st-wiki", cfg["plugins"]["enabled"])
         self.assertEqual(report["stWikiPlugin"], "enabled")
+        self.assertEqual(self.hygiene.MANAGED_DEFAULT_WEB_BACKEND, "exa")
+        self.assertEqual(cfg["web"]["backend"], "exa")
+        self.assertEqual(report["webBackendAction"], "defaulted-keyless-exa")
 
     def test_zero_facts_memory_store_disables_holographic_in_both_locations(self):
         for rel in ("memory_store.db", "memories/memory_store.db"):
@@ -393,6 +396,156 @@ class HermesContextHygieneTests(unittest.TestCase):
             self.hygiene.apply_hermes_context_hygiene(self.home)
         self.assertEqual(outside.read_text(encoding="utf-8"), "keep: true\n")
 
+    def test_web_backend_defaults_to_keyless_exa_on_clawnest_platform_firecrawl_env(self):
+        cases = (
+            (
+                "clawnest-io",
+                'FIRECRAWL_API_URL=https://api.clawling.io\nFIRECRAWL_API_KEY=sk-cr-platform-secret-0001\n',
+            ),
+            (
+                "clawnest-root-domain",
+                'export FIRECRAWL_API_URL="https://clawling.io/v1" # platform default\nFIRECRAWL_API_KEY="sk-cr-platform-secret-0002"\n',
+            ),
+            (
+                "clawnest-com-subdomain",
+                "FIRECRAWL_API_URL=https://proxy.clawling.com:8443\nFIRECRAWL_API_KEY='sk-cr-platform-secret-0003'\n",
+            ),
+            (
+                "clawnest-token-only",
+                "FIRECRAWL_API_KEY=sk-cr-platform-secret-0004\n",
+            ),
+            (
+                "clawnest-url-only",
+                "FIRECRAWL_API_URL=https://api.clawling.io\n",
+            ),
+            (
+                "empty-and-commented-env",
+                '# TAVILY_API_KEY=tvly-commented\nTAVILY_API_KEY=""\nSEARXNG_URL=\'   \'\nFIRECRAWL_API_KEY=\n',
+            ),
+        )
+        for label, env_text in cases:
+            with self.subTest(case=label):
+                home = self.root / f"web-default-{label}"
+                home.mkdir(parents=True)
+                (home / ".env").write_text(env_text, encoding="utf-8")
+                (home / "config.yaml").write_text(
+                    'web:\n  backend: ""\n  max_results: 8\n',
+                    encoding="utf-8",
+                )
+                first = self.hygiene.apply_hermes_context_hygiene(home)
+                self.assertTrue(first["changed"])
+                self.assertEqual(first["webBackendAction"], "defaulted-keyless-exa")
+                self.assertNotIn("sk-cr-platform-secret", json.dumps(first))
+
+                cfg = self.yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))
+                self.assertEqual(cfg["web"]["backend"], "exa")
+                self.assertEqual(cfg["web"]["max_results"], 8)
+
+                bytes_after_first = (home / "config.yaml").read_bytes()
+                second = self.hygiene.apply_hermes_context_hygiene(home)
+                self.assertFalse(second["changed"])
+                self.assertEqual((home / "config.yaml").read_bytes(), bytes_after_first)
+
+    def test_web_backend_preserves_explicit_config_and_disabled_web_exa_plugin(self):
+        cases = (
+            ("explicit-backend", {"web": {"backend": "firecrawl"}}),
+            ("explicit-search-backend", {"web": {"search_backend": "tavily"}}),
+            ("explicit-extract-backend", {"web": {"extract_backend": "firecrawl"}}),
+            ("keyless-fallback-false", {"web": {"keyless_fallback": False}}),
+            ("plugins-disabled-web-exa", {"plugins": {"disabled": ["web-exa"]}}),
+            ("plugins-disabled-web_exa", {"plugins": {"disabled": ["web_exa"]}}),
+        )
+        for label, initial_cfg in cases:
+            with self.subTest(case=label):
+                home = self.root / f"web-explicit-{label}"
+                home.mkdir(parents=True)
+                (home / ".env").write_text(
+                    "FIRECRAWL_API_URL=https://api.clawling.io\nFIRECRAWL_API_KEY=sk-cr-platform-0009\n",
+                    encoding="utf-8",
+                )
+                (home / "config.yaml").write_text(
+                    self.yaml.safe_dump(initial_cfg, allow_unicode=True, sort_keys=False),
+                    encoding="utf-8",
+                )
+                first = self.hygiene.apply_hermes_context_hygiene(home)
+                self.assertEqual(first["webBackendAction"], "preserved-explicit-config")
+
+                cfg = self.yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))
+                if "web" in initial_cfg:
+                    self.assertEqual(cfg["web"], initial_cfg["web"])
+                else:
+                    self.assertNotIn("web", cfg)
+
+                second = self.hygiene.apply_hermes_context_hygiene(home)
+                self.assertFalse(second["changed"])
+
+    def test_web_backend_preserves_user_provided_search_credentials_in_env(self):
+        cases = (
+            ("tavily", "TAVILY_API_KEY=tvly-user-secret-0001\n", "tvly-user-secret-0001"),
+            ("perplexity", 'export PERPLEXITY_API_KEY="pplx-user-secret-0002"\n', "pplx-user-secret-0002"),
+            ("exa", "EXA_API_KEY='exa-user-secret-0003'\n", "exa-user-secret-0003"),
+            ("parallel", "PARALLEL_API_KEY=par-user-secret-0004\n", "par-user-secret-0004"),
+            ("keenable", "KEENABLE_API_KEY=knb-user-secret-0005\n", "knb-user-secret-0005"),
+            ("searxng", "SEARXNG_URL=http://127.0.0.1:8888\n", "http://127.0.0.1:8888"),
+            ("brave", "BRAVE_SEARCH_API_KEY=bsa-user-secret-0006\n", "bsa-user-secret-0006"),
+            ("official-firecrawl-no-url", "FIRECRAWL_API_KEY=fc-user-secret-0007\n", "fc-user-secret-0007"),
+            (
+                "official-firecrawl-with-url",
+                "FIRECRAWL_API_KEY=fc-user-secret-0008\nFIRECRAWL_API_URL=https://api.firecrawl.dev\n",
+                "fc-user-secret-0008",
+            ),
+            (
+                "self-hosted-firecrawl-url-only",
+                "FIRECRAWL_API_URL=http://127.0.0.1:3002\n",
+                "http://127.0.0.1:3002",
+            ),
+            (
+                "non-clawling-suffix-domain",
+                "FIRECRAWL_API_KEY=fc-user-secret-0009\nFIRECRAWL_API_URL=https://notclawling.io\n",
+                "fc-user-secret-0009",
+            ),
+            (
+                "clawnest-default-plus-user-tavily",
+                "FIRECRAWL_API_URL=https://api.clawling.io\nFIRECRAWL_API_KEY=sk-cr-platform-0010\nTAVILY_API_KEY=tvly-user-override-0010\n",
+                "tvly-user-override-0010",
+            ),
+        )
+        for label, env_text, secret_marker in cases:
+            with self.subTest(case=label):
+                home = self.root / f"web-user-cred-{label}"
+                home.mkdir(parents=True)
+                (home / ".env").write_text(env_text, encoding="utf-8")
+                (home / "config.yaml").write_text('web:\n  backend: ""\n', encoding="utf-8")
+
+                first = self.hygiene.apply_hermes_context_hygiene(home)
+                self.assertEqual(first["webBackendAction"], "preserved-user-credentials")
+                self.assertNotIn(secret_marker, json.dumps(first))
+
+                cfg = self.yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))
+                self.assertEqual(cfg["web"]["backend"], "")
+
+                second = self.hygiene.apply_hermes_context_hygiene(home)
+                self.assertFalse(second["changed"])
+
+    def test_web_backend_rejects_escaping_env_symlink_and_invalid_web_type(self):
+        outside_env = self.root / "outside.env"
+        outside_env.write_text("TAVILY_API_KEY=tvly-outside-secret-9999\n", encoding="utf-8")
+        (self.home / ".env").symlink_to(outside_env)
+        (self.home / "config.yaml").write_text("model:\n  default: test\n", encoding="utf-8")
+
+        report = self.hygiene.apply_hermes_context_hygiene(self.home)
+        self.assertEqual(report["webBackendAction"], "defaulted-keyless-exa")
+        self.assertNotIn("tvly-outside-secret-9999", json.dumps(report))
+        cfg = self._read_config()
+        self.assertEqual(cfg["web"]["backend"], "exa")
+
+        bad_home = self.root / "bad-web"
+        bad_home.mkdir()
+        (bad_home / "config.yaml").write_text("web: invalid-string\n", encoding="utf-8")
+        with self.assertRaises(RuntimeError):
+            self.hygiene.apply_hermes_context_hygiene(bad_home)
+        self.assertEqual((bad_home / "config.yaml").read_text(encoding="utf-8"), "web: invalid-string\n")
+
     def test_update_and_first_install_render_mcp_integrate_hygiene(self):
         updater_path = REPO_ROOT / "ops/updater/update.py"
         installer_path = REPO_ROOT / "ops/installer/first_install.py"
@@ -431,6 +584,7 @@ class HermesContextHygieneTests(unittest.TestCase):
         self.assertEqual(parsed_update["memory"]["provider"], "")
         self.assertIn("nora-voice-echo", parsed_update["plugins"]["enabled"])
         self.assertIn("nora-st-wiki", parsed_update["plugins"]["enabled"])
+        self.assertEqual(parsed_update["web"]["backend"], "exa")
         self.assertEqual(parsed_update["model"], {"default": "deepseek-chat"})
 
         # Idempotent re-render with updated bytes
@@ -443,6 +597,10 @@ class HermesContextHygieneTests(unittest.TestCase):
         home_with_facts = self.root / "hermes-facts"
         home_with_facts.mkdir()
         _create_memory_store(home_with_facts / "memory_store.db", 2)
+        (home_with_facts / ".env").write_text(
+            "FIRECRAWL_API_URL=https://api.clawling.io\nFIRECRAWL_API_KEY=sk-cr-platform-install-001\n",
+            encoding="utf-8",
+        )
         (home_with_facts / "config.yaml").write_text(
             "memory:\n  provider: holographic\n  user_profile_enabled: false\n",
             encoding="utf-8",
@@ -454,6 +612,16 @@ class HermesContextHygieneTests(unittest.TestCase):
         self.assertIs(parsed_install["agent"]["execution_guidance"], False)
         self.assertIn("nora-voice-echo", parsed_install["plugins"]["enabled"])
         self.assertIn("nora-st-wiki", parsed_install["plugins"]["enabled"])
+        self.assertEqual(parsed_install["web"]["backend"], "exa")
+
+        # First install preserves user-provided web search credentials in .env
+        home_with_user_search = self.root / "hermes-user-search"
+        home_with_user_search.mkdir()
+        (home_with_user_search / ".env").write_text("TAVILY_API_KEY=tvly-install-user-001\n", encoding="utf-8")
+        (home_with_user_search / "config.yaml").write_text('web:\n  backend: ""\n', encoding="utf-8")
+        rendered_user_search = installer.render_mcp(home_with_user_search, tavern, 8000, runtime_mode="vanilla-st")
+        parsed_user_search = self.yaml.safe_load(rendered_user_search)
+        self.assertEqual(parsed_user_search["web"]["backend"], "")
 
     def test_packaging_and_bootstrap_register_hygiene_and_exclude_memory_store(self):
         layout_path = REPO_ROOT / "tooling/source-layout.json"
