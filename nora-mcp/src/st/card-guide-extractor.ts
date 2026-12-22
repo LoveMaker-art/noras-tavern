@@ -959,12 +959,25 @@ export function extractTavernHelperVariables(extensions: unknown): {
   return { format: "none", variables: {} };
 }
 
-function summarizeVarNode(value: unknown, depth: number): unknown {
+const PROMPT_OVERRIDE_VAR_KEY_RE = /(?:jailbreak|prompt|system_?prompt|post_?history|instruction|prefill|bypass)/i;
+
+function isPromptOverrideVarKey(key: string): boolean {
+  return PROMPT_OVERRIDE_VAR_KEY_RE.test(key);
+}
+
+function summarizeVarNode(value: unknown, depth: number, keyHint = ""): unknown {
   if (value === null || value === undefined) return { type: "null", empty: true };
   if (typeof value === "boolean") return { type: "boolean", value };
   if (typeof value === "number") return { type: "number", value };
   if (typeof value === "string") {
     const trimmed = value.trim();
+    if (isPromptOverrideVarKey(keyHint) && trimmed.length > 80) {
+      return {
+        type: "string",
+        folded: true,
+        totalChars: value.length,
+      };
+    }
     return {
       type: "string",
       empty: trimmed.length === 0,
@@ -989,7 +1002,7 @@ function summarizeVarNode(value: unknown, depth: number): unknown {
           value: "<REDACTED>",
         };
       } else {
-        fields[k] = summarizeVarNode(v, depth + 1);
+        fields[k] = summarizeVarNode(v, depth + 1, k);
       }
     }
     return { type: "object", fields };
@@ -1014,7 +1027,7 @@ export function summarizeCharacterVariables(
         value: "<REDACTED>",
       };
     } else {
-      fields[k] = summarizeVarNode(v, 1);
+      fields[k] = summarizeVarNode(v, 1, k);
     }
   }
   return {

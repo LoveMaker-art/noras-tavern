@@ -744,6 +744,164 @@ class NoraStWikiToolExecutionGuardTests(unittest.TestCase):
                 self.assertIn("<REDACTED>", redacted)
                 self.assertIn("$NORA_ACTIVE_API_KEY", redacted)
 
+    def test_high_risk_delete_cross_turn_second_confirm_guard_and_readonly_llm_request_observer(self):
+        plugin = _load_module(
+            "test_nora_st_wiki_delete_guard",
+            "nora/plugins/nora-st-wiki/__init__.py",
+            "ops/plugins/nora-st-wiki/__init__.py",
+        )
+        mw_ctx = _FakeMiddlewareContext()
+        plugin.register(mw_ctx)
+        tool_mws = [fn for hook, fn in mw_ctx.middlewares if hook == "tool_execution"]
+        llm_mws = [fn for hook, fn in mw_ctx.middlewares if hook == "llm_request"]
+        self.assertEqual(len(tool_mws), 1)
+        self.assertEqual(len(llm_mws), 1, "register(ctx) must register read-only llm_request observer")
+        guard = tool_mws[0]
+        observer = llm_mws[0]
+
+        # 1. Direct calls without session_id / turn_id stay unaffected (stub compatibility)
+        called = False
+
+        def _ok_next():
+            nonlocal called
+            called = True
+            return "DELETED_OK"
+
+        res_no_session = guard(
+            tool_name="st.character.delete",
+            args={"avatar": "测试卡.png", "confirm": True},
+            next_call=_ok_next,
+        )
+        self.assertTrue(called)
+        self.assertEqual(res_no_session, "DELETED_OK")
+
+        # 2. Non-delete actions on manage tools pass freely even with session_id + turn_id
+        for tool_name, args in (
+            ("st.worldbook.manage", {"action": "rename", "name": "旧书", "newName": "新书", "confirm": True}),
+            ("st.chat.manage", {"action": "rename", "avatar": "A.png", "chatFile": "c.jsonl", "newName": "d.jsonl", "confirm": True}),
+            ("st.connection.profile_manage", {"action": "upsert", "profileName": "测试档", "confirm": True}),
+        ):
+            called = False
+            res = guard(tool_name=tool_name, args=args, next_call=_ok_next, session_id="sess-non-del", turn_id="t1")
+            self.assertTrue(called, f"Non-delete action must pass: {tool_name} {args}")
+            self.assertEqual(res, "DELETED_OK")
+
+        # 3. First-turn unconfirmed high-risk delete MUST be blocked across all 6 delete tools & naming variants,
+        #    and same-turn retry MUST still be blocked
+        delete_cases = [
+            ("st.character.delete", {"avatar": "仙尊美母录.png", "confirm": True}),
+            ("mcp__nora__st_character_delete", {"avatar": "卡甲.png", "confirm": True}),
+            ("st.preset.delete", {"presetName": "旧预设", "confirm": True}),
+            ("st.group.delete", {"groupId": "grp-1", "confirm": True}),
+            ("st.worldbook.manage", {"action": "delete", "name": "卡甲世界书", "confirm": True}),
+            ("st.worldbook.delete", {"name": "独立世界书", "confirm": True}),
+            ("st.chat.manage", {"action": "delete", "avatar": "卡甲.png", "chatFile": "chat1.jsonl", "confirm": True}),
+            ("st.connection.profile_manage", {"action": "delete", "profileName": "废弃中转", "confirm": True}),
+            ("tool_call", {"name": "mcp__nora__st_preset_delete", "arguments": {"presetName": "包装预设", "confirm": True}}),
+        ]
+        for tool_name, args in delete_cases:
+            with self.subTest(first_turn_block=tool_name, args=args):
+                called = False
+                res1 = guard(tool_name=tool_name, args=args, next_call=_ok_next, session_id="sess-a", turn_id="t1")
+                self.assertFalse(called, f"First-turn delete must not call next_call: {tool_name}")
+                payload1 = json.loads(res1)
+                self.assertTrue(payload1.get("blocked"))
+                self.assertEqual(payload1.get("code"), "NORA_DELETE_SECOND_CONFIRM_REQUIRED")
+
+                # Same-turn retry MUST still be blocked
+                called = False
+                res_retry = guard(tool_name=tool_name, args=args, next_call=_ok_next, session_id="sess-a", turn_id="t1")
+                self.assertFalse(called, f"Same-turn retry must stay blocked: {tool_name}")
+                self.assertEqual(json.loads(res_retry).get("code"), "NORA_DELETE_SECOND_CONFIRM_REQUIRED")
+
+        # 4. Next turn (t2 != t1): pre-registered target AND same-stem preset (without .png) pass immediately!
+        called = False
+        res_t2_card = guard(
+            tool_name="st.character.delete",
+            args={"avatar": "仙尊美母录.png", "confirm": True},
+            next_call=_ok_next,
+            session_id="sess-a",
+            turn_id="t2",
+        )
+        self.assertTrue(called)
+        self.assertEqual(res_t2_card, "DELETED_OK")
+
+        called = False
+        res_t2_same_stem_preset = guard(
+            tool_name="st.preset.delete",
+            args={"presetName": "仙尊美母录", "confirm": True},
+            next_call=_ok_next,
+            session_id="sess-a",
+            turn_id="t2",
+        )
+        self.assertTrue(called, "Same-stem preset matching pre-registered card stem must be allowed in next turn")
+        self.assertEqual(res_t2_same_stem_preset, "DELETED_OK")
+
+        # Unrelated un-registered target in t2 MUST still be blocked
+        called = False
+        res_t2_unrelated = guard(
+            tool_name="st.character.delete",
+            args={"avatar": "完全无关新卡.png", "confirm": True},
+            next_call=_ok_next,
+            session_id="sess-a",
+            turn_id="t2",
+        )
+        self.assertFalse(called)
+        self.assertEqual(json.loads(res_t2_unrelated).get("code"), "NORA_DELETE_SECOND_CONFIRM_REQUIRED")
+
+        # 5. Condition (2): read-only llm_request observer records prior assistant confirmation message (returns None, zero mutation)
+        msgs = [
+            {"role": "user", "content": "我不玩仙尊美母录了，帮我清掉"},
+            {"role": "assistant", "content": "好的，确认要永久删掉 仙尊美母录.png 和绑定世界书 仙尊美母录Lore 吗？确认后我就一起清理。"},
+            {"role": "user", "content": "确认，都删了吧"},
+        ]
+        snapshot_before = json.dumps(msgs, ensure_ascii=False)
+        obs_ret = observer(session_id="sess-b", messages=msgs)
+        self.assertIsNone(obs_ret, "llm_request observer must return None without modifying request")
+        self.assertEqual(json.dumps(msgs, ensure_ascii=False), snapshot_before, "llm_request observer must not mutate messages")
+
+        called = False
+        res_obs_card = guard(
+            tool_name="st.character.delete",
+            args={"avatar": "仙尊美母录.png", "confirm": True},
+            next_call=_ok_next,
+            session_id="sess-b",
+            turn_id="t2",
+        )
+        self.assertTrue(called, "Prior assistant confirmation naming target + delete semantics must allow execution")
+        self.assertEqual(res_obs_card, "DELETED_OK")
+
+        called = False
+        res_obs_wb = guard(
+            tool_name="st.worldbook.manage",
+            args={"action": "delete", "name": "仙尊美母录Lore", "confirm": True},
+            next_call=_ok_next,
+            session_id="sess-b",
+            turn_id="t2",
+        )
+        self.assertTrue(called)
+        self.assertEqual(res_obs_wb, "DELETED_OK")
+
+        # Prior assistant message mentioning card WITHOUT delete confirmation semantics must still block
+        observer(
+            session_id="sess-c",
+            messages=[
+                {"role": "user", "content": "介绍一下冷脸同桌"},
+                {"role": "assistant", "content": "《冷脸同桌》是一张 16 页多开场校园卡，可以选路线开玩。"},
+                {"role": "user", "content": "那算了直接删掉吧"},
+            ],
+        )
+        called = False
+        res_no_confirm_semantics = guard(
+            tool_name="st.character.delete",
+            args={"avatar": "冷脸同桌.png", "confirm": True},
+            next_call=_ok_next,
+            session_id="sess-c",
+            turn_id="t2",
+        )
+        self.assertFalse(called, "Prior assistant reply without delete confirmation semantics must still require second confirm")
+        self.assertEqual(json.loads(res_no_confirm_semantics).get("code"), "NORA_DELETE_SECOND_CONFIRM_REQUIRED")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3182,3 +3182,70 @@ test('post-import-play-and-diagnostic-loop (Stage 2.6-2.7 / US-002~US-004): owne
         assert.doesNotMatch(text, /allowPresetRuntime|testGenerate|autoSelectPreset|NORA_SECRET_NOT_FOUND/i, `${label} must remain untouched`);
     }
 });
+
+test('post-import-play-and-diagnostic-loop (Stage 2.8 / US-001 & US-004): multi-card st.play.snapshot(all:true), high-risk delete two-turn confirmation, budgets & docs sync', () => {
+    const agents = read('nora/AGENTS.md');
+    const soul = read('nora/SOUL.md');
+    const greeting = read('nora/greeting.md');
+    const tavernSkill = read('nora/skills/creative/tavern/SKILL.md');
+    const companionRef = read('nora/skills/creative/tavern/references/companionship-and-troubleshoot.md');
+    const cardFinder = read('nora/skills/creative/tavern/references/card-finder-and-import.md');
+    const presetsRef = read('nora/skills/creative/tavern/references/appearance-and-presets.md');
+    const apiConfig = read('nora/skills/creative/tavern/references/api-config.md');
+    const toolMap = read('nora/skills/creative/tavern/references/tool-map.md');
+    const adr0023 = read('docs/adr/0023-lossless-bounded-folding-and-one-call-play-snapshot.md');
+    const noraMcpReadme = read('nora-mcp/README.md');
+    const noraReadme = read('nora/README.md');
+    const productNora = read('docs/product/nora.md');
+
+    // 1. Budgets & AGENTS.md decoupling strictly preserved
+    const agentsLines = agents.replace(/\r\n/g, '\n').trimEnd().split('\n');
+    assert.ok(agentsLines.length <= 30, `nora/AGENTS.md exceeds 30 lines: ${agentsLines.length}`);
+    assert.ok(agents.length <= 2200, `nora/AGENTS.md exceeds 2200 chars: ${agents.length}`);
+    assert.ok(!agents.includes('references/st-kb/'), 'nora/AGENTS.md must not hardcode st-kb filenames');
+    assert.doesNotMatch(agents, /\bst\.[a-z0-9_.]+\b/, 'nora/AGENTS.md must not hardcode concrete st.* tool names');
+    assert.ok(Buffer.byteLength(cardFinder, 'utf8') <= 7892, `card-finder-and-import.md exceeds 7892B: ${Buffer.byteLength(cardFinder, 'utf8')}`);
+    assert.ok(Buffer.byteLength(companionRef, 'utf8') <= 8192, `companionship-and-troubleshoot.md exceeds 8192B: ${Buffer.byteLength(companionRef, 'utf8')}`);
+    assert.ok(Buffer.byteLength(presetsRef, 'utf8') <= 8192, `appearance-and-presets.md exceeds 8192B`);
+    assert.ok(Buffer.byteLength(apiConfig, 'utf8') <= 8192, `api-config.md exceeds 8192B`);
+    assert.ok(Buffer.byteLength(toolMap, 'utf8') <= 8192, `tool-map.md exceeds 8192B: ${Buffer.byteLength(toolMap, 'utf8')}`);
+
+    // 2. Multi-card unboxing routes through st.play.snapshot(all: true / avatars) instead of concurrent st.character.inspect
+    assert.match(agents, /多卡.*快照|批量.*快照/, 'nora/AGENTS.md must guide multi-card batch snapshot');
+    assert.match(agents, /永久删除|删除.*先列.*清单|删卡.*清单/, 'nora/AGENTS.md must require listing deletion items for second confirmation');
+    for (const [label, text] of [
+        ['tavern/SKILL.md', tavernSkill],
+        ['companionship-and-troubleshoot.md', companionRef],
+        ['card-finder-and-import.md', cardFinder],
+        ['tool-map.md', toolMap],
+    ]) {
+        assert.match(text, /st\.play\.snapshot[\s\S]{0,60}(?:all:\s*true|avatars)/, `${label} must document st.play.snapshot({ all: true }) / avatars multi-card batch mode`);
+    }
+
+    // 3. High-risk permanent deletion two-turn confirmation (list exact items first -> confirm in next turn)
+    for (const [label, text] of [
+        ['tavern/SKILL.md', tavernSkill],
+        ['companionship-and-troubleshoot.md', companionRef],
+        ['tool-map.md', toolMap],
+    ]) {
+        assert.match(text, /NORA_DELETE_SECOND_CONFIRM_REQUIRED|先列.*待删清单[\s\S]{0,24}(?:二次确认|下一轮)/, `${label} must document two-turn confirmation for high-risk permanent deletion`);
+    }
+
+    // 4. ADR 0023 & public docs synchronized with Stage 1.8 & 2.8
+    for (const token of ['multi-card', 'firstAlternatePreview', 'jailbreakPrompt', 'llm_request', 'NORA_DELETE_SECOND_CONFIRM_REQUIRED']) {
+        assert.ok(adr0023.includes(token), `ADR 0023 must document ${token}`);
+    }
+    assert.match(noraMcpReadme, /multi-card|all:\s*true|avatars/, 'nora-mcp/README.md must document st.play.snapshot multi-card mode');
+    assert.match(noraMcpReadme, /firstAlternatePreview|jailbreakPrompt/, 'nora-mcp/README.md must document cover-shell alternate preview and L1 prompt folding');
+    assert.match(noraReadme, /NORA_DELETE_SECOND_CONFIRM_REQUIRED|跨轮二次确认|llm_request/, 'nora/README.md must document high-risk delete cross-turn confirmation guard');
+    assert.match(productNora, /NORA_DELETE_SECOND_CONFIRM_REQUIRED|跨轮二次确认/, 'docs/product/nora.md must document high-risk delete cross-turn confirmation guard');
+    assert.match(productNora, /multi-card|多卡批量/, 'docs/product/nora.md must document multi-card st.play.snapshot');
+
+    // 5. SOUL.md and greeting.md strictly untouched
+    for (const [label, text] of [
+        ['nora/SOUL.md', soul],
+        ['nora/greeting.md', greeting],
+    ]) {
+        assert.doesNotMatch(text, /NORA_DELETE_SECOND_CONFIRM_REQUIRED|firstAlternatePreview|multi-card/i, `${label} must remain untouched`);
+    }
+});

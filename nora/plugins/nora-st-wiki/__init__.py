@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import threading
+import time
 
 _MAX_OUTPUT_CHARS = 4500
 _MAX_QUERIES = 3
@@ -837,16 +838,239 @@ _SENSITIVE_KV_RE = re.compile(
 )
 _SAFE_PLACEHOLDER_VALUES = frozenset({"<redacted>", "redacted", "true", "false", "null", "none", "undefined"})
 
+_DELETE_CONFIRM_TTL_SECONDS = 1800.0
+_MAX_TRACKED_SESSIONS = 256
+_DELETE_GUARD_LOCK = threading.Lock()
+_PENDING_DELETE_CONFIRMATIONS: dict[str, dict[str, tuple[str, float]]] = {}
+_LAST_ASSISTANT_MESSAGES: dict[str, tuple[str, float]] = {}
 
-def _block_response(code: str, tool_name: str, message: str) -> str:
-    return json.dumps(
-        {
-            "blocked": True,
-            "error": code,
-            "tool": tool_name,
-            "message": message,
-        },
-        ensure_ascii=False,
+_ALWAYS_HIGH_RISK_DELETE_TOOLS = frozenset({
+    "st.character.delete",
+    "st.preset.delete",
+    "st.group.delete",
+    "st.worldbook.delete",
+})
+_ACTION_HIGH_RISK_DELETE_TOOLS = frozenset({
+    "st.worldbook.manage",
+    "st.chat.manage",
+    "st.connection.profile.manage",
+})
+_DELETE_TARGET_KEYS = (
+    "avatar",
+    "character",
+    "presetName",
+    "groupId",
+    "id",
+    "profileName",
+    "profileId",
+    "secretLabel",
+    "secretId",
+    "chatFile",
+    "worldbook",
+    "name",
+)
+_DELETE_EXT_SUFFIX_RE = re.compile(r"\.(?:png|json|jsonl)$", re.I)
+_DELETE_CONFIRM_SEMANTICS_RE = re.compile(
+    r"(?:删掉|删除|移除|清掉|清理|删了|永久删|确认.{0,8}删|\bdelete\b|\bremove\b)",
+    re.I,
+)
+
+
+def _block_response(code: str, tool_name: str, message: str, extra: Mapping | None = None) -> str:
+    payload = {
+        "blocked": True,
+        "code": code,
+        "error": code,
+        "tool": tool_name,
+        "message": message,
+    }
+    if extra:
+        payload.update(extra)
+    return json.dumps(payload, ensure_ascii=False)
+
+
+def _canonical_st_tool(eff_name: str) -> str:
+    name = eff_name.strip()
+    if name.startswith("mcp__"):
+        parts = name.split("__", 2)
+        if len(parts) == 3 and parts[2]:
+            name = parts[2]
+    return name.lower().replace("_", ".")
+
+
+def _is_high_risk_delete_call(canon_tool: str, eff_args: Mapping) -> bool:
+    if canon_tool in _ALWAYS_HIGH_RISK_DELETE_TOOLS:
+        return True
+    if canon_tool in _ACTION_HIGH_RISK_DELETE_TOOLS:
+        return str(eff_args.get("action") or "").strip().lower() == "delete"
+    return False
+
+
+def _normalize_delete_stem(raw: str) -> str:
+    cleaned = _DELETE_EXT_SUFFIX_RE.sub("", raw.strip())
+    return cleaned.strip().lower()
+
+
+def _extract_delete_targets(canon_tool: str, eff_args: Mapping) -> tuple[str, list[str]]:
+    raw_values: list[str] = []
+    for key in _DELETE_TARGET_KEYS:
+        val = eff_args.get(key)
+        if isinstance(val, str) and val.strip():
+            raw_values.append(val.strip())
+    display = raw_values[0] if raw_values else canon_tool
+    stems: list[str] = []
+    for val in raw_values:
+        stem = _normalize_delete_stem(val)
+        if stem and stem not in stems:
+            stems.append(stem)
+    if not stems:
+        stems.append(canon_tool)
+    return display, stems
+
+
+def _extract_session_turn_ids(kwargs: Mapping) -> tuple[str, str]:
+    session_info = kwargs.get("session_info")
+    raw_sid = kwargs.get("session_id") or (session_info.get("session_id") if isinstance(session_info, Mapping) else None)
+    raw_tid = kwargs.get("turn_id") or (session_info.get("turn_id") if isinstance(session_info, Mapping) else None)
+    sid = str(raw_sid).strip() if isinstance(raw_sid, (str, int)) and str(raw_sid).strip() else ""
+    tid = str(raw_tid).strip() if isinstance(raw_tid, (str, int)) and str(raw_tid).strip() else ""
+    return sid, tid
+
+
+def _extract_message_text(msg) -> str:
+    if not isinstance(msg, Mapping):
+        return ""
+    content = msg.get("content")
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        parts: list[str] = []
+        for block in content:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, Mapping):
+                text = block.get("text")
+                if isinstance(text, str):
+                    parts.append(text)
+        return "\n".join(parts).strip()
+    return ""
+
+
+def _observe_llm_request(messages=None, request=None, **kwargs):
+    """Zero-side-effect read-only llm_request observer recording the assistant message
+    immediately preceding the latest user turn for cross-turn delete confirmation."""
+    try:
+        session_info = kwargs.get("session_info")
+        raw_sid = (
+            kwargs.get("session_id")
+            or (session_info.get("session_id") if isinstance(session_info, Mapping) else None)
+            or (request.get("session_id") if isinstance(request, Mapping) else None)
+        )
+        sid = str(raw_sid).strip() if isinstance(raw_sid, (str, int)) and str(raw_sid).strip() else ""
+        if not sid:
+            return None
+
+        msg_list = messages
+        if msg_list is None and isinstance(request, Mapping):
+            msg_list = request.get("messages")
+        if not isinstance(msg_list, (list, tuple)) or not msg_list:
+            return None
+
+        last_user_idx = -1
+        for idx in range(len(msg_list) - 1, -1, -1):
+            m = msg_list[idx]
+            if isinstance(m, Mapping) and str(m.get("role") or "").lower() == "user":
+                last_user_idx = idx
+                break
+        if last_user_idx <= 0:
+            return None
+
+        prev_assistant_text = ""
+        for idx in range(last_user_idx - 1, -1, -1):
+            m = msg_list[idx]
+            if not isinstance(m, Mapping):
+                continue
+            role = str(m.get("role") or "").lower()
+            if role == "user":
+                break
+            if role == "assistant":
+                txt = _extract_message_text(m)
+                if txt:
+                    prev_assistant_text = txt
+                    break
+
+        if prev_assistant_text:
+            now = time.monotonic()
+            with _DELETE_GUARD_LOCK:
+                if len(_LAST_ASSISTANT_MESSAGES) >= _MAX_TRACKED_SESSIONS and sid not in _LAST_ASSISTANT_MESSAGES:
+                    _LAST_ASSISTANT_MESSAGES.pop(next(iter(_LAST_ASSISTANT_MESSAGES)))
+                _LAST_ASSISTANT_MESSAGES[sid] = (prev_assistant_text, now)
+    except Exception:
+        return None
+    return None
+
+
+def _evaluate_high_risk_delete_block(
+    eff_name: str,
+    eff_args: Mapping,
+    session_id: str,
+    turn_id: str,
+) -> str | None:
+    if not session_id or not turn_id:
+        return None
+    canon_tool = _canonical_st_tool(eff_name)
+    if not _is_high_risk_delete_call(canon_tool, eff_args):
+        return None
+
+    display_target, stems = _extract_delete_targets(canon_tool, eff_args)
+    now = time.monotonic()
+
+    with _DELETE_GUARD_LOCK:
+        session_pending = _PENDING_DELETE_CONFIRMATIONS.get(session_id)
+        if session_pending:
+            expired = [k for k, (_, ts) in session_pending.items() if now - ts > _DELETE_CONFIRM_TTL_SECONDS]
+            for k in expired:
+                session_pending.pop(k, None)
+            if not session_pending:
+                _PENDING_DELETE_CONFIRMATIONS.pop(session_id, None)
+                session_pending = None
+
+        # Condition 1: target stem (or same-stem asset) pre-registered in a prior turn_id within TTL
+        if session_pending:
+            for stem in stems:
+                entry = session_pending.get(stem)
+                if entry is not None and entry[0] != turn_id:
+                    return None
+
+        # Condition 2: assistant message immediately preceding current user turn named target + delete confirmation semantics
+        prev_record = _LAST_ASSISTANT_MESSAGES.get(session_id)
+        if prev_record is not None:
+            prev_text, prev_ts = prev_record
+            if now - prev_ts <= _DELETE_CONFIRM_TTL_SECONDS:
+                if _DELETE_CONFIRM_SEMANTICS_RE.search(prev_text):
+                    lowered = prev_text.lower()
+                    if any(stem in lowered for stem in stems):
+                        return None
+            else:
+                _LAST_ASSISTANT_MESSAGES.pop(session_id, None)
+
+        # Not yet confirmed across turns -> pre-register for current turn_id and block
+        if session_id not in _PENDING_DELETE_CONFIRMATIONS:
+            if len(_PENDING_DELETE_CONFIRMATIONS) >= _MAX_TRACKED_SESSIONS:
+                _PENDING_DELETE_CONFIRMATIONS.pop(next(iter(_PENDING_DELETE_CONFIRMATIONS)))
+            _PENDING_DELETE_CONFIRMATIONS[session_id] = {}
+        pending_map = _PENDING_DELETE_CONFIRMATIONS[session_id]
+        for stem in stems:
+            existing = pending_map.get(stem)
+            if existing is None or existing[0] == turn_id:
+                pending_map[stem] = (turn_id, now)
+
+    return _block_response(
+        "NORA_DELETE_SECOND_CONFIRM_REQUIRED",
+        eff_name,
+        "High-risk permanent deletion requires cross-turn second confirmation: first list the exact items to delete "
+        "and ask the player to confirm, then execute in the next turn after confirmation.",
+        extra={"target": display_target},
     )
 
 
@@ -1176,6 +1400,9 @@ def _guard_tool_execution(tool_name, args=None, next_call=None, **kwargs):
     try:
         eff_name, eff_args = _unwrap_tool_invocation(tool_name, args)
         blocked = _evaluate_tool_block(eff_name, eff_args)
+        if blocked is None:
+            session_id, turn_id = _extract_session_turn_ids(kwargs)
+            blocked = _evaluate_high_risk_delete_block(eff_name, eff_args, session_id, turn_id)
     except Exception:
         return _block_response(
             "NORA_GUARD_EVALUATION_ERROR",
@@ -1203,3 +1430,4 @@ def register(ctx) -> None:
     register_middleware = getattr(ctx, "register_middleware", None)
     if callable(register_middleware):
         register_middleware("tool_execution", _guard_tool_execution)
+        register_middleware("llm_request", _observe_llm_request)

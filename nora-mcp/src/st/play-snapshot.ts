@@ -6,6 +6,7 @@ import {
   extractVisibleText,
   foldBoundedJson,
   readPngCardMetadataFast,
+  runWithConcurrency,
   stripHtmlComments,
   type UiKind,
 } from "./bounded-fold.js";
@@ -38,9 +39,14 @@ const DEFAULT_SNAPSHOT_MAX_CHARS = 12000;
 const MAX_SNAPSHOT_CHARS = 24000;
 const MIN_SNAPSHOT_CHARS = 2000;
 const MAX_ALTERNATE_GREETINGS = 20;
+const MAX_MULTI_CARD_SNAPSHOT = 8;
+const MULTI_CARD_CONCURRENCY = 4;
+const COVER_SHELL_VISIBLE_THRESHOLD = 40;
 
 export interface PlaySnapshotRequest {
   avatar?: string;
+  avatars?: string[];
+  all?: boolean;
   chatFile?: string;
   maxChars?: number;
 }
@@ -547,6 +553,261 @@ function fitSnapshotToBudget(snapshot: Record<string, unknown>, maxChars: number
   return isRecord(folded.value) ? folded.value : snapshot;
 }
 
+function fitMultiCardSnapshotToBudget(snapshot: Record<string, unknown>, maxChars: number): Record<string, unknown> {
+  if (measureJsonChars(snapshot) <= maxChars) return snapshot;
+
+  const cards = Array.isArray(snapshot.cards) ? (snapshot.cards as Array<Record<string, unknown>>) : [];
+  for (const [notesCap, fgCap, altCap, guideCap] of [
+    [180, 160, 220, 140],
+    [110, 100, 140, 90],
+    [64, 64, 90, 0],
+  ] as const) {
+    for (const card of cards) {
+      if (typeof card.creatorNotesPreview === "string" && card.creatorNotesPreview.length > notesCap) {
+        card.creatorNotesPreview = clipClean(card.creatorNotesPreview, notesCap);
+      }
+      if (typeof card.firstGreetingPreview === "string" && card.firstGreetingPreview.length > fgCap) {
+        card.firstGreetingPreview = clipClean(card.firstGreetingPreview, fgCap);
+      }
+      if (typeof card.firstAlternatePreview === "string" && card.firstAlternatePreview.length > altCap) {
+        card.firstAlternatePreview = clipClean(card.firstAlternatePreview, altCap);
+      }
+      if (Array.isArray(card.alternateGreetingsPreview)) {
+        card.alternateGreetingsPreview = (card.alternateGreetingsPreview as Array<Record<string, unknown>>)
+          .slice(0, guideCap === 0 ? 1 : 2)
+          .map((g) => ({
+            ...g,
+            visiblePreview: typeof g.visiblePreview === "string" ? clipClean(g.visiblePreview, Math.min(80, altCap)) : "",
+          }));
+      }
+      if (Array.isArray(card.embeddedUiGuides)) {
+        card.embeddedUiGuides = guideCap === 0
+          ? []
+          : (card.embeddedUiGuides as Array<Record<string, unknown>>).slice(0, 1).map((g) => ({
+            ...g,
+            visibleGuide: typeof g.visibleGuide === "string" ? clipClean(g.visibleGuide, guideCap) : "",
+          }));
+      }
+      if (isRecord(card.worldbook) && Array.isArray(card.worldbook.authorGuides)) {
+        card.worldbook.authorGuides = guideCap === 0
+          ? []
+          : (card.worldbook.authorGuides as Array<Record<string, unknown>>).slice(0, 1).map((g) => ({
+            ...g,
+            preview: typeof g.preview === "string" ? clipClean(g.preview, guideCap) : "",
+          }));
+      }
+    }
+    if (measureJsonChars(snapshot) <= maxChars) return snapshot;
+  }
+
+  const folded = foldBoundedJson(snapshot, {
+    maxChars,
+    focusPaths: ["mode", "cards", "sessionAndPreset"],
+    alreadySanitized: true,
+    previewChars: 64,
+  });
+  return isRecord(folded.value) ? folded.value : snapshot;
+}
+
+async function buildMultiCardPlaySnapshot(
+  config: Pick<NoraMcpConfig, "userDataRoot">,
+  http: HttpSubset,
+  params: {
+    requestedAvatars: string[];
+    all: boolean;
+    characters: Record<string, unknown>[];
+    sortedByImport: Record<string, unknown>[];
+    recentCandidates: CandidateSummary[];
+    settings: Record<string, unknown> | null;
+    availableBookNames: Set<string>;
+    maxChars: number;
+    externalFetchOptions?: ExternalAppFetchOptions;
+  },
+): Promise<Record<string, unknown>> {
+  const uniqueRequested = [...new Set(params.requestedAvatars.map((a) => a.trim()).filter(Boolean))];
+  let allTargetQueries: string[];
+  if (uniqueRequested.length > 0) {
+    allTargetQueries = uniqueRequested;
+  } else {
+    const ordered: string[] = [];
+    const seen = new Set<string>();
+    for (const c of params.recentCandidates) {
+      if (c.avatar && !seen.has(c.avatar)) {
+        seen.add(c.avatar);
+        ordered.push(c.avatar);
+      }
+    }
+    for (const ch of params.sortedByImport) {
+      const av = typeof ch.avatar === "string" ? ch.avatar.trim() : "";
+      if (av && !seen.has(av)) {
+        seen.add(av);
+        ordered.push(av);
+      }
+    }
+    allTargetQueries = ordered;
+  }
+
+  const totalCharacters = uniqueRequested.length > 0 ? allTargetQueries.length : params.characters.length;
+  const selectedQueries = allTargetQueries.slice(0, MAX_MULTI_CARD_SNAPSHOT);
+  const omittedCount = Math.max(0, totalCharacters - selectedQueries.length);
+
+  const [cardSummaries, activePreset] = await Promise.all([
+    runWithConcurrency(selectedQueries, MULTI_CARD_CONCURRENCY, async (query) => {
+      const { avatar: canonicalAvatar, card } = await fetchCharacterCard(http, query);
+      const cardData = isRecord(card.data) ? card.data : card;
+      const cardExts = isRecord(cardData.extensions)
+        ? cardData.extensions
+        : (isRecord(card.extensions) ? card.extensions : {});
+      const characterName = (typeof cardData.name === "string" && cardData.name.trim())
+        || (typeof card.name === "string" && card.name.trim())
+        || stripPng(canonicalAvatar);
+
+      const primaryBook = typeof cardExts.world === "string" ? cardExts.world.trim() : "";
+      const [runtimeReadiness, avatarStatus, rawBookData] = await Promise.all([
+        inspectCardRuntimeReadiness(http, canonicalAvatar, card),
+        inspectLocalAvatarStatus(config.userDataRoot, canonicalAvatar),
+        primaryBook
+          ? http.post("/api/worldinfo/get", { name: primaryBook }).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+
+      const rawRegexScripts = Array.isArray(cardExts.regex_scripts) ? cardExts.regex_scripts.filter(isRecord) : [];
+      const helperScripts = extractTavernHelperScripts(cardExts);
+      const extraSources: string[] = [
+        ...rawRegexScripts.map((r) => (typeof r.replaceString === "string" ? r.replaceString : "")).filter(Boolean),
+        ...helperScripts.map((s) => s.content).filter(Boolean),
+      ];
+
+      const rawFirstMes = typeof cardData.first_mes === "string" && cardData.first_mes.trim().length > 0
+        ? cardData.first_mes
+        : (typeof card.first_mes === "string" ? card.first_mes : "");
+      const firstRes = extractVisibleText(rawFirstMes, {
+        maxChars: 240,
+        preserveNewlines: false,
+        extraSources,
+      });
+
+      const rawCreatorNotes = typeof cardData.creator_notes === "string" && cardData.creator_notes.trim().length > 0
+        ? cardData.creator_notes
+        : (typeof card.creatorcomment === "string" && card.creatorcomment.trim().length > 0
+          ? card.creatorcomment
+          : (typeof card.creator_notes === "string" ? card.creator_notes : ""));
+      const creatorNotesPreview = clipClean(
+        extractVisibleText(rawCreatorNotes, { maxChars: 240, preserveNewlines: false }).visibleText || redactSecrets(rawCreatorNotes.trim()),
+        240,
+      );
+
+      const rawAlts = Array.isArray(cardData.alternate_greetings)
+        ? cardData.alternate_greetings
+        : (Array.isArray(card.alternate_greetings) ? card.alternate_greetings : []);
+      const nonEmptyAlts = rawAlts
+        .map((item, idx) => ({ rawIndex: idx, raw: typeof item === "string" ? item : "" }))
+        .filter((entry) => entry.raw.trim().length > 0);
+
+      const coverShellDetected = firstRes.visibleText.trim().length < COVER_SHELL_VISIBLE_THRESHOLD && nonEmptyAlts.length > 0;
+      const firstAlternatePreview = coverShellDetected
+        ? extractVisibleText(nonEmptyAlts[0].raw, { maxChars: 280, preserveNewlines: false }).visibleText
+        : undefined;
+      const alternateGreetingsPreview = nonEmptyAlts.slice(0, 3).map((entry, idx) => ({
+        page: idx + 1,
+        index: entry.rawIndex,
+        visiblePreview: extractVisibleText(entry.raw, { maxChars: 96, preserveNewlines: false }).visibleText,
+      }));
+
+      const embeddedSignals = extractEmbeddedCardGuideSignals({
+        rawFirstMes,
+        rawCreatorNotes,
+        cardExts,
+        rawRegexScripts,
+        helperScripts,
+      });
+
+      const validBookObj = isRecord(rawBookData) && (isRecord(rawBookData.entries) || Array.isArray(rawBookData.entries))
+        ? rawBookData
+        : null;
+      const wbSnapshot = buildWorldbookSnapshot(
+        primaryBook,
+        validBookObj,
+        Boolean(primaryBook && (params.availableBookNames.has(primaryBook) || validBookObj !== null)),
+        [],
+        [],
+      );
+      const authorGuides = Array.isArray(wbSnapshot.authorGuides)
+        ? (wbSnapshot.authorGuides as Array<Record<string, unknown>>).slice(0, 2).map((g) => ({
+          uid: g.uid,
+          title: g.title,
+          preview: typeof g.preview === "string" ? clipClean(g.preview, 140) : "",
+        }))
+        : [];
+
+      const tags = Array.isArray(cardData.tags)
+        ? cardData.tags.filter((t): t is string => typeof t === "string").slice(0, 6)
+        : (Array.isArray(card.tags) ? card.tags.filter((t): t is string => typeof t === "string").slice(0, 6) : []);
+
+      return {
+        avatar: canonicalAvatar,
+        name: characterName,
+        tags,
+        avatarStatus,
+        uiKind: firstRes.uiKind as UiKind,
+        externalUrls: firstRes.externalUrls.slice(0, 3),
+        ...(creatorNotesPreview ? { creatorNotesPreview } : {}),
+        firstGreetingPreview: firstRes.visibleText,
+        firstGreetingVisibleChars: firstRes.visibleChars,
+        ...(coverShellDetected ? { coverShellDetected: true, firstAlternatePreview } : {}),
+        alternateGreetingCount: nonEmptyAlts.length,
+        ...(alternateGreetingsPreview.length > 0 ? { alternateGreetingsPreview } : {}),
+        runtimeReadiness: {
+          cardProfile: runtimeReadiness.cardProfile,
+          ready: runtimeReadiness.blockingIssues.length === 0,
+          regexAllowed: runtimeReadiness.regexAllowed,
+          tavernHelperCharacterScriptAllowed: runtimeReadiness.tavernHelperCharacterScriptAllowed,
+          blockingIssues: runtimeReadiness.blockingIssues.map((i) => i.code),
+        },
+        worldbook: {
+          primaryBook,
+          exists: wbSnapshot.exists,
+          entryCount: wbSnapshot.entryCount,
+          enabledCount: wbSnapshot.enabledCount,
+          ...(authorGuides.length > 0 ? { authorGuides } : {}),
+        },
+        ...(embeddedSignals.embeddedUiGuides.length > 0
+          ? {
+            embeddedUiGuides: embeddedSignals.embeddedUiGuides.slice(0, 2).map((g) => ({
+              source: g.source,
+              name: g.name,
+              visibleGuide: clipClean(g.visibleGuide, 160),
+            })),
+          }
+          : {}),
+        ...(embeddedSignals.tagProtocols.length > 0 ? { tagProtocols: embeddedSignals.tagProtocols.slice(0, 8) } : {}),
+        ...(embeddedSignals.characterVariablesSummary.keyCount > 0
+          ? { characterVariablesSummary: embeddedSignals.characterVariablesSummary }
+          : {}),
+      };
+    }),
+    readActivePresetSnapshot(config.userDataRoot, params.settings),
+  ]);
+
+  const multiSnapshot: Record<string, unknown> = {
+    ok: true,
+    schema: "st-play-snapshot/v1",
+    mode: "multi-card",
+    readOnly: true,
+    totalCharacters,
+    returnedCount: cardSummaries.length,
+    omittedCount,
+    cards: cardSummaries,
+    recentCandidates: params.recentCandidates,
+    sessionAndPreset: {
+      connection: buildConnectionSummary(params.settings),
+      activePreset,
+    },
+  };
+
+  return fitMultiCardSnapshotToBudget(multiSnapshot, params.maxChars);
+}
+
 /**
  * 1-call 4-layer read-only play & diagnostic snapshot (`st.play.snapshot`).
  * Auto-resolves target character (explicit avatar -> latest active chat -> latest imported card),
@@ -624,6 +885,33 @@ export async function buildPlaySnapshot(
   }
   const recentCandidates = [...candidateMap.values()].slice(0, 6);
 
+  const availableBookNames = new Set(
+    Array.isArray(rawWorldbookList)
+      ? rawWorldbookList
+          .filter(isRecord)
+          .map((b) => String(b.file_id || b.name || "").trim())
+          .filter(Boolean)
+      : [],
+  );
+
+  // Multi-card batch overview mode (all: true or avatars: string[])
+  const requestedAvatars = Array.isArray(request.avatars)
+    ? request.avatars.map((a) => String(a || "").trim()).filter(Boolean)
+    : [];
+  if (request.all === true || requestedAvatars.length > 0) {
+    return buildMultiCardPlaySnapshot(config, http, {
+      requestedAvatars,
+      all: request.all === true,
+      characters,
+      sortedByImport,
+      recentCandidates,
+      settings,
+      availableBookNames,
+      maxChars,
+      externalFetchOptions,
+    });
+  }
+
   // Target character resolution: explicit avatar -> latest active chat -> latest imported card
   let resolvedBy: "explicit-avatar" | "latest-active-chat" | "latest-imported-card" = "explicit-avatar";
   let targetQuery = typeof request.avatar === "string" ? request.avatar.trim() : "";
@@ -668,14 +956,6 @@ export async function buildPlaySnapshot(
     || stripPng(canonicalAvatar);
 
   const primaryBook = typeof cardExts.world === "string" ? cardExts.world.trim() : "";
-  const availableBookNames = new Set(
-    Array.isArray(rawWorldbookList)
-      ? rawWorldbookList
-          .filter(isRecord)
-          .map((b) => String(b.file_id || b.name || "").trim())
-          .filter(Boolean)
-      : [],
-  );
 
   const worldInfoSettings = settings && isRecord(settings.world_info) ? settings.world_info : {};
   const globalBooks = asStringArray(worldInfoSettings.globalSelect);
@@ -725,8 +1005,13 @@ export async function buildPlaySnapshot(
   const nonEmptyAlts = rawAlts
     .map((item, idx) => ({ rawIndex: idx, raw: typeof item === "string" ? item : "" }))
     .filter((entry) => entry.raw.trim().length > 0);
+  const coverShellDetected = firstRes.visibleText.trim().length < COVER_SHELL_VISIBLE_THRESHOLD && nonEmptyAlts.length > 0;
+  const firstAlternatePreview = coverShellDetected
+    ? extractVisibleText(nonEmptyAlts[0].raw, { maxChars: 600, preserveNewlines: true }).visibleText
+    : undefined;
   const altItems = nonEmptyAlts.slice(0, MAX_ALTERNATE_GREETINGS).map((entry, idx) => {
-    const vis = extractVisibleText(entry.raw, { maxChars: 120, preserveNewlines: false });
+    const previewCap = coverShellDetected && idx < 2 ? 300 : 120;
+    const vis = extractVisibleText(entry.raw, { maxChars: previewCap, preserveNewlines: false });
     return {
       page: idx + 1,
       index: entry.rawIndex,
@@ -756,6 +1041,7 @@ export async function buildPlaySnapshot(
       rawChars: rawFirstMes.length,
       visibleChars: firstRes.visibleChars,
       truncated: firstRes.truncated,
+      ...(coverShellDetected ? { coverShellDetected: true, firstAlternatePreview } : {}),
     },
     alternateGreetings: {
       count: nonEmptyAlts.length,

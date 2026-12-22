@@ -428,9 +428,11 @@ server.tool(
 
 server.tool(
   "st.play.snapshot",
-  "1-call 4-layer read-only play guide & troubleshooting snapshot (<=12000 chars, <150ms). Auto-resolves target character (explicit avatar -> latest active chat -> latest imported card, with recentCandidates) and returns: CSS-stripped cardOpening (creatorNotes, firstGreeting visibleText/uiKind/externalUrls, up to 20 alternateGreetings), components (runtimeReadiness + regex/tavern_helper list), spoiler-shielded worldbook catalog (all entry switches without constant:false plot body + constant base rules preview), and sessionAndPreset (latest 2 chat messages with runtimeMeta + connection model + active preset summary).",
+  "1-call 4-layer read-only play guide & troubleshooting snapshot (<=12000 chars). Supports single-card mode (explicit avatar -> latest active chat -> latest imported card) and multi-card batch overview mode (all: true or avatars: string[], up to 8 cards, bounded concurrency <=4) without dumping raw jailbreakPrompt overrides. Surfaces page-2 opening preview when first_mes is a short cover shell (<40 visible chars), CSS-stripped cardOpening, components, spoiler-shielded worldbook catalog/authorGuides, and sessionAndPreset.",
   {
     avatar: z.string().min(1).max(200).optional(),
+    avatars: z.array(z.string().min(1).max(200)).max(8).optional(),
+    all: z.boolean().optional(),
     chatFile: z.string().min(1).max(260).optional(),
     maxChars: z.number().int().min(2000).max(24000).optional(),
   },

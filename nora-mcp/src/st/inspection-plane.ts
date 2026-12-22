@@ -307,12 +307,32 @@ export class StInspectionPlane {
 
     if (options.full !== true) {
       boundedCard = { ...card };
+      const rawDataObj = isRecord(card.data) ? card.data : null;
+      const PROMPT_OVERRIDE_CARD_FIELDS = new Set(["system_prompt", "post_history_instructions"]);
+
       for (const field of LONG_CHAR_FIELDS) {
         if (expandedFields.has(field)) continue;
         const val = boundedCard[field];
+        if (isDefaultL1 && PROMPT_OVERRIDE_CARD_FIELDS.has(field) && typeof val === "string" && val.length > 80) {
+          const dataHasSame = Boolean(rawDataObj && typeof rawDataObj[field] === "string" && rawDataObj[field] === val);
+          boundedCard[field] = {
+            folded: true,
+            totalChars: val.length,
+            jsonPath: dataHasSame ? `card.data.${field}` : `card.${field}`,
+          };
+          markTruncated(field);
+          continue;
+        }
         if (typeof val === "string" && val.length > maxFieldChars) {
           boundedCard[field] = truncateText(val, maxFieldChars).text;
           markTruncated(field);
+        }
+      }
+      if (isDefaultL1 && typeof boundedCard.creatorcomment === "string") {
+        const refNotes = (rawDataObj && typeof rawDataObj.creator_notes === "string" ? rawDataObj.creator_notes : "")
+          || (typeof card.creator_notes === "string" ? card.creator_notes : "");
+        if (refNotes && boundedCard.creatorcomment === refNotes) {
+          delete boundedCard.creatorcomment;
         }
       }
       if (typeof boundedCard.json_data === "string" && !expandedFields.has("json_data") && boundedCard.json_data.length > maxFieldChars) {
@@ -331,13 +351,42 @@ export class StInspectionPlane {
         const nextData: Record<string, unknown> = { ...boundedCard.data };
         for (const field of LONG_CHAR_FIELDS) {
           if (expandedFields.has(field)) continue;
+          const rawDataVal = rawDataObj ? rawDataObj[field] : nextData[field];
+          const rawTopVal = card[field];
+          // Default L1 dedup: drop redundant data.* copy when top-level has identical non-empty string
+          if (
+            isDefaultL1
+            && typeof rawTopVal === "string"
+            && rawTopVal.length > 0
+            && typeof rawDataVal === "string"
+            && rawDataVal === rawTopVal
+          ) {
+            delete nextData[field];
+            continue;
+          }
           const val = nextData[field];
+          if (isDefaultL1 && PROMPT_OVERRIDE_CARD_FIELDS.has(field) && typeof val === "string" && val.length > 80) {
+            nextData[field] = {
+              folded: true,
+              totalChars: val.length,
+              jsonPath: `card.data.${field}`,
+            };
+            markTruncated(field);
+            continue;
+          }
           if (typeof val === "string" && val.length > maxFieldChars) {
             nextData[field] = truncateText(val, maxFieldChars).text;
             markTruncated(field);
           }
         }
         if (Array.isArray(nextData.alternate_greetings) && !expandedFields.has("alternate_greetings")) {
+          if (
+            isDefaultL1
+            && Array.isArray(card.alternate_greetings)
+            && JSON.stringify(card.alternate_greetings) === JSON.stringify(rawDataObj?.alternate_greetings)
+          ) {
+            delete boundedCard.alternate_greetings;
+          }
           const altRes = boundAlternateGreetings(nextData.alternate_greetings, Math.min(400, maxFieldChars));
           alternateGreetingsTotal = altRes.total;
           if (altRes.truncated) {
@@ -362,14 +411,14 @@ export class StInspectionPlane {
             }
           }
           if (Object.prototype.hasOwnProperty.call(nextExts, "tavern_helper") && !expandedFields.has("tavern_helper")) {
-            const thSummary = summarizeTavernHelperExtension(nextExts, "tavern_helper");
+            const thSummary = summarizeTavernHelperExtension(nextExts, "tavern_helper", isDefaultL1);
             if (thSummary.didSummarize) {
               nextExts.tavern_helper = thSummary.summary;
               markTruncated("tavern_helper");
             }
           }
           if (Object.prototype.hasOwnProperty.call(nextExts, "TavernHelper_scripts") && !expandedFields.has("TavernHelper_scripts")) {
-            const legacySummary = summarizeTavernHelperExtension(nextExts, "TavernHelper_scripts");
+            const legacySummary = summarizeTavernHelperExtension(nextExts, "TavernHelper_scripts", isDefaultL1);
             if (legacySummary.didSummarize) {
               nextExts.TavernHelper_scripts = legacySummary.summary;
               markTruncated("TavernHelper_scripts");
@@ -497,13 +546,23 @@ export class StInspectionPlane {
           : (hydratedCard && Array.isArray(hydratedCard.alternate_greetings)
             ? hydratedCard.alternate_greetings
             : (shallowAlt ?? [])));
-      const alternateGreetingCount = rawAlternateGreetings.filter(
+      const nonEmptyAlts = rawAlternateGreetings.filter(
         (item): item is string => typeof item === "string" && item.trim().length > 0,
-      ).length;
+      );
+      const alternateGreetingCount = nonEmptyAlts.length;
 
       const worldbook = typeof exts.world === "string" && exts.world
         ? exts.world
         : (typeof hydratedExts.world === "string" ? hydratedExts.world : "");
+
+      const firstMesPreview = buildCharacterListPreview(
+        data.first_mes,
+        char.first_mes ?? hydratedData.first_mes ?? hydratedCard?.first_mes,
+        120,
+      );
+      const firstAlternatePreview = firstMesPreview.trim().length < 30 && nonEmptyAlts.length > 0
+        ? buildCharacterListPreview(nonEmptyAlts[0], "", 120)
+        : "";
 
       return {
         avatar,
@@ -532,11 +591,8 @@ export class StInspectionPlane {
           char.description ?? hydratedData.description ?? hydratedCard?.description,
           100,
         ),
-        firstMesPreview: buildCharacterListPreview(
-          data.first_mes,
-          char.first_mes ?? hydratedData.first_mes ?? hydratedCard?.first_mes,
-          120,
-        ),
+        firstMesPreview,
+        ...(firstAlternatePreview ? { firstAlternatePreview } : {}),
         alternateGreetingCount,
       };
     });
@@ -1678,15 +1734,75 @@ function summarizeCardRegexScripts(rawScripts: unknown[]): { summary: unknown; d
   };
 }
 
+const PROMPT_OVERRIDE_EXT_KEY_RE = /(?:jailbreak|prompt|system_?prompt|post_?history|instruction|prefill|bypass)/i;
+
+function foldPromptOverrideVariablesInL1(
+  rawVars: Record<string, unknown>,
+  baseJsonPath: string,
+): { variables: Record<string, unknown>; didFold: boolean } {
+  const sanitizedVars = stripSensitiveFields(rawVars).sanitized;
+  const source = isRecord(sanitizedVars) ? sanitizedVars : rawVars;
+  const out: Record<string, unknown> = {};
+  let didFold = false;
+  for (const [k, v] of Object.entries(source).slice(0, 30)) {
+    const keyPath = `${baseJsonPath}.${k}`;
+    if (typeof v === "string" && v.length > 80 && PROMPT_OVERRIDE_EXT_KEY_RE.test(k)) {
+      out[k] = {
+        folded: true,
+        totalChars: v.length,
+        jsonPath: keyPath,
+      };
+      didFold = true;
+    } else if (isRecord(v)) {
+      const nested = foldPromptOverrideVariablesInL1(v, keyPath);
+      out[k] = nested.variables;
+      if (nested.didFold) didFold = true;
+    } else if (typeof v === "string" && v.length > 240) {
+      out[k] = {
+        folded: true,
+        totalChars: v.length,
+        jsonPath: keyPath,
+      };
+      didFold = true;
+    } else {
+      out[k] = v;
+    }
+  }
+  return { variables: out, didFold };
+}
+
 function summarizeTavernHelperExtension(
   extensions: Record<string, unknown>,
   key: "tavern_helper" | "TavernHelper_scripts",
+  foldPromptOverrides = false,
 ): { summary: Record<string, unknown>; didSummarize: boolean } {
   const rawVal = extensions[key];
   const rawChars = measureJsonChars(rawVal);
   const isolated = { [key]: rawVal };
   const scripts = extractTavernHelperScripts(isolated);
-  if (scripts.length === 0 && rawChars <= 240) {
+
+  let rawVars: Record<string, unknown> | null = null;
+  let varsBasePath = `card.data.extensions.${key}.variables`;
+  if (key === "tavern_helper") {
+    if (Array.isArray(rawVal)) {
+      for (let i = 0; i < rawVal.length; i += 1) {
+        const entry = rawVal[i];
+        if (Array.isArray(entry) && entry.length >= 2 && entry[0] === "variables" && isRecord(entry[1])) {
+          rawVars = entry[1];
+          varsBasePath = `card.data.extensions.tavern_helper[${i}][1]`;
+          break;
+        }
+      }
+    } else if (isRecord(rawVal) && isRecord(rawVal.variables)) {
+      rawVars = rawVal.variables;
+    }
+  }
+
+  const foldedVars = rawVars && foldPromptOverrides
+    ? foldPromptOverrideVariablesInL1(rawVars, varsBasePath)
+    : null;
+
+  if (scripts.length === 0 && rawChars <= 240 && !(foldedVars && foldedVars.didFold)) {
     return { summary: isRecord(rawVal) ? rawVal : { raw: rawVal }, didSummarize: false };
   }
   const format = key === "TavernHelper_scripts"
@@ -1709,6 +1825,7 @@ function summarizeTavernHelperExtension(
       totalChars: rawChars,
       scripts: scriptSummaries,
       ...(scripts.length > scriptSummaries.length ? { omittedScripts: scripts.length - scriptSummaries.length } : {}),
+      ...(foldedVars && Object.keys(foldedVars.variables).length > 0 ? { variables: foldedVars.variables } : {}),
     },
   };
 }
