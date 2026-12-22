@@ -2196,7 +2196,7 @@ test('atomic-card-authoring (Stage 2 / US-004): st.card.create Wiki/tool-map ali
     const adrReadme = read('docs/adr/README.md');
     assert.ok(adrReadme.includes('0019-atomic-st-card-authoring-and-worldbook-binding.md'), 'docs/adr/README.md must index ADR 0019');
 
-    // 4. All 5 public docs sync 12 domains / 95 tools & atomic authoring / worldbook auto-binding
+    // 4. All 5 public docs sync 12 domains / 96 tools & atomic authoring / worldbook auto-binding
     for (const rel of [
         'README.md',
         'nora-mcp/README.md',
@@ -2205,7 +2205,7 @@ test('atomic-card-authoring (Stage 2 / US-004): st.card.create Wiki/tool-map ali
         'docs/product/nora.md',
     ]) {
         const text = read(rel);
-        assert.match(text, /12\s*域\s*95\s*工具/, `${rel} must sync 12 域 95 工具`);
+        assert.match(text, /12\s*域\s*96\s*工具/, `${rel} must sync 12 域 96 工具`);
         assert.ok(!text.includes('12 域 94 工具'), `${rel} must not retain stale 12 域 94 工具`);
         assert.match(text, /st\.card\.create|一步.*制卡|自动.*绑书|状态栏/, `${rel} must describe atomic card authoring / auto worldbook binding`);
     }
@@ -2640,4 +2640,152 @@ test('st-baseline-parity-and-skill-purification (Stage 3 / US-003 & US-004): thr
     assert.match(productNora, /userPersona/);
     assert.match(productNora, /三层|400/);
     assert.ok(productNora.includes('0022-vanilla-st-baseline-parity-and-three-layer-skill-purification.md'), 'docs/product/nora.md must link ADR 0022');
+});
+
+test('post-import-play-and-diagnostic-loop (Stage 2 / US-001 & US-004): st.play.snapshot 1-call routing, anti-spoiler & anti-spillover/CDN guardrails, icon-free interim bubble, multi-regex delegation, 12-domain 96-tool public docs & ADR 0023 sync', () => {
+    const registeredTools = extractRegisteredMcpTools();
+    assert.ok(registeredTools.has('st.play.snapshot'), 'st.play.snapshot must be registered in nora-mcp/src/server.ts');
+
+    const agents = read('nora/AGENTS.md');
+    const soul = read('nora/SOUL.md');
+    const greeting = read('nora/greeting.md');
+    const voiceEcho = read('nora/plugins/nora-voice-echo/__init__.py');
+    const stWikiPlugin = read('nora/plugins/nora-st-wiki/__init__.py');
+    const tavernSkill = read('nora/skills/creative/tavern/SKILL.md');
+    const companionRef = read('nora/skills/creative/tavern/references/companionship-and-troubleshoot.md');
+    const cardFinder = read('nora/skills/creative/tavern/references/card-finder-and-import.md');
+    const presetsRef = read('nora/skills/creative/tavern/references/appearance-and-presets.md');
+    const toolMap = read('nora/skills/creative/tavern/references/tool-map.md');
+
+    // 1. Strict line/char/byte budgets & zero st-kb filenames / zero concrete st.* tool names in nora/AGENTS.md
+    const agentsLines = agents.replace(/\r\n/g, '\n').trimEnd().split('\n');
+    assert.ok(agentsLines.length <= 30, `nora/AGENTS.md exceeds 30 lines: ${agentsLines.length}`);
+    assert.ok(agents.length <= 2200, `nora/AGENTS.md exceeds 2200 chars: ${agents.length}`);
+    assert.ok(!agents.includes('references/st-kb/'), 'nora/AGENTS.md must not hardcode st-kb filenames');
+    assert.doesNotMatch(agents, /\bst\.[a-z0-9_.]+\b/, 'nora/AGENTS.md must not hardcode concrete st.* tool names');
+    assert.ok(Buffer.byteLength(cardFinder, 'utf8') <= 7892, `card-finder-and-import.md exceeds 7892B: ${Buffer.byteLength(cardFinder, 'utf8')}`);
+    assert.ok(Buffer.byteLength(companionRef, 'utf8') <= 8192, `companionship-and-troubleshoot.md exceeds 8192B: ${Buffer.byteLength(companionRef, 'utf8')}`);
+    assert.ok(Buffer.byteLength(presetsRef, 'utf8') <= 8192, `appearance-and-presets.md exceeds 8192B: ${Buffer.byteLength(presetsRef, 'utf8')}`);
+    assert.ok(Buffer.byteLength(toolMap, 'utf8') <= 8192, `tool-map.md exceeds 8192B: ${Buffer.byteLength(toolMap, 'utf8')}`);
+
+    // 2. nora/AGENTS.md global guardrails: anti-spoiler, anti-CDN decompile, anti-spillover/terminal Python, icon-free interim bubble, multi-regex delegation
+    assert.match(agents, /剧透/, 'nora/AGENTS.md must forbid spoiling hidden behind-the-scenes truths during play guidance');
+    assert.match(agents, /web_extract|外网.*前端|CDN/, 'nora/AGENTS.md must forbid decompiling external CDN frontend code during play guidance');
+    assert.match(agents, /spillover|解析酒馆数据/, 'nora/AGENTS.md must forbid terminal Python parsing of tavern data or spillover');
+    assert.match(agents, /接话气泡|无图标/, 'nora/AGENTS.md must specify icon-free natural interim bubble on multi-step first turn');
+    assert.match(agents, /美化正则|正则.*试跑/, 'nora/AGENTS.md must include multi-regex authoring/testing under delegate_task');
+
+    // 3. tavern/SKILL.md & modular references: st.play.snapshot first-turn routing, anti-spoiler, anti-CDN/spillover, 2-step stop-loss, icon-free interim bubble, multi-regex <=400-char delegation
+    for (const [label, text] of [
+        ['tavern/SKILL.md', tavernSkill],
+        ['companionship-and-troubleshoot.md', companionRef],
+        ['card-finder-and-import.md', cardFinder],
+        ['tool-map.md', toolMap],
+    ]) {
+        assert.ok(text.includes('st.play.snapshot'), `${label} must document st.play.snapshot`);
+    }
+
+    for (const [label, text] of [
+        ['tavern/SKILL.md', tavernSkill],
+        ['companionship-and-troubleshoot.md', companionRef],
+    ]) {
+        assert.match(text, /剧透/, `${label} must enforce anti-spoiler rule for play guidance`);
+        assert.match(text, /web_extract/, `${label} must forbid web_extract decompiling external CDN frontend code`);
+        assert.match(text, /spillover/, `${label} must forbid terminal Python parsing tavern data or spillover`);
+        assert.match(text, /⏳[\s\S]{0,12}🔄[\s\S]{0,12}⚠|无.*状态图标|无图标/, `${label} must forbid status-icon prefixes on interim bubbles`);
+        assert.match(text, /接话气泡|自然接话/, `${label} must guide natural interim bubble on multi-step first turn`);
+        assert.match(text, /美化正则[\s\S]{0,40}delegate_task|正则[\s\S]{0,30}试跑[\s\S]{0,40}delegate_task/, `${label} must route confirmed multi-regex authoring+dry_run to delegate_task`);
+    }
+
+    assert.match(companionRef, /external-webapp/, 'companionship-and-troubleshoot.md must handle uiKind external-webapp');
+    assert.match(companionRef, /runtimeMeta/, 'companionship-and-troubleshoot.md must reference st.chat.read_recent runtimeMeta');
+    assert.match(companionRef, /extensionKey|scriptName/, 'companionship-and-troubleshoot.md must reference st.preset.inspect L2 drill-down');
+    assert.match(companionRef, /两步|1[~–-]2\s*轮/, 'companionship-and-troubleshoot.md must enforce 1-2 round / two-step stop-loss');
+    assert.match(companionRef, /前台派单边界/, 'companionship-and-troubleshoot.md must declare 前台派单边界 for multi-regex delegation');
+    assert.match(companionRef, /后台子任务执行细则/, 'companionship-and-troubleshoot.md must declare 后台子任务执行细则 for multi-regex delegation');
+    assert.match(companionRef, /400\s*字|<=?\s*400/, 'companionship-and-troubleshoot.md must enforce <=400-char brief for multi-regex delegation');
+    assert.match(companionRef, /单条.*正则.*直调|单条.*开关.*直调/, 'companionship-and-troubleshoot.md must keep single existing regex toggle direct in main session');
+
+    assert.match(presetsRef, /extensionsSummary|promptDirectory/, 'appearance-and-presets.md must document st.preset.inspect L1 X-ray fields');
+    assert.match(presetsRef, /extensionKey/, 'appearance-and-presets.md must document st.preset.inspect L2 extensionKey drill-down');
+    assert.match(presetsRef, /scriptName/, 'appearance-and-presets.md must document st.preset.inspect L2 scriptName drill-down');
+    assert.match(presetsRef, /jsonPath/, 'appearance-and-presets.md must document jsonPath drill-down');
+    assert.match(presetsRef, /delegate_task/, 'appearance-and-presets.md must route confirmed multi-regex beautification authoring+dry_run to delegate_task');
+    assert.match(presetsRef, /400\s*字|<=?\s*400/, 'appearance-and-presets.md must enforce <=400-char delegate brief');
+
+    assert.match(toolMap, /jsonPath/, 'tool-map.md must document safe jsonPath drill-down');
+    assert.match(toolMap, /runtimeMeta/, 'tool-map.md must document st.chat.read_recent runtimeMeta');
+    assert.match(toolMap, /extensionsSummary/, 'tool-map.md must document st.preset.inspect extensionsSummary');
+    assert.match(toolMap, /12,?000/, 'tool-map.md must document <=12,000-char lossless bounded folding');
+
+    // 4. Non-intrusion on SOUL.md, greeting.md, plugins
+    for (const [label, text] of [
+        ['nora/SOUL.md', soul],
+        ['nora/greeting.md', greeting],
+        ['nora/plugins/nora-voice-echo/__init__.py', voiceEcho],
+        ['nora/plugins/nora-st-wiki/__init__.py', stWikiPlugin],
+    ]) {
+        assert.doesNotMatch(text, /st\.play\.snapshot|spillover/i, `${label} must remain untouched by Stage 2`);
+    }
+
+    // 5. ADR 0023 & docs/adr/README.md + 6 public docs synced to 12 domains / 96 tools
+    const adr0023Path = 'docs/adr/0023-lossless-bounded-folding-and-one-call-play-snapshot.md';
+    assert.ok(fs.existsSync(path.join(root, adr0023Path)), `Missing ADR 0023: ${adr0023Path}`);
+    const adr0023 = read(adr0023Path);
+    assert.match(adr0023, /^# ADR 0023:/m);
+    assert.match(adr0023, /状态：Accepted/);
+    for (const section of ['## 背景', '## 决策', '## 备选方案', '## 后果']) {
+        assert.ok(adr0023.includes(section), `ADR 0023 must contain section ${section}`);
+    }
+    for (const token of [
+        'bounded-fold.ts',
+        'st.play.snapshot',
+        '12,000',
+        'NORA_JSON_PATH_NOT_FOUND',
+        'uiKind',
+        'runtimeMeta',
+        'extensionsSummary',
+        'interim_assistant_messages',
+        'delegate_task',
+    ]) {
+        assert.ok(adr0023.includes(token), `ADR 0023 must document ${token}`);
+    }
+
+    const adrReadme = read('docs/adr/README.md');
+    assert.ok(
+        adrReadme.includes('0023-lossless-bounded-folding-and-one-call-play-snapshot.md'),
+        'docs/adr/README.md must index ADR 0023',
+    );
+
+    for (const rel of [
+        'README.md',
+        'nora-mcp/README.md',
+        'docs/REPOSITORY.md',
+        'docs/architecture/README.md',
+        'docs/product/nora.md',
+    ]) {
+        const text = read(rel);
+        assert.match(text, /12\s*域\s*96\s*工具/, `${rel} must sync 12 域 96 工具`);
+        assert.ok(!text.includes('12 域 95 工具'), `${rel} must not retain stale 12 域 95 工具`);
+        assert.match(text, /st\.play\.snapshot/, `${rel} must document st.play.snapshot`);
+        assert.match(text, /折叠|去\s*CSS|可见文/, `${rel} must describe lossless bounded folding / CSS-stripped visible text`);
+    }
+
+    for (const rel of [
+        'nora-mcp/README.md',
+        'nora/README.md',
+        'docs/architecture/README.md',
+        'docs/product/nora.md',
+    ]) {
+        const text = read(rel);
+        assert.ok(
+            text.includes('0023-lossless-bounded-folding-and-one-call-play-snapshot.md'),
+            `${rel} must link ADR 0023`,
+        );
+    }
+
+    const noraReadme = read('nora/README.md');
+    assert.match(noraReadme, /st\.play\.snapshot|一步.*导玩/);
+    assert.match(noraReadme, /防剧透|剧透/);
+    assert.match(noraReadme, /接话气泡|快慢/);
 });

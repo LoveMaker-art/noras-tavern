@@ -1,6 +1,6 @@
 # st-mcp 0.4.0（兼容包名 `nora-mcp`）
 
-面向官方原版 SillyTavern `1.19.1` 的 **12 域 95 工具**受控 stdio→回环 HTTP MCP 控制面。逻辑与运行身份统一为 `st-mcp`，同时保留 `nora-mcp` bin 别名、`NORA_MCP_*` 环境变量回退与存量 1.x 兼容工具。
+面向官方原版 SillyTavern `1.19.1` 的 **12 域 96 工具**受控 stdio→回环 HTTP MCP 控制面。逻辑与运行身份统一为 `st-mcp`，同时保留 `nora-mcp` bin 别名、`NORA_MCP_*` 环境变量回退与存量 1.x 兼容工具。
 
 公开能力与安全边界见 [Nora 运行边界](../docs/product/nora.md#authorized-management) 与 [插件与扩展边界](../docs/product/nora.md#plugins)；实际实例可用工具清单始终以运行时 `tools/list` 为准。
 
@@ -13,7 +13,7 @@
 | 预设、主题与外观 | `st.preset.*`、`st.theme.manage`、`st.appearance.*`、`st.background.*`、`st.advanced_ui.manage` |
 | 正则、快捷回复与 MVU | `st.regex.*`、`st.quick_reply.*`、`st.mvu.*`、`st.variables.manage` |
 | 扩展与人设／群聊 | `st.extension.*`（安装默认关闭）、`st.user_persona.*`、`st.group.*` |
-| 连接配置与读聊 | `st.connection.*`（安全只写 API Key 与配置方案管理）、`st.chat.*`（有界只读读聊/检索/管理） |
+| 连接配置与读聊／导玩快照 | `st.play.snapshot`（一步 `<150ms`、`<= 12,000` 字四层全景导玩与诊断快照：去 CSS 开局/全部备用开场、组件就绪与外链识别、防剧透世界书目录、最新 2 条聊天 `runtimeMeta` 与当前连接预设摘要）、`st.connection.*`（安全只写 API Key 与配置方案管理）、`st.chat.*`（有界只读读聊含 `chatMetadata` 与 `runtimeMeta` / 检索 / 管理） |
 | 辅助、日志与快照 | `st.logs.read`、`st.config.inspect`、`st.tokenizer.count`、`st.snapshot.manage`、`st.databank/summarize/vectors/translate/sprites/gallery/assets.manage`、`nora.persona.*`、`nora.telemetry.manage` |
 
 **强制安全底线**：
@@ -21,6 +21,7 @@
 - 仅允许回环 HTTP origin，强制校验实例身份与路径边界（拒绝 `..` 与软链逃逸）。
 - 零明文密钥读取或回显；双写咽喉（`writeRegexList` & `updateCharacter`）强制保护已启用的重前端正则（`HEAVY_FRONTEND_REGEX_PROTECTED`，须显式 `allowDisableHeavyFrontend: true`）；写操作前自动滚动保留 5 份零密钥快照。
 - 7 个 ST `1.19.1` 内置配置工具（`st.summarize.manage`、`st.vectors.manage`、`st.translate.manage`、`st.sprites.manage`、`st.advanced_ui.manage`、`st.theme.manage`、`st.preset.save`）统一经 `st-builtin-defaults.ts` 做空状态内存默认值水合、显式强类型 Zod Schema 校验与未知键硬拦（抛 `NORA_*_UNKNOWN_KEYS` 并返回 `unknownKeys` + `allowedKeys`，零脏写入 `settings.json`，见 [ADR 0021](../docs/adr/0021-background-heavy-delegation-and-typed-st-settings.md)）；并按上游 ST `1.19.1` 源码 1:1 对账实现只读水合（`activeSettings`/`activePresetsByApi`/`activePersona`/`__transparent.png`/39 项主题键 `st.theme.manage(get)`/正则白名单摘要）、预设与主题无损底板派生、`quickReplyV2.characterConfigs` 绑卡、全工具 `resolveCharacterAvatar` 解析、角色/世界书级联改名、`vertexai_auth_mode` 豁免、连接档绑定预设联动与真实 ST `1.19.1` 空白出厂端到端集成门禁（见 [ADR 0022](../docs/adr/0022-vanilla-st-baseline-parity-and-three-layer-skill-purification.md)）。
+- 通用无损折叠与去 CSS 提纯底座（`bounded-fold.ts`）：只读检查出口先脱敏保留全业务键并默认 `<= 12,000` 字符递归折叠大子树（如 `worldbook.data.originalData`），支持防原型链污染的安全内存 `jsonPath` 点读（不存在抛 `NORA_JSON_PATH_NOT_FOUND`）；线性无回溯剥离 `<style>`/`<script>`/HTML 提取纯可见文字 `visibleText` 与 `uiKind`/`externalUrls`；`st.character.list` 有界并发（`<= 8`）水合真实 `alternateGreetingCount` 与去 CSS `firstMesPreview`；`st.preset.inspect` 默认 L1 `<= 12,000` 字输出 `promptDirectory` 与 `extensionsSummary` 并支持 `extensionKey`/`scriptName`/`query`/`jsonPath` 点读（见 [ADR 0023](../docs/adr/0023-lossless-bounded-folding-and-one-call-play-snapshot.md)）。
 - 云端默认 API 场景下，任一通过 `st-mcp` 的连接修改／删除均同步永久标记 `userOverridden: true`（见 [ADR 0016](../docs/adr/0016-cloud-default-st-api-seeding-and-user-override.md)）。
 
 <a id="实例配置"></a>

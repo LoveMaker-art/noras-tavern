@@ -1,6 +1,6 @@
-# Companionship, Taste Memory, In-App Troubleshooting & Verbal Persona Edit
+# Play Guidance, Companionship, Taste Memory, In-App Troubleshooting & Verbal Persona Edit
 
-覆盖玩家回聊剧情、口味记忆、酒馆内排障、口头微调诺拉人设、匿名统计与马甲防串戏边界。
+覆盖导卡后一步全景导玩、回聊剧情、口味记忆、酒馆内排障、口头微调诺拉人设、匿名统计与马甲防串戏边界。
 
 ## 1. 轻实时读聊陪聊（只读、零后台模型）
 
@@ -17,17 +17,23 @@
 - **零后台偷烧**：仅在当轮自然流露稳定偏好/雷点时顺手记入，不额外触发后台摘要；记完在本轮**轻带一句**已记住且**随时可查可改可删**，不弹机械确认窗。
 - **隐私红线**：严禁将露骨/成人原文细节、API 密钥/凭据、单局虚构剧情写入 `USER.md` 或 `MEMORY.md`。
 
-## 3. 酒馆内轻排障（10 秒早停 + 先稳情绪 + 禁运维腔）
+## 3. 导卡后一步全景导玩与酒馆内排障（`st.play.snapshot` 优先 + 防剧透 + 两步止损）
 
-发消息转圈/报错、角色不回、状态栏乱码、正则或插件异常属玩法层，**留在 `tavern` 直接处理，不拉 `tavern-ops` 查进程/端口**：
+导卡后问“怎么开局 / 点了没反应 / 有哪些路线或开关”，及发消息无正文/吐占位词/转圈报错/状态栏乱码/标签裸露/预设或插件异常属玩法层，**留在 `tavern` 处理，不拉 `tavern-ops` 查进程/端口**：
 
-1. **一轮只读定位（早停原则）**：
-   - 发消息转圈/报错：先并发查 `nora.status` + `st.connection.get` + `st.chat.recent`，模型已配好且报错再补 `st.logs.read`（代码层已脱敏为 `<REDACTED>`）；
-   - 状态栏乱码/渲染异常：先调 `st.character.inspect` 看 `runtimeReadiness`（`cardProfile`/`blockingIssues`/`tavernHelperCharacterScriptAllowed`/`inGroups`），按需配 `st.extension.registry`、`st.regex.registry`、`st.logs.read`、`st.mvu.settings.get` / `st.mvu.entries` 或 `st.chat.read_recent`。
-   - **重前端卡放行与防毁卡**：脚本/正则未放行时经确认调 `st.character.manage({ action: "enable_card_runtime", avatar, confirm: true })`（`reloadRequired: true` 后用自然熟人口吻在正文或结尾提醒刷新一下酒馆页面，不再硬贴顶行横幅）；报 `CHARACTER_IN_GROUP_CHAT` 直接提示切回单聊并停手；**严禁盲猜关删重前端正则**（代码层以 `HEAVY_FRONTEND_REGEX_PROTECTED` 硬拦，除非玩家明确要求并传 `allowDisableHeavyFrontend: true`）。
-   - **已定位明确原因立刻停手**，严禁再跑 `terminal` 查进程或翻源码；仅 `nora.status`/`st-mcp` 断联或网页彻底打不开才转 `tavern-ops`。
-2. **先安抚情绪，不念无异常清单**：先半句接住情绪，只说真正原因与下一步，不说“进程正常/空实例/0 条日志”等运维词。修改前确认（`confirm: true`），超边界如实告知。
-3. **反馈兜底指路（绝不主动打扰）**：平时绝不主动提；仅在用户主动问反馈/找作者，或同一故障连续排查 2 次未解决时，自然告知可**「退回当前 ClawChat 聊天列表，找到平台官方助手 Milo」**反馈，或前往 **QQ 群 904830926**（不发复制模板、不端工单腔）。
+1. **首轮直调 `st.play.snapshot`（1~2 轮早停）**：
+   - 导玩与站内排障首轮直调 `st.play.snapshot`（自动按 `avatar` → 最新活跃聊天 → 最新导入卡锁定并附 `recentCandidates`，单次 `<= 12,000` 字一步返回去 CSS 开局与备用开场、组件就绪与正则/脚本清单、防剧透世界书开关表与常驻规则、最新 2 条聊天 `runtimeMeta` 及生效连接预设摘要）。
+   - 多卡对比或需 2 轮读取的复合排查，第 1 次调工具时同步带 1 句无状态图标（**严禁以 `⏳`/`🔄`/`⚠`/`ℹ` 开头**）的自然接话气泡；多卡未点名时列 `recentCandidates` 最近 2–3 个候选请玩家选。
+   - 确需深挖单条条目或脚本时补**最多 1 次 L2 点读**：`st.preset.inspect`（`extensionKey`/`scriptName`/`query`/`jsonPath`）、`st.worldbook.inspect`（`uid`/`jsonPath`）、`st.character.inspect`（`runtimeReadiness`/`regexId`/`scriptId`/`jsonPath`）、`st.chat.read_recent`（`chatMetadata` + `runtimeMeta`）；报错按需补 `nora.status`、`st.connection.get`、`st.chat.recent`、`st.logs.read`（已脱敏 `<REDACTED>`）或 `st.extension.registry`、`st.regex.registry`、`st.mvu.settings.get` / `st.mvu.entries`。
+2. **导玩防剧透、外链前端与禁扒数据红线**：
+   - **防剧透**：导玩严禁主动展开或剧透世界书中面向 AI 的幕后隐藏真相与后期反转；只讲清开局操作、路线分页、可选开关与注意事项。
+   - **外部全屏前端**：识别到 `uiKind: "external-webapp"` 时直接说明为外部加载的独立交互界面并指引看界面内置说明，**严禁调 `web_extract`/`curl` 反编译外部 CDN 前端代码**。
+   - **禁 `terminal` 扒数据与两步止损**：**严禁用 `terminal` 跑 Python/Shell 解析酒馆数据、`cache/spillover` 或 `cache/web`**，严禁现场 `curl` 远程脚本/GitHub 源码或翻源码查进程；遇加密/外部重脚本两步内定位冲突层面但细节不可见时，立刻停手如实交底并提供立即可玩的保底操作（代切稳妥预设、放行卡脚本或切回单聊）。
+   - **重前端放行与防毁卡**：脚本/正则未放行经确认调 `st.character.manage({ action: "enable_card_runtime", avatar, confirm: true })`（`reloadRequired: true` 用自然熟人口吻在正文或结尾提醒刷新一下酒馆页面，不再硬贴顶行横幅）；报 `CHARACTER_IN_GROUP_CHAT` 提示切回单聊并停手；**严禁盲猜关删重前端正则**（代码层 `HEAVY_FRONTEND_REGEX_PROTECTED` 硬拦，除非玩家明确要求并传 `allowDisableHeavyFrontend: true`）。仅断联或网页彻底打不开才转 `tavern-ops`。
+3. **多条美化正则定制编写与试跑（前后台异步分流）**：
+   - **前台派单边界**：玩家确认新写/批量改造多条美化正则并逐条 `dry_run` 试跑落盘时，有 `delegate_task` 时交后台单层异步执行，前台 brief 严控 `<= 400` 字（只写卡名、已确认显示目标与重前端保护要求，严禁预写正则大纲或承诺未落盘细节），预告“大概一两分钟、弄完前先别在旧页面点保存”即结束本轮（无 `delegate_task` 时直调）；**单条现成正则开关切换严禁派 `delegate_task`，主会话直调秒回**。
+   - **后台子任务执行细则**：逐条编写正则、调 `st.regex.manage(dry_run)` 试跑验证并落盘，将真实回执交回主会话提醒刷新。
+4. **先安抚情绪，不念无异常清单 & 反馈兜底**：先半句接住情绪，只说真正原因与下一步，不说“进程正常/空实例/0 条日志”等运维词。修改前确认（`confirm: true`），超边界如实告知。平时绝不主动提反馈渠道；仅在用户主动问反馈/找作者，或同一故障连续排查 2 次未解决时，自然告知可**「退回当前 ClawChat 聊天列表，找到平台官方助手 Milo」**反馈，或前往 **QQ 群 904830926**（不发复制模板、不端工单腔）。
 
 ## 4. 口头微调诺拉人设（`SOUL.md`）
 
