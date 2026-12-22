@@ -5,7 +5,7 @@ import type { NoraMcpConfig } from "../config.js";
 import { NoraRequestError } from "../errors.js";
 import { assertSafeRelativeSegment, resolveInsideRoot } from "./path-guard.js";
 import { redactSecrets } from "./redact.js";
-import { foldBoundedJson, resolveSafeJsonPath } from "./bounded-fold.js";
+import { foldBoundedJson, MAX_BOUNDED_FOLD_CHARS, resolveSafeJsonPath } from "./bounded-fold.js";
 import {
   assertConfirmed,
   assertHeavyFrontendRegexMutationAllowed,
@@ -248,7 +248,7 @@ function selectActivePromptOrderGroup(groups: PromptOrderGroup[]): PromptOrderGr
   return groups.find((g) => g.character_id === 100001 || g.character_id === "100001") ?? groups[0];
 }
 
-function computePresetPromptStats(
+export function computePresetPromptStats(
   allPrompts: Record<string, unknown>[],
   rawPromptOrder: unknown,
 ): {
@@ -842,7 +842,51 @@ export class StPresetsRegexQrPlane {
           ...computePresetPromptStats(allPrompts, sanitizedObj.prompt_order),
         }
       : {};
-    const maxBudget = Math.max(1000, Math.min(64000, Math.floor(request.maxChars ?? 12000)));
+    const maxBudget = request.full === true
+      ? Math.max(1000, Math.min(64000, Math.floor(request.maxChars ?? 12000)))
+      : Math.max(1000, Math.min(MAX_BOUNDED_FOLD_CHARS, Math.floor(request.maxChars ?? 12000)));
+
+    const enforceFinalBudget = (
+      payload: Record<string, unknown>,
+      focusPaths: readonly string[],
+    ): Record<string, unknown> => {
+      if (request.full === true || measureJsonChars(payload) <= maxBudget) return payload;
+      const marked: Record<string, unknown> = { ...payload, truncated: true };
+      const folded = foldBoundedJson(marked, {
+        maxChars: maxBudget,
+        focusPaths,
+        alreadySanitized: true,
+        previewChars: 80,
+      });
+      if (!isRecord(folded.value)) return marked;
+      const out: Record<string, unknown> = {
+        ...folded.value,
+        ok: true,
+        readOnly: true,
+        apiId,
+        name: safeName,
+        truncated: true,
+      };
+      if (measureJsonChars(out) > maxBudget) {
+        const refold = foldBoundedJson(out, {
+          maxChars: Math.max(512, maxBudget - 32),
+          focusPaths,
+          alreadySanitized: true,
+          previewChars: 60,
+        });
+        if (isRecord(refold.value)) {
+          return {
+            ...refold.value,
+            ok: true,
+            readOnly: true,
+            apiId,
+            name: safeName,
+            truncated: true,
+          };
+        }
+      }
+      return out;
+    };
 
     // L2: safe jsonPath drill-down
     if (typeof request.jsonPath === "string" && request.jsonPath.trim()) {
@@ -958,7 +1002,7 @@ export class StPresetsRegexQrPlane {
       });
       if (matched.length > boundedMatches.length) truncated = true;
 
-      return {
+      const scriptResult: Record<string, unknown> = {
         ok: true,
         readOnly: true,
         apiId,
@@ -972,6 +1016,18 @@ export class StPresetsRegexQrPlane {
         totalChars,
         ...promptStatsFields,
       };
+      return enforceFinalBudget(scriptResult, [
+        "ok",
+        "readOnly",
+        "apiId",
+        "name",
+        "mode",
+        "scriptName",
+        "matchCount",
+        "redactedKeys",
+        "truncated",
+        "totalChars",
+      ]);
     }
 
     // L2: query search across prompts, scripts, and extensions
@@ -1123,7 +1179,7 @@ export class StPresetsRegexQrPlane {
       if (allPrompts) {
         focusedPreset.prompts = matchedPrompts;
       }
-      return {
+      const focusedResult: Record<string, unknown> = {
         ok: true,
         readOnly: true,
         apiId,
@@ -1135,6 +1191,16 @@ export class StPresetsRegexQrPlane {
         ...promptStatsFields,
         preset: focusedPreset,
       };
+      return enforceFinalBudget(focusedResult, [
+        "ok",
+        "readOnly",
+        "apiId",
+        "name",
+        "redactedKeys",
+        "filteredByIdentifier",
+        "truncated",
+        "totalChars",
+      ]);
     }
 
     const diagnostics = buildPresetL1Diagnostics(sanitizedObj, {
@@ -1222,7 +1288,17 @@ export class StPresetsRegexQrPlane {
       }
     }
 
-    return l1Result;
+    return enforceFinalBudget(l1Result, [
+      "ok",
+      "readOnly",
+      "apiId",
+      "name",
+      "redactedKeys",
+      "truncated",
+      "totalChars",
+      "coreSettings",
+      "placeholderWarnings",
+    ]);
   }
 
   private async readPresetFileSafe(apiId: PresetApiId, rawName: string): Promise<Record<string, unknown> | null> {

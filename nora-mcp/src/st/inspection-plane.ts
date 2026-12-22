@@ -10,6 +10,7 @@ import { hasPlaceholderAvatarMarker } from "./card-authoring.js";
 import {
   extractVisibleText,
   foldBoundedJson,
+  MAX_BOUNDED_FOLD_CHARS,
   readPngCardMetadataFast,
   resolveSafeJsonPath,
   runWithConcurrency,
@@ -668,7 +669,9 @@ export class StInspectionPlane {
       || (Boolean(query) && matched.length === 1);
     const maxEntries = Math.max(1, Math.min(200, Math.floor(options.maxEntries ?? 50)));
     const maxContentChars = Math.max(80, Math.floor(options.maxContentChars ?? 240));
-    const maxChars = Math.max(1000, Math.min(64000, Math.floor(options.maxChars ?? 12000)));
+    const maxChars = options.full === true
+      ? Math.max(1000, Math.min(64000, Math.floor(options.maxChars ?? 12000)))
+      : Math.max(1000, Math.min(MAX_BOUNDED_FOLD_CHARS, Math.floor(options.maxChars ?? 12000)));
     const entriesBudget = Math.max(600, maxChars - 800);
 
     let truncated = !wantFullContent && matched.length > maxEntries;
@@ -722,7 +725,7 @@ export class StInspectionPlane {
         mutationScope: "active-world-owned-entries",
       };
 
-    return {
+    const result: Record<string, unknown> = {
       schema: "st-worldbook-entries/v1",
       book,
       count: allEntries.length,
@@ -733,6 +736,45 @@ export class StInspectionPlane {
       entries,
       ...meta,
     };
+
+    if (options.full !== true && measureJsonChars(result) > maxChars) {
+      const marked: Record<string, unknown> = { ...result, truncated: true };
+      const focusKeys = [
+        "schema",
+        "book",
+        "count",
+        "matchedCount",
+        "returnedCount",
+        "truncated",
+        "totalChars",
+        "mutationTool",
+        "mutationTools",
+        "mutationActions",
+        "mutationScope",
+        "requiresLiveClient",
+      ];
+      const folded = foldBoundedJson(marked, {
+        maxChars,
+        focusPaths: focusKeys,
+        alreadySanitized: true,
+        previewChars: 80,
+      });
+      if (isRecord(folded.value)) {
+        const out: Record<string, unknown> = { ...folded.value, truncated: true };
+        if (measureJsonChars(out) > maxChars) {
+          const refold = foldBoundedJson(out, {
+            maxChars: Math.max(512, maxChars - 32),
+            focusPaths: focusKeys,
+            alreadySanitized: true,
+            previewChars: 60,
+          });
+          if (isRecord(refold.value)) return { ...refold.value, truncated: true };
+        }
+        return out;
+      }
+    }
+
+    return result;
   }
 
   async listWorldbooks(): Promise<unknown> {
@@ -788,7 +830,9 @@ export class StInspectionPlane {
     const data: Record<string, unknown> = isRecord(stripped) ? stripped : rawData;
     const allEntries = worldbookEntryRecords(data);
     const totalChars = measureJsonChars(data);
-    const maxChars = Math.max(1000, Math.min(64000, Math.floor(options.maxChars ?? 12000)));
+    const maxChars = options.full === true
+      ? Math.max(1000, Math.min(64000, Math.floor(options.maxChars ?? 12000)))
+      : Math.max(1000, Math.min(MAX_BOUNDED_FOLD_CHARS, Math.floor(options.maxChars ?? 12000)));
 
     const meta = this.isVanillaSt()
       ? {
@@ -911,7 +955,7 @@ export class StInspectionPlane {
       returnedEntryCount = Object.keys(boundedEntries).length;
     }
 
-    return {
+    const result: Record<string, unknown> = {
       schema: "st-worldbook/v1",
       book,
       data: boundedData,
@@ -922,6 +966,34 @@ export class StInspectionPlane {
       totalChars,
       ...meta,
     };
+
+    if (options.full !== true && measureJsonChars(result) > maxChars) {
+      const marked: Record<string, unknown> = { ...result, truncated: true };
+      const focusKeys = [
+        "schema",
+        "book",
+        "entryCount",
+        "returnedEntryCount",
+        "truncated",
+        "totalChars",
+        "mutationTool",
+        "mutationTools",
+        "mutationActions",
+        "mutationScope",
+        "requiresLiveClient",
+      ];
+      const folded = foldBoundedJson(marked, {
+        maxChars,
+        focusPaths: focusKeys,
+        alreadySanitized: true,
+        previewChars: 80,
+      });
+      if (isRecord(folded.value)) {
+        return { ...folded.value, truncated: true };
+      }
+    }
+
+    return result;
   }
 
   async getMvuSettings(): Promise<unknown> {

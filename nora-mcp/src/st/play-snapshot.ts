@@ -12,7 +12,7 @@ import {
 import { hasPlaceholderAvatarMarker } from "./card-authoring.js";
 import { type ChatCandidate, discoverActiveCharacters, parseJsonlChatSafely } from "./chat-reader.js";
 import { assertNotCredentialPath, assertSafeRelativeSegment, resolveInsideRoot } from "./path-guard.js";
-import { buildPresetL1Diagnostics } from "./presets-regex-qr-plane.js";
+import { buildPresetL1Diagnostics, computePresetPromptStats } from "./presets-regex-qr-plane.js";
 import { redactSecrets } from "./redact.js";
 import {
   asStringArray,
@@ -227,7 +227,7 @@ async function readActivePresetSnapshot(
     }
   }
 
-  const fallbackFromOai: Record<string, unknown> = {
+  const rawFallbackFromOai: Record<string, unknown> = {
     temperature: oai.temp_openai,
     top_p: oai.top_p_openai,
     openai_max_context: oai.openai_max_context,
@@ -239,20 +239,22 @@ async function readActivePresetSnapshot(
     reasoning_effort: oai.reasoning_effort,
     prompts: Array.isArray(oai.prompts) ? oai.prompts : [],
     prompt_order: Array.isArray(oai.prompt_order) ? oai.prompt_order : [],
-    extensions: isRecord(oai.extensions) ? stripSensitiveFields(oai.extensions).sanitized : {},
+    extensions: isRecord(oai.extensions) ? oai.extensions : {},
   };
+  const sanitizedFallback = stripSensitiveFields(rawFallbackFromOai).sanitized;
+  const fallbackFromOai = isRecord(sanitizedFallback) ? sanitizedFallback : {};
 
   const sourceObj = presetObj ?? fallbackFromOai;
   const diagnostics = buildPresetL1Diagnostics(sourceObj, { maxDirectoryItems: 5, maxPreviewChars: 36 });
   const allPrompts = Array.isArray(sourceObj.prompts) ? sourceObj.prompts.filter(isRecord) : [];
-  const enabledPromptCount = diagnostics.promptDirectory.filter((p) => p.enabled === true).length;
+  const promptStats = computePresetPromptStats(allPrompts, sourceObj.prompt_order);
 
   return {
     name: presetName,
     source: presetObj ? "preset-file" : "oai-settings",
     presetRegexAllowed,
     promptCount: allPrompts.length,
-    enabledPromptCount: allPrompts.length > 5 ? undefined : enabledPromptCount,
+    enabledPromptCount: promptStats.enabledPromptCount,
     coreSettings: diagnostics.coreSettings,
     placeholderWarnings: diagnostics.placeholderWarnings.slice(0, 5),
     extensionsSummary: diagnostics.extensionsSummary,
@@ -335,10 +337,22 @@ function buildWorldbookSnapshot(
     };
   }
 
-  const rawEntries = bookData && isRecord(bookData.entries) ? bookData.entries : {};
-  const records = Object.entries(rawEntries)
-    .filter((pair): pair is [string, Record<string, unknown>] => isRecord(pair[1]))
-    .sort(([a], [b]) => Number(a) - Number(b));
+  const records: Array<[string, Record<string, unknown>]> = [];
+  if (bookData && Array.isArray(bookData.entries)) {
+    bookData.entries.forEach((entry, idx) => {
+      if (isRecord(entry)) {
+        const key = typeof entry.uid === "number" || typeof entry.uid === "string"
+          ? String(entry.uid)
+          : String(idx);
+        records.push([key, entry]);
+      }
+    });
+  } else if (bookData && isRecord(bookData.entries)) {
+    for (const [k, v] of Object.entries(bookData.entries)) {
+      if (isRecord(v)) records.push([k, v]);
+    }
+  }
+  records.sort(([a], [b]) => Number(a) - Number(b));
 
   let enabledCount = 0;
   let constantCount = 0;
@@ -508,6 +522,12 @@ export async function buildPlaySnapshot(
   http: HttpSubset,
   request: PlaySnapshotRequest = {},
 ): Promise<Record<string, unknown>> {
+  if (config.runtimeMode === "legacy") {
+    throw new NoraRequestError(
+      "st.play.snapshot requires vanilla-st runtime mode and is unavailable in legacy mode.",
+      "NORA_VANILLA_ST_REQUIRED",
+    );
+  }
   const maxChars = Math.max(MIN_SNAPSHOT_CHARS, Math.min(MAX_SNAPSHOT_CHARS, Math.floor(request.maxChars ?? DEFAULT_SNAPSHOT_MAX_CHARS)));
 
   const [rawCharacters, activeChats, settingsEnvelope, rawWorldbookList] = await Promise.all([
@@ -571,11 +591,12 @@ export async function buildPlaySnapshot(
   let resolvedBy: "explicit-avatar" | "latest-active-chat" | "latest-imported-card" = "explicit-avatar";
   let targetQuery = typeof request.avatar === "string" ? request.avatar.trim() : "";
   if (!targetQuery) {
-    if (activeChats.length > 0) {
-      const matched = matchCharacterEntryForChatFolder(characters, activeChats[0].characterFolder);
+    for (const chat of activeChats) {
+      const matched = matchCharacterEntryForChatFolder(characters, chat.characterFolder);
       if (matched && typeof matched.avatar === "string" && matched.avatar.trim()) {
         targetQuery = matched.avatar.trim();
         resolvedBy = "latest-active-chat";
+        break;
       }
     }
     if (!targetQuery && sortedByImport.length > 0 && typeof sortedByImport[0].avatar === "string") {
@@ -728,7 +749,9 @@ export async function buildPlaySnapshot(
   };
 
   // 3. Worldbook anti-spoiler layer
-  const validBookObj = isRecord(rawBookData) && isRecord(rawBookData.entries) ? rawBookData : null;
+  const validBookObj = isRecord(rawBookData) && (isRecord(rawBookData.entries) || Array.isArray(rawBookData.entries))
+    ? rawBookData
+    : null;
   const worldbookExists = Boolean(primaryBook && (availableBookNames.has(primaryBook) || validBookObj !== null));
   const worldbook = buildWorldbookSnapshot(primaryBook, validBookObj, worldbookExists, extraBooks, globalBooks);
 

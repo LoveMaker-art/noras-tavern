@@ -787,3 +787,239 @@ test('st.play.snapshot aggregates 4 layers in one call <=12KB, <150ms, auto-reso
     assert.equal(snap2.worldbook.constantRulesPreview.length, 1);
     assert.ok(snap2.worldbook.constantRulesPreview[0].preview.includes('10月8日注册'));
 });
+
+test('Stage 1 deep-review edge guards: preset identifier/L1/scriptName/maxChars<=24KB, worldbook.entries giant single entry/maxChars<=24KB, play.snapshot orphan chat + enabledPromptCount + fallbackFromOai redaction + array entries + legacy block', async (t) => {
+    const { StPresetsRegexQrPlane } = await import('../dist/st/presets-regex-qr-plane.js');
+    const { StInspectionPlane } = await import('../dist/st/inspection-plane.js');
+    const { buildPlaySnapshot } = await import('../dist/st/play-snapshot.js');
+
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'st-deep-edge-')));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const userDataRoot = path.join(root, 'default-user');
+    await fs.mkdir(path.join(userDataRoot, 'OpenAI Settings'), { recursive: true });
+    await fs.mkdir(path.join(userDataRoot, 'chats', '已删幽灵角色'), { recursive: true });
+    await fs.mkdir(path.join(userDataRoot, 'chats', '次新活跃角色'), { recursive: true });
+
+    // 1. st.preset.inspect: 30KB identifier prompt, 20 huge custom extensions in L1, giant scriptName, and maxChars: 60000 clamp <= 24000
+    const hugeExtensions = {};
+    for (let i = 0; i < 20; i += 1) {
+        const subObj = {};
+        for (let j = 0; j < 15; j += 1) {
+            subObj[`VeryLongCustomSubModuleConfigurationKeyName_${i}_${j}_ExtraPaddingText`] = {
+                enabled: true,
+                rules: 'R'.repeat(600),
+            };
+        }
+        hugeExtensions[`CustomExtensionNamespace_${i}_WithLongIdentifierName`] = subObj;
+    }
+    hugeExtensions.tavern_helper = {
+        scripts: Array.from({ length: 6 }, (_, i) => ({
+            type: 'script',
+            value: {
+                id: `huge-script-${i}`,
+                name: `超级脚本_${i}_${'长名'.repeat(120)}`,
+                enabled: true,
+                folder: '目录'.repeat(100),
+                content: 'S'.repeat(10000),
+            },
+        })),
+    };
+
+    const giantPreset = {
+        temperature: 0.8,
+        openai_max_context: 32768,
+        openai_max_tokens: 4096,
+        stream_openai: true,
+        function_calling: false,
+        prompts: [
+            { identifier: 'giant_block', name: 'Giant 30KB Block', role: 'system', content: 'P'.repeat(30000) },
+            ...Array.from({ length: 11 }, (_, i) => ({
+                identifier: `blk_${i}`,
+                name: `Block ${i}`,
+                role: 'system',
+                content: `Prompt body ${i}`,
+            })),
+        ],
+        prompt_order: [{
+            character_id: 100001,
+            order: [
+                { identifier: 'giant_block', enabled: true },
+                ...Array.from({ length: 11 }, (_, i) => ({ identifier: `blk_${i}`, enabled: i < 6 })),
+            ],
+        }],
+        extensions: hugeExtensions,
+    };
+    await fs.writeFile(
+        path.join(userDataRoot, 'OpenAI Settings', 'HugePreset.json'),
+        JSON.stringify(giantPreset),
+    );
+
+    const presetPlane = new StPresetsRegexQrPlane({ userDataRoot, stateRoot: root }, { post: async () => ({}) });
+
+    const idRes = await presetPlane.inspectPreset({ name: 'HugePreset', identifier: 'giant_block' });
+    const idJson = JSON.stringify(idRes);
+    assert.ok(idJson.length <= 12000, `preset inspect identifier must be <=12000 chars, got ${idJson.length}`);
+    assert.equal(idRes.ok, true);
+    assert.equal(idRes.filteredByIdentifier, 'giant_block');
+    assert.equal(idRes.truncated, true);
+
+    const l1Res = await presetPlane.inspectPreset({ name: 'HugePreset' });
+    const l1Json = JSON.stringify(l1Res);
+    assert.ok(l1Json.length <= 12000, `preset inspect L1 with 20 huge extensions must be <=12000 chars, got ${l1Json.length}`);
+    assert.equal(l1Res.ok, true);
+    assert.equal(l1Res.truncated, true);
+
+    const scriptRes = await presetPlane.inspectPreset({ name: 'HugePreset', scriptName: '超级脚本' });
+    const scriptJson = JSON.stringify(scriptRes);
+    assert.ok(scriptJson.length <= 12000, `preset inspect scriptName must be <=12000 chars, got ${scriptJson.length}`);
+    assert.equal(scriptRes.ok, true);
+
+    const clampPresetRes = await presetPlane.inspectPreset({ name: 'HugePreset', identifier: 'giant_block', maxChars: 60000 });
+    const clampPresetJson = JSON.stringify(clampPresetRes);
+    assert.ok(clampPresetJson.length <= 24000, `non-full preset inspect maxChars:60000 must clamp <=24000, got ${clampPresetJson.length}`);
+
+    // 2. st.worldbook.entries & inspect: single entry with giant comment + hundreds of keys (>15KB), and maxChars:60000 clamp <=24000
+    const giantWb = {
+        entries: {
+            '7': {
+                uid: 7,
+                comment: '超长备注_'.repeat(3000),
+                key: Array.from({ length: 400 }, (_, i) => `keyword_item_${i}_${'k'.repeat(20)}`),
+                keysecondary: Array.from({ length: 100 }, (_, i) => `sec_${i}_${'s'.repeat(15)}`),
+                constant: false,
+                disable: false,
+                content: 'C'.repeat(35000),
+            },
+        },
+        originalData: { raw: 'O'.repeat(80000) },
+    };
+    const wbInspector = new StInspectionPlane(
+        { runtimeMode: 'vanilla-st', userDataRoot },
+        { post: async () => giantWb },
+    );
+
+    const wbEntriesRes = await wbInspector.listWorldbookEntries('GiantBook', { uid: 7 });
+    const wbEntriesJson = JSON.stringify(wbEntriesRes);
+    assert.ok(wbEntriesJson.length <= 12000, `worldbook.entries uid with giant comment/keys must be <=12000 chars, got ${wbEntriesJson.length}`);
+    assert.equal(wbEntriesRes.truncated, true);
+
+    const wbEntriesClamp = await wbInspector.listWorldbookEntries('GiantBook', { uid: 7, maxChars: 60000 });
+    assert.ok(JSON.stringify(wbEntriesClamp).length <= 24000, `worldbook.entries non-full maxChars:60000 must clamp <=24000, got ${JSON.stringify(wbEntriesClamp).length}`);
+
+    const wbInspectClamp = await wbInspector.inspectWorldbook('GiantBook', { uid: 7, maxChars: 60000 });
+    assert.ok(JSON.stringify(wbInspectClamp).length <= 24000, `worldbook.inspect non-full maxChars:60000 must clamp <=24000, got ${JSON.stringify(wbInspectClamp).length}`);
+
+    // 3. st.play.snapshot: (e) legacy mode hard block
+    await assert.rejects(
+        buildPlaySnapshot({ userDataRoot, runtimeMode: 'legacy' }, { post: async () => ({}) }, {}),
+        { code: 'NORA_VANILLA_ST_REQUIRED' },
+    );
+
+    // Seed chats: orphan deleted character has NEWER mtime than existing character 次新活跃角色
+    const validChatPath = path.join(userDataRoot, 'chats', '次新活跃角色', 'chat1.jsonl');
+    const orphanChatPath = path.join(userDataRoot, 'chats', '已删幽灵角色', 'chat_newer.jsonl');
+    await fs.writeFile(
+        validChatPath,
+        `${JSON.stringify({ user_name: 'Player', character_name: '次新活跃角色', chat_metadata: {} })}\n${JSON.stringify({ name: '次新活跃角色', is_user: false, mes: '欢迎回来。' })}\n`,
+    );
+    await fs.writeFile(
+        orphanChatPath,
+        `${JSON.stringify({ user_name: 'Player', character_name: '已删幽灵角色', chat_metadata: {} })}\n${JSON.stringify({ name: '已删幽灵角色', is_user: false, mes: '幽灵对话' })}\n`,
+    );
+    const oldTime = new Date(Date.now() - 60000);
+    const newTime = new Date(Date.now());
+    await fs.utimes(validChatPath, oldTime, oldTime);
+    await fs.utimes(orphanChatPath, newTime, newTime);
+
+    const activeCard = {
+        avatar: '次新活跃角色.png',
+        name: '次新活跃角色',
+        date_added: 1760000001000,
+        data: {
+            name: '次新活跃角色',
+            first_mes: '开场白正文',
+            extensions: { world: '数组世界书' },
+        },
+    };
+    const newerImportedCard = {
+        avatar: '未聊新导入卡.png',
+        name: '未聊新导入卡',
+        date_added: 1760000009000,
+        data: { name: '未聊新导入卡', first_mes: '新卡开场' },
+    };
+    const ARRAY_SPOILER = 'ARRAY_SPOILER_SECRET_TWIST_DO_NOT_LEAK';
+    const arrayWorldbook = {
+        entries: [
+            { uid: 0, comment: '<!-- META --> 常驻规则', constant: true, disable: false, key: [], content: '数组世界书常驻规则内容' },
+            { uid: 1, comment: '隐藏剧情反转', constant: false, disable: false, key: ['秘密'], content: ARRAY_SPOILER },
+        ],
+    };
+
+    const makeFakeHttp = (presetSettingName, extraOaiPrompts = []) => ({
+        get: async (endpoint) => {
+            if (endpoint === '/api/extensions/discover') return [];
+            return {};
+        },
+        post: async (endpoint, body) => {
+            if (endpoint === '/api/characters/all') return [activeCard, newerImportedCard];
+            if (endpoint === '/api/characters/get') {
+                return [activeCard, newerImportedCard].find((c) => c.avatar === body.avatar_url) || { error: true };
+            }
+            if (endpoint === '/api/worldinfo/list') return [{ file_id: '数组世界书', name: '数组世界书' }];
+            if (endpoint === '/api/worldinfo/get') return arrayWorldbook;
+            if (endpoint === '/api/groups/all') return [];
+            if (endpoint === '/api/extensions/discover') return [];
+            if (endpoint === '/api/settings/get') {
+                return {
+                    settings: JSON.stringify({
+                        main_api: 'openai',
+                        oai_settings: {
+                            chat_completion_source: 'openai',
+                            openai_model: 'gpt-4o-mini',
+                            preset_settings_openai: presetSettingName,
+                            prompts: extraOaiPrompts,
+                        },
+                        extension_settings: { disabledExtensions: [] },
+                        world_info: { globalSelect: [] },
+                    }),
+                };
+            }
+            return {};
+        },
+    });
+
+    // (a) orphan chat skipped -> picks 次新活跃角色, (b) enabledPromptCount === 7 on >5-prompt preset, (d) array worldbook entries supported & spoiler shielded
+    const snapA = await buildPlaySnapshot({ userDataRoot, runtimeMode: 'vanilla-st' }, makeFakeHttp('HugePreset'), {});
+    const snapAText = JSON.stringify(snapA);
+    assert.equal(snapA.target.avatar, '次新活跃角色.png');
+    assert.equal(snapA.target.resolvedBy, 'latest-active-chat');
+    assert.equal(snapA.sessionAndPreset.activePreset.promptCount, 12);
+    assert.equal(snapA.sessionAndPreset.activePreset.enabledPromptCount, 7);
+    assert.equal(snapA.worldbook.entryCount, 2);
+    assert.equal(snapA.worldbook.directory.length, 2);
+    assert.equal(snapA.worldbook.directory[0].title, '常驻规则');
+    assert.equal(snapA.worldbook.constantRulesPreview.length, 1);
+    assert.ok(snapA.worldbook.constantRulesPreview[0].preview.includes('数组世界书常驻规则内容'));
+    assert.equal(snapAText.includes(ARRAY_SPOILER), false, 'Array worldbook must not leak constant:false plot twist');
+
+    // (c) fallbackFromOai strips sensitive fields inside prompts
+    const fakeFieldKey = ['sk', 'oai', 'fallback', '9999'].join('-');
+    const fakeInlineToken = ['sk', 'fallback', 'prompt', '1234567890abcdef'].join('-');
+    const snapFallback = await buildPlaySnapshot(
+        { userDataRoot, runtimeMode: 'vanilla-st' },
+        makeFakeHttp('NonExistentPresetFile', [
+            {
+                identifier: 'secret_prompt',
+                name: 'Prompt With Secret',
+                role: 'system',
+                api_key: fakeFieldKey,
+                content: `Use bearer ${fakeInlineToken} and [请填写角色名]`,
+            },
+        ]),
+        {},
+    );
+    const snapFallbackText = JSON.stringify(snapFallback);
+    assert.equal(snapFallback.sessionAndPreset.activePreset.source, 'oai-settings');
+    assert.equal(snapFallbackText.includes(fakeFieldKey), false, 'fallbackFromOai must strip api_key field in prompts');
+    assert.equal(snapFallbackText.includes(fakeInlineToken), false, 'fallbackFromOai must redact inline secret tokens in prompts');
+});
