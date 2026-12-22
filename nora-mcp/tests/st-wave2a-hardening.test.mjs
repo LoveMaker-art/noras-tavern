@@ -222,11 +222,12 @@ test('Wave 2A-2 (1): bounded read outputs prevent context explosion and support 
     assert.equal(presetById.preset.prompts[0].content, hugePrompts[3].content);
     assert.ok(JSON.stringify(presetById).length < 40000, `preset.inspect identifier mode too large: ${JSON.stringify(presetById).length}`);
 
+    // full: true enforces <= 36,000 char safe ceiling (zero >50KB spillover) while folding oversized blobs
     const presetFull = await prqPlane.inspectPreset({ name: 'HugePreset', apiId: 'openai', full: true });
-    assert.equal(presetFull.truncated, false);
-    assert.equal(presetFull.preset.prompts.length, 50);
-    assert.equal(presetFull.preset.prompts[3].content, hugePrompts[3].content);
-    assert.equal(presetFull.preset.extensions.SPreset.blob.length, 150000);
+    assert.equal(presetFull.truncated, true);
+    assert.ok(JSON.stringify(presetFull).length <= 36000, `preset.inspect full:true must stay <=36000 chars, got ${JSON.stringify(presetFull).length}`);
+    assert.ok(typeof presetFull.paginationHint === 'string' && presetFull.paginationHint.length > 0);
+    assert.equal(presetFull.promptCount, 50);
 
     // 6) regex.registry bounded previews + targeted expansion
     const rxRes = await insp.regexRegistry();

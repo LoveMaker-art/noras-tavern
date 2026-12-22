@@ -1551,3 +1551,151 @@ export async function manageConnectionProfile(
     secretLabel: targetSecret.label,
   };
 }
+
+export interface ActiveApiConnectionInMemory {
+  source: string;
+  url: string | null;
+  model: string | null;
+  apiKey: string | null;
+}
+
+function upgradeClawlingHttpUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "http:" && parsed.hostname.toLowerCase() === "api.clawling.io") {
+      return trimmed.replace(/^http:\/\//i, "https://");
+    }
+  } catch {
+    // keep raw trimmed string if non-URL
+  }
+  return trimmed;
+}
+
+function pickSecretValueFromStore(
+  rawEntry: unknown,
+  preferredSecretIds: readonly (string | null | undefined)[],
+): string | null {
+  if (typeof rawEntry === "string") {
+    const t = rawEntry.trim();
+    return t || null;
+  }
+  if (!Array.isArray(rawEntry)) return null;
+
+  for (const preferredId of preferredSecretIds) {
+    if (!preferredId || !preferredId.trim()) continue;
+    for (const item of rawEntry) {
+      if (isRecord(item) && item.id === preferredId && typeof item.value === "string" && item.value.trim()) {
+        return item.value.trim();
+      }
+    }
+  }
+  for (const item of rawEntry) {
+    if (isRecord(item) && item.active === true && typeof item.value === "string" && item.value.trim()) {
+      return item.value.trim();
+    }
+  }
+  for (const item of rawEntry) {
+    if (typeof item === "string" && item.trim()) return item.trim();
+    if (isRecord(item) && typeof item.value === "string" && item.value.trim()) {
+      return item.value.trim();
+    }
+  }
+  return null;
+}
+
+/**
+ * Server-memory-only active API connection resolver for `$NORA_ACTIVE_API_*` placeholders.
+ * Reads ST settings + local `secrets.json` / `vanilla-st-default-api.json` strictly in server memory
+ * (never invokes ST plaintext secret HTTP endpoints and never echoes keys to callers).
+ * Automatically upgrades historical `http://api.clawling.io` URLs to `https://api.clawling.io`.
+ */
+export async function resolveActiveApiConnectionInMemory(
+  http: HttpSubset,
+  options: { userDataRoot: string; stateRoot?: string },
+): Promise<ActiveApiConnectionInMemory> {
+  const { settings } = await readStSettings(http);
+  const oai = isRecord(settings.oai_settings) ? settings.oai_settings : {};
+  const extSettings = isRecord(settings.extension_settings) ? settings.extension_settings : {};
+  const connMgr = isRecord(extSettings.connectionManager) ? extSettings.connectionManager : {};
+  const selectedProfileId = typeof connMgr.selectedProfile === "string" ? connMgr.selectedProfile : "";
+  const profiles = Array.isArray(connMgr.profiles) ? connMgr.profiles.filter(isRecord) : [];
+  const activeProfile = selectedProfileId ? profiles.find((p) => p.id === selectedProfileId) : null;
+
+  let defaultApiState: Record<string, unknown> | null = null;
+  if (options.stateRoot && options.stateRoot.trim()) {
+    try {
+      const parsedDefault = JSON.parse(await fs.readFile(path.join(options.stateRoot, VANILLA_ST_DEFAULT_API_FILE), "utf8"));
+      if (isRecord(parsedDefault)) defaultApiState = parsedDefault;
+    } catch {
+      defaultApiState = null;
+    }
+  }
+
+  const rawSource = typeof oai.chat_completion_source === "string" && oai.chat_completion_source.trim()
+    ? oai.chat_completion_source.trim().toLowerCase()
+    : (activeProfile && typeof activeProfile.api === "string" && activeProfile.api.trim()
+      ? activeProfile.api.trim().toLowerCase()
+      : "openai");
+  const sourceCfg = CHAT_COMPLETION_SOURCE_CONFIG[rawSource];
+
+  // Resolve model
+  let model: string | null = null;
+  if (sourceCfg && typeof oai[sourceCfg.modelKey] === "string" && (oai[sourceCfg.modelKey] as string).trim()) {
+    model = (oai[sourceCfg.modelKey] as string).trim();
+  } else if (activeProfile && typeof activeProfile.model === "string" && activeProfile.model.trim()) {
+    model = activeProfile.model.trim();
+  } else if (defaultApiState && typeof defaultApiState.model === "string" && defaultApiState.model.trim()) {
+    model = defaultApiState.model.trim();
+  }
+
+  // Resolve URL (with http://api.clawling.io -> https://api.clawling.io upgrade)
+  let rawUrl = "";
+  if (rawSource === "custom") {
+    if (typeof oai.custom_url === "string" && oai.custom_url.trim()) {
+      rawUrl = oai.custom_url.trim();
+    } else if (activeProfile && typeof activeProfile["api-url"] === "string" && activeProfile["api-url"].trim()) {
+      rawUrl = activeProfile["api-url"].trim();
+    } else if (defaultApiState && typeof defaultApiState.apiUrl === "string" && defaultApiState.apiUrl.trim()) {
+      rawUrl = defaultApiState.apiUrl.trim();
+    }
+  } else if (sourceCfg?.supportsReverseProxy && typeof oai.reverse_proxy === "string" && oai.reverse_proxy.trim()) {
+    rawUrl = oai.reverse_proxy.trim();
+  } else if (activeProfile && typeof activeProfile["api-url"] === "string" && activeProfile["api-url"].trim()) {
+    rawUrl = activeProfile["api-url"].trim();
+  } else if (sourceCfg?.defaultBaseUrl) {
+    rawUrl = sourceCfg.defaultBaseUrl;
+  }
+  const url = rawUrl ? upgradeClawlingHttpUrl(rawUrl) : null;
+
+  // Resolve API key from userDataRoot/secrets.json (fallback vanilla-st-default-api.json) in server memory only
+  const secretKeyName = sourceCfg?.secretKey ?? "api_key_custom";
+  const preferredSecretIds = [
+    activeProfile && typeof activeProfile["secret-id"] === "string" ? activeProfile["secret-id"] : null,
+    defaultApiState && typeof defaultApiState.seededSecretId === "string" ? defaultApiState.seededSecretId : null,
+  ];
+  let apiKey: string | null = null;
+  try {
+    const secretsPath = path.join(options.userDataRoot, "secrets.json");
+    const parsedSecrets = JSON.parse(await fs.readFile(secretsPath, "utf8"));
+    if (isRecord(parsedSecrets)) {
+      apiKey = pickSecretValueFromStore(parsedSecrets[secretKeyName], preferredSecretIds);
+    }
+  } catch {
+    apiKey = null;
+  }
+  if (!apiKey && defaultApiState) {
+    const fallbackKey = typeof defaultApiState.apiKey === "string"
+      ? defaultApiState.apiKey.trim()
+      : (typeof defaultApiState.api_key === "string" ? defaultApiState.api_key.trim() : "");
+    if (fallbackKey) apiKey = fallbackKey;
+  }
+
+  return {
+    source: rawSource,
+    url,
+    model,
+    apiKey,
+  };
+}

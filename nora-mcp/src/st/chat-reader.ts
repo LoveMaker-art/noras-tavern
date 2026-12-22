@@ -59,6 +59,9 @@ export interface ChatCandidate {
   lastActiveMs: number;
 }
 
+const MAX_REASONING_PER_MESSAGE_CHARS = 3200;
+const MAX_REASONING_MESSAGES = 2;
+
 export interface ChatMessageRuntimeMeta {
   isEmptyText: boolean;
   isPlaceholderLike: boolean;
@@ -70,6 +73,8 @@ export interface ChatMessageRuntimeMeta {
   hasReasoning: boolean;
   reasoningChars: number;
   reasoningPreview?: string;
+  reasoning?: string;
+  reasoningTruncated?: boolean;
   customExtra?: Record<string, unknown>;
 }
 
@@ -141,7 +146,10 @@ function detectUnrenderedTags(raw: string): string[] {
   return tags;
 }
 
-function buildMessageRuntimeMeta(parsed: Record<string, unknown>, rawMes: string): ChatMessageRuntimeMeta {
+function buildMessageRuntimeMeta(
+  parsed: Record<string, unknown>,
+  rawMes: string,
+): { runtimeMeta: ChatMessageRuntimeMeta; fullRedactedReasoning: string } {
   const trimmed = rawMes.trim();
   const isEmptyText = trimmed.length === 0;
   const isPlaceholderLike = isEmptyText || PLACEHOLDER_TEXT_PATTERN.test(trimmed);
@@ -157,10 +165,11 @@ function buildMessageRuntimeMeta(parsed: Record<string, unknown>, rawMes: string
     ? redactSecrets(extra.api.trim()).slice(0, 60)
     : null;
   const rawReasoning = extra && typeof extra.reasoning === "string" ? extra.reasoning : "";
-  const hasReasoning = rawReasoning.trim().length > 0;
+  const fullRedactedReasoning = rawReasoning.trim().length > 0 ? redactSecrets(rawReasoning).trim() : "";
+  const hasReasoning = fullRedactedReasoning.length > 0;
   const reasoningChars = rawReasoning.length;
   const reasoningPreview = hasReasoning
-    ? truncateText(redactSecrets(rawReasoning).replace(/\s+/g, " ").trim(), 140).text
+    ? truncateText(fullRedactedReasoning.replace(/\s+/g, " ").trim(), 140).text
     : undefined;
 
   let customExtra: Record<string, unknown> | undefined;
@@ -182,17 +191,20 @@ function buildMessageRuntimeMeta(parsed: Record<string, unknown>, rawMes: string
   }
 
   return {
-    isEmptyText,
-    isPlaceholderLike,
-    unrenderedTags,
-    swipeId,
-    swipeCount,
-    model,
-    api,
-    hasReasoning,
-    reasoningChars,
-    ...(reasoningPreview !== undefined ? { reasoningPreview } : {}),
-    ...(customExtra !== undefined ? { customExtra } : {}),
+    runtimeMeta: {
+      isEmptyText,
+      isPlaceholderLike,
+      unrenderedTags,
+      swipeId,
+      swipeCount,
+      model,
+      api,
+      hasReasoning,
+      reasoningChars,
+      ...(reasoningPreview !== undefined ? { reasoningPreview } : {}),
+      ...(customExtra !== undefined ? { customExtra } : {}),
+    },
+    fullRedactedReasoning,
   };
 }
 
@@ -282,7 +294,11 @@ function resolveTargetCharacter(
   return { status: "not-found", candidates: publicCandidates(candidates) };
 }
 
-export async function parseJsonlChatSafely(resolvedChatPath: string, fallbackCharacterName: string): Promise<ParsedChatFile> {
+export async function parseJsonlChatSafely(
+  resolvedChatPath: string,
+  fallbackCharacterName: string,
+  options?: { includeReasoning?: boolean },
+): Promise<ParsedChatFile> {
   const raw = await fs.readFile(resolvedChatPath, "utf8");
   const lines = raw.split(/\r?\n/);
 
@@ -295,6 +311,7 @@ export async function parseJsonlChatSafely(resolvedChatPath: string, fallbackCha
   let userName = "User";
   let chatMetadata: Record<string, unknown> = {};
   const messages: ParsedChatMessage[] = [];
+  const fullReasonings = new Map<number, string>();
   let skippedPartialTrailingLine = false;
   let skippedMalformedLines = 0;
 
@@ -344,14 +361,34 @@ export async function parseJsonlChatSafely(resolvedChatPath: string, fallbackCha
       ? parsed.name.trim()
       : role === "user" ? userName : characterName;
 
+    const msgIdx = messages.length;
+    const built = buildMessageRuntimeMeta(parsed, parsed.mes);
+    if (options?.includeReasoning === true && built.fullRedactedReasoning) {
+      fullReasonings.set(msgIdx, built.fullRedactedReasoning);
+    }
+
     messages.push({
-      index: messages.length,
+      index: msgIdx,
       role,
       name,
       text: redactSecrets(parsed.mes),
       ...(typeof parsed.send_date === "string" && parsed.send_date ? { sendDate: parsed.send_date } : {}),
-      runtimeMeta: buildMessageRuntimeMeta(parsed, parsed.mes),
+      runtimeMeta: built.runtimeMeta,
     });
+  }
+
+  if (options?.includeReasoning === true && fullReasonings.size > 0) {
+    const reasoningIndices = [...fullReasonings.keys()].slice(-MAX_REASONING_MESSAGES);
+    for (const idx of reasoningIndices) {
+      const fullText = fullReasonings.get(idx);
+      if (!fullText) continue;
+      const clipped = truncateText(fullText, MAX_REASONING_PER_MESSAGE_CHARS);
+      messages[idx].runtimeMeta = {
+        ...messages[idx].runtimeMeta,
+        reasoning: clipped.text,
+        ...(clipped.truncated ? { reasoningTruncated: true } : {}),
+      };
+    }
   }
 
   return {
@@ -447,6 +484,26 @@ function fitRecentPayloadToBudget(
     if (JSON.stringify(candidate).length <= budget) return candidate;
   }
 
+  // Step 1b: if includeReasoning attached long reasoning blocks, tighten them gently before dropping turns
+  if (selected.some((m) => typeof m.runtimeMeta.reasoning === "string")) {
+    for (const rCap of [2400, 1600, 900, 450]) {
+      selected = selected.map((m) => {
+        if (typeof m.runtimeMeta.reasoning !== "string" || m.runtimeMeta.reasoning.length <= rCap) return m;
+        const rClip = truncateText(m.runtimeMeta.reasoning, rCap);
+        return {
+          ...m,
+          runtimeMeta: {
+            ...m.runtimeMeta,
+            reasoning: rClip.text,
+            reasoningTruncated: true,
+          },
+        };
+      });
+      candidate = build(selected, truncatedCount);
+      if (JSON.stringify(candidate).length <= budget) return candidate;
+    }
+  }
+
   // Step 2: drop oldest messages from the front until within budget
   while (selected.length > 1) {
     selected = selected.slice(1);
@@ -489,6 +546,7 @@ export interface ReadRecentChatRequest {
   chatFile?: string;
   limit?: number;
   maxChars?: number;
+  includeReasoning?: boolean;
 }
 
 /**
@@ -500,7 +558,9 @@ export async function readRecentVanillaChat(
   request: ReadRecentChatRequest,
 ): Promise<Record<string, unknown>> {
   const limit = Math.max(1, Math.min(MAX_RECENT_TURNS, Math.floor(request.limit ?? DEFAULT_RECENT_TURNS)));
-  const budget = Math.max(MIN_BUDGET_CHARS, Math.min(MAX_BUDGET_CHARS, Math.floor(request.maxChars ?? DEFAULT_BUDGET_CHARS)));
+  const includeReasoning = request.includeReasoning === true;
+  const defaultBudget = includeReasoning ? MAX_BUDGET_CHARS : DEFAULT_BUDGET_CHARS;
+  const budget = Math.max(MIN_BUDGET_CHARS, Math.min(MAX_BUDGET_CHARS, Math.floor(request.maxChars ?? defaultBudget)));
 
   const candidates = await discoverActiveCharacters(config.userDataRoot);
   const resolved = resolveTargetCharacter(candidates, request);
@@ -520,7 +580,7 @@ export async function readRecentVanillaChat(
     resolved.target.characterFolder,
     request.chatFile,
   );
-  const parsed = await parseJsonlChatSafely(fullPath, resolved.target.characterName);
+  const parsed = await parseJsonlChatSafely(fullPath, resolved.target.characterName, { includeReasoning });
   const tail = parsed.messages.slice(-limit);
 
   const basePayload: Record<string, unknown> = {

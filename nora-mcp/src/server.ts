@@ -412,13 +412,14 @@ server.tool(
 
 server.tool(
   "st.chat.read_recent",
-  "Read bounded recent chat messages from vanilla SillyTavern (default 15, max 20 turns, <=6000 default / <=12000 max chars, partial-line safe) with redacted chatMetadata and per-message runtimeMeta (empty/placeholder flags, unrenderedTags, swipe/model/reasoning, customExtra). Zero extra model calls, zero writes to USER.md/MEMORY.md.",
+  "Read bounded recent chat messages from vanilla SillyTavern (default 15, max 20 turns, <=6000 default / <=12000 max chars, partial-line safe) with redacted chatMetadata and per-message runtimeMeta (empty/placeholder flags, unrenderedTags, swipe/model/reasoning, optional includeReasoning for latest 1-2 turns, customExtra). Zero extra model calls, zero writes to USER.md/MEMORY.md.",
   {
     avatar: z.string().min(1).max(200).optional(),
     character: z.string().min(1).max(200).optional(),
     chatFile: z.string().min(1).max(260).optional(),
     limit: z.number().int().min(1).max(20).optional(),
     maxChars: z.number().int().min(500).max(12000).optional(),
+    includeReasoning: z.boolean().optional(),
   },
   async (request) => textResult(await readRecentVanillaChat(config, request), true),
 );
@@ -735,7 +736,7 @@ server.tool(
 
 server.tool(
   "st.preset.inspect",
-  "Read a single SillyTavern preset JSON with sensitive field redaction (read-only), supporting bounded L1 X-ray overview (<=12000 chars with coreSettings, placeholderWarnings, promptDirectory, extensionsSummary) or targeted L2 drill-down via identifier, extensionKey, scriptName, query, jsonPath, or full.",
+  "Read a single SillyTavern preset JSON with sensitive field redaction (read-only), supporting bounded L1 X-ray overview (up to 400 promptDirectory blocks <=16000 chars with coreSettings, placeholderWarnings, extensionsSummary) or targeted L2 drill-down via identifier, promptOffset/promptLimit (1..50), extensionKey, scriptName, query, jsonPath, or full (capped <=36000 chars).",
   {
     name: z.string().min(1).max(200),
     apiId: presetApiEnum.optional(),
@@ -744,6 +745,8 @@ server.tool(
     scriptName: z.string().trim().min(1).max(200).optional(),
     query: z.string().trim().min(1).max(200).optional(),
     jsonPath: z.string().trim().min(1).max(260).optional(),
+    promptOffset: z.number().int().min(0).max(2000).optional(),
+    promptLimit: z.number().int().min(1).max(50).optional(),
     full: z.boolean().optional(),
     maxPromptChars: z.number().int().min(80).max(50000).optional(),
     maxPrompts: z.number().int().min(1).max(200).optional(),
@@ -754,7 +757,7 @@ server.tool(
 
 server.tool(
   "st.preset.save",
-  "Create or merge-update a SillyTavern preset (sampling parameters, typed preset fields per apiId, optional basePresetName for clean Default or disk clone with whitelist inheritance, and Prompt Manager blocks/ordering) via /api/presets/save with unknown-key & secret blocking and readback verification. Requires confirm: true.",
+  "Create or merge-update a SillyTavern preset (sampling parameters, typed preset fields per apiId, optional basePresetName for clean Default or disk clone with whitelist inheritance, Prompt Manager blocks/ordering, atomic promptPatches, presetRegexPatch, and removeExtensionKeys) via /api/presets/save with unknown-key & secret blocking and readback verification. Requires confirm: true.",
   {
     name: z.string().min(1).max(200),
     apiId: presetApiEnum.optional(),
@@ -789,11 +792,29 @@ server.tool(
       injection_order: z.number().int().min(0).max(10000).optional(),
       forbid_overrides: z.boolean().optional(),
     })).max(200).optional(),
+    promptPatches: z.array(z.object({
+      identifier: z.string().min(1).max(160),
+      name: z.string().max(200).optional(),
+      role: z.enum(["system", "user", "assistant"]).optional(),
+      enabled: z.boolean().optional(),
+      replacements: z.array(z.object({
+        find: z.string().min(1).max(20000),
+        replace: z.string().max(50000),
+        replaceAll: z.boolean().optional(),
+      })).max(50).optional(),
+    })).max(100).optional(),
     promptOrder: z.array(z.object({
       identifier: z.string().min(1).max(160),
       enabled: z.boolean(),
     })).max(300).optional(),
     removePromptIdentifiers: z.array(z.string().min(1).max(160)).max(100).optional(),
+    presetRegexPatch: z.object({
+      enable: z.array(z.string().min(1).max(200)).max(100).optional(),
+      disable: z.array(z.string().min(1).max(200)).max(100).optional(),
+      delete: z.array(z.string().min(1).max(200)).max(100).optional(),
+      clearAll: z.boolean().optional(),
+    }).optional(),
+    removeExtensionKeys: z.array(z.string().min(1).max(120)).max(50).optional(),
     selectActive: z.boolean().optional(),
     confirm: z.boolean().optional(),
   },
@@ -1185,15 +1206,16 @@ server.tool(
 
 server.tool(
   "st.variables.manage",
-  "Read (action: 'get', read-only, strips sensitive fields) or mutate (action: 'set'/'delete', requires confirm: true, rejects secrets) SillyTavern global (extension_settings.variables.global) or local chat (chat_metadata.variables) variables with pre-edit snapshots.",
+  "Read (action: 'get', read-only, masks sensitive fields as '<REDACTED>') or mutate (action: 'set'/'delete', requires confirm: true) SillyTavern global (extension_settings.variables.global), local chat (chat_metadata.variables), or character card (data.extensions.tavern_helper.variables, object & tuple formats) variables with server-side $NORA_ACTIVE_API_* placeholder substitution, optional allowSecretWrite, and zero-secret pre-edit snapshots.",
   {
     action: z.enum(["get", "set", "delete"]),
-    scope: z.enum(["global", "local"]).optional(),
+    scope: z.enum(["global", "local", "character"]).optional(),
     avatar: z.string().min(1).max(200).optional(),
     chatFile: z.string().min(1).max(260).optional(),
     isGroup: z.boolean().optional(),
     key: z.string().min(1).max(200).optional(),
     value: z.unknown().optional(),
+    allowSecretWrite: z.boolean().optional(),
     maxChars: z.number().int().min(500).max(16000).optional(),
     confirm: z.boolean().optional(),
   },

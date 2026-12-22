@@ -419,6 +419,7 @@ export class StInspectionPlane {
       uiKind: visibleTextSummary.uiKind,
       externalUrls: visibleTextSummary.externalUrls,
       visibleTextSummary,
+      ...(isDefaultL1 ? { playGuideHint: "For spoiler-free play guide, UI/FAQ/tag protocols, worldbook switches, and active preset/chat diagnostics in one call, prefer st.play.snapshot." } : {}),
       card: boundedCard,
       coreFields: characterCoreFields(),
       truncated,
@@ -728,6 +729,7 @@ export class StInspectionPlane {
     const result: Record<string, unknown> = {
       schema: "st-worldbook-entries/v1",
       book,
+      ...(options.full !== true ? { playGuideHint: "For spoiler-free play guide, worldbook switches, and author FAQ without leaking triggered plot spoilers, prefer st.play.snapshot." } : {}),
       count: allEntries.length,
       matchedCount: matched.length,
       returnedCount: entries.length,
@@ -742,6 +744,7 @@ export class StInspectionPlane {
       const focusKeys = [
         "schema",
         "book",
+        "playGuideHint",
         "count",
         "matchedCount",
         "returnedCount",

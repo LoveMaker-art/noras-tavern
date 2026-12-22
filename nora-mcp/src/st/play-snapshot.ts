@@ -10,6 +10,12 @@ import {
   type UiKind,
 } from "./bounded-fold.js";
 import { hasPlaceholderAvatarMarker } from "./card-authoring.js";
+import {
+  extractEmbeddedCardGuideSignals,
+  extractExternalAppDigests,
+  extractWorldbookAuthorGuides,
+  type ExternalAppFetchOptions,
+} from "./card-guide-extractor.js";
 import { type ChatCandidate, discoverActiveCharacters, parseJsonlChatSafely } from "./chat-reader.js";
 import { assertNotCredentialPath, assertSafeRelativeSegment, resolveInsideRoot } from "./path-guard.js";
 import { buildPresetL1Diagnostics, computePresetPromptStats } from "./presets-regex-qr-plane.js";
@@ -131,6 +137,10 @@ async function readLatestTwoChatMessages(
   );
   const folderName = matchedChat?.characterFolder || stem;
   const chatsRoot = path.join(userDataRoot, "chats");
+  const chatsRootStat = await fs.stat(chatsRoot).catch(() => null);
+  if (!chatsRootStat || !chatsRootStat.isDirectory()) {
+    return { status: "no-chats", chatFile: null, totalMessages: 0, chatMetadata: {}, recentMessages: [] };
+  }
 
   try {
     const safeFolder = assertSafeRelativeSegment(folderName, "character chat folder");
@@ -334,6 +344,7 @@ function buildWorldbookSnapshot(
       triggeredCount: 0,
       directory: [],
       constantRulesPreview: [],
+      authorGuides: [],
     };
   }
 
@@ -407,6 +418,8 @@ function buildWorldbookSnapshot(
     }
   }
 
+  const authorGuides = extractWorldbookAuthorGuides(records, 6);
+
   return {
     primaryBook,
     exists: worldbookExists,
@@ -419,6 +432,7 @@ function buildWorldbookSnapshot(
     triggeredCount,
     directory,
     constantRulesPreview,
+    authorGuides,
   };
 }
 
@@ -429,6 +443,7 @@ function fitSnapshotToBudget(snapshot: Record<string, unknown>, maxChars: number
   const firstGreeting = cardOpening && isRecord(cardOpening.firstGreeting) ? cardOpening.firstGreeting : null;
   const altGreetings = cardOpening && isRecord(cardOpening.alternateGreetings) ? cardOpening.alternateGreetings : null;
   const worldbook = isRecord(snapshot.worldbook) ? snapshot.worldbook : null;
+  const components = isRecord(snapshot.components) ? snapshot.components : null;
   const sessionAndPreset = isRecord(snapshot.sessionAndPreset) ? snapshot.sessionAndPreset : null;
   const latestChat = sessionAndPreset && isRecord(sessionAndPreset.latestChat) ? sessionAndPreset.latestChat : null;
   const activePreset = sessionAndPreset && isRecord(sessionAndPreset.activePreset) ? sessionAndPreset.activePreset : null;
@@ -438,6 +453,27 @@ function fitSnapshotToBudget(snapshot: Record<string, unknown>, maxChars: number
     worldbook.constantRulesPreview = (worldbook.constantRulesPreview as Array<Record<string, unknown>>).slice(0, 5).map((item) => ({
       ...item,
       preview: typeof item.preview === "string" ? clipClean(item.preview, 120) : "",
+    }));
+  }
+  if (worldbook && Array.isArray(worldbook.authorGuides)) {
+    worldbook.authorGuides = (worldbook.authorGuides as Array<Record<string, unknown>>).slice(0, 5).map((item) => ({
+      ...item,
+      preview: typeof item.preview === "string" ? clipClean(item.preview, 160) : "",
+    }));
+  }
+  if (components && Array.isArray(components.embeddedUiGuides)) {
+    components.embeddedUiGuides = (components.embeddedUiGuides as Array<Record<string, unknown>>).slice(0, 4).map((item) => ({
+      ...item,
+      visibleGuide: typeof item.visibleGuide === "string" ? clipClean(item.visibleGuide, 220) : "",
+    }));
+  }
+  if (components && Array.isArray(components.externalAppDigest)) {
+    components.externalAppDigest = (components.externalAppDigest as Array<Record<string, unknown>>).map((d) => ({
+      ...d,
+      ...(typeof d.visibleText === "string" ? { visibleText: clipClean(d.visibleText, 360) } : {}),
+      ...(Array.isArray(d.scriptGuides)
+        ? { scriptGuides: (d.scriptGuides as string[]).slice(0, 5).map((s) => clipClean(String(s), 180)) }
+        : {}),
     }));
   }
   if (latestChat && Array.isArray(latestChat.recentMessages)) {
@@ -521,6 +557,7 @@ export async function buildPlaySnapshot(
   config: Pick<NoraMcpConfig, "userDataRoot"> & Partial<Pick<NoraMcpConfig, "runtimeMode">>,
   http: HttpSubset,
   request: PlaySnapshotRequest = {},
+  externalFetchOptions?: ExternalAppFetchOptions,
 ): Promise<Record<string, unknown>> {
   if (config.runtimeMode === "legacy") {
     throw new NoraRequestError(
@@ -727,7 +764,26 @@ export async function buildPlaySnapshot(
     },
   };
 
-  // 2. Components layer
+  // 2. Components layer (5-carrier embedded UI guides, tag protocols, variables summary, SSRF-safe external app digest)
+  const embeddedSignals = extractEmbeddedCardGuideSignals({
+    rawFirstMes,
+    rawCreatorNotes,
+    cardExts,
+    rawRegexScripts,
+    helperScripts,
+  });
+  const externalAppDigest = await extractExternalAppDigests(firstRes.externalUrls, externalFetchOptions);
+  const mergedTagProtocols = [...embeddedSignals.tagProtocols];
+  const tagSeen = new Set(mergedTagProtocols);
+  for (const app of externalAppDigest) {
+    for (const tag of app.tagProtocols || []) {
+      if (!tagSeen.has(tag) && mergedTagProtocols.length < 20) {
+        tagSeen.add(tag);
+        mergedTagProtocols.push(tag);
+      }
+    }
+  }
+
   const components: Record<string, unknown> = {
     runtimeReadiness,
     externalUrls: firstRes.externalUrls,
@@ -746,6 +802,11 @@ export async function buildPlaySnapshot(
       contentChars: s.contentChars,
       ...(s.folder ? { folder: clipClean(s.folder, 48) } : {}),
     })),
+    embeddedUiGuides: embeddedSignals.embeddedUiGuides,
+    tagProtocols: mergedTagProtocols,
+    persistenceSignals: embeddedSignals.persistenceSignals,
+    characterVariablesSummary: embeddedSignals.characterVariablesSummary,
+    ...(externalAppDigest.length > 0 ? { externalAppDigest } : {}),
   };
 
   // 3. Worldbook anti-spoiler layer

@@ -105,6 +105,25 @@ export interface PromptBlockInput {
   forbid_overrides?: boolean;
 }
 
+export interface PromptPatchInput {
+  identifier: string;
+  name?: string;
+  role?: "system" | "user" | "assistant";
+  enabled?: boolean;
+  replacements?: Array<{
+    find: string;
+    replace: string;
+    replaceAll?: boolean;
+  }>;
+}
+
+export interface PresetRegexPatchInput {
+  enable?: string[];
+  disable?: string[];
+  delete?: string[];
+  clearAll?: boolean;
+}
+
 export interface SavePresetRequest {
   name: string;
   apiId?: PresetApiId;
@@ -128,8 +147,11 @@ export interface SavePresetRequest {
     seed?: number;
   };
   prompts?: PromptBlockInput[];
+  promptPatches?: PromptPatchInput[];
   promptOrder?: Array<{ identifier: string; enabled: boolean }>;
   removePromptIdentifiers?: string[];
+  presetRegexPatch?: PresetRegexPatchInput;
+  removeExtensionKeys?: string[];
   selectActive?: boolean;
   confirm?: boolean;
 }
@@ -382,7 +404,7 @@ function inferModuleEnabledFlag(node: Record<string, unknown>): boolean | undefi
 export interface PresetL1Diagnostics {
   coreSettings: Record<string, unknown>;
   placeholderWarnings: Array<{ identifier: string; name: string; matches: string[] }>;
-  promptDirectory: Array<Record<string, unknown>>;
+  promptDirectory: Array<Record<string, unknown> | string>;
   extensionsSummary: {
     extensionKeys: string[];
     tavernHelperScripts: {
@@ -401,9 +423,14 @@ export interface PresetL1Diagnostics {
 
 export function buildPresetL1Diagnostics(
   sanitizedObj: Record<string, unknown>,
-  options: { maxDirectoryItems?: number; maxPreviewChars?: number } = {},
+  options: {
+    maxDirectoryItems?: number;
+    maxPreviewChars?: number;
+    omitPreview?: boolean;
+    compactLines?: boolean;
+  } = {},
 ): PresetL1Diagnostics {
-  const maxDirectoryItems = Math.max(5, Math.min(80, Math.floor(options.maxDirectoryItems ?? 50)));
+  const maxDirectoryItems = Math.max(5, Math.min(400, Math.floor(options.maxDirectoryItems ?? 400)));
   const maxPreviewChars = Math.max(20, Math.min(100, Math.floor(options.maxPreviewChars ?? 48)));
 
   const coreSettings: Record<string, unknown> = {};
@@ -418,13 +445,16 @@ export function buildPresetL1Diagnostics(
 
   const allPrompts = Array.isArray(sanitizedObj.prompts) ? sanitizedObj.prompts.filter(isRecord) : [];
   const { enabledIds, orderedPrompts } = extractEnabledPromptSet(allPrompts, sanitizedObj.prompt_order);
+  const omitPreview = options.omitPreview === true || orderedPrompts.length > 60;
+  const compactLines = options.compactLines === true;
 
   const placeholderWarnings: Array<{ identifier: string; name: string; matches: string[] }> = [];
-  const promptDirectory: Array<Record<string, unknown>> = [];
+  const promptDirectory: Array<Record<string, unknown> | string> = [];
 
   for (const p of orderedPrompts) {
     const id = typeof p.identifier === "string" ? p.identifier : "";
     const name = typeof p.name === "string" ? p.name : id;
+    const role = typeof p.role === "string" ? p.role : "system";
     const content = typeof p.content === "string" ? p.content : "";
     const enabled = id ? enabledIds.has(id) : p.enabled !== false;
 
@@ -441,18 +471,24 @@ export function buildPresetL1Diagnostics(
     }
 
     if (promptDirectory.length < maxDirectoryItems) {
-      const compactPreview = content
-        ? truncateText(content.replace(/\s+/g, " ").trim(), maxPreviewChars, "…").text
-        : "";
-      promptDirectory.push({
-        identifier: id,
-        name: name.slice(0, 60),
-        role: typeof p.role === "string" ? p.role : "system",
-        enabled,
-        ...(p.marker === true ? { marker: true } : {}),
-        contentChars: content.length,
-        ...(compactPreview ? { preview: compactPreview } : {}),
-      });
+      if (compactLines) {
+        const shortName = name.replace(/\s+/g, " ").trim().slice(0, 28);
+        const rolePart = role !== "system" ? `|${role}` : "";
+        promptDirectory.push(`${enabled ? "+" : "-"} ${id}|${shortName}${rolePart}|${content.length}c`);
+      } else {
+        const compactPreview = !omitPreview && content
+          ? truncateText(content.replace(/\s+/g, " ").trim(), maxPreviewChars, "…").text
+          : "";
+        promptDirectory.push({
+          identifier: id,
+          name: name.slice(0, 60),
+          role,
+          enabled,
+          ...(p.marker === true ? { marker: true } : {}),
+          contentChars: content.length,
+          ...(compactPreview ? { preview: compactPreview } : {}),
+        });
+      }
     }
   }
 
@@ -474,17 +510,19 @@ export function buildPresetL1Diagnostics(
   };
 
   const rawRegexScripts = Array.isArray(extensions.regex_scripts) ? extensions.regex_scripts.filter(isRecord) : [];
+  const compactRegexList = rawRegexScripts.length > 20;
   const regexScripts = {
     count: rawRegexScripts.length,
     enabledCount: rawRegexScripts.filter((r) => r.disabled !== true).length,
-    scripts: rawRegexScripts.slice(0, 15).map((r, idx) => {
+    scripts: rawRegexScripts.slice(0, 50).map((r, idx) => {
       const rep = typeof r.replaceString === "string" ? r.replaceString : "";
+      const heavy = isHeavyFrontendRegexScript(r);
       return {
         id: typeof r.id === "string" && r.id.trim() ? r.id.trim() : `preset-rx-${idx}`,
-        scriptName: String(r.scriptName ?? "").slice(0, 80),
+        scriptName: String(r.scriptName ?? "").slice(0, compactRegexList ? 48 : 80),
         enabled: r.disabled !== true,
         replaceStringChars: rep.length,
-        isHeavyFrontendHtml: isHeavyFrontendRegexScript(r),
+        ...(!compactRegexList || heavy ? { isHeavyFrontendHtml: heavy } : {}),
       };
     }),
   };
@@ -820,6 +858,8 @@ export class StPresetsRegexQrPlane {
     scriptName?: string;
     query?: string;
     jsonPath?: string;
+    promptOffset?: number;
+    promptLimit?: number;
     full?: boolean;
     maxPromptChars?: number;
     maxPrompts?: number;
@@ -837,15 +877,18 @@ export class StPresetsRegexQrPlane {
     const sanitizedObj = isRecord(sanitized) ? sanitized : {};
     const totalChars = measureJsonChars(sanitizedObj);
     const allPrompts = Array.isArray(sanitizedObj.prompts) ? sanitizedObj.prompts.filter(isRecord) : null;
+    const promptCount = allPrompts ? allPrompts.length : 0;
     const promptStatsFields = allPrompts
       ? {
           promptCount: allPrompts.length,
           ...computePresetPromptStats(allPrompts, sanitizedObj.prompt_order),
         }
       : {};
+    const FULL_PRESET_SAFE_CEILING = 36000;
+    const defaultL1Budget = promptCount > 100 ? 16000 : 12000;
     const maxBudget = request.full === true
-      ? Math.max(1000, Math.min(64000, Math.floor(request.maxChars ?? 12000)))
-      : Math.max(1000, Math.min(MAX_BOUNDED_FOLD_CHARS, Math.floor(request.maxChars ?? 12000)));
+      ? Math.max(1000, Math.min(FULL_PRESET_SAFE_CEILING, Math.floor(request.maxChars ?? FULL_PRESET_SAFE_CEILING)))
+      : Math.max(1000, Math.min(MAX_BOUNDED_FOLD_CHARS, Math.floor(request.maxChars ?? defaultL1Budget)));
 
     const enforceFinalBudget = (
       payload: Record<string, unknown>,
@@ -1121,8 +1164,79 @@ export class StPresetsRegexQrPlane {
       return queryResult;
     }
 
+    // L2: paginated prompt blocks reading via promptOffset + promptLimit (1..50)
+    if (request.promptOffset !== undefined || request.promptLimit !== undefined) {
+      const offset = Math.max(0, Math.floor(request.promptOffset ?? 0));
+      const limit = Math.max(1, Math.min(50, Math.floor(request.promptLimit ?? 10)));
+      const { enabledIds, orderedPrompts } = extractEnabledPromptSet(allPrompts ?? [], sanitizedObj.prompt_order);
+      const pageBudget = Math.max(2000, Math.min(MAX_BOUNDED_FOLD_CHARS, Math.floor(request.maxChars ?? 16000)));
+      const slice = orderedPrompts.slice(offset, offset + limit);
+      let truncated = false;
+      const pagePrompts: Array<Record<string, unknown>> = slice.map((p) => {
+        const id = typeof p.identifier === "string" ? p.identifier : "";
+        const enabled = id ? enabledIds.has(id) : p.enabled !== false;
+        const copy: Record<string, unknown> = { ...p, enabled };
+        if (request.maxPromptChars !== undefined && typeof copy.content === "string" && copy.content.length > request.maxPromptChars) {
+          const res = truncateText(copy.content, Math.max(80, Math.floor(request.maxPromptChars)));
+          copy.content = res.text;
+          copy.contentLength = res.totalChars;
+          copy.contentTruncated = true;
+          truncated = true;
+        }
+        return copy;
+      });
+
+      const buildPagePayload = (items: Array<Record<string, unknown>>, isTruncated: boolean): Record<string, unknown> => ({
+        ok: true,
+        readOnly: true,
+        apiId,
+        name: safeName,
+        mode: "prompt-page",
+        promptOffset: offset,
+        promptLimit: limit,
+        totalPrompts: orderedPrompts.length,
+        returnedCount: items.length,
+        hasMore: offset + items.length < orderedPrompts.length,
+        ...(offset + items.length < orderedPrompts.length ? { nextOffset: offset + items.length } : {}),
+        prompts: items,
+        redactedKeys,
+        truncated: isTruncated,
+        totalChars,
+        ...promptStatsFields,
+      });
+
+      let payload = buildPagePayload(pagePrompts, truncated);
+      if (measureJsonChars(payload) > pageBudget) {
+        truncated = true;
+        const perBlockCap = Math.max(200, Math.floor((pageBudget - 1200) / Math.max(1, pagePrompts.length)));
+        const trimmedPrompts = pagePrompts.map((p) => {
+          if (typeof p.content === "string" && p.content.length > perBlockCap) {
+            const res = truncateText(p.content, perBlockCap);
+            return { ...p, content: res.text, contentLength: res.totalChars, contentTruncated: true };
+          }
+          return p;
+        });
+        payload = buildPagePayload(trimmedPrompts, true);
+      }
+      return enforceFinalBudget(payload, [
+        "ok",
+        "readOnly",
+        "apiId",
+        "name",
+        "mode",
+        "promptOffset",
+        "promptLimit",
+        "totalPrompts",
+        "returnedCount",
+        "hasMore",
+        "nextOffset",
+        "truncated",
+        "totalChars",
+      ]);
+    }
+
     if (request.full === true) {
-      return {
+      const fullPayload: Record<string, unknown> = {
         ok: true,
         readOnly: true,
         apiId,
@@ -1133,6 +1247,66 @@ export class StPresetsRegexQrPlane {
         ...promptStatsFields,
         preset: sanitizedObj,
       };
+      if (measureJsonChars(fullPayload) <= maxBudget) {
+        return fullPayload;
+      }
+
+      const paginationHint = `Preset exceeds ${maxBudget}-char safe ceiling (zero >50KB spillover); use promptOffset/promptLimit (1..50), identifier, extensionKey, scriptName, query, or jsonPath to read targeted sections.`;
+      const presetBudget = Math.max(1000, maxBudget - 1400);
+      const folded = foldBoundedJson(sanitizedObj, {
+        maxChars: presetBudget,
+        focusPaths: ["prompts", "prompt_order"],
+        alwaysFoldNonFocusOverChars: 2000,
+        alreadySanitized: true,
+        pathPrefix: "preset",
+        previewChars: 100,
+      });
+      const cappedPayload: Record<string, unknown> = {
+        ok: true,
+        readOnly: true,
+        apiId,
+        name: safeName,
+        redactedKeys,
+        truncated: true,
+        paginationHint,
+        ...(folded.foldedPaths.length > 0 ? { foldedPaths: folded.foldedPaths } : {}),
+        totalChars,
+        ...promptStatsFields,
+        preset: folded.value,
+      };
+      if (measureJsonChars(cappedPayload) > maxBudget) {
+        const refold = foldBoundedJson(cappedPayload, {
+          maxChars: Math.max(1000, maxBudget - 32),
+          focusPaths: [
+            "ok",
+            "readOnly",
+            "apiId",
+            "name",
+            "redactedKeys",
+            "truncated",
+            "paginationHint",
+            "totalChars",
+            "promptCount",
+            "enabledPromptCount",
+            "promptContentChars",
+            "enabledPromptContentChars",
+          ],
+          alreadySanitized: true,
+          previewChars: 80,
+        });
+        if (isRecord(refold.value)) {
+          return {
+            ...refold.value,
+            ok: true,
+            readOnly: true,
+            apiId,
+            name: safeName,
+            truncated: true,
+            paginationHint,
+          };
+        }
+      }
+      return cappedPayload;
     }
 
     const summarizeLargeNonPromptField = (key: string, value: unknown): { value: unknown; didTruncate: boolean } => {
@@ -1204,12 +1378,18 @@ export class StPresetsRegexQrPlane {
       ]);
     }
 
+    const isLargePreset = promptCount > 60;
+    const directoryLimit = request.maxPrompts !== undefined
+      ? Math.min(20, Math.max(8, request.maxPrompts * 3))
+      : 400;
     const diagnostics = buildPresetL1Diagnostics(sanitizedObj, {
-      maxDirectoryItems: request.maxPrompts !== undefined ? Math.min(20, Math.max(8, request.maxPrompts * 3)) : 40,
+      maxDirectoryItems: directoryLimit,
       maxPreviewChars: 44,
+      omitPreview: isLargePreset,
+      compactLines: false,
     });
-    const maxPromptChars = Math.max(80, Math.floor(request.maxPromptChars ?? 160));
-    const maxPrompts = Math.max(1, Math.min(200, Math.floor(request.maxPrompts ?? 10)));
+    const maxPromptChars = Math.max(80, Math.floor(request.maxPromptChars ?? (isLargePreset ? 80 : 160)));
+    const maxPrompts = Math.max(1, Math.min(200, Math.floor(request.maxPrompts ?? (isLargePreset ? 3 : 10))));
     let truncated = false;
     const boundedPreset: Record<string, unknown> = {};
 
@@ -1252,40 +1432,59 @@ export class StPresetsRegexQrPlane {
       preset: boundedPreset,
     };
 
-    // Enforce strict L1 payload budget <= maxBudget (default 12,000 chars)
+    // Enforce strict L1 payload budget <= maxBudget (12,000 default; 16,000 for >100-block megapresets)
+    // Preserve full promptDirectory (up to 400 items) by switching to compact single-line entries before ever slicing!
     if (measureJsonChars(l1Result) > maxBudget) {
       truncated = true;
       l1Result.truncated = true;
-      // Pass 1: strip previews from promptDirectory and cap count
-      if (Array.isArray(l1Result.promptDirectory)) {
-        l1Result.promptDirectory = (l1Result.promptDirectory as Array<Record<string, unknown>>).slice(0, 30).map((item) => {
-          const { preview: _p, ...rest } = item;
-          return rest;
-        });
-      }
-      // Pass 2: tighten preset.prompts preview if still over budget
+
+      // Pass 1: Switch promptDirectory to ultra-compact single-line format keeping ALL items (up to 400)
+      const compactDiag = buildPresetL1Diagnostics(sanitizedObj, {
+        maxDirectoryItems: 400,
+        omitPreview: true,
+        compactLines: true,
+      });
+      l1Result.promptDirectory = compactDiag.promptDirectory;
+      l1Result.promptDirectoryFormat = "+/- identifier|name|role?(if!=system)|chars";
+
+      // Pass 2: Tighten preset.prompts sample if still over budget
       if (measureJsonChars(l1Result) > maxBudget && Array.isArray(boundedPreset.prompts)) {
-        boundedPreset.prompts = (boundedPreset.prompts as Array<Record<string, unknown>>).map((p) => (
-          typeof p.content === "string" && p.content.length > 80
-            ? { ...p, content: truncateText(p.content, 80).text, contentTruncated: true }
+        boundedPreset.prompts = (boundedPreset.prompts as Array<Record<string, unknown>>).slice(0, 2).map((p) => (
+          typeof p.content === "string" && p.content.length > 60
+            ? { ...p, content: truncateText(p.content, 60).text, contentTruncated: true }
             : p
         ));
       }
-      // Pass 3: fold any oversized keys inside boundedPreset (preserving prompt_order & prompts)
+      // Pass 3: Fold oversized keys inside boundedPreset so full promptDirectory survives intact
       if (measureJsonChars(l1Result) > maxBudget) {
         const overhead = measureJsonChars(l1Result) - measureJsonChars(boundedPreset);
-        const presetBudget = Math.max(800, maxBudget - overhead - 120);
+        const presetBudget = Math.max(512, maxBudget - overhead - 120);
         const foldedPreset = foldBoundedJson(boundedPreset, {
           maxChars: presetBudget,
           focusPaths: ["prompts", "prompt_order"],
           alreadySanitized: true,
           pathPrefix: "preset",
+          previewChars: 60,
         });
         l1Result.preset = foldedPreset.value;
       }
-      // Pass 4: cap promptDirectory further if still over budget
+      // Pass 4: Only if even compact-line + folded preset still exceeds maxBudget (e.g. tiny custom maxChars), trim regex previews or slice directory
+      if (measureJsonChars(l1Result) > maxBudget && isRecord(l1Result.extensionsSummary)) {
+        const extSum = l1Result.extensionsSummary;
+        if (isRecord(extSum.tavernHelperScripts) && Array.isArray(extSum.tavernHelperScripts.scripts)) {
+          extSum.tavernHelperScripts.scripts = (extSum.tavernHelperScripts.scripts as Array<Record<string, unknown>>)
+            .slice(0, 8)
+            .map(({ preview: _p, ...rest }) => rest);
+        }
+      }
       if (measureJsonChars(l1Result) > maxBudget && Array.isArray(l1Result.promptDirectory)) {
-        l1Result.promptDirectory = (l1Result.promptDirectory as unknown[]).slice(0, 15);
+        const dir = l1Result.promptDirectory as unknown[];
+        let keep = dir.length;
+        while (keep > 15 && measureJsonChars(l1Result) > maxBudget) {
+          keep = Math.max(15, Math.floor(keep * 0.75));
+          l1Result.promptDirectory = dir.slice(0, keep);
+          l1Result.omittedPromptDirectoryCount = dir.length - keep;
+        }
       }
     }
 
@@ -1299,6 +1498,8 @@ export class StPresetsRegexQrPlane {
       "totalChars",
       "coreSettings",
       "placeholderWarnings",
+      "promptDirectory",
+      "promptDirectoryFormat",
     ]);
   }
 
@@ -1478,8 +1679,14 @@ export class StPresetsRegexQrPlane {
     if (request.prompts !== undefined) {
       assertNoSensitiveFields(request.prompts, "prompts");
     }
+    if (request.promptPatches !== undefined) {
+      assertNoSensitiveFields(request.promptPatches, "promptPatches");
+    }
     if (request.promptOrder !== undefined) {
       assertNoSensitiveFields(request.promptOrder, "promptOrder");
+    }
+    if (request.presetRegexPatch !== undefined) {
+      assertNoSensitiveFields(request.presetRegexPatch, "presetRegexPatch");
     }
 
     let current: Record<string, unknown> = {};
@@ -1535,6 +1742,128 @@ export class StPresetsRegexQrPlane {
       merged.prompts = filtered;
     }
 
+    // Apply targeted promptPatches (exact find/replace + optional name/role/enabled sync)
+    const patchedPromptIds: string[] = [];
+    const patchEnabledOverrides = new Map<string, boolean>();
+    if (Array.isArray(request.promptPatches) && request.promptPatches.length > 0) {
+      const existingPrompts = Array.isArray(merged.prompts) ? merged.prompts.filter(isRecord).map((p) => ({ ...p })) : [];
+      for (const patch of request.promptPatches) {
+        const targetId = String(patch.identifier || "").trim();
+        const idx = existingPrompts.findIndex((p) => String(p.identifier || "") === targetId);
+        if (idx < 0) {
+          throw new NoraRequestError(
+            `Prompt block '${targetId}' not found in preset '${safeName}'.`,
+            "NORA_PROMPT_PATCH_TARGET_NOT_FOUND",
+          );
+        }
+        const nextBlock: Record<string, unknown> = { ...existingPrompts[idx] };
+        if (patch.name !== undefined) nextBlock.name = patch.name;
+        if (patch.role !== undefined) nextBlock.role = patch.role;
+        if (patch.enabled !== undefined) {
+          nextBlock.enabled = patch.enabled;
+          patchEnabledOverrides.set(targetId, patch.enabled);
+        }
+        if (Array.isArray(patch.replacements) && patch.replacements.length > 0) {
+          let content = typeof nextBlock.content === "string" ? nextBlock.content : "";
+          for (const rep of patch.replacements) {
+            if (!rep.find) {
+              throw new NoraRequestError(
+                `Replacement 'find' text must not be empty for prompt block '${targetId}'.`,
+                "NORA_PRESET_INVALID",
+              );
+            }
+            if (!content.includes(rep.find)) {
+              throw new NoraRequestError(
+                `Replacement target text was not found in prompt block '${targetId}'.`,
+                "NORA_PROMPT_PATCH_TARGET_NOT_FOUND",
+              );
+            }
+            if (rep.replaceAll === true) {
+              content = content.split(rep.find).join(rep.replace);
+            } else {
+              const pos = content.indexOf(rep.find);
+              content = `${content.slice(0, pos)}${rep.replace}${content.slice(pos + rep.find.length)}`;
+            }
+          }
+          nextBlock.content = content;
+        }
+        existingPrompts[idx] = nextBlock;
+        patchedPromptIds.push(targetId);
+      }
+      merged.prompts = existingPrompts;
+    }
+
+    // Apply removeExtensionKeys (strip conflicting extension residues like SPreset / tool_output_bridge)
+    const removedExtensionKeys: string[] = [];
+    if (Array.isArray(request.removeExtensionKeys) && request.removeExtensionKeys.length > 0 && isRecord(merged.extensions)) {
+      const nextExts = structuredClone(merged.extensions);
+      for (const rawKey of request.removeExtensionKeys) {
+        const k = String(rawKey || "").trim();
+        if (k && Object.prototype.hasOwnProperty.call(nextExts, k)) {
+          delete nextExts[k];
+          removedExtensionKeys.push(k);
+        }
+      }
+      merged.extensions = nextExts;
+    }
+
+    // Apply presetRegexPatch (batch enable/disable/delete/clearAll preset regex_scripts — never triggers character heavy-frontend guard)
+    let presetRegexPatched: { enabled: number; disabled: number; deleted: number; cleared: boolean; remainingCount: number } | undefined;
+    if (request.presetRegexPatch) {
+      const nextExts = isRecord(merged.extensions) ? structuredClone(merged.extensions) : {};
+      const currentRx = Array.isArray(nextExts.regex_scripts)
+        ? nextExts.regex_scripts.filter(isRecord).map((s) => ({ ...s }))
+        : [];
+      let enabledCount = 0;
+      let disabledCount = 0;
+      let deletedCount = 0;
+      let cleared = false;
+      let nextRx: Record<string, unknown>[];
+
+      if (request.presetRegexPatch.clearAll === true) {
+        deletedCount = currentRx.length;
+        cleared = true;
+        nextRx = [];
+      } else {
+        const matchesToken = (script: Record<string, unknown>, tokens: ReadonlySet<string>): boolean => {
+          const sid = typeof script.id === "string" ? script.id.trim() : "";
+          const sname = typeof script.scriptName === "string" ? script.scriptName.trim() : "";
+          return (Boolean(sid) && tokens.has(sid)) || (Boolean(sname) && tokens.has(sname));
+        };
+        const delSet = new Set((request.presetRegexPatch.delete || []).map((t) => String(t).trim()).filter(Boolean));
+        const enSet = new Set((request.presetRegexPatch.enable || []).map((t) => String(t).trim()).filter(Boolean));
+        const disSet = new Set((request.presetRegexPatch.disable || []).map((t) => String(t).trim()).filter(Boolean));
+
+        nextRx = [];
+        for (const script of currentRx) {
+          if (delSet.size > 0 && matchesToken(script, delSet)) {
+            deletedCount += 1;
+            continue;
+          }
+          const copy = { ...script };
+          if (enSet.size > 0 && matchesToken(copy, enSet)) {
+            copy.disabled = false;
+            enabledCount += 1;
+          }
+          if (disSet.size > 0 && matchesToken(copy, disSet)) {
+            copy.disabled = true;
+            disabledCount += 1;
+          }
+          nextRx.push(copy);
+        }
+      }
+
+      nextExts.regex_scripts = nextRx;
+      merged.extensions = nextExts;
+      presetRegexPatched = {
+        enabled: enabledCount,
+        disabled: disabledCount,
+        deleted: deletedCount,
+        cleared,
+        remainingCount: nextRx.length,
+      };
+    }
+
     const normalizeOrderEntries = (rawOrder: unknown): Array<{ identifier: string; enabled: boolean }> => {
       if (!Array.isArray(rawOrder)) return [];
       return rawOrder
@@ -1543,7 +1872,7 @@ export class StPresetsRegexQrPlane {
         .map((item) => ({ identifier: String(item.identifier), enabled: item.enabled === true }));
     };
 
-    if (request.promptOrder || addedIdentifiers.length > 0 || removeSet.size > 0) {
+    if (request.promptOrder || addedIdentifiers.length > 0 || removeSet.size > 0 || patchEnabledOverrides.size > 0) {
       const existingOrders: Array<Record<string, unknown> & { order: Array<{ identifier: string; enabled: boolean }> }> = Array.isArray(merged.prompt_order)
         ? merged.prompt_order.filter(isRecord).map((entry) => ({
           ...entry,
@@ -1594,12 +1923,26 @@ export class StPresetsRegexQrPlane {
         }
       }
 
+      if (patchEnabledOverrides.size > 0) {
+        const present = new Set(nextActiveOrder.map((item) => item.identifier));
+        nextActiveOrder = nextActiveOrder.map((item) => (
+          patchEnabledOverrides.has(item.identifier)
+            ? { identifier: item.identifier, enabled: patchEnabledOverrides.get(item.identifier)! }
+            : item
+        ));
+        for (const [id, enabled] of patchEnabledOverrides.entries()) {
+          if (!present.has(id)) {
+            nextActiveOrder.push({ identifier: id, enabled });
+          }
+        }
+      }
+
       if (idx100001 >= 0) {
         existingOrders[idx100001] = { ...existingOrders[idx100001], character_id: 100001, order: nextActiveOrder };
-      } else if (request.promptOrder || addedIdentifiers.length > 0) {
+      } else if (request.promptOrder || addedIdentifiers.length > 0 || patchEnabledOverrides.size > 0) {
         existingOrders.push({ character_id: 100001, order: nextActiveOrder });
       }
-      if (idx100000 >= 0 && idx100001 < 0 && (request.promptOrder || addedIdentifiers.length > 0)) {
+      if (idx100000 >= 0 && idx100001 < 0 && (request.promptOrder || addedIdentifiers.length > 0 || patchEnabledOverrides.size > 0)) {
         // Keep legacy 100000 group clean and synchronized when preset originally only carried 100000
         existingOrders[idx100000] = { ...existingOrders[idx100000], order: nextActiveOrder.map((item) => ({ ...item })) };
       }
@@ -1678,6 +2021,9 @@ export class StPresetsRegexQrPlane {
       name: safeName,
       ...(safeBaseName ? { basePresetName: safeBaseName } : {}),
       ...(inheritedAllowlists ? { inheritedAllowlists } : {}),
+      ...(patchedPromptIds.length > 0 ? { promptPatchesApplied: patchedPromptIds } : {}),
+      ...(presetRegexPatched ? { presetRegexPatched } : {}),
+      ...(removedExtensionKeys.length > 0 ? { removedExtensionKeys } : {}),
       promptCount: verifiedPrompts.length,
       selectedActive,
       activeSummary,
@@ -2767,12 +3113,19 @@ export class StPresetsRegexQrPlane {
     const { safePresetName, preset, scripts } = await this.readPresetRegexScripts(apiId, request.presetName);
 
     if (request.action === "preset_upsert") {
-      if (!request.scriptName || !request.scriptName.trim() || !request.findRegex || request.replaceString === undefined) {
-        throw new NoraRequestError("scriptName, findRegex, and replaceString are required for preset_upsert.", "NORA_REGEX_INVALID");
+      if (!request.id && (!request.scriptName || !request.scriptName.trim())) {
+        throw new NoraRequestError("id or scriptName is required for preset_upsert.", "NORA_REGEX_INVALID");
       }
-      const existingIdx = request.id
-        ? scripts.findIndex((s) => String(s.id || "") === request.id)
-        : scripts.findIndex((s) => String(s.scriptName || "") === request.scriptName);
+      let existingIdx = -1;
+      if (request.id) {
+        existingIdx = scripts.findIndex((s) => String(s.id || "") === request.id);
+      }
+      if (existingIdx < 0 && request.scriptName) {
+        existingIdx = scripts.findIndex((s) => String(s.scriptName || "") === request.scriptName);
+      }
+      if (existingIdx < 0 && (!request.scriptName || !request.scriptName.trim() || !request.findRegex || request.replaceString === undefined)) {
+        throw new NoraRequestError("scriptName, findRegex, and replaceString are required when creating a new preset regex script.", "NORA_REGEX_INVALID");
+      }
       const id = existingIdx >= 0
         ? String(scripts[existingIdx].id || request.id || crypto.randomUUID())
         : (request.id || crypto.randomUUID());
@@ -2780,9 +3133,9 @@ export class StPresetsRegexQrPlane {
       const nextScript: Record<string, unknown> = {
         ...base,
         id,
-        scriptName: request.scriptName,
-        findRegex: request.findRegex,
-        replaceString: request.replaceString,
+        scriptName: request.scriptName ?? (typeof base.scriptName === "string" ? base.scriptName : id),
+        findRegex: request.findRegex ?? (typeof base.findRegex === "string" ? base.findRegex : ""),
+        replaceString: request.replaceString !== undefined ? request.replaceString : (typeof base.replaceString === "string" ? base.replaceString : ""),
         trimStrings: request.trimStrings ?? (Array.isArray(base.trimStrings) ? base.trimStrings : []),
         placement: request.placement ?? (Array.isArray(base.placement) ? base.placement : [2]),
         disabled: request.disabled ?? (typeof base.disabled === "boolean" ? base.disabled : false),
