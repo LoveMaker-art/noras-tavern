@@ -472,7 +472,7 @@ function fitSnapshotToBudget(snapshot: Record<string, unknown>, maxChars: number
       ...d,
       ...(typeof d.visibleText === "string" ? { visibleText: clipClean(d.visibleText, 360) } : {}),
       ...(Array.isArray(d.scriptGuides)
-        ? { scriptGuides: (d.scriptGuides as string[]).slice(0, 5).map((s) => clipClean(String(s), 180)) }
+        ? { scriptGuides: (d.scriptGuides as string[]).slice(0, 8).map((s) => clipClean(String(s), 180)) }
         : {}),
     }));
   }

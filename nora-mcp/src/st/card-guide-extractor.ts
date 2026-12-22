@@ -64,7 +64,12 @@ const STANDARD_HTML_AND_SVG_TAGS = new Set([
   "ul", "use", "var", "video", "view", "wbr",
 ]);
 
-const GUIDE_STRING_SIGNAL_RE = /(?:Q[1-9]\s*[：:.、）)]|常见问题|FAQ|使用说明|游玩指南|操作说明|玩法说明|注意事项|用户深度|深度(?:改为|设为|调为|建议|为\s*\d)|DeepSeek|(?<![A-Za-z])DS(?![A-Za-z])|副\s*API|subApi|auxApi|secondaryApi|JS-Slash-Runner|酒馆助手|派单|接单|开局|白屏|无法显示|不显示|状态栏|小手机|正则|世界书|破限|预设|标签|<[A-Za-z][A-Za-z0-9_-]{2,20}>)/i;
+const GUIDE_STRING_SIGNAL_RE = /(?:Q[1-9]\s*[：:.、）)]|常见问题|FAQ|使用说明|游玩指南|操作说明|操作指南|玩法说明|注意事项|核心应用|用户深度|深度(?:改为|设为|调为|建议|为\s*\d)|掉格式|DeepSeek|(?<![A-Za-z])DS(?![A-Za-z])|副\s*API|subApi|auxApi|secondaryApi|JS-Slash-Runner|酒馆助手|派单|接单|开局|白屏|无法显示|不显示|状态栏|小手机|正则|世界书|破限|预设|标签|<[A-Za-z][A-Za-z0-9_-]{2,20}>)/i;
+
+const GUIDE_PAIR_KEY_PROPS = new Set(["key", "title", "label", "q", "question"]);
+const GUIDE_PAIR_DESC_PROPS = new Set(["desc", "description", "content", "text", "a", "answer"]);
+const MINIFIED_CODE_FRAGMENT_RE = /(?:^(?:M\d|rgba?\(|linear-gradient|function\s*\()|\bconst\s+[A-Za-z_$[\]{}]|\breturn\s+[\w$([{!'"`]|\bawait\s*\(|=>|\.slice\s*\()/;
+const MAX_GUIDE_CANDIDATE_POOL = 120;
 
 const CONFIG_KEY_SIGNAL_RE = /\b(subApi|auxApi|secondaryApi|backupApi|phoneApi|extraApi|customApi|apiUrl|apiKey|baseUrl|modelName|tavern_helper)\b/g;
 
@@ -415,23 +420,92 @@ function decodeJsEscape(raw: string): string {
   return out;
 }
 
+function readPrecedingPropertyName(src: string, quoteStartIdx: number): string | null {
+  let p = quoteStartIdx - 1;
+  while (p >= 0 && /\s/.test(src[p])) p -= 1;
+  if (p < 0 || src[p] !== ":") return null;
+  p -= 1;
+  while (p >= 0 && /\s/.test(src[p])) p -= 1;
+  if (p < 0) return null;
+
+  let quoteChar = "";
+  if (src[p] === "\"" || src[p] === "'") {
+    quoteChar = src[p];
+    p -= 1;
+  }
+  const end = p + 1;
+  while (p >= 0 && /[A-Za-z0-9_$]/.test(src[p])) p -= 1;
+  const start = p + 1;
+  if (end <= start || end - start > 32) return null;
+  const prop = src.slice(start, end);
+
+  if (quoteChar) {
+    if (p < 0 || src[p] !== quoteChar) return null;
+    p -= 1;
+  }
+  while (p >= 0 && /\s/.test(src[p])) p -= 1;
+  if (p >= 0 && src[p] !== "{" && src[p] !== ",") return null;
+  return prop.toLowerCase();
+}
+
+function scoreGuideText(text: string, isPaired: boolean): number {
+  let score = isPaired ? 7 : 1;
+  if (/(?:^|\b)Q[1-9]\s*[：:.、）)]|FAQ|常见问题/i.test(text)) score += 6;
+  if (/深度|DeepSeek|(?<![A-Za-z])DS(?![A-Za-z])|掉格式/i.test(text)) score += 5;
+  if (/副\s*API|subApi|auxApi|JS-Slash-Runner|酒馆助手/i.test(text)) score += 5;
+  if (/核心应用|说明|指南|教程|注意事项|开局|派单|白屏|小手机|状态栏/i.test(text)) score += 3;
+  if (/[\u4e00-\u9fff]{4,}/.test(text)) score += 2;
+  return score;
+}
+
 /**
  * Linear-time JS string literal extractor (zero regex backtracking) targeting
  * embedded Chinese/English manuals, FAQ Q1..Q9, model depth hints, and protocol guides.
+ * Scans the entire bounded <=1.5MB script without early break, pairs compiled
+ * `{key/title/label/q, desc/content/text/a}` object entries into `'key: desc'`,
+ * and filters out minified JS code fragments.
  */
-function extractGuideLiteralsFromScripts(scriptText: string, maxItems = 8): string[] {
+function extractGuideLiteralsFromScripts(scriptText: string, maxItems = 12): string[] {
   if (!scriptText) return [];
-  const scored: Array<{ text: string; score: number }> = [];
+  const scored: Array<{ text: string; score: number; order: number }> = [];
   const seen = new Set<string>();
   const len = Math.min(scriptText.length, EXTERNAL_APP_MAX_BYTES);
+  let orderCounter = 0;
+
+  const pushCandidate = (rawText: string, score: number) => {
+    const clipped = clipClean(rawText, 260);
+    const dedupeKey = clipped.slice(0, 60);
+    if (seen.has(dedupeKey)) return;
+    seen.add(dedupeKey);
+    const entry = { text: clipped, score, order: orderCounter++ };
+    if (scored.length < MAX_GUIDE_CANDIDATE_POOL) {
+      scored.push(entry);
+      return;
+    }
+    let minIdx = 0;
+    for (let k = 1; k < scored.length; k += 1) {
+      if (scored[k].score < scored[minIdx].score) minIdx = k;
+    }
+    if (entry.score > scored[minIdx].score) {
+      scored[minIdx] = entry;
+    }
+  };
+
+  let pendingKey: { text: string; endPos: number } | null = null;
+  let pendingDesc: { text: string; endPos: number } | null = null;
 
   let i = 0;
   while (i < len) {
     const ch = scriptText[i];
     if (ch !== "\"" && ch !== "'" && ch !== "`") {
+      if (ch === "}") {
+        pendingKey = null;
+        pendingDesc = null;
+      }
       i += 1;
       continue;
     }
+    const quoteIdx = i;
     const quote = ch;
     const start = i + 1;
     i += 1;
@@ -456,33 +530,67 @@ function extractGuideLiteralsFromScripts(scriptText: string, maxItems = 8): stri
     if (i < len && scriptText[i] === quote) i += 1;
 
     const rawLen = end - start;
-    if (rawLen < 12 || rawLen > 2400) continue;
+    if (rawLen < 1 || rawLen > 2400) continue;
+
+    const propName = readPrecedingPropertyName(scriptText, quoteIdx);
     const rawSlice = scriptText.slice(start, end);
+
+    // Pair compiled adjacent {key/title/label/q, desc/content/text/a} object literals
+    if (propName && GUIDE_PAIR_KEY_PROPS.has(propName) && rawLen <= 120) {
+      const keyDecoded = redactSecrets(decodeJsEscape(rawSlice).replace(/\s+/g, " ").trim());
+      if (keyDecoded && !MINIFIED_CODE_FRAGMENT_RE.test(keyDecoded)) {
+        if (pendingDesc && quoteIdx - pendingDesc.endPos <= 160 && !scriptText.slice(pendingDesc.endPos, quoteIdx).includes("}")) {
+          const combined = `${keyDecoded}: ${pendingDesc.text}`;
+          if (
+            GUIDE_STRING_SIGNAL_RE.test(combined)
+            || /^(?:Q[1-9]\b|FAQ\b)/i.test(keyDecoded)
+            || (/[\u4e00-\u9fff]{2,}/.test(keyDecoded) && /[\u4e00-\u9fff]{4,}/.test(pendingDesc.text))
+          ) {
+            pushCandidate(combined, scoreGuideText(combined, true));
+            seen.add(clipClean(pendingDesc.text, 260).slice(0, 60));
+          }
+          pendingKey = null;
+          pendingDesc = null;
+          continue;
+        }
+        pendingKey = { text: keyDecoded, endPos: end };
+        continue;
+      }
+    }
+
+    if (propName && GUIDE_PAIR_DESC_PROPS.has(propName) && rawLen >= 6) {
+      const descDecoded = redactSecrets(decodeJsEscape(rawSlice).replace(/\s+/g, " ").trim());
+      if (descDecoded.length >= 6 && !MINIFIED_CODE_FRAGMENT_RE.test(descDecoded)) {
+        if (pendingKey && quoteIdx - pendingKey.endPos <= 160 && !scriptText.slice(pendingKey.endPos, quoteIdx).includes("}")) {
+          const combined = `${pendingKey.text}: ${descDecoded}`;
+          if (
+            GUIDE_STRING_SIGNAL_RE.test(combined)
+            || /^(?:Q[1-9]\b|FAQ\b)/i.test(pendingKey.text)
+            || (/[\u4e00-\u9fff]{2,}/.test(pendingKey.text) && /[\u4e00-\u9fff]{4,}/.test(descDecoded))
+          ) {
+            pushCandidate(combined, scoreGuideText(combined, true));
+            seen.add(clipClean(descDecoded, 260).slice(0, 60));
+          }
+          pendingKey = null;
+          pendingDesc = null;
+          continue;
+        }
+        pendingDesc = { text: descDecoded, endPos: end };
+      }
+    }
+
+    if (rawLen < 12) continue;
     if (!GUIDE_STRING_SIGNAL_RE.test(rawSlice) && !/\\u[4-9a-f][0-9a-f]{3}/i.test(rawSlice)) continue;
 
     const decoded = redactSecrets(decodeJsEscape(rawSlice).replace(/\s+/g, " ").trim());
     if (decoded.length < 10) continue;
     if (!GUIDE_STRING_SIGNAL_RE.test(decoded)) continue;
-    // Skip minified CSS / SVG path noise
-    if (/^(?:M\d|rgba?\(|linear-gradient|function\s*\()/.test(decoded)) continue;
+    if (MINIFIED_CODE_FRAGMENT_RE.test(decoded)) continue;
 
-    const clipped = clipClean(decoded, 260);
-    const dedupeKey = clipped.slice(0, 60);
-    if (seen.has(dedupeKey)) continue;
-    seen.add(dedupeKey);
-
-    let score = 1;
-    if (/Q[1-9]\s*[：:.、）)]|FAQ|常见问题/i.test(clipped)) score += 5;
-    if (/深度|DeepSeek|(?<![A-Za-z])DS(?![A-Za-z])/i.test(clipped)) score += 5;
-    if (/副\s*API|subApi|auxApi|JS-Slash-Runner|酒馆助手/i.test(clipped)) score += 4;
-    if (/说明|指南|教程|注意事项|开局|派单|白屏/i.test(clipped)) score += 3;
-    if (/[\u4e00-\u9fff]{4,}/.test(clipped)) score += 2;
-
-    scored.push({ text: clipped, score });
-    if (scored.length >= 60) break;
+    pushCandidate(decoded, scoreGuideText(decoded, false));
   }
 
-  scored.sort((a, b) => b.score - a.score);
+  scored.sort((a, b) => (b.score - a.score) || (a.order - b.order));
   return scored.slice(0, maxItems).map((item) => item.text);
 }
 
@@ -508,13 +616,16 @@ export function extractCustomTagProtocols(sources: readonly string[], maxTags = 
   for (const src of sources) {
     if (!src || tags.length >= maxTags) continue;
     const normalized = src.replace(/&lt;/gi, "<").replace(/&gt;/gi, ">");
-    // Match opening/closing paired tags or custom tags like <SUOT>, <options>, <content>, <StatusData>
-    const tagRe = /<\/?([A-Za-z][A-Za-z0-9_-]{1,30})(?:\s|>|\/)/g;
+    // Match opening/closing paired tags or JS regex custom tags like /<SUOT\b[^>]*>/i, /<options\b[^>]*>/i, /<Tag[^>]*>/
+    const tagRe = /<(?:\\?\/)?([A-Za-z][A-Za-z0-9_-]{1,30})(?:\s|>|\/|\\{1,2}b|\[)/g;
     let m: RegExpExecArray | null;
     while ((m = tagRe.exec(normalized)) !== null && tags.length < maxTags) {
       const candidate = m[1];
-      // Require either a closing tag </candidate> OR known protocol tag OR mixed/uppercase pattern to avoid JS generics like <string>
-      const hasClose = normalized.includes(`</${candidate}>`) || normalized.includes(`<\\/${candidate}>`);
+      // Require either a closing tag </candidate> / <\/candidate> OR known protocol tag to avoid JS generics like <string>
+      const hasClose = normalized.includes(`</${candidate}>`)
+        || normalized.includes(`<\\/${candidate}>`)
+        || normalized.includes(`</${candidate}\\s`)
+        || normalized.includes(`<\\/${candidate}\\s`);
       const isKnownProtocol = /^(?:content|options|SUOT|StatusData|UpdateVariable|status|summary|thought|thinking|choices?|scene|state|panel|phone|memo|memory|ooc|hud|stat|stats|variables)$/i.test(candidate);
       if (hasClose || isKnownProtocol) {
         addTag(candidate);
@@ -632,7 +743,7 @@ export async function extractExternalAppDigest(
     combinedScripts = htmlOrJs;
   }
 
-  const scriptGuides = extractGuideLiteralsFromScripts(combinedScripts, 8);
+  const scriptGuides = extractGuideLiteralsFromScripts(combinedScripts, 12);
   const tagProtocols = extractCustomTagProtocols([visibleText, combinedScripts], 16);
   const configKeys = extractConfigKeysFromText(combinedScripts);
 

@@ -41,4 +41,4 @@
 ## 6. 角色卡小手机「副 API」免明文代填（`st.variables.manage`）
 
 1. 先经 `st.play.snapshot`（`characterVariablesSummary`）或 `st.variables.manage({ action: "get", scope: "character" | "local" | "global", avatar? })` 看清卡片实际变量结构（不硬编码字段名，`character` 兼容对象与二维元组并保留 `scripts`）。
-2. 获确认后用 `st.variables.manage({ action: "set", scope, avatar?, name, value, confirm: true })` 写入：复用当前连接填服务端占位 **`"$NORA_ACTIVE_API_URL"`**（自动升 `https://`）、**`"$NORA_ACTIVE_API_KEY"`**（缺失抛 `NORA_ACTIVE_API_KEY_UNAVAILABLE`）、**`"$NORA_ACTIVE_API_MODEL"`**、**`"$NORA_ACTIVE_API_SOURCE"`**；玩家自备副 Key 传 `allowSecretWrite: true`。快照、回执与 `get` 一律脱敏为 **`"<REDACTED>"`**，`reloadRequired: true` 自然提醒刷新页面。
+2. 获确认后用 `st.variables.manage({ action: "set", scope, avatar?, key, value, confirm: true })` 写入：复用当前连接填服务端占位 **`"$NORA_ACTIVE_API_URL"`**（自动升 `https://`）、**`"$NORA_ACTIVE_API_KEY"`**（缺失抛 `NORA_ACTIVE_API_KEY_UNAVAILABLE`）、**`"$NORA_ACTIVE_API_MODEL"`**、**`"$NORA_ACTIVE_API_SOURCE"`**；玩家自备副 Key 传 `allowSecretWrite: true`。快照、回执与 `get` 一律脱敏为 **`"<REDACTED>"`**，`reloadRequired: true` 自然提醒刷新页面。

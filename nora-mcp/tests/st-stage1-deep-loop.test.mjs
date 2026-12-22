@@ -178,6 +178,85 @@ localStorage.setItem("rent_bf_subApi", "{}");
     assert.ok(varSummary.fields?.subApi);
 });
 
+test('Stage 1.4 (1b): card-guide-extractor — full <=1.5MB linear scan past 830KB, {key/title/label/q, desc/content/text/a} pairing up to 12 items, minified code filtering, and regex \\b / [ tag boundaries', async () => {
+    const {
+        extractExternalAppDigest,
+        extractCustomTagProtocols,
+        clearExternalAppDigestCache,
+    } = await import('../dist/st/card-guide-extractor.js');
+
+    clearExternalAppDigestCache();
+
+    // 1. Custom tag protocol extraction with JS regex \b and [ boundaries (no plain <SUOT> / <options>)
+    const regexOnlyTags = extractCustomTagProtocols([
+        `const re1 = /<SUOT\\b[^>]*>([\\s\\S]*?)<\\/SUOT>/i;`,
+        `const re2 = /<options\\b[^>]*>([\\s\\S]*?)<\\/options>/i;`,
+        `const re3 = /<CustomPanel[^>]*>([\\s\\S]*?)<\\/CustomPanel>/i;`,
+        `const re4 = new RegExp("<StatusData\\\\b[^>]*>", "i");`,
+        `type SafeGeneric = Array<string>; const html = "<div class='x'><span>ok</span></div>";`,
+    ]);
+    assert.ok(regexOnlyTags.includes('SUOT'), `Expected SUOT from /<SUOT\\b[^>]*>/i, got: ${JSON.stringify(regexOnlyTags)}`);
+    assert.ok(regexOnlyTags.includes('options'), `Expected options from /<options\\b[^>]*>/i, got: ${JSON.stringify(regexOnlyTags)}`);
+    assert.ok(regexOnlyTags.includes('CustomPanel'), `Expected CustomPanel from /<CustomPanel[^>]*>/i, got: ${JSON.stringify(regexOnlyTags)}`);
+    assert.ok(regexOnlyTags.includes('StatusData'), `Expected StatusData from RegExp("<StatusData\\\\b[^>]*>"), got: ${JSON.stringify(regexOnlyTags)}`);
+    assert.equal(regexOnlyTags.includes('string'), false, 'TS generic <string> must not be extracted');
+    assert.equal(regexOnlyTags.includes('div'), false, 'Standard HTML <div> must not be extracted');
+
+    // 2. 1MB+ React/Vite bundle: 850KB+ prefix with 80+ early noise/minified strings, manuals + FAQ Q1..Q9 at 860KB+
+    const earlyNoiseLiterals = Array.from({ length: 75 }, (_, idx) =>
+        `const n${idx} = "这是一段早期的状态栏占位提示文本编号${idx}，用来测试扫描器不会在第60条提前截断。";`,
+    ).join('\n');
+    const minifiedCodeLiterals = [
+        `const m1 = "const subApi=await(loadVar());return subApi.slice(0,5)";`,
+        `const m2 = "return items.map(x=>x.slice(1)) // 副API 深度";`,
+        `const m3 = "const fn=async()=>{return await(fetch('/api'))}; // FAQ 说明";`,
+    ].join('\n');
+    const fillerPadding = '/*'.concat('x'.repeat(1_050_000), '*/');
+    const lateCompiledManualAndFaq = `
+const SECTIONS = [
+  {key:'核心应用',desc:'点击 Roll Dispatch 开始今日派单，查看日程安排与约会事件。'},
+  {key:'副API',desc:'在右上角设置中填写独立地址、密钥与模型，用于小手机后台解析。'},
+  {title:'操作指南',content:'底部菜单可切换派单、聊天记录与账本页面。'},
+  {label:'Q1',text:'怎么开始第一单？在主界面点 Roll Dispatch 即可接单。'},
+  {key:'Q2',desc:'小手机消息怎么刷新？点击顶部刷新按钮即可同步最新对话。'},
+  {key:'Q3',desc:'如何切换角色好感面板？点击状态栏头像展开详情。'},
+  {key:'Q4',desc:'账单和收入怎么记录？每单结束后自动写入本地账本变量。'},
+  {key:'Q5',desc:'为什么老是掉格式？\\n→ 看看自己是不是 DS，如果是，把格式和变量等修改为用户深度 1'},
+  {key:'Q6',desc:'副API 支持哪些接口？兼容所有 OpenAI 格式中转与官方模型。'},
+  {q:'Q7',a:'遇到白屏怎么办？请确认酒馆助手渲染器已启用并刷新页面。'},
+  {key:'Q8',desc:'怎么开启隐藏约会事件？完成三单后自动解锁周末派单。'},
+  {key:'Q9',desc:'存档能跨设备同步吗？建议优先使用酒馆角色变量保存进度。'}
+];
+const RE_SUOT = /<SUOT\\b[^>]*>([\\s\\S]*?)<\\/SUOT>/i;
+const RE_OPT = /<options\\b[^>]*>/i;
+`;
+    const bigHtml = `<!DOCTYPE html><html><head><title>Large Bundled App</title></head><body><div id="root"></div><script>\n${earlyNoiseLiterals}\n${minifiedCodeLiterals}\n${fillerPadding}\n${lateCompiledManualAndFaq}\n</script></body></html>`;
+    assert.ok(bigHtml.length > 860_000 && bigHtml.length < 1_500_000, `Expected 860KB..1.5MB bundle, got ${bigHtml.length}`);
+
+    const digest = await extractExternalAppDigest('https://example.com/big-react-bundle.html', {
+        dnsLookup: async () => [{ address: '93.184.216.34', family: 4 }],
+        fetchImpl: async () => new Response(bigHtml, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } }),
+    });
+
+    assert.equal(digest.status, 'ok');
+    const guides = digest.scriptGuides || [];
+    assert.ok(guides.length >= 10 && guides.length <= 12, `Expected 10..12 guide entries (max 12), got ${guides.length}: ${JSON.stringify(guides)}`);
+    const joined = guides.join('\n');
+    assert.ok(joined.includes('Q5: 为什么老是掉格式？') && joined.includes('用户深度 1'), `Expected paired Q5 DS depth guide from 860KB+, got:\n${joined}`);
+    assert.ok(joined.includes('副API:') && joined.includes('独立地址'), `Expected paired 副API guide, got:\n${joined}`);
+    assert.ok(joined.includes('核心应用:') && joined.includes('Roll Dispatch'), `Expected paired 核心应用 guide, got:\n${joined}`);
+    assert.ok(joined.includes('Q1:') && joined.includes('Q7:') && joined.includes('Q9:'), `Expected Q1/Q7/Q9 guides, got:\n${joined}`);
+
+    // Minified code fragments must be strictly filtered out
+    for (const g of guides) {
+        assert.doesNotMatch(g, /\bconst\s+|\breturn\s+|\bawait\s*\(|=>|\.slice\s*\(/, `Minified code fragment leaked into scriptGuides: ${g}`);
+    }
+
+    // Regex \b tags inside late script must be captured
+    assert.ok((digest.tagProtocols || []).includes('SUOT'), `Expected SUOT tag protocol, got: ${JSON.stringify(digest.tagProtocols)}`);
+    assert.ok((digest.tagProtocols || []).includes('options'), `Expected options tag protocol, got: ${JSON.stringify(digest.tagProtocols)}`);
+});
+
 test('Stage 1.4 (2): st.play.snapshot 5-carrier extraction (disable:true worldbook FAQ, zero-creator_notes regex UI + tuple tavern_helper, zero spoiler) + playGuideHint on character.inspect & worldbook.entries L1', async (t) => {
     const { buildPlaySnapshot } = await import('../dist/st/play-snapshot.js');
     const { StInspectionPlane } = await import('../dist/st/inspection-plane.js');

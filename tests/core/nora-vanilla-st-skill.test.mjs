@@ -2867,6 +2867,8 @@ test('post-import-play-and-diagnostic-loop (Stage 2.4-2.5 / US-001~US-004): dura
 
     // 3. Secret-free $NORA_ACTIVE_API_* sub-API fill via st.variables.manage
     assert.match(apiConfig, /st\.variables\.manage/);
+    assert.match(apiConfig, /st\.variables\.manage\(\{[^}]*\bkey\b[^}]*\bvalue\b[^}]*\}\)/, 'api-config.md must use st.variables.manage parameter name `key` (matching server.ts schema, not `name`)');
+    assert.doesNotMatch(apiConfig, /st\.variables\.manage\(\{[^}]*\bname\b[^}]*\}\)/, 'api-config.md must not misspell st.variables.manage `key` parameter as `name`');
     assert.match(apiConfig, /scope.*character|character.*scope/i);
     assert.match(apiConfig, /\$NORA_ACTIVE_API_URL/);
     assert.match(apiConfig, /\$NORA_ACTIVE_API_KEY/);
