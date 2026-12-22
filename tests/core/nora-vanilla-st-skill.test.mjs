@@ -2942,3 +2942,55 @@ test('post-import-play-and-diagnostic-loop (Stage 2.4-2.5 / US-001~US-004): dura
         assert.doesNotMatch(text, /tool_execution|\$NORA_ACTIVE_API_|promptPatches/i, `${label} must remain untouched`);
     }
 });
+
+test('post-import-play-and-diagnostic-loop (Round 4 live-test latency tightening): hard 2-wave read-only early-stop and zero-pre-inspect first-step delegate_task (goal+context <=400 chars, 5~12s release)', () => {
+    const agents = read('nora/AGENTS.md');
+    const tavernSkill = read('nora/skills/creative/tavern/SKILL.md');
+    const companionRef = read('nora/skills/creative/tavern/references/companionship-and-troubleshoot.md');
+    const presetsRef = read('nora/skills/creative/tavern/references/appearance-and-presets.md');
+
+    // Budgets & zero st.* tool names in AGENTS.md strictly preserved
+    const agentsLines = agents.replace(/\r\n/g, '\n').trimEnd().split('\n');
+    assert.ok(agentsLines.length <= 30, `nora/AGENTS.md exceeds 30 lines: ${agentsLines.length}`);
+    assert.ok(agents.length <= 2200, `nora/AGENTS.md exceeds 2200 chars: ${agents.length}`);
+    assert.doesNotMatch(agents, /\bst\.[a-z0-9_.]+\b/, 'nora/AGENTS.md must not hardcode concrete st.* tool names');
+    assert.ok(Buffer.byteLength(companionRef, 'utf8') <= 8192, `companionship-and-troubleshoot.md exceeds 8192B`);
+    assert.ok(Buffer.byteLength(presetsRef, 'utf8') <= 8192, `appearance-and-presets.md exceeds 8192B`);
+
+    // 1. Hard 2-wave foreground read-only early-stop across AGENTS.md, SKILL.md, companionship-and-troubleshoot.md
+    for (const [label, text] of [
+        ['nora/AGENTS.md', agents],
+        ['tavern/SKILL.md', tavernSkill],
+        ['companionship-and-troubleshoot.md', companionRef],
+    ]) {
+        assert.match(text, /最多\s*2\s*波|至多\s*2\s*波/, `${label} must cap foreground play/troubleshoot reads at 2 waves`);
+        assert.match(text, /(?:严禁|禁)[\s\S]{0,16}3\s*波/, `${label} must forbid 3+ consecutive foreground read waves`);
+    }
+    for (const [label, text] of [
+        ['tavern/SKILL.md', tavernSkill],
+        ['companionship-and-troubleshoot.md', companionRef],
+    ]) {
+        assert.match(text, /第\s*2\s*波[\s\S]{0,20}(?:立即|立刻)[\s\S]{0,20}输出/, `${label} must require immediate output after wave 2 returns`);
+    }
+
+    // 2. Zero-pre-inspect immediate first-step delegate_task with goal+context <=400 chars and 5~12s release
+    for (const [label, text] of [
+        ['nora/AGENTS.md', agents],
+        ['tavern/SKILL.md', tavernSkill],
+        ['companionship-and-troubleshoot.md', companionRef],
+        ['appearance-and-presets.md', presetsRef],
+    ]) {
+        assert.match(text, /首步[\s\S]{0,10}直派\s*`?delegate_task`?|立即直派\s*`?delegate_task`?/, `${label} must require immediate first-step delegate_task dispatch for confirmed heavy tasks`);
+        assert.match(text, /goal[\s\S]{0,12}context[\s\S]{0,12}400/, `${label} must require combined goal+context <= 400 chars`);
+        assert.match(text, /JSON\s*补丁清单|长篇\s*JSON/, `${label} must forbid hand-writing long JSON patch manifests in context`);
+        assert.match(text, /5[~–-]12\s*[s秒]/, `${label} must target 5~12s foreground dispatch release`);
+    }
+    for (const [label, text] of [
+        ['tavern/SKILL.md', tavernSkill],
+        ['companionship-and-troubleshoot.md', companionRef],
+        ['appearance-and-presets.md', presetsRef],
+    ]) {
+        assert.match(text, /(?:严禁|禁)[\s\S]{0,18}`?st\.preset\.inspect`?/, `${label} must forbid foreground pre-calling st.preset.inspect before delegating confirmed heavy work`);
+        assert.match(text, /st\.worldbook\.inspect/, `${label} must also prohibit foreground pre-calling st.worldbook.inspect before delegating`);
+    }
+});

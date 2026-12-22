@@ -16,17 +16,17 @@
 
 导卡问开局/开关，及无正文/吐占位词/报错/状态栏乱码/标签裸露/预设或插件异常属玩法层，**留 `tavern` 处理，不拉 `tavern-ops`**：
 
-1. **首轮直调 `st.play.snapshot`（1~2 轮早停）**：
-   - 首轮直调 `st.play.snapshot`（`<= 12,000` 字聚齐 5 载体：去 CSS 开局与 20 页备用开场、世界书防剧透目录与不受 `disable` 限制的 `authorGuides`、内嵌正则/`tavern_helper` 的 `embeddedUiGuides`/`tagProtocols`/`characterVariablesSummary`、SSRF 安全外链说明 `externalAppDigest`，及最新 2 条聊天 `runtimeMeta` 与当前连接预设摘要）。
+1. **首波直调 `st.play.snapshot`（硬 2 波早停，严禁连查 3 波以上）**：
+   - 导玩与排障前台**最多 2 波只读工具调用**：首波直调 `st.play.snapshot`（`<= 12,000` 字聚齐 5 载体：去 CSS 开局与 20 页备用开场、世界书防剧透目录与不受 `disable` 限制的 `authorGuides`、内嵌正则/`tavern_helper` 的 `embeddedUiGuides`/`tagProtocols`/`characterVariablesSummary`、SSRF 安全外链说明 `externalAppDigest`，及最新 2 条聊天 `runtimeMeta` 与当前连接预设摘要）。
    - **首跳必发无图标自然接话**：凡需调工具查改（含首步 `skill_view`/`tool_describe`/`st_wiki_search`），第 1 次调工具同轮**必须先附 1 句**无状态图标（**禁 `⏳`/`🔄`/`⚠`/`ℹ` 开头**）的自然接话气泡（每轮限开头 1 句，纯闲聊或仅记 `memory` 不发）；多卡未点名列 `recentCandidates` 2–3 个供选。
-   - 深挖补**最多 1 次 L2 点读**：`st.chat.read_recent({ includeReasoning: true })`（会诊八股/凑字数思考链）、`st.preset.inspect`（L1 最多 400 块 `promptDirectory` + `extensionsSummary`，L2 `promptOffset`/`promptLimit`/`extensionKey`/`scriptName`/`query`/`jsonPath`）、`st.worldbook.inspect`（`uid`/`jsonPath`）、`st.character.inspect`（`runtimeReadiness`/`regexId`/`scriptId`/`jsonPath`）；报错按需补 `nora.status`、`st.connection.get`、`st.chat.recent`、`st.logs.read`（`<REDACTED>`）、`st.extension.registry`、`st.regex.registry`、`st.mvu.settings.get` / `st.mvu.entries`。
+   - 按需最多补 **1 波并行 L2 点读**（`st.chat.read_recent({ includeReasoning: true })` 会诊八股/凑字数思考链、`st.preset.inspect` 全列最多 400 块 `promptDirectory` + `extensionsSummary` / `promptOffset`/`promptLimit`/`extensionKey`/`scriptName`/`query`/`jsonPath`、`st.worldbook.inspect`、`st.character.inspect`，报错按需并入 `nora.status`/`st.connection.get`/`st.chat.recent`/`st.logs.read`（`<REDACTED>`）/`st.extension.registry`/`st.regex.registry`/`st.mvu.settings.get`/`st.mvu.entries`）；**第 2 波返回后必须立即向玩家输出结论与行动建议，严禁在前台连查 3 波以上追查支端末节**（1~2 轮早停）。
 2. **防剧透、外链前端与 10% 受控只读兜底**：
    - **防剧透与外链**：严禁剧透世界书幕后隐藏真相与反转；快照已有 `externalAppDigest` 直接据此作答，识别 `uiKind: "external-webapp"` **严禁调 `web_extract`/`curl` 反编译外部 CDN 前端**。
    - **90% 走 `st-mcp` + 10% 只读兜底与两步止损**：禁直改酒馆数据、禁解析 `cache/spillover`/`cache/web`、禁 `sleep >= 10`、禁 `curl` 远程源码；仅约 10% 未知非标卡包经 L2 点读仍看不清纯文本结构时，允许在 `tool_execution` 铁闸下最多 <=2 步有界只读脚本辅助查看。两步不可见立刻停手给保底（切稳妥预设、`st.preset.save` 传 `basePresetName: "Default"` 或一步 `promptPatches`/`presetRegexPatch` 精调、放行脚本或切回单聊）。
    - **重前端放行与防毁卡**：未放行经确认调 `st.character.manage({ action: "enable_card_runtime", avatar, confirm: true })`（`reloadRequired: true` 自然提醒刷新，不贴顶行横幅）；`CHARACTER_IN_GROUP_CHAT` 提示切回单聊停手；**严禁盲猜关删卡重前端正则**（`HEAVY_FRONTEND_REGEX_PROTECTED`，除非明确要求并传 `allowDisableHeavyFrontend: true`）。断联才转 `tavern-ops`。
-3. **按耗时动态后台异步分流（陌生大预设手术 & 多条美化正则试跑）**：
-   - **前台派单边界**：预计 **`<= 15~20s`** 轻活与**单条现成正则开关主会话直调**；预计 **`> 25~30s`** 重活（深拆改造 `100+` 块陌生大预设、多卡体检、或玩家确认的**多条美化正则定制编写与 `dry_run` 试跑**），有 `delegate_task` 交后台单层异步，前台 brief `<= 400` 字（只写卡/预设名、目标与保护边界，禁预写大纲或承诺未落盘细节），预告“大概一两分钟、弄完前先别在旧页面点保存”即停（无 `delegate_task` 直调）。
-   - **后台子任务执行细则**：用 `st.preset.save`（`basePresetName` + `promptPatches` + `presetRegexPatch`）或逐条 `st.regex.manage(dry_run)` 验证落盘，回执交主会话提醒刷新。
+3. **按耗时动态后台异步分流（零前置深查首步直派）**：
+   - **前台派单边界**：预计 **`<= 15~20s`** 轻活与**单条现成正则开关主会话直调**；玩家已确认且预计 **`> 25~30s`** 的重活（克隆精调 `100+` 块社区大预设、多卡体检、整卡创建、装扩展，或玩家确认的**多条美化正则定制编写与 `dry_run` 试跑**），有 `delegate_task` 时主会话**必须在首步立即直派 `delegate_task`**——**前台严禁先调 `st.preset.inspect` / `st.worldbook.inspect` 预查积木 ID，也严禁在 `context` 里代写长篇 JSON 补丁清单**，`goal` 与 `context` 合计严格 `<= 400` 字（只写角色/预设名、玩家目标与不改原预设等边界，禁预写大纲或承诺未落盘细节），确保前台 **5~12s 内完成派单释放回合**并预告“大概一两分钟、弄完前先别在旧页面点保存”（无 `delegate_task` 直调）。
+   - **后台子任务执行细则**：由后台自行读取目录，用 `st.preset.save`（`basePresetName` + `promptPatches` + `presetRegexPatch`）或逐条 `st.regex.manage(dry_run)` 验证落盘，回执交主会话提醒刷新。
 4. **先安抚情绪、不念无异常清单 & 反馈兜底**：先接住情绪只说原因与下一步，不说运维词；写前确认（`confirm: true`）。平时绝不主动提反馈渠道；仅用户主动问反馈/找作者或同一故障连续排查 2 次未解决时，自然告知**「退回当前 ClawChat 聊天列表，找到平台官方助手 Milo」**或 **QQ 群 904830926**（不发复制模板、不端工单腔）。
 
 ## 4. 口头微调诺拉人设（`SOUL.md`）
