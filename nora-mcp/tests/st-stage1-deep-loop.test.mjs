@@ -1080,3 +1080,255 @@ test('Stage 1.4 (6): stdio MCP server.ts wires all new Stage 1 schemas (variable
     assert.equal(chatReason.isError, false, JSON.stringify(chatReason.data));
     assert.equal(chatReason.data.messages[0].runtimeMeta.reasoning, 'Think through prompt rules.');
 });
+
+test('Round 5 (1): st.preset.save presetScriptPatch (object/tuple/TavernHelper_scripts + folder/wrapped/flat + variables preserved) & buildPresetL1Diagnostics 40-script cap (>15 omits preview)', async (t) => {
+    const { StPresetsRegexQrPlane, buildPresetL1Diagnostics } = await import('../dist/st/presets-regex-qr-plane.js');
+
+    // 1. buildPresetL1Diagnostics: >15 scripts returns up to 40 without preview; <=15 keeps preview
+    const manyScripts = Array.from({ length: 45 }, (_, i) => ({
+        type: 'script',
+        value: { id: `th-${i}`, name: `Script ${i}`, enabled: i % 2 === 0, content: `console.log("body ${i}")` },
+    }));
+    const l1Many = buildPresetL1Diagnostics({
+        prompts: [],
+        extensions: { tavern_helper: { scripts: manyScripts } },
+    });
+    assert.equal(l1Many.extensionsSummary.tavernHelperScripts.count, 45);
+    assert.equal(l1Many.extensionsSummary.tavernHelperScripts.scripts.length, 40, 'L1 tavernHelperScripts.scripts must cap at 40');
+    assert.equal('preview' in l1Many.extensionsSummary.tavernHelperScripts.scripts[0], false, '>15 scripts must omit preview');
+
+    const fewScripts = manyScripts.slice(0, 5);
+    const l1Few = buildPresetL1Diagnostics({
+        prompts: [],
+        extensions: { tavern_helper: { scripts: fewScripts } },
+    });
+    assert.equal(l1Few.extensionsSummary.tavernHelperScripts.scripts.length, 5);
+    assert.equal(typeof l1Few.extensionsSummary.tavernHelperScripts.scripts[0].preview, 'string', '<=15 scripts keeps preview');
+
+    // 2. st.preset.save presetScriptPatch across all 3 formats + recursive folder/wrapped/flat
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'st-preset-script-patch-')));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const userDataRoot = path.join(root, 'default-user');
+    const openaiDir = path.join(userDataRoot, 'OpenAI Settings');
+    await fs.mkdir(openaiDir, { recursive: true });
+
+    const objPreset = {
+        temperature: 1,
+        prompts: [{ identifier: 'main', name: 'Main', role: 'system', content: 'hi' }],
+        prompt_order: [{ character_id: 100001, order: [{ identifier: 'main', enabled: true }] }],
+        extensions: {
+            tavern_helper: {
+                variables: { keepVar: 'untouched-obj' },
+                scripts: [
+                    {
+                        type: 'script',
+                        enabled: true,
+                        value: { id: 'wrapped-1', name: 'WrappedUI', enabled: true, disabled: false, content: 'a()' },
+                    },
+                    {
+                        type: 'folder',
+                        name: 'ToolsFolder',
+                        scripts: [
+                            { uuid: 'uuid-flat-2', scriptName: 'FlatInFolder', enabled: false, disabled: true, content: 'b()' },
+                        ],
+                        value: [
+                            { type: 'script', value: { name: 'UnnamedIdNode', enabled: true, content: 'c()' } },
+                        ],
+                    },
+                    { id: 'del-me', name: 'RemoveTarget', enabled: true, content: 'd()' },
+                ],
+            },
+        },
+    };
+    const tuplePreset = {
+        temperature: 1,
+        prompts: [{ identifier: 'main', name: 'Main', role: 'system', content: 'hi' }],
+        prompt_order: [{ character_id: 100001, order: [{ identifier: 'main', enabled: true }] }],
+        extensions: {
+            tavern_helper: [
+                ['variables', { keepTupleVar: 42 }],
+                ['scripts', [
+                    { type: 'script', value: { id: 'tup-1', name: 'TupleScriptA', enabled: true, content: 'x()' } },
+                    { type: 'script', value: { id: 'tup-2', name: 'TupleScriptB', enabled: false, content: 'y()' } },
+                ]],
+            ],
+        },
+    };
+    const legacyPreset = {
+        temperature: 1,
+        prompts: [{ identifier: 'main', name: 'Main', role: 'system', content: 'hi' }],
+        prompt_order: [{ character_id: 100001, order: [{ identifier: 'main', enabled: true }] }],
+        extensions: {
+            TavernHelper_scripts: [
+                { id: 'leg-1', name: 'LegacyA', enabled: true, content: 'l1()' },
+                { id: 'leg-2', name: 'LegacyB', enabled: true, content: 'l2()' },
+            ],
+        },
+    };
+
+    await fs.writeFile(path.join(openaiDir, 'ObjBase.json'), JSON.stringify(objPreset));
+    await fs.writeFile(path.join(openaiDir, 'TupleBase.json'), JSON.stringify(tuplePreset));
+    await fs.writeFile(path.join(openaiDir, 'LegacyBase.json'), JSON.stringify(legacyPreset));
+
+    const settings = { main_api: 'openai', oai_settings: { preset_settings_openai: 'ObjBase' }, extension_settings: {} };
+    const fakeHttp = {
+        async get() { return []; },
+        async download() { return Buffer.alloc(0); },
+        async post(route, body) {
+            if (route === '/api/settings/get') return { settings: JSON.stringify(settings) };
+            if (route === '/api/settings/save') { Object.assign(settings, body); return { ok: true }; }
+            if (route === '/api/presets/save') {
+                await fs.writeFile(path.join(openaiDir, `${body.name}.json`), JSON.stringify(body.preset, null, 2));
+                return { ok: true };
+            }
+            throw new Error(`Unexpected POST ${route}`);
+        },
+    };
+
+    const plane = new StPresetsRegexQrPlane({ userDataRoot, stateRoot: root }, fakeHttp);
+
+    // 2a. Object format with folder, wrapped, flat, fallback script-<idx>, disable/enable/delete
+    const objRes = await plane.savePreset({
+        name: 'ObjCloned',
+        basePresetName: 'ObjBase',
+        presetScriptPatch: {
+            disable: ['wrapped-1', 'script-2'], // script-2 is UnnamedIdNode (idx 2)
+            enable: ['uuid-flat-2'],
+            delete: ['RemoveTarget'],
+        },
+        selectActive: false,
+        confirm: true,
+    });
+    assert.deepEqual(objRes.presetScriptPatched, {
+        enabled: 1,
+        disabled: 2,
+        deleted: 1,
+        cleared: false,
+        remainingCount: 3,
+    });
+    const savedObj = JSON.parse(await fs.readFile(path.join(openaiDir, 'ObjCloned.json'), 'utf8'));
+    assert.deepEqual(savedObj.extensions.tavern_helper.variables, { keepVar: 'untouched-obj' });
+    const s0 = savedObj.extensions.tavern_helper.scripts[0];
+    assert.equal(s0.enabled, false, 'outer wrapped item.enabled must sync');
+    assert.equal(s0.value.enabled, false);
+    assert.equal(s0.value.disabled, true);
+    const folderNode = savedObj.extensions.tavern_helper.scripts[1];
+    assert.equal(folderNode.scripts[0].enabled, true);
+    assert.equal(folderNode.scripts[0].disabled, false);
+    assert.equal(folderNode.value[0].value.enabled, false, 'script-2 fallback idx must match');
+    assert.equal(savedObj.extensions.tavern_helper.scripts.length, 2, 'deleted script must be removed');
+
+    // 2b. Tuple format preserving ['variables', ...]
+    const tupRes = await plane.savePreset({
+        name: 'TupleCloned',
+        basePresetName: 'TupleBase',
+        presetScriptPatch: {
+            disable: ['TupleScriptA'],
+            enable: ['tup-2'],
+        },
+        selectActive: false,
+        confirm: true,
+    });
+    assert.deepEqual(tupRes.presetScriptPatched, {
+        enabled: 1,
+        disabled: 1,
+        deleted: 0,
+        cleared: false,
+        remainingCount: 2,
+    });
+    const savedTuple = JSON.parse(await fs.readFile(path.join(openaiDir, 'TupleCloned.json'), 'utf8'));
+    assert.ok(Array.isArray(savedTuple.extensions.tavern_helper));
+    assert.deepEqual(savedTuple.extensions.tavern_helper[0], ['variables', { keepTupleVar: 42 }]);
+    assert.equal(savedTuple.extensions.tavern_helper[1][1][0].value.enabled, false);
+    assert.equal(savedTuple.extensions.tavern_helper[1][1][1].value.enabled, true);
+
+    // 2c. Legacy TavernHelper_scripts with clearAll
+    const legRes = await plane.savePreset({
+        name: 'LegacyCleared',
+        basePresetName: 'LegacyBase',
+        presetScriptPatch: { clearAll: true },
+        selectActive: false,
+        confirm: true,
+    });
+    assert.deepEqual(legRes.presetScriptPatched, {
+        enabled: 0,
+        disabled: 0,
+        deleted: 2,
+        cleared: true,
+        remainingCount: 0,
+    });
+    const savedLegacy = JSON.parse(await fs.readFile(path.join(openaiDir, 'LegacyCleared.json'), 'utf8'));
+    assert.deepEqual(savedLegacy.extensions.TavernHelper_scripts, []);
+});
+
+test('Round 5 (2): st.preset.apply(importFilePath) blocks differently named overwrite with NORA_PRESET_OVERWRITE_DENIED before snapshot/write unless overwriteExisting:true', async (t) => {
+    const { VanillaStControlPlane } = await import('../dist/st/vanilla-control-plane.js');
+
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'st-preset-overwrite-')));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const userDataRoot = path.join(root, 'default-user');
+    const openaiDir = path.join(userDataRoot, 'OpenAI Settings');
+    const uploadRoot = path.join(root, 'imports');
+    await fs.mkdir(openaiDir, { recursive: true });
+    await fs.mkdir(uploadRoot, { recursive: true });
+
+    await fs.writeFile(path.join(openaiDir, 'DreamV5.json'), JSON.stringify({ temperature: 0.7, prompts: [] }));
+    const otherImport = path.join(uploadRoot, 'CatGod.json');
+    await fs.writeFile(otherImport, JSON.stringify({ temperature: 1.2, prompts: [] }));
+    const sameStemImport = path.join(uploadRoot, 'dreamv5.json');
+    await fs.writeFile(sameStemImport, JSON.stringify({ temperature: 0.9, prompts: [] }));
+
+    let writeCalls = 0;
+    const settings = { main_api: 'openai', oai_settings: { preset_settings_openai: 'DreamV5' } };
+    const fakeHttp = {
+        async get() { return []; },
+        async download() { return Buffer.alloc(0); },
+        async post(route, body) {
+            if (route === '/api/settings/get') return { settings: JSON.stringify(settings), openai_setting_names: ['DreamV5'] };
+            if (route === '/api/presets/save') {
+                writeCalls += 1;
+                await fs.writeFile(path.join(openaiDir, `${body.name}.json`), JSON.stringify(body.preset));
+                return { ok: true };
+            }
+            if (route === '/api/settings/save') {
+                writeCalls += 1;
+                Object.assign(settings, body);
+                return { ok: true };
+            }
+            throw new Error(`Unexpected POST ${route}`);
+        },
+    };
+
+    const vanilla = new VanillaStControlPlane(
+        { baseUrl: 'http://127.0.0.1:8000', userDataRoot, stateRoot: root, uploadRoot, runtimeMode: 'vanilla-st', mcpRoot: root, projectRoot: root, stRoot: root, configPath: root },
+        fakeHttp,
+    );
+
+    // 1. Different stem + existing disk preset + overwriteExisting omitted -> NORA_PRESET_OVERWRITE_DENIED, zero writes/snapshots
+    await assert.rejects(
+        () => vanilla.applyPreset({ presetName: 'DreamV5', importFilePath: otherImport, confirm: true }),
+        (err) => err?.code === 'NORA_PRESET_OVERWRITE_DENIED' && /st\.preset\.save/i.test(err.message),
+    );
+    assert.equal(writeCalls, 0, 'Must throw NORA_PRESET_OVERWRITE_DENIED before any save call');
+    const snapDir = path.join(root, 'pre-edit-snapshots');
+    const snapExists = await fs.access(snapDir).then(() => true, () => false);
+    assert.equal(snapExists, false, 'Must throw NORA_PRESET_OVERWRITE_DENIED before capturing snapshot');
+
+    // 2. Different stem + new preset name (not on disk) -> allowed
+    const newRes = await vanilla.applyPreset({ presetName: 'BrandNewPreset', importFilePath: otherImport, confirm: true });
+    assert.equal(newRes.ok, true);
+    assert.equal(newRes.presetName, 'BrandNewPreset');
+
+    // 3. Same stem (case-insensitive) + existing disk preset -> allowed
+    const sameRes = await vanilla.applyPreset({ presetName: 'DreamV5', importFilePath: sameStemImport, confirm: true });
+    assert.equal(sameRes.ok, true);
+
+    // 4. Different stem + existing disk preset + overwriteExisting: true -> allowed
+    const forceRes = await vanilla.applyPreset({
+        presetName: 'DreamV5',
+        importFilePath: otherImport,
+        overwriteExisting: true,
+        confirm: true,
+    });
+    assert.equal(forceRes.ok, true);
+});

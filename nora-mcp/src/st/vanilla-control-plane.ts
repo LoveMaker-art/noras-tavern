@@ -1349,6 +1349,7 @@ export class VanillaStControlPlane {
   async applyPreset(request: {
     presetName: string;
     importFilePath?: string;
+    overwriteExisting?: boolean;
     temperature?: number;
     topP?: number;
     topK?: number;
@@ -1365,6 +1366,8 @@ export class VanillaStControlPlane {
     assertConfirmed(request.confirm);
     const safePresetName = assertSafeRelativeSegment(request.presetName.trim(), "presetName");
     let importedPreset: Record<string, unknown> | null = null;
+    let importedFileName: string | null = null;
+    let importedStem: string | null = null;
     let strippedEmptySensitiveKeys: string[] = [];
 
     if (request.importFilePath) {
@@ -1390,6 +1393,8 @@ export class VanillaStControlPlane {
       }
       assertNoSensitiveFields(cleanedPreset, "preset");
       importedPreset = cleanedPreset;
+      importedFileName = path.basename(resolved);
+      importedStem = path.parse(resolved).name.trim();
       strippedEmptySensitiveKeys = strippedKeys;
     }
 
@@ -1404,6 +1409,18 @@ export class VanillaStControlPlane {
     const diskExists = await fs.access(diskPresetPath).then(() => true, () => false);
     if (!request.importFilePath && !knownPresets.has(safePresetName) && !diskExists) {
       throw new NoraRequestError(`Preset '${safePresetName}' was not found.`, "NORA_PRESET_NOT_FOUND");
+    }
+    if (
+      request.importFilePath
+      && diskExists
+      && importedStem !== null
+      && importedStem.toLowerCase() !== safePresetName.toLowerCase()
+      && request.overwriteExisting !== true
+    ) {
+      throw new NoraRequestError(
+        `Refusing to overwrite existing preset '${safePresetName}' with differently named import file '${importedFileName || request.importFilePath}'. presetName is the target preset name that will be overwritten and activated (not a preserved base preset); pass overwriteExisting: true to force overwrite, or use st.preset.save(selectActive: false) to save a copy without switching the active preset.`,
+        "NORA_PRESET_OVERWRITE_DENIED",
+      );
     }
 
     let previousDiskPreset: Record<string, unknown> | null = null;

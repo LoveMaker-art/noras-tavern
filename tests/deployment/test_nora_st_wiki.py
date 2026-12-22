@@ -569,6 +569,45 @@ class NoraStWikiToolExecutionGuardTests(unittest.TestCase):
             ("terminal", {"command": "python3 -c \"from pathlib import Path; Path('/srv/default-user/a.json').open('w')\""}),
             ("terminal", {"command": "node -e \"require('fs').writeFileSync('/opt/data/tavern-state/x.json','{}')\""}),
             ("tool_call", {"name": "write_file", "arguments": {"path": "/opt/data/tavern-state/default-user/a.json", "content": "x"}}),
+            # Multi-line heredoc referencing tavern-state on one line and write/delete on another line
+            (
+                "terminal",
+                {
+                    "command": (
+                        "python3 - <<'PY'\n"
+                        "import os\n"
+                        "p = '/opt/data/tavern-state/vanilla-st/default-user/OpenAI Settings/foo.json'\n"
+                        "os.remove(p)\n"
+                        "PY"
+                    )
+                },
+            ),
+            (
+                "terminal",
+                {
+                    "command": (
+                        "python3 - <<'PY'\n"
+                        "from pathlib import Path\n"
+                        "p = Path('/opt/data/tavern-state/vanilla-st/default-user/settings.json')\n"
+                        "p.write_text('{}')\n"
+                        "PY"
+                    )
+                },
+            ),
+            # Cross-segment cd + rm / sed -i
+            ("terminal", {"command": "cd /opt/data/tavern-state/vanilla-st/default-user && rm -f foo.json"}),
+            ("terminal", {"command": "cd /opt/data && sed -i 's/a/b/' config.yaml"}),
+            (
+                "terminal",
+                {
+                    "command": (
+                        "python3 - <<'PY'\n"
+                        "p = '/opt/data/config.yaml'\n"
+                        "open(p, 'w').write('x')\n"
+                        "PY"
+                    )
+                },
+            ),
         ]
         for tool_name, args in blocked_writes:
             with self.subTest(blocked=tool_name, args=args):
@@ -591,6 +630,20 @@ class NoraStWikiToolExecutionGuardTests(unittest.TestCase):
             ("search_files", {"path": "/opt/data/tavern-state/vanilla-st/default-user/worlds", "pattern": "FAQ"}),
             ("terminal", {"command": "ls /opt/data/tavern-state/vanilla-st/default-user/characters 2>/dev/null"}),
             ("terminal", {"command": "python3 -c \"import json; d=json.load(open('/opt/data/tavern-state/vanilla-st/default-user/settings.json')); print(len(d) > 3)\""}),
+            # Legitimate read-only multi-line heredoc (even containing '>' comparison!)
+            (
+                "terminal",
+                {
+                    "command": (
+                        "python3 - <<'PY'\n"
+                        "import json\n"
+                        "d = json.load(open('/opt/data/tavern-state/vanilla-st/default-user/settings.json'))\n"
+                        "if len(d) > 3:\n"
+                        "    print(list(d.keys())[:5])\n"
+                        "PY"
+                    )
+                },
+            ),
         ]
         for tool_name, args in allowed_reads:
             with self.subTest(allowed=tool_name, args=args):

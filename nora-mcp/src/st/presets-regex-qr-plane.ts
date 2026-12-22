@@ -124,6 +124,13 @@ export interface PresetRegexPatchInput {
   clearAll?: boolean;
 }
 
+export interface PresetScriptPatchInput {
+  enable?: string[];
+  disable?: string[];
+  delete?: string[];
+  clearAll?: boolean;
+}
+
 export interface SavePresetRequest {
   name: string;
   apiId?: PresetApiId;
@@ -151,6 +158,7 @@ export interface SavePresetRequest {
   promptOrder?: Array<{ identifier: string; enabled: boolean }>;
   removePromptIdentifiers?: string[];
   presetRegexPatch?: PresetRegexPatchInput;
+  presetScriptPatch?: PresetScriptPatchInput;
   removeExtensionKeys?: string[];
   selectActive?: boolean;
   confirm?: boolean;
@@ -496,16 +504,17 @@ export function buildPresetL1Diagnostics(
   const extensionKeys = Object.keys(extensions);
 
   const helperScripts = extractTavernHelperScripts(extensions);
+  const omitHelperPreview = helperScripts.length > 15;
   const tavernHelperScripts = {
     count: helperScripts.length,
     enabledCount: helperScripts.filter((s) => s.enabled).length,
-    scripts: helperScripts.slice(0, 15).map((s) => ({
+    scripts: helperScripts.slice(0, 40).map((s) => ({
       id: s.id,
       name: s.name.slice(0, 80),
       enabled: s.enabled,
       contentChars: s.contentChars,
       ...(s.folder ? { folder: s.folder.slice(0, 60) } : {}),
-      preview: truncateText(s.content.replace(/\s+/g, " ").trim(), 80, "…").text,
+      ...(!omitHelperPreview ? { preview: truncateText(s.content.replace(/\s+/g, " ").trim(), 80, "…").text } : {}),
     })),
   };
 
@@ -1688,6 +1697,9 @@ export class StPresetsRegexQrPlane {
     if (request.presetRegexPatch !== undefined) {
       assertNoSensitiveFields(request.presetRegexPatch, "presetRegexPatch");
     }
+    if (request.presetScriptPatch !== undefined) {
+      assertNoSensitiveFields(request.presetScriptPatch, "presetScriptPatch");
+    }
 
     let current: Record<string, unknown> = {};
     let existingFound = false;
@@ -1864,6 +1876,156 @@ export class StPresetsRegexQrPlane {
       };
     }
 
+    // Apply presetScriptPatch (batch enable/disable/delete/clearAll preset TavernHelper scripts across object/tuple/TavernHelper_scripts & recursive folder trees)
+    let presetScriptPatched: { enabled: number; disabled: number; deleted: number; cleared: boolean; remainingCount: number } | undefined;
+    if (request.presetScriptPatch) {
+      const nextExts = isRecord(merged.extensions) ? structuredClone(merged.extensions) : {};
+      const patch = request.presetScriptPatch;
+      const delSet = new Set((patch.delete || []).map((t) => String(t).trim()).filter(Boolean));
+      const enSet = new Set((patch.enable || []).map((t) => String(t).trim()).filter(Boolean));
+      const disSet = new Set((patch.disable || []).map((t) => String(t).trim()).filter(Boolean));
+      const clearAll = patch.clearAll === true;
+
+      const stats = { enabled: 0, disabled: 0, deleted: 0, cleared: clearAll, remainingCount: 0 };
+      const counter = { value: 0 };
+
+      const countLeafScripts = (nodes: unknown, depth = 0): number => {
+        if (!Array.isArray(nodes) || depth > 16) return 0;
+        let total = 0;
+        for (const item of nodes) {
+          if (!isRecord(item)) continue;
+          if (item.type === "folder") {
+            total += countLeafScripts(item.scripts, depth + 1);
+            total += countLeafScripts(item.value, depth + 1);
+            continue;
+          }
+          if (
+            (item.type === "script" && isRecord(item.value))
+            || item.type === "script"
+            || "content" in item
+            || "enabled" in item
+            || "script" in item
+          ) {
+            total += 1;
+          }
+        }
+        return total;
+      };
+
+      const collectScriptTokens = (item: Record<string, unknown>, scriptObj: Record<string, unknown>, idx: number): string[] => {
+        const tokens: string[] = [];
+        for (const candidate of [
+          scriptObj.id,
+          item.id,
+          scriptObj.uuid,
+          item.uuid,
+          scriptObj.name,
+          item.name,
+          scriptObj.scriptName,
+          item.scriptName,
+          `script-${idx}`,
+        ]) {
+          if (typeof candidate === "string" && candidate.trim()) {
+            tokens.push(candidate.trim());
+          }
+        }
+        return tokens;
+      };
+
+      const patchNodeList = (nodes: unknown, depth = 0): unknown[] => {
+        if (!Array.isArray(nodes)) return [];
+        if (clearAll) {
+          stats.deleted += countLeafScripts(nodes, depth);
+          return [];
+        }
+        if (depth > 16) return nodes;
+        const out: unknown[] = [];
+        for (const item of nodes) {
+          if (!isRecord(item)) {
+            out.push(item);
+            continue;
+          }
+          if (item.type === "folder") {
+            const folderCopy: Record<string, unknown> = { ...item };
+            if (Array.isArray(folderCopy.scripts)) {
+              folderCopy.scripts = patchNodeList(folderCopy.scripts, depth + 1);
+            }
+            if (Array.isArray(folderCopy.value)) {
+              folderCopy.value = patchNodeList(folderCopy.value, depth + 1);
+            }
+            out.push(folderCopy);
+            continue;
+          }
+
+          const isWrapped = item.type === "script" && isRecord(item.value);
+          const isFlat = !isWrapped && (item.type === "script" || "content" in item || "enabled" in item || "script" in item);
+          if (!isWrapped && !isFlat) {
+            out.push(item);
+            continue;
+          }
+
+          const idx = counter.value;
+          counter.value += 1;
+          const itemCopy: Record<string, unknown> = { ...item };
+          const scriptObj: Record<string, unknown> = isWrapped
+            ? { ...(item.value as Record<string, unknown>) }
+            : itemCopy;
+          if (isWrapped) {
+            itemCopy.value = scriptObj;
+          }
+
+          const tokens = collectScriptTokens(itemCopy, scriptObj, idx);
+          if (delSet.size > 0 && tokens.some((t) => delSet.has(t))) {
+            stats.deleted += 1;
+            continue;
+          }
+          if (enSet.size > 0 && tokens.some((t) => enSet.has(t))) {
+            scriptObj.enabled = true;
+            if ("disabled" in scriptObj) scriptObj.disabled = false;
+            if (isWrapped) {
+              if ("enabled" in itemCopy) itemCopy.enabled = true;
+              if ("disabled" in itemCopy) itemCopy.disabled = false;
+            }
+            stats.enabled += 1;
+          }
+          if (disSet.size > 0 && tokens.some((t) => disSet.has(t))) {
+            scriptObj.enabled = false;
+            if ("disabled" in scriptObj) scriptObj.disabled = true;
+            if (isWrapped) {
+              if ("enabled" in itemCopy) itemCopy.enabled = false;
+              if ("disabled" in itemCopy) itemCopy.disabled = true;
+            }
+            stats.disabled += 1;
+          }
+          stats.remainingCount += 1;
+          out.push(itemCopy);
+        }
+        return out;
+      };
+
+      let handledTavernHelper = false;
+      if (Object.prototype.hasOwnProperty.call(nextExts, "tavern_helper")) {
+        const helper = nextExts.tavern_helper;
+        if (isRecord(helper) && Array.isArray(helper.scripts)) {
+          helper.scripts = patchNodeList(helper.scripts);
+          handledTavernHelper = true;
+        } else if (Array.isArray(helper)) {
+          for (const entry of helper) {
+            if (Array.isArray(entry) && entry.length >= 2 && entry[0] === "scripts" && Array.isArray(entry[1])) {
+              entry[1] = patchNodeList(entry[1]);
+              handledTavernHelper = true;
+            }
+          }
+        }
+      }
+      if (!handledTavernHelper && Array.isArray(nextExts.TavernHelper_scripts)) {
+        nextExts.TavernHelper_scripts = patchNodeList(nextExts.TavernHelper_scripts);
+      }
+
+      merged.extensions = nextExts;
+      presetScriptPatched = stats;
+    }
+
     const normalizeOrderEntries = (rawOrder: unknown): Array<{ identifier: string; enabled: boolean }> => {
       if (!Array.isArray(rawOrder)) return [];
       return rawOrder
@@ -2023,6 +2185,7 @@ export class StPresetsRegexQrPlane {
       ...(inheritedAllowlists ? { inheritedAllowlists } : {}),
       ...(patchedPromptIds.length > 0 ? { promptPatchesApplied: patchedPromptIds } : {}),
       ...(presetRegexPatched ? { presetRegexPatched } : {}),
+      ...(presetScriptPatched ? { presetScriptPatched } : {}),
       ...(removedExtensionKeys.length > 0 ? { removedExtensionKeys } : {}),
       promptCount: verifiedPrompts.length,
       selectedActive,

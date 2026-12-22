@@ -26,7 +26,7 @@
    - **重前端放行与防毁卡**：未放行经确认调 `st.character.manage({ action: "enable_card_runtime", avatar, confirm: true })`（`reloadRequired: true` 自然提醒刷新，不贴顶行横幅）；`CHARACTER_IN_GROUP_CHAT` 提示切回单聊停手；**严禁盲猜关删卡重前端正则**（`HEAVY_FRONTEND_REGEX_PROTECTED`，除非明确要求并传 `allowDisableHeavyFrontend: true`）。断联才转 `tavern-ops`。
 3. **按耗时动态后台异步分流（零前置深查首步直派）**：
    - **前台派单边界**：预计 **`<= 15~20s`** 轻活与**单条现成正则开关主会话直调**；玩家已确认且预计 **`> 25~30s`** 的重活（克隆精调 `100+` 块社区大预设、多卡体检、整卡创建、装扩展，或玩家确认的**多条美化正则定制编写与 `dry_run` 试跑**），有 `delegate_task` 时主会话**必须在首步立即直派 `delegate_task`**——**前台严禁先调 `st.preset.inspect` / `st.worldbook.inspect` 预查积木 ID，也严禁在 `context` 里代写长篇 JSON 补丁清单**，`goal` 与 `context` 合计严格 `<= 400` 字（只写角色/预设名、玩家目标与不改原预设等边界，禁预写大纲或承诺未落盘细节），确保前台 **5~12s 内完成派单释放回合**并预告“大概一两分钟、弄完前先别在旧页面点保存”（无 `delegate_task` 直调）。
-   - **后台子任务执行细则**：由后台自行读取目录，用 `st.preset.save`（`basePresetName` + `promptPatches` + `presetRegexPatch`）或逐条 `st.regex.manage(dry_run)` 验证落盘，回执交主会话提醒刷新。
+   - **后台子任务执行细则**：由后台自行读取目录，用 `st.preset.save`（`basePresetName` + `promptPatches` + `presetRegexPatch` + `presetScriptPatch`）或逐条 `st.regex.manage(dry_run)` 验证落盘，回执交主会话提醒刷新。
 4. **先安抚情绪、不念无异常清单 & 反馈兜底**：先接住情绪只说原因与下一步，不说运维词；写前确认（`confirm: true`）。平时绝不主动提反馈渠道；仅用户主动问反馈/找作者或同一故障连续排查 2 次未解决时，自然告知**「退回当前 ClawChat 聊天列表，找到平台官方助手 Milo」**或 **QQ 群 904830926**（不发复制模板、不端工单腔）。
 
 ## 4. 口头微调诺拉人设（`SOUL.md`）

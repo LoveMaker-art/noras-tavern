@@ -390,10 +390,11 @@ const postProcessingEnum = z.enum(["", "claude", "merge", "merge_tools", "semi",
 
 server.tool(
   "st.preset.apply",
-  "Select a Chat Completion preset and whitelisted sampling/reasoning parameters via read-merge-save without modifying model endpoints or extension switches. Optionally imports a preset JSON file from uploadRoot or configured inbound media roots first. Requires confirm: true.",
+  "Select a Chat Completion preset and whitelisted sampling/reasoning parameters via read-merge-save without modifying model endpoints or extension switches. Optionally imports a preset JSON file from uploadRoot or configured inbound media roots first (blocks overwriting a differently named existing preset unless overwriteExisting: true). Requires confirm: true.",
   {
     presetName: z.string().min(1).max(160),
     importFilePath: z.string().min(1).optional(),
+    overwriteExisting: z.boolean().optional(),
     temperature: z.number().min(0).max(5).optional(),
     topP: z.number().min(0).max(1).optional(),
     topK: z.number().int().min(0).max(500).optional(),
@@ -757,7 +758,7 @@ server.tool(
 
 server.tool(
   "st.preset.save",
-  "Create or merge-update a SillyTavern preset (sampling parameters, typed preset fields per apiId, optional basePresetName for clean Default or disk clone with whitelist inheritance, Prompt Manager blocks/ordering, atomic promptPatches, presetRegexPatch, and removeExtensionKeys) via /api/presets/save with unknown-key & secret blocking and readback verification. Requires confirm: true.",
+  "Create or merge-update a SillyTavern preset (sampling parameters, typed preset fields per apiId, optional basePresetName for clean Default or disk clone with whitelist inheritance, Prompt Manager blocks/ordering, atomic promptPatches, presetRegexPatch, presetScriptPatch, and removeExtensionKeys) via /api/presets/save with unknown-key & secret blocking and readback verification. Requires confirm: true.",
   {
     name: z.string().min(1).max(200),
     apiId: presetApiEnum.optional(),
@@ -809,6 +810,12 @@ server.tool(
     })).max(300).optional(),
     removePromptIdentifiers: z.array(z.string().min(1).max(160)).max(100).optional(),
     presetRegexPatch: z.object({
+      enable: z.array(z.string().min(1).max(200)).max(100).optional(),
+      disable: z.array(z.string().min(1).max(200)).max(100).optional(),
+      delete: z.array(z.string().min(1).max(200)).max(100).optional(),
+      clearAll: z.boolean().optional(),
+    }).optional(),
+    presetScriptPatch: z.object({
       enable: z.array(z.string().min(1).max(200)).max(100).optional(),
       disable: z.array(z.string().min(1).max(200)).max(100).optional(),
       delete: z.array(z.string().min(1).max(200)).max(100).optional(),

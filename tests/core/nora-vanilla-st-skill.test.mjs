@@ -2994,3 +2994,54 @@ test('post-import-play-and-diagnostic-loop (Round 4 live-test latency tightening
         assert.match(text, /st\.worldbook\.inspect/, `${label} must also prohibit foreground pre-calling st.worldbook.inspect before delegating`);
     }
 });
+
+test('post-import-play-and-diagnostic-loop (Round 5 forensic closure): presetScriptPatch, st.preset.apply overwriteExisting/NORA_PRESET_OVERWRITE_DENIED, heredoc guard & docs sync within budgets', () => {
+    const agents = read('nora/AGENTS.md');
+    const tavernSkill = read('nora/skills/creative/tavern/SKILL.md');
+    const companionRef = read('nora/skills/creative/tavern/references/companionship-and-troubleshoot.md');
+    const presetsRef = read('nora/skills/creative/tavern/references/appearance-and-presets.md');
+    const cardFinder = read('nora/skills/creative/tavern/references/card-finder-and-import.md');
+    const toolMap = read('nora/skills/creative/tavern/references/tool-map.md');
+    const noraMcpReadme = read('nora-mcp/README.md');
+    const adr0023 = read('docs/adr/0023-lossless-bounded-folding-and-one-call-play-snapshot.md');
+
+    // Budgets & AGENTS.md decoupling strictly preserved
+    const agentsLines = agents.replace(/\r\n/g, '\n').trimEnd().split('\n');
+    assert.ok(agentsLines.length <= 30, `nora/AGENTS.md exceeds 30 lines: ${agentsLines.length}`);
+    assert.ok(agents.length <= 2200, `nora/AGENTS.md exceeds 2200 chars: ${agents.length}`);
+    assert.doesNotMatch(agents, /\bst\.[a-z0-9_.]+\b/, 'nora/AGENTS.md must not hardcode concrete st.* tool names');
+    assert.ok(Buffer.byteLength(cardFinder, 'utf8') <= 7892);
+    assert.ok(Buffer.byteLength(companionRef, 'utf8') <= 8192);
+    assert.ok(Buffer.byteLength(presetsRef, 'utf8') <= 8192);
+    assert.ok(Buffer.byteLength(toolMap, 'utf8') <= 8192);
+
+    // presetScriptPatch documented across skill, references, README, and ADR 0023
+    for (const [label, text] of [
+        ['tavern/SKILL.md', tavernSkill],
+        ['appearance-and-presets.md', presetsRef],
+        ['companionship-and-troubleshoot.md', companionRef],
+        ['tool-map.md', toolMap],
+        ['nora-mcp/README.md', noraMcpReadme],
+        ['ADR 0023', adr0023],
+    ]) {
+        assert.ok(text.includes('presetScriptPatch'), `${label} must document st.preset.save presetScriptPatch`);
+    }
+
+    // st.preset.apply overwriteExisting / NORA_PRESET_OVERWRITE_DENIED documented
+    for (const [label, text] of [
+        ['tavern/SKILL.md', tavernSkill],
+        ['appearance-and-presets.md', presetsRef],
+        ['tool-map.md', toolMap],
+        ['nora-mcp/README.md', noraMcpReadme],
+        ['ADR 0023', adr0023],
+    ]) {
+        assert.ok(
+            text.includes('NORA_PRESET_OVERWRITE_DENIED') || text.includes('overwriteExisting'),
+            `${label} must document st.preset.apply overwriteExisting / NORA_PRESET_OVERWRITE_DENIED guard`,
+        );
+    }
+
+    assert.ok(adr0023.includes('presetScriptPatched'), 'ADR 0023 must document presetScriptPatched receipt');
+    assert.ok(adr0023.includes('NORA_PRESET_OVERWRITE_DENIED'), 'ADR 0023 must document NORA_PRESET_OVERWRITE_DENIED');
+    assert.match(adr0023, /heredoc|跨行|跨段/, 'ADR 0023 must document cross-line heredoc & cd && rm guard in tool_execution');
+});

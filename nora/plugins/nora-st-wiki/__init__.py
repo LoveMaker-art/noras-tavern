@@ -987,10 +987,35 @@ def _is_managed_script_segment(segment: str) -> bool:
     return bool(_MANAGED_SCRIPT_RE.search(segment))
 
 
+_HEREDOC_START_RE = re.compile(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?")
+_NON_SHELL_INTERP_RE = re.compile(r"\b(?:python(?:\d+(?:\.\d+)?)?|node|nodejs|ruby|perl|php)\b", re.I)
+
+
+def _strip_non_shell_heredoc_bodies(text: str) -> str:
+    """Keep heredoc header lines for shell-level checks while stripping non-shell
+    (e.g. python/node) heredoc body lines so comparisons like `len(d) > 3` do not
+    false-positive as shell redirections. Script write APIs are still scanned on
+    the full unstripped text."""
+    lines = text.splitlines()
+    kept: list[str] = []
+    end_marker: str | None = None
+    for line in lines:
+        if end_marker is not None:
+            if line.strip() == end_marker:
+                end_marker = None
+            continue
+        kept.append(line)
+        match = _HEREDOC_START_RE.search(line)
+        if match and _NON_SHELL_INTERP_RE.search(line):
+            end_marker = match.group(1)
+    return "\n".join(kept)
+
+
 def _has_terminal_write_intent(segment: str) -> bool:
     if _SCRIPT_WRITE_API_RE.search(segment):
         return True
-    unquoted = _HARMLESS_REDIRECT_RE.sub(" ", _strip_quoted_literals(segment))
+    shell_only = _strip_non_shell_heredoc_bodies(segment)
+    unquoted = _HARMLESS_REDIRECT_RE.sub(" ", _strip_quoted_literals(shell_only))
     if _SHELL_REDIRECT_RE.search(unquoted):
         return True
     if _SHELL_WRITE_CMD_RE.search(unquoted):
@@ -1115,13 +1140,14 @@ def _evaluate_tool_block(eff_name: str, eff_args: Mapping) -> str | None:
                 "Passive terminal sleep >= 10s is blocked by host safety guard.",
             )
 
-        if workdir and _matches_secret_path(workdir):
+        if (workdir and _matches_secret_path(workdir)) or (command and _matches_secret_path(command)):
             return _block_response(
                 "NORA_SECRET_ACCESS_BLOCKED",
                 eff_name,
                 "Direct access to secret files or private keys is blocked by host safety guard.",
             )
 
+        unmanaged_segments: list[str] = []
         for segment in _split_shell_segments(command):
             if _matches_secret_path(segment):
                 return _block_response(
@@ -1131,6 +1157,7 @@ def _evaluate_tool_block(eff_name: str, eff_args: Mapping) -> str | None:
                 )
             if _is_managed_script_segment(segment):
                 continue
+            unmanaged_segments.append(segment)
             combined = f"{workdir} {segment}" if workdir else segment
             if _CONFIG_YAML_RE.search(combined) and _has_terminal_write_intent(segment):
                 return _block_response(
@@ -1139,6 +1166,22 @@ def _evaluate_tool_block(eff_name: str, eff_args: Mapping) -> str | None:
                     "Unmanaged terminal modification of config.yaml is blocked; use managed operational scripts.",
                 )
             if _TAVERN_STATE_RE.search(combined) and _has_terminal_write_intent(segment):
+                return _block_response(
+                    "NORA_TAVERN_STATE_WRITE_BLOCKED",
+                    eff_name,
+                    "Direct terminal writes to tavern-state/default-user are blocked; use st-mcp transactional tools.",
+                )
+
+        if unmanaged_segments:
+            unmanaged_parts = ([workdir] if workdir else []) + unmanaged_segments
+            unmanaged_blob = "\n".join(unmanaged_parts)
+            if _CONFIG_YAML_RE.search(unmanaged_blob) and _has_terminal_write_intent(unmanaged_blob):
+                return _block_response(
+                    "NORA_HOST_CONFIG_WRITE_BLOCKED",
+                    eff_name,
+                    "Unmanaged terminal modification of config.yaml is blocked; use managed operational scripts.",
+                )
+            if _TAVERN_STATE_RE.search(unmanaged_blob) and _has_terminal_write_intent(unmanaged_blob):
                 return _block_response(
                     "NORA_TAVERN_STATE_WRITE_BLOCKED",
                     eff_name,
