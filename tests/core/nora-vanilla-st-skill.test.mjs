@@ -2788,4 +2788,37 @@ test('post-import-play-and-diagnostic-loop (Stage 2 / US-001 & US-004): st.play.
     assert.match(noraReadme, /st\.play\.snapshot|一步.*导玩/);
     assert.match(noraReadme, /防剧透|剧透/);
     assert.match(noraReadme, /接话气泡|快慢/);
+
+    // 6. Stage 1.3 & 2.3 blind-test fixes: voice-echo first-hop interim bubble alignment, mandatory first-tool-call bubble, and st.preset.save(basePresetName)
+    assert.match(voiceEcho, /凡需调工具查改先顺手接一句短话（无状态图标）/);
+    assert.match(voiceEcho, /凡需调工具查改先接一句无图标短话/);
+
+    // Hard first-hop interim bubble rule across AGENTS.md, SKILL.md, companionship-and-troubleshoot.md
+    assert.match(agents, /凡需调工具.*必.*接话|第\s*1\s*次.*工具.*必.*无图标/);
+    assert.match(agents, /纯闲聊.*不发|仅.*memory.*不发/);
+    for (const [label, text] of [
+        ['tavern/SKILL.md', tavernSkill],
+        ['companionship-and-troubleshoot.md', companionRef],
+    ]) {
+        assert.match(text, /skill_view[\s\S]{0,40}tool_describe[\s\S]{0,40}st_wiki_search/, `${label} must include first-step skill_view/tool_describe/st_wiki_search in mandatory first-hop interim bubble`);
+        assert.match(text, /必须.*先附\s*1\s*句|同轮必须/, `${label} must enforce mandatory first-hop interim bubble`);
+        assert.match(text, /每轮.*(?:限|最多).*1\s*句/, `${label} must cap interim bubble to 1 sentence at start of turn`);
+        assert.match(text, /纯闲聊[\s\S]{0,20}memory[\s\S]{0,12}不发/, `${label} must exempt plain chat or tail-only memory from interim bubble`);
+    }
+
+    // basePresetName documented across skills, nora-mcp/README.md, and ADR 0023
+    for (const [label, text] of [
+        ['tavern/SKILL.md', tavernSkill],
+        ['companionship-and-troubleshoot.md', companionRef],
+        ['appearance-and-presets.md', presetsRef],
+        ['tool-map.md', toolMap],
+        ['nora-mcp/README.md', read('nora-mcp/README.md')],
+        ['docs/adr/0023', adr0023],
+    ]) {
+        assert.ok(text.includes('basePresetName'), `${label} must document st.preset.save basePresetName`);
+    }
+    assert.match(presetsRef, /basePresetName:\s*["']Default["']/);
+    assert.match(adr0023, /buildOpenAiPresetOaiPatch/);
+    assert.match(adr0023, /preset_allowed_regex/);
+    assert.match(adr0023, /nora-voice-echo/);
 });

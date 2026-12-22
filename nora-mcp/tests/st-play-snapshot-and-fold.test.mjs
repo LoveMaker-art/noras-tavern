@@ -1023,3 +1023,214 @@ test('Stage 1 deep-review edge guards: preset identifier/L1/scriptName/maxChars<
     assert.equal(snapFallbackText.includes(fakeFieldKey), false, 'fallbackFromOai must strip api_key field in prompts');
     assert.equal(snapFallbackText.includes(fakeInlineToken), false, 'fallbackFromOai must redact inline secret tokens in prompts');
 });
+
+test('Stage 1.3: buildOpenAiPresetOaiPatch clears residual heavy-preset extensions/flags and st.preset.save(basePresetName) supports clean Default & community clone with dual whitelist inheritance', async (t) => {
+    const { buildOpenAiPresetOaiPatch } = await import('../dist/st/st-helpers.js');
+    const { StPresetsRegexQrPlane } = await import('../dist/st/presets-regex-qr-plane.js');
+
+    // 1. buildOpenAiPresetOaiPatch resets omitted extensions/function_calling/post_processing/prefill fields cleanly without touching connection
+    assert.deepEqual(buildOpenAiPresetOaiPatch('Any', null), { preset_settings_openai: 'Any' });
+    const cleanPatch = buildOpenAiPresetOaiPatch('Default', {
+        temperature: 0.9,
+        prompts: [{ identifier: 'main', name: 'Main', role: 'system', content: 'hi' }],
+    });
+    assert.equal(cleanPatch.preset_settings_openai, 'Default');
+    assert.deepEqual(cleanPatch.extensions, {});
+    assert.equal(cleanPatch.function_calling, false);
+    assert.equal(cleanPatch.custom_prompt_post_processing, '');
+    assert.equal(cleanPatch.assistant_prefill, '');
+    assert.equal(cleanPatch.assistant_impersonation, '');
+    assert.equal(cleanPatch.continue_prefill, false);
+    assert.equal('custom_url' in cleanPatch, false);
+    assert.equal('openai_model' in cleanPatch, false);
+
+    // Explicitly declared preset values are preserved
+    const richPatch = buildOpenAiPresetOaiPatch('CatGod', {
+        function_calling: true,
+        custom_prompt_post_processing: 'merge',
+        assistant_prefill: '<start>',
+        assistant_impersonation: '<imp>',
+        continue_prefill: true,
+        extensions: { SPreset: { enabled: true } },
+    });
+    assert.equal(richPatch.function_calling, true);
+    assert.equal(richPatch.custom_prompt_post_processing, 'merge');
+    assert.equal(richPatch.assistant_prefill, '<start>');
+    assert.equal(richPatch.assistant_impersonation, '<imp>');
+    assert.equal(richPatch.continue_prefill, true);
+    assert.deepEqual(richPatch.extensions, { SPreset: { enabled: true } });
+
+    // 2. st.preset.save with basePresetName: "Default" (case-insensitive) & community clone + whitelist inheritance
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'st-preset-base-')));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const userDataRoot = path.join(root, 'default-user');
+    const oaiDir = path.join(userDataRoot, 'OpenAI Settings');
+    await fs.mkdir(oaiDir, { recursive: true });
+
+    // Seed Default.json with small upstream context/tokens (4095/300) and NO extensions
+    await fs.writeFile(
+        path.join(oaiDir, 'Default.json'),
+        JSON.stringify({
+            temperature: 1,
+            openai_max_context: 4095,
+            openai_max_tokens: 300,
+            prompts: [
+                { identifier: 'main', name: 'Main Prompt', role: 'system', system_prompt: true, content: 'Default main' },
+            ],
+            prompt_order: [{ character_id: 100001, order: [{ identifier: 'main', enabled: true }] }],
+        }),
+    );
+
+    // Seed an already-polluted target preset to verify basePresetName overrides even when target exists
+    await fs.writeFile(
+        path.join(oaiDir, 'AlreadyDirty.json'),
+        JSON.stringify({
+            temperature: 0.5,
+            function_calling: true,
+            extensions: { SPreset: { enabled: true, stale: 'dirty' } },
+            prompts: Array.from({ length: 40 }, (_, i) => ({ identifier: `dirty_${i}`, name: `Dirty ${i}`, role: 'system', content: 'dirty' })),
+        }),
+    );
+
+    // Seed a heavy community preset CatGod.json on disk
+    await fs.writeFile(
+        path.join(oaiDir, 'CatGod.json'),
+        JSON.stringify({
+            temperature: 0.95,
+            openai_max_context: 65536,
+            openai_max_tokens: 4096,
+            function_calling: true,
+            custom_prompt_post_processing: 'merge',
+            prompts: [
+                { identifier: 'cat_main', name: 'CatGod Main', role: 'system', content: 'CatGod core' },
+                { identifier: 'cat_style', name: 'CatGod Style', role: 'system', content: 'Style guide' },
+            ],
+            prompt_order: [{ character_id: 100001, order: [{ identifier: 'cat_main', enabled: true }, { identifier: 'cat_style', enabled: true }] }],
+            extensions: {
+                SPreset: { enabled: true, mode: 'story' },
+                regex_scripts: [{ id: 'rx-cat', scriptName: 'CatRegex', findRegex: '/a/g', replaceString: 'b', disabled: false }],
+                tavern_helper: { scripts: [{ type: 'script', value: { id: 'th-cat', name: 'CatHelper', enabled: true, content: 'console.log(1);' } }] },
+            },
+        }),
+    );
+
+    // Active settings are polluted by a heavy preset (SPreset + function_calling + prefill) with 32768/4096 context
+    let liveSettings = {
+        main_api: 'openai',
+        oai_settings: {
+            preset_settings_openai: 'DirtyHeavyActive',
+            custom_url: 'https://api.example.com/v1',
+            openai_model: 'deepseek-chat',
+            openai_max_context: 32768,
+            openai_max_tokens: 4096,
+            function_calling: true,
+            custom_prompt_post_processing: 'strict',
+            assistant_prefill: '<dirty_prefill>',
+            assistant_impersonation: '<dirty_imp>',
+            continue_prefill: true,
+            prompts: Array.from({ length: 50 }, (_, i) => ({ identifier: `ghost_${i}`, name: `Ghost ${i}`, role: 'system', content: 'ghost' })),
+            extensions: { SPreset: { enabled: true, ghost: true } },
+        },
+        extension_settings: {
+            preset_allowed_regex: { openai: ['CatGod'] },
+            tavern_helper: {
+                script: {
+                    enabled: { global: true, characters: [], presets: ['CatGod'] },
+                    popuped: { characters: [], presets: ['CatGod'] },
+                },
+            },
+        },
+    };
+
+    const fakeHttp = {
+        post: async (endpoint, body) => {
+            if (endpoint === '/api/settings/get') return { settings: JSON.stringify(liveSettings) };
+            if (endpoint === '/api/settings/save') {
+                liveSettings = structuredClone(body);
+                return { ok: true };
+            }
+            if (endpoint === '/api/presets/save') {
+                await fs.writeFile(path.join(oaiDir, `${body.name}.json`), JSON.stringify(body.preset, null, 2));
+                return { name: body.name };
+            }
+            return {};
+        },
+    };
+
+    const plane = new StPresetsRegexQrPlane({ userDataRoot, stateRoot: root }, fakeHttp);
+
+    // 2a. basePresetName: "default" (case-insensitive) produces clean 12-block/Default base, zero SPreset, preserves 32768/4096, and clears oai_settings on selectActive
+    const cleanRes = await plane.savePreset({
+        name: 'CleanNovelPreset',
+        basePresetName: 'default',
+        sampling: { temperature: 0.75 },
+        selectActive: true,
+        confirm: true,
+    });
+    assert.equal(cleanRes.ok, true);
+    assert.equal(cleanRes.selectedActive, true);
+    const savedClean = JSON.parse(await fs.readFile(path.join(oaiDir, 'CleanNovelPreset.json'), 'utf8'));
+    assert.deepEqual(savedClean.extensions, {});
+    assert.equal(savedClean.function_calling, false);
+    assert.equal(savedClean.custom_prompt_post_processing, '');
+    assert.equal(savedClean.assistant_prefill, '');
+    assert.equal(savedClean.temperature, 0.75);
+    assert.equal(savedClean.openai_max_context, 32768, 'Must preserve larger valid oai_settings context instead of dropping to 4095');
+    assert.equal(savedClean.openai_max_tokens, 4096, 'Must preserve larger valid oai_settings max_tokens instead of dropping to 300');
+    assert.equal(savedClean.prompts.some((p) => String(p.identifier).startsWith('ghost_')), false, 'Must not inherit ghost prompts from active dirty oai_settings');
+
+    // Verify liveSettings.oai_settings was completely scrubbed of SPreset/function_calling/prefill while keeping connection intact
+    assert.equal(liveSettings.oai_settings.preset_settings_openai, 'CleanNovelPreset');
+    assert.deepEqual(liveSettings.oai_settings.extensions, {});
+    assert.equal(liveSettings.oai_settings.function_calling, false);
+    assert.equal(liveSettings.oai_settings.custom_prompt_post_processing, '');
+    assert.equal(liveSettings.oai_settings.assistant_prefill, '');
+    assert.equal(liveSettings.oai_settings.assistant_impersonation, '');
+    assert.equal(liveSettings.oai_settings.continue_prefill, false);
+    assert.equal(liveSettings.oai_settings.custom_url, 'https://api.example.com/v1');
+    assert.equal(liveSettings.oai_settings.openai_model, 'deepseek-chat');
+
+    // 2b. Overwriting an ALREADY EXISTING dirty preset with basePresetName: "Default" replaces it with clean base
+    await plane.savePreset({
+        name: 'AlreadyDirty',
+        basePresetName: 'Default',
+        confirm: true,
+    });
+    const rebuiltDirty = JSON.parse(await fs.readFile(path.join(oaiDir, 'AlreadyDirty.json'), 'utf8'));
+    assert.deepEqual(rebuiltDirty.extensions, {});
+    assert.equal(rebuiltDirty.function_calling, false);
+    assert.equal(rebuiltDirty.prompts.some((p) => String(p.identifier).startsWith('dirty_')), false);
+
+    // 2c. Cloning a community preset by basePresetName clones strictly from disk + inherits preset_allowed_regex & tavern_helper.script.{enabled,popuped}.presets atomically with selectActive: true
+    const clonedRes = await plane.savePreset({
+        name: 'CatGod_ForCardA',
+        basePresetName: 'CatGod',
+        sampling: { temperature: 0.7 },
+        selectActive: true,
+        confirm: true,
+    });
+    assert.equal(clonedRes.ok, true);
+    assert.equal(clonedRes.selectedActive, true);
+    const savedClone = JSON.parse(await fs.readFile(path.join(oaiDir, 'CatGod_ForCardA.json'), 'utf8'));
+    assert.equal(savedClone.temperature, 0.7);
+    assert.equal(savedClone.extensions.SPreset.mode, 'story');
+    assert.equal(savedClone.prompts.length, 2);
+    assert.equal(savedClone.prompts[0].identifier, 'cat_main');
+    // Both selectActive AND all 3 whitelist arrays must be present without clobbering each other
+    assert.equal(liveSettings.oai_settings.preset_settings_openai, 'CatGod_ForCardA');
+    assert.deepEqual(liveSettings.extension_settings.preset_allowed_regex.openai, ['CatGod', 'CatGod_ForCardA']);
+    assert.deepEqual(liveSettings.extension_settings.tavern_helper.script.enabled.presets, ['CatGod', 'CatGod_ForCardA']);
+    assert.deepEqual(liveSettings.extension_settings.tavern_helper.script.popuped.presets, ['CatGod', 'CatGod_ForCardA']);
+
+    // 2d. Missing basePresetName throws NORA_PRESET_NOT_FOUND
+    await assert.rejects(
+        plane.savePreset({ name: 'MissingClone', basePresetName: 'NoSuchPreset', confirm: true }),
+        { code: 'NORA_PRESET_NOT_FOUND' },
+    );
+
+    // 2e. server.ts registers basePresetName on st.preset.save schema
+    const serverSrc = await fs.readFile(path.join(mcpRoot, 'src', 'server.ts'), 'utf8');
+    const saveIdx = serverSrc.indexOf('"st.preset.save"');
+    assert.ok(saveIdx > 0);
+    assert.match(serverSrc.slice(saveIdx, saveIdx + 1200), /\bbasePresetName\b/);
+});

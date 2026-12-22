@@ -473,6 +473,13 @@ export function buildOpenAiPresetOaiPatch(
     }
     patch[oaiKey] = structuredClone(presetData[presetKey]);
   }
+  // Explicitly clear heavy-preset protocol/extension residues when omitted by target preset
+  if (patch.extensions === undefined) patch.extensions = {};
+  if (patch.function_calling === undefined) patch.function_calling = false;
+  if (patch.custom_prompt_post_processing === undefined) patch.custom_prompt_post_processing = "";
+  if (patch.assistant_prefill === undefined) patch.assistant_prefill = "";
+  if (patch.assistant_impersonation === undefined) patch.assistant_impersonation = "";
+  if (patch.continue_prefill === undefined) patch.continue_prefill = false;
   return patch;
 }
 

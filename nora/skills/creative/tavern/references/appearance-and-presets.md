@@ -14,7 +14,7 @@
 3. **白名单安全写入**：
    - 美化与界面开关：`st.appearance.update`（39 项白名单字段 + `confirm: true`）；
    - 主题管理：`st.theme.manage`（`save` 自动水合完整主题底板 / `delete` / `apply` + `confirm: true`）；
-   - **预设新建／微调优先用 `st.preset.save`**：写防油腻／文风预设时，直接调用 `st.preset.save`（传入 `sampling`、`prompts`、`promptOrder` + `confirm: true`，新建预设自动无损继承当前生效或官方默认完整积木底板并返回 `activeSummary`）配合 `st.preset.apply`（`presetName` + `confirm: true`）生效；导入外部 `.json` 预设直接用 `st.preset.apply`（`importFilePath` + `confirm: true`），空占位敏感字段会自动安全剥离；恢复内置默认或导出脱敏 JSON 用 `st.preset.manage`（`restore` / `export`）。
+   - **预设新建／微调优先用 `st.preset.save`**：写防油腻／文风预设或另存预设时，直接调用 `st.preset.save`（传入 `sampling`、`prompts`、`promptOrder` + `confirm: true`）配合 `st.preset.apply`（`presetName` + `confirm: true`）生效。**新建干净预设替代报错重预设时必传 `basePresetName: "Default"`**（直取官方 12 块干净底板、强制 `extensions: {}` 与 `function_calling: false`，绝不混入当前激活脏预设的 `SPreset` 残留且保留合理上下文/最大回复上限）；**基于既有社区预设另存微调时传 `basePresetName: "<原预设名>"`**（从磁盘干净克隆并自动继承 `preset_allowed_regex` 与 `tavern_helper` 预设白名单）；未传 `basePresetName` 时兼容既有默认水合。导入外部 `.json` 预设直接用 `st.preset.apply`（`importFilePath` + `confirm: true`），空占位敏感字段会自动安全剥离；恢复内置默认或导出脱敏 JSON 用 `st.preset.manage`（`restore` / `export`）。
    - 所有写入工具严格执行“先读 → 白名单合并 → 写盘 → 回读”，100% 保留模型地址、API 密钥与无关插件开关；回执返回 `verified: true` 后严禁用 Python/Shell 复查磁盘。
 4. **界面语言事实与网页自操指路边界**：
    - SillyTavern 首次打开自动跟随手机／浏览器语言（同步入口 `?lang=` 参数），可在「用户设置 → 语言」手动切换。

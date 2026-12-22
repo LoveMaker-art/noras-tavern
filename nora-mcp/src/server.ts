@@ -754,10 +754,11 @@ server.tool(
 
 server.tool(
   "st.preset.save",
-  "Create or merge-update a SillyTavern preset (sampling parameters, typed preset fields per apiId, and Prompt Manager blocks/ordering) via /api/presets/save with unknown-key & secret blocking and readback verification. Requires confirm: true.",
+  "Create or merge-update a SillyTavern preset (sampling parameters, typed preset fields per apiId, optional basePresetName for clean Default or disk clone with whitelist inheritance, and Prompt Manager blocks/ordering) via /api/presets/save with unknown-key & secret blocking and readback verification. Requires confirm: true.",
   {
     name: z.string().min(1).max(200),
     apiId: presetApiEnum.optional(),
+    basePresetName: z.string().trim().min(1).max(200).optional(),
     preset: stPresetPatchSchema.optional(),
     sampling: z.object({
       temperature: z.number().min(0).max(5).optional(),

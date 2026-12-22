@@ -108,6 +108,7 @@ export interface PromptBlockInput {
 export interface SavePresetRequest {
   name: string;
   apiId?: PresetApiId;
+  basePresetName?: string;
   preset?: Record<string, unknown>;
   sampling?: {
     temperature?: number;
@@ -1383,10 +1384,88 @@ export class StPresetsRegexQrPlane {
     };
   }
 
+  private async buildPresetBaseFromName(
+    apiId: PresetApiId,
+    safeBaseName: string,
+  ): Promise<Record<string, unknown>> {
+    if (apiId === "openai" && safeBaseName.toLowerCase() === "default") {
+      const diskDefault = (await this.readPresetFileSafe("openai", safeBaseName))
+        ?? (safeBaseName !== "Default" ? await this.readPresetFileSafe("openai", "Default") : null);
+      const base: Record<string, unknown> = {
+        ...structuredClone(ST_OPENAI_DEFAULT_PRESET),
+        ...(diskDefault ? structuredClone(diskDefault) : {}),
+      };
+      if (!Array.isArray(base.prompts) || base.prompts.length === 0) {
+        base.prompts = structuredClone(ST_OPENAI_DEFAULT_PRESET.prompts);
+      }
+      if (!Array.isArray(base.prompt_order) || base.prompt_order.length === 0) {
+        base.prompt_order = structuredClone(ST_OPENAI_DEFAULT_PRESET.prompt_order);
+      }
+      // Guarantee 100% clean base with zero third-party extensions or tool-calling/prefill residue
+      base.extensions = {};
+      base.function_calling = false;
+      base.custom_prompt_post_processing = "";
+      base.assistant_prefill = "";
+      base.assistant_impersonation = "";
+      base.continue_prefill = false;
+
+      // Preserve larger valid context/max_tokens from current oai_settings if Default.json has small defaults (e.g. 4095/300)
+      let currentSettings: Record<string, unknown> = {};
+      try {
+        currentSettings = (await readStSettings(this.http)).settings;
+      } catch {
+        currentSettings = {};
+      }
+      const curOai = isRecord(currentSettings.oai_settings) ? currentSettings.oai_settings : {};
+      const curMaxCtx = typeof curOai.openai_max_context === "number" && Number.isFinite(curOai.openai_max_context)
+        ? curOai.openai_max_context
+        : 0;
+      const curMaxTok = typeof curOai.openai_max_tokens === "number" && Number.isFinite(curOai.openai_max_tokens)
+        ? curOai.openai_max_tokens
+        : 0;
+      const baseMaxCtx = typeof base.openai_max_context === "number" && Number.isFinite(base.openai_max_context)
+        ? base.openai_max_context
+        : 0;
+      const baseMaxTok = typeof base.openai_max_tokens === "number" && Number.isFinite(base.openai_max_tokens)
+        ? base.openai_max_tokens
+        : 0;
+      if (baseMaxCtx <= 4096 && curMaxCtx > baseMaxCtx && curMaxCtx <= 2000000) {
+        base.openai_max_context = curMaxCtx;
+      }
+      if (baseMaxTok <= 512 && curMaxTok > baseMaxTok && curMaxTok <= 128000) {
+        base.openai_max_tokens = curMaxTok;
+      }
+      return base;
+    }
+
+    const folder = this.presetFolder(apiId);
+    let parsed: unknown;
+    try {
+      const basePath = await resolveInsideRoot(folder, `${safeBaseName}.json`, { rejectSymlinkLeaf: true });
+      parsed = JSON.parse(await fs.readFile(basePath, "utf8"));
+    } catch {
+      throw new NoraRequestError(
+        `Base preset '${safeBaseName}' not found for apiId '${apiId}'.`,
+        "NORA_PRESET_NOT_FOUND",
+      );
+    }
+    if (!isRecord(parsed)) {
+      throw new NoraRequestError(
+        `Base preset '${safeBaseName}' is not a valid JSON object.`,
+        "NORA_PRESET_INVALID",
+      );
+    }
+    const { sanitized } = stripSensitiveFields(parsed);
+    return isRecord(sanitized) ? structuredClone(sanitized) : {};
+  }
+
   async savePreset(request: SavePresetRequest): Promise<Record<string, unknown>> {
     assertConfirmed(request.confirm);
     const apiId = request.apiId || "openai";
     const safeName = assertSafeRelativeSegment(request.name.trim(), "preset name");
+    const safeBaseName = typeof request.basePresetName === "string" && request.basePresetName.trim().length > 0
+      ? assertSafeRelativeSegment(request.basePresetName.trim(), "base preset name")
+      : null;
     const folder = this.presetFolder(apiId);
 
     if (request.preset !== undefined) {
@@ -1416,7 +1495,9 @@ export class StPresetsRegexQrPlane {
       // New preset — hydrate lossless base from active/default template
     }
 
-    const basePreset = existingFound ? current : await this.buildNewPresetBase(apiId);
+    const basePreset = safeBaseName
+      ? await this.buildPresetBaseFromName(apiId, safeBaseName)
+      : (existingFound ? current : await this.buildNewPresetBase(apiId));
     const merged: Record<string, unknown> = {
       ...structuredClone(basePreset),
       ...(request.preset ? structuredClone(request.preset) : {}),
@@ -1548,10 +1629,26 @@ export class StPresetsRegexQrPlane {
       throw new NoraRequestError("Saved preset failed readback verification.", "NORA_PRESET_VERIFY_FAILED");
     }
 
+    const inheritWhitelistFrom = (
+      apiId === "openai"
+      && safeBaseName !== null
+      && safeBaseName.toLowerCase() !== "default"
+      && safeBaseName !== safeName
+    )
+      ? safeBaseName
+      : null;
+
     let selectedActive = false;
-    if (request.selectActive) {
-      await this.activatePresetInSettings(apiId, safeName, verifyParsed);
-      selectedActive = true;
+    let inheritedAllowlists: Record<string, boolean> | undefined;
+    if (request.selectActive || inheritWhitelistFrom) {
+      const syncResult = await this.syncSavedPresetSettings(apiId, safeName, verifyParsed, {
+        selectActive: Boolean(request.selectActive),
+        inheritWhitelistFrom,
+      });
+      selectedActive = syncResult.selectedActive;
+      if (syncResult.inheritedAllowlists) {
+        inheritedAllowlists = syncResult.inheritedAllowlists;
+      }
     }
 
     const verifiedPrompts = Array.isArray(verifyParsed.prompts) ? verifyParsed.prompts.filter(isRecord) : [];
@@ -1579,10 +1676,206 @@ export class StPresetsRegexQrPlane {
       reloadRequired: true,
       apiId,
       name: safeName,
+      ...(safeBaseName ? { basePresetName: safeBaseName } : {}),
+      ...(inheritedAllowlists ? { inheritedAllowlists } : {}),
       promptCount: verifiedPrompts.length,
       selectedActive,
       activeSummary,
       preEditSnapshot,
+    };
+  }
+
+  private async syncSavedPresetSettings(
+    apiId: PresetApiId,
+    safeName: string,
+    verifyParsed: Record<string, unknown>,
+    options: { selectActive: boolean; inheritWhitelistFrom: string | null },
+  ): Promise<{ selectedActive: boolean; inheritedAllowlists?: Record<string, boolean> }> {
+    const { settings } = await readStSettings(this.http);
+    const nextSettings: Record<string, unknown> = structuredClone(settings);
+    let settingsDirty = false;
+    let inheritedPresetRegex = false;
+    let inheritedThEnabled = false;
+    let inheritedThPopuped = false;
+
+    const appendIfPresent = (arr: unknown, sourceName: string, targetName: string): { next: string[]; added: boolean } => {
+      if (!Array.isArray(arr)) return { next: [], added: false };
+      const list = arr.filter((item): item is string => typeof item === "string");
+      if (!list.includes(sourceName)) return { next: list, added: false };
+      if (list.includes(targetName)) return { next: list, added: false };
+      return { next: [...list, targetName], added: true };
+    };
+
+    if (apiId === "openai" && options.inheritWhitelistFrom) {
+      const srcName = options.inheritWhitelistFrom;
+      const extSettings = isRecord(nextSettings.extension_settings)
+        ? nextSettings.extension_settings
+        : {};
+      nextSettings.extension_settings = extSettings;
+
+      // 1. extension_settings.preset_allowed_regex.openai
+      if (isRecord(extSettings.preset_allowed_regex)) {
+        const regexRes = appendIfPresent(extSettings.preset_allowed_regex.openai, srcName, safeName);
+        if (regexRes.added) {
+          extSettings.preset_allowed_regex.openai = regexRes.next;
+          inheritedPresetRegex = true;
+          settingsDirty = true;
+        }
+      }
+
+      // 2. extension_settings.tavern_helper.script.{enabled,popuped}.presets
+      if (isRecord(extSettings.tavern_helper) && isRecord(extSettings.tavern_helper.script)) {
+        const thScript = extSettings.tavern_helper.script;
+        if (isRecord(thScript.enabled)) {
+          const enRes = appendIfPresent(thScript.enabled.presets, srcName, safeName);
+          if (enRes.added) {
+            thScript.enabled.presets = enRes.next;
+            inheritedThEnabled = true;
+            settingsDirty = true;
+          }
+        }
+        if (isRecord(thScript.popuped)) {
+          const popRes = appendIfPresent(thScript.popuped.presets, srcName, safeName);
+          if (popRes.added) {
+            thScript.popuped.presets = popRes.next;
+            inheritedThPopuped = true;
+            settingsDirty = true;
+          }
+        }
+      }
+    }
+
+    if (options.selectActive) {
+      settingsDirty = true;
+      if (apiId === "openai") {
+        const currentOai = isRecord(nextSettings.oai_settings) ? nextSettings.oai_settings : {};
+        const oaiPatch = buildOpenAiPresetOaiPatch(safeName, verifyParsed);
+        nextSettings.oai_settings = {
+          ...currentOai,
+          ...oaiPatch,
+        };
+      } else if (apiId === "textgenerationwebui") {
+        const currentTg = isRecord(nextSettings.textgenerationwebui_settings) ? nextSettings.textgenerationwebui_settings : {};
+        nextSettings.textgenerationwebui_settings = {
+          ...currentTg,
+          ...filterNonOpenAiPresetFields(verifyParsed),
+          preset: safeName,
+        };
+      } else if (apiId === "novel") {
+        const currentNai = isRecord(nextSettings.nai_settings) ? nextSettings.nai_settings : {};
+        nextSettings.nai_settings = {
+          ...currentNai,
+          ...filterNonOpenAiPresetFields(verifyParsed),
+          preset_settings_novel: safeName,
+        };
+      } else if (apiId === "kobold") {
+        const currentKai = isRecord(nextSettings.kai_settings) ? nextSettings.kai_settings : {};
+        nextSettings.kai_settings = {
+          ...currentKai,
+          ...filterNonOpenAiPresetFields(verifyParsed),
+          preset_settings: safeName,
+        };
+        nextSettings.preset_settings = safeName;
+      } else {
+        const currentPu = isRecord(nextSettings.power_user) ? nextSettings.power_user : {};
+        const sectionKey = apiId;
+        const currentSection = isRecord(currentPu[sectionKey]) ? currentPu[sectionKey] as Record<string, unknown> : {};
+        const nextSection: Record<string, unknown> = {
+          ...currentSection,
+          ...filterNonOpenAiPresetFields(verifyParsed),
+        };
+        if (apiId === "sysprompt" || apiId === "reasoning") {
+          nextSection.name = safeName;
+          delete nextSection.preset;
+        } else {
+          nextSection.preset = safeName;
+          if (apiId === "instruct") {
+            nextSection.enabled = true;
+          }
+        }
+        nextSettings.power_user = {
+          ...currentPu,
+          [sectionKey]: nextSection,
+        };
+      }
+    }
+
+    if (settingsDirty) {
+      await saveStSettings(this.http, nextSettings);
+      const after = await readStSettings(this.http);
+      if (options.selectActive) {
+        if (apiId === "openai") {
+          const afterOai = isRecord(after.settings.oai_settings) ? after.settings.oai_settings : {};
+          if (afterOai.preset_settings_openai !== safeName) {
+            throw new NoraRequestError("Selecting saved preset failed readback verification.", "NORA_SETTINGS_VERIFY_FAILED");
+          }
+        } else if (apiId === "textgenerationwebui") {
+          const afterTg = isRecord(after.settings.textgenerationwebui_settings) ? after.settings.textgenerationwebui_settings : {};
+          if (afterTg.preset !== safeName) {
+            throw new NoraRequestError("Selecting saved TextGen preset failed readback verification.", "NORA_SETTINGS_VERIFY_FAILED");
+          }
+        } else if (apiId === "novel") {
+          const afterNai = isRecord(after.settings.nai_settings) ? after.settings.nai_settings : {};
+          if (afterNai.preset_settings_novel !== safeName) {
+            throw new NoraRequestError("Selecting saved NovelAI preset failed readback verification.", "NORA_SETTINGS_VERIFY_FAILED");
+          }
+        } else if (apiId === "kobold") {
+          const afterKai = isRecord(after.settings.kai_settings) ? after.settings.kai_settings : {};
+          if (afterKai.preset_settings !== safeName) {
+            throw new NoraRequestError("Selecting saved KoboldAI preset failed readback verification.", "NORA_SETTINGS_VERIFY_FAILED");
+          }
+        } else {
+          const afterPu = isRecord(after.settings.power_user) ? after.settings.power_user : {};
+          const afterSection = isRecord(afterPu[apiId]) ? afterPu[apiId] as Record<string, unknown> : {};
+          const expectedKey = (apiId === "sysprompt" || apiId === "reasoning") ? "name" : "preset";
+          if (afterSection[expectedKey] !== safeName || (apiId === "instruct" && afterSection.enabled !== true)) {
+            throw new NoraRequestError(`Selecting saved ${apiId} preset failed readback verification.`, "NORA_SETTINGS_VERIFY_FAILED");
+          }
+        }
+      }
+      if (inheritedPresetRegex || inheritedThEnabled || inheritedThPopuped) {
+        const afterExt = isRecord(after.settings.extension_settings) ? after.settings.extension_settings : {};
+        if (inheritedPresetRegex) {
+          const afterRx = isRecord(afterExt.preset_allowed_regex) && Array.isArray(afterExt.preset_allowed_regex.openai)
+            ? afterExt.preset_allowed_regex.openai
+            : [];
+          if (!afterRx.includes(safeName)) {
+            throw new NoraRequestError("Preset regex allowlist inheritance failed readback verification.", "NORA_SETTINGS_VERIFY_FAILED");
+          }
+        }
+        if (inheritedThEnabled || inheritedThPopuped) {
+          const afterTh = isRecord(afterExt.tavern_helper) && isRecord(afterExt.tavern_helper.script)
+            ? afterExt.tavern_helper.script
+            : {};
+          if (inheritedThEnabled) {
+            const afterEn = isRecord(afterTh.enabled) && Array.isArray(afterTh.enabled.presets)
+              ? afterTh.enabled.presets
+              : [];
+            if (!afterEn.includes(safeName)) {
+              throw new NoraRequestError("Preset tavern_helper enabled allowlist inheritance failed readback verification.", "NORA_SETTINGS_VERIFY_FAILED");
+            }
+          }
+          if (inheritedThPopuped) {
+            const afterPop = isRecord(afterTh.popuped) && Array.isArray(afterTh.popuped.presets)
+              ? afterTh.popuped.presets
+              : [];
+            if (!afterPop.includes(safeName)) {
+              throw new NoraRequestError("Preset tavern_helper popuped allowlist inheritance failed readback verification.", "NORA_SETTINGS_VERIFY_FAILED");
+            }
+          }
+        }
+      }
+    }
+
+    return {
+      selectedActive: options.selectActive,
+      ...(options.inheritWhitelistFrom ? {
+        inheritedAllowlists: {
+          presetAllowedRegex: inheritedPresetRegex,
+          tavernHelperEnabled: inheritedThEnabled,
+          tavernHelperPopuped: inheritedThPopuped,
+        },
+      } : {}),
     };
   }
 
@@ -1591,99 +1884,10 @@ export class StPresetsRegexQrPlane {
     safeName: string,
     verifyParsed: Record<string, unknown>,
   ): Promise<void> {
-    const { settings } = await readStSettings(this.http);
-    const nextSettings: Record<string, unknown> = { ...settings };
-
-    if (apiId === "openai") {
-      const currentOai = isRecord(settings.oai_settings) ? settings.oai_settings : {};
-      const oaiPatch = buildOpenAiPresetOaiPatch(safeName, verifyParsed);
-      nextSettings.oai_settings = {
-        ...currentOai,
-        ...oaiPatch,
-      };
-      await saveStSettings(this.http, nextSettings);
-      const after = await readStSettings(this.http);
-      const afterOai = isRecord(after.settings.oai_settings) ? after.settings.oai_settings : {};
-      if (afterOai.preset_settings_openai !== safeName) {
-        throw new NoraRequestError("Selecting saved preset failed readback verification.", "NORA_SETTINGS_VERIFY_FAILED");
-      }
-    } else if (apiId === "textgenerationwebui") {
-      const currentTg = isRecord(settings.textgenerationwebui_settings) ? settings.textgenerationwebui_settings : {};
-      nextSettings.textgenerationwebui_settings = {
-        ...currentTg,
-        ...filterNonOpenAiPresetFields(verifyParsed),
-        preset: safeName,
-      };
-      await saveStSettings(this.http, nextSettings);
-      const after = await readStSettings(this.http);
-      const afterTg = isRecord(after.settings.textgenerationwebui_settings) ? after.settings.textgenerationwebui_settings : {};
-      if (afterTg.preset !== safeName) {
-        throw new NoraRequestError("Selecting saved TextGen preset failed readback verification.", "NORA_SETTINGS_VERIFY_FAILED");
-      }
-    } else if (apiId === "novel") {
-      const currentNai = isRecord(settings.nai_settings) ? settings.nai_settings : {};
-      nextSettings.nai_settings = {
-        ...currentNai,
-        ...filterNonOpenAiPresetFields(verifyParsed),
-        preset_settings_novel: safeName,
-      };
-      await saveStSettings(this.http, nextSettings);
-      const after = await readStSettings(this.http);
-      const afterNai = isRecord(after.settings.nai_settings) ? after.settings.nai_settings : {};
-      if (afterNai.preset_settings_novel !== safeName) {
-        throw new NoraRequestError("Selecting saved NovelAI preset failed readback verification.", "NORA_SETTINGS_VERIFY_FAILED");
-      }
-    } else if (apiId === "kobold") {
-      const currentKai = isRecord(settings.kai_settings) ? settings.kai_settings : {};
-      nextSettings.kai_settings = {
-        ...currentKai,
-        ...filterNonOpenAiPresetFields(verifyParsed),
-        preset_settings: safeName,
-      };
-      nextSettings.preset_settings = safeName;
-      await saveStSettings(this.http, nextSettings);
-      const after = await readStSettings(this.http);
-      const afterKai = isRecord(after.settings.kai_settings) ? after.settings.kai_settings : {};
-      if (afterKai.preset_settings !== safeName) {
-        throw new NoraRequestError("Selecting saved KoboldAI preset failed readback verification.", "NORA_SETTINGS_VERIFY_FAILED");
-      }
-    } else if (apiId === "sysprompt" || apiId === "reasoning") {
-      const currentPu = isRecord(settings.power_user) ? { ...settings.power_user } : {};
-      const currentSection = isRecord(currentPu[apiId]) ? currentPu[apiId] as Record<string, unknown> : {};
-      const mergedSection: Record<string, unknown> = {
-        ...currentSection,
-        ...filterNonOpenAiPresetFields(verifyParsed),
-        name: safeName,
-      };
-      delete mergedSection.preset;
-      currentPu[apiId] = mergedSection;
-      nextSettings.power_user = currentPu;
-      await saveStSettings(this.http, nextSettings);
-      const after = await readStSettings(this.http);
-      const afterPu = isRecord(after.settings.power_user) ? after.settings.power_user : {};
-      const afterSection = isRecord(afterPu[apiId]) ? afterPu[apiId] as Record<string, unknown> : {};
-      if (afterSection.name !== safeName) {
-        throw new NoraRequestError(`Selecting saved ${apiId} preset failed readback verification.`, "NORA_SETTINGS_VERIFY_FAILED");
-      }
-    } else {
-      const currentPu = isRecord(settings.power_user) ? { ...settings.power_user } : {};
-      const currentSection = isRecord(currentPu[apiId]) ? currentPu[apiId] as Record<string, unknown> : {};
-      const mergedSection: Record<string, unknown> = {
-        ...currentSection,
-        ...filterNonOpenAiPresetFields(verifyParsed),
-        preset: safeName,
-        ...(apiId === "instruct" ? { enabled: true } : {}),
-      };
-      currentPu[apiId] = mergedSection;
-      nextSettings.power_user = currentPu;
-      await saveStSettings(this.http, nextSettings);
-      const after = await readStSettings(this.http);
-      const afterPu = isRecord(after.settings.power_user) ? after.settings.power_user : {};
-      const afterSection = isRecord(afterPu[apiId]) ? afterPu[apiId] as Record<string, unknown> : {};
-      if (afterSection.preset !== safeName || (apiId === "instruct" && afterSection.enabled !== true)) {
-        throw new NoraRequestError(`Selecting saved ${apiId} preset failed readback verification.`, "NORA_SETTINGS_VERIFY_FAILED");
-      }
-    }
+    await this.syncSavedPresetSettings(apiId, safeName, verifyParsed, {
+      selectActive: true,
+      inheritWhitelistFrom: null,
+    });
   }
 
   async managePreset(request: {

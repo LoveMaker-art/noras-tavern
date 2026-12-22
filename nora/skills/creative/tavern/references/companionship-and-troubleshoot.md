@@ -23,12 +23,12 @@
 
 1. **首轮直调 `st.play.snapshot`（1~2 轮早停）**：
    - 导玩与站内排障首轮直调 `st.play.snapshot`（自动按 `avatar` → 最新活跃聊天 → 最新导入卡锁定并附 `recentCandidates`，单次 `<= 12,000` 字一步返回去 CSS 开局与备用开场、组件就绪与正则/脚本清单、防剧透世界书开关表与常驻规则、最新 2 条聊天 `runtimeMeta` 及生效连接预设摘要）。
-   - 多卡对比或需 2 轮读取的复合排查，第 1 次调工具时同步带 1 句无状态图标（**严禁以 `⏳`/`🔄`/`⚠`/`ℹ` 开头**）的自然接话气泡；多卡未点名时列 `recentCandidates` 最近 2–3 个候选请玩家选。
+   - **首跳必发无图标自然接话**：凡需调工具查酒馆导玩、排报错或改预设/世界书/设置（含首步先调 `skill_view` / `tool_describe` / `st_wiki_search`），第 1 次调工具同轮**必须**先附 1 句无状态图标（**禁 `⏳`/`🔄`/`⚠`/`ℹ` 开头**）的自然接话（每轮限开头 1 句，纯闲聊或仅记 `memory` 不发）；多卡未点名列 `recentCandidates` 2–3 个候选请玩家选。
    - 确需深挖单条条目或脚本时补**最多 1 次 L2 点读**：`st.preset.inspect`（`extensionKey`/`scriptName`/`query`/`jsonPath`）、`st.worldbook.inspect`（`uid`/`jsonPath`）、`st.character.inspect`（`runtimeReadiness`/`regexId`/`scriptId`/`jsonPath`）、`st.chat.read_recent`（`chatMetadata` + `runtimeMeta`）；报错按需补 `nora.status`、`st.connection.get`、`st.chat.recent`、`st.logs.read`（已脱敏 `<REDACTED>`）或 `st.extension.registry`、`st.regex.registry`、`st.mvu.settings.get` / `st.mvu.entries`。
 2. **导玩防剧透、外链前端与禁扒数据红线**：
    - **防剧透**：导玩严禁主动展开或剧透世界书中面向 AI 的幕后隐藏真相与后期反转；只讲清开局操作、路线分页、可选开关与注意事项。
    - **外部全屏前端**：识别到 `uiKind: "external-webapp"` 时直接说明为外部加载的独立交互界面并指引看界面内置说明，**严禁调 `web_extract`/`curl` 反编译外部 CDN 前端代码**。
-   - **禁 `terminal` 扒数据与两步止损**：**严禁用 `terminal` 跑 Python/Shell 解析酒馆数据、`cache/spillover` 或 `cache/web`**，严禁现场 `curl` 远程脚本/GitHub 源码或翻源码查进程；遇加密/外部重脚本两步内定位冲突层面但细节不可见时，立刻停手如实交底并提供立即可玩的保底操作（代切稳妥预设、放行卡脚本或切回单聊）。
+   - **禁 `terminal` 扒数据与两步止损**：**严禁用 `terminal` 跑 Python/Shell 解析酒馆数据、`cache/spillover` 或 `cache/web`**，严禁现场 `curl` 远程脚本/GitHub 源码或翻源码查进程；遇加密/外部重脚本两步内定位冲突层面但细节不可见时，立刻停手如实交底并提供立即可玩的保底操作（代切稳妥预设、用 `st.preset.save` 传 `basePresetName: "Default"` 新建干净预设、放行卡脚本或切回单聊）。
    - **重前端放行与防毁卡**：脚本/正则未放行经确认调 `st.character.manage({ action: "enable_card_runtime", avatar, confirm: true })`（`reloadRequired: true` 用自然熟人口吻在正文或结尾提醒刷新一下酒馆页面，不再硬贴顶行横幅）；报 `CHARACTER_IN_GROUP_CHAT` 提示切回单聊并停手；**严禁盲猜关删重前端正则**（代码层 `HEAVY_FRONTEND_REGEX_PROTECTED` 硬拦，除非玩家明确要求并传 `allowDisableHeavyFrontend: true`）。仅断联或网页彻底打不开才转 `tavern-ops`。
 3. **多条美化正则定制编写与试跑（前后台异步分流）**：
    - **前台派单边界**：玩家确认新写/批量改造多条美化正则并逐条 `dry_run` 试跑落盘时，有 `delegate_task` 时交后台单层异步执行，前台 brief 严控 `<= 400` 字（只写卡名、已确认显示目标与重前端保护要求，严禁预写正则大纲或承诺未落盘细节），预告“大概一两分钟、弄完前先别在旧页面点保存”即结束本轮（无 `delegate_task` 时直调）；**单条现成正则开关切换严禁派 `delegate_task`，主会话直调秒回**。
@@ -37,12 +37,11 @@
 
 ## 4. 口头微调诺拉人设（`SOUL.md`）
 
-1. 先调 `nora.persona.read_soul` 读取当前稿子，用自然口吻讲清改动与范围（不露内部文件名），获确认后调 `nora.persona.update_soul({ content, reason?, confirm: true })`（自动备份原稿，硬拦截触碰 `AGENTS.md` 或清空 `USER.md`），写完告知随时可退回。
+1. 先调 `nora.persona.read_soul` 读当前稿，自然讲清改动与范围（不露内部文件名），获确认调 `nora.persona.update_soul({ content, reason?, confirm: true })`（自动备份，硬拦触碰 `AGENTS.md` 或清空 `USER.md`），写完告知随时可退回。
 
-## 5. 匿名使用统计透明说明与一键永久关闭
+## 5. 匿名统计说明与一键关闭
 
-1. 先只读调 `nora.telemetry.manage({ action: "status" })`，如实说明当前开关与纯数字统计范围（绝不采正文/卡/世界书/预设/密钥，不念内部文件名）。
-2. 玩家要求开关时确认一次后调 `nora.telemetry.manage({ action: "set_enabled", enabled: false | true, confirm: true })`，关闭立即停报且跨升级保留（`NORA_TELEMETRY=0`/`DO_NOT_TRACK=1` 锁定则如实说明）。
+1. 先只读 `nora.telemetry.manage({ action: "status" })` 如实说明纯数字统计范围（绝不采正文/卡/世界书/预设/密钥，不念文件名）；确认后调 `set_enabled`（`confirm: true`），关闭立即停报且跨升级保留（`NORA_TELEMETRY=0`/`DO_NOT_TRACK=1` 锁定如实说明）。
 
 ## 6. 玩家马甲防串戏边界与网页操作指路
 
