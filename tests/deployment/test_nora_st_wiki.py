@@ -902,6 +902,121 @@ class NoraStWikiToolExecutionGuardTests(unittest.TestCase):
         self.assertFalse(called, "Prior assistant reply without delete confirmation semantics must still require second confirm")
         self.assertEqual(json.loads(res_no_confirm_semantics).get("code"), "NORA_DELETE_SECOND_CONFIRM_REQUIRED")
 
+        # 6. Real server.ts 'book' schema parameter on st.worldbook.delete / mcp__nora__st_worldbook_delete:
+        #    - First turn blocks BookA and extracts target='BookA' (never generic tool name)
+        #    - Next turn MUST still block different BookB (no cross-book bypass), while allowing BookA
+        #    - Same-stem character card pre-registration unlocks st.worldbook.delete({'book': stem}) in next turn
+        #    - Condition (2) observer naming BookC unlocks st.worldbook.delete({'book': 'BookC'}) while blocking BookD
+        called = False
+        res_wb_book_a_t1 = guard(
+            tool_name="mcp__nora__st_worldbook_delete",
+            args={"book": "BookA", "confirm": True},
+            next_call=_ok_next,
+            session_id="sess-wb-book",
+            turn_id="t1",
+        )
+        self.assertFalse(called)
+        payload_wb_a = json.loads(res_wb_book_a_t1)
+        self.assertEqual(payload_wb_a.get("code"), "NORA_DELETE_SECOND_CONFIRM_REQUIRED")
+        self.assertEqual(payload_wb_a.get("target"), "BookA")
+
+        called = False
+        res_wb_book_b_t2 = guard(
+            tool_name="mcp__nora__st_worldbook_delete",
+            args={"book": "BookB", "confirm": True},
+            next_call=_ok_next,
+            session_id="sess-wb-book",
+            turn_id="t2",
+        )
+        self.assertFalse(called, "Pre-registering BookA in t1 must NOT allow unconfirmed BookB in t2")
+        self.assertEqual(json.loads(res_wb_book_b_t2).get("code"), "NORA_DELETE_SECOND_CONFIRM_REQUIRED")
+
+        called = False
+        res_wb_book_a_t2 = guard(
+            tool_name="mcp__nora__st_worldbook_delete",
+            args={"book": "BookA", "confirm": True},
+            next_call=_ok_next,
+            session_id="sess-wb-book",
+            turn_id="t2",
+        )
+        self.assertTrue(called, "Confirmed BookA must pass in t2")
+        self.assertEqual(res_wb_book_a_t2, "DELETED_OK")
+
+        # Same-stem character card in sess-a ('仙尊美母录') must also unlock st.worldbook.delete({'book': '仙尊美母录'})
+        called = False
+        res_same_stem_wb = guard(
+            tool_name="mcp__nora__st_worldbook_delete",
+            args={"book": "仙尊美母录", "confirm": True},
+            next_call=_ok_next,
+            session_id="sess-a",
+            turn_id="t2",
+        )
+        self.assertTrue(called, "Pre-registered card stem must unlock same-stem worldbook via 'book' key in t2")
+        self.assertEqual(res_same_stem_wb, "DELETED_OK")
+
+        # Condition (2) observer with real 'book' key
+        called = False
+        res_obs_wb_book_ok = guard(
+            tool_name="mcp__nora__st_worldbook_delete",
+            args={"book": "仙尊美母录Lore", "confirm": True},
+            next_call=_ok_next,
+            session_id="sess-b",
+            turn_id="t2",
+        )
+        self.assertTrue(called, "Prior assistant confirmation naming 仙尊美母录Lore must allow st.worldbook.delete({'book': ...})")
+        self.assertEqual(res_obs_wb_book_ok, "DELETED_OK")
+
+        called = False
+        res_obs_wb_book_unmentioned = guard(
+            tool_name="mcp__nora__st_worldbook_delete",
+            args={"book": "未提及世界书", "confirm": True},
+            next_call=_ok_next,
+            session_id="sess-b",
+            turn_id="t2",
+        )
+        self.assertFalse(called, "Unmentioned worldbook must still be blocked under observer path")
+
+        # 7. Chat file isolation: blocking chat1.jsonl on AvatarX in t1 must NOT authorize chat2.jsonl or character delete on AvatarX in t2
+        called = False
+        guard(
+            tool_name="st.chat.manage",
+            args={"action": "delete", "avatar": "AvatarX.png", "chatFile": "chat1.jsonl", "confirm": True},
+            next_call=_ok_next,
+            session_id="sess-chat-iso",
+            turn_id="t1",
+        )
+        self.assertFalse(called)
+
+        called = False
+        res_other_chat = guard(
+            tool_name="st.chat.manage",
+            args={"action": "delete", "avatar": "AvatarX.png", "chatFile": "chat2.jsonl", "confirm": True},
+            next_call=_ok_next,
+            session_id="sess-chat-iso",
+            turn_id="t2",
+        )
+        self.assertFalse(called, "chat1.jsonl pre-registration must NOT authorize deleting chat2.jsonl")
+
+        called = False
+        res_parent_char = guard(
+            tool_name="st.character.delete",
+            args={"avatar": "AvatarX.png", "confirm": True},
+            next_call=_ok_next,
+            session_id="sess-chat-iso",
+            turn_id="t2",
+        )
+        self.assertFalse(called, "chat1.jsonl pre-registration must NOT authorize deleting parent character AvatarX.png")
+
+        called = False
+        res_same_chat = guard(
+            tool_name="st.chat.manage",
+            args={"action": "delete", "avatar": "AvatarX.png", "chatFile": "chat1.jsonl", "confirm": True},
+            next_call=_ok_next,
+            session_id="sess-chat-iso",
+            turn_id="t2",
+        )
+        self.assertTrue(called, "Confirmed chat1.jsonl must pass in t2")
+
 
 if __name__ == "__main__":
     unittest.main()

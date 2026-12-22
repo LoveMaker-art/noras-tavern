@@ -856,17 +856,18 @@ _ACTION_HIGH_RISK_DELETE_TOOLS = frozenset({
     "st.connection.profile.manage",
 })
 _DELETE_TARGET_KEYS = (
-    "avatar",
-    "character",
+    "book",
+    "worldbook",
+    "chatFile",
     "presetName",
     "groupId",
-    "id",
     "profileName",
     "profileId",
     "secretLabel",
     "secretId",
-    "chatFile",
-    "worldbook",
+    "avatar",
+    "character",
+    "id",
     "name",
 )
 _DELETE_EXT_SUFFIX_RE = re.compile(r"\.(?:png|json|jsonl)$", re.I)
@@ -913,10 +914,15 @@ def _normalize_delete_stem(raw: str) -> str:
 
 def _extract_delete_targets(canon_tool: str, eff_args: Mapping) -> tuple[str, list[str]]:
     raw_values: list[str] = []
-    for key in _DELETE_TARGET_KEYS:
-        val = eff_args.get(key)
-        if isinstance(val, str) and val.strip():
-            raw_values.append(val.strip())
+    if canon_tool == "st.chat.manage":
+        chat_file = eff_args.get("chatFile")
+        if isinstance(chat_file, str) and chat_file.strip():
+            raw_values.append(chat_file.strip())
+    if not raw_values:
+        for key in _DELETE_TARGET_KEYS:
+            val = eff_args.get(key)
+            if isinstance(val, str) and val.strip():
+                raw_values.append(val.strip())
     display = raw_values[0] if raw_values else canon_tool
     stems: list[str] = []
     for val in raw_values:
