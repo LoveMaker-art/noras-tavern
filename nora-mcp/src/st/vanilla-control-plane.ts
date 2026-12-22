@@ -24,7 +24,9 @@ import { parseCardForPreflight, readCardPayload } from "./card-preflight.js";
 import { assertNotCredentialPath, assertSafeRelativeSegment, buildAllowedImportRoots, resolveInsideAllowedRoots, resolveInsideRoot } from "./path-guard.js";
 import { redactSecrets } from "./redact.js";
 import {
+  applyPresetRuntimeAllowlists,
   assertNoSensitiveFields,
+  buildAndVerifyPresetRuntimeReceipt,
   buildOpenAiPresetOaiPatch,
   capturePreEditSnapshot,
   classifyCardProfile,
@@ -1350,6 +1352,7 @@ export class VanillaStControlPlane {
     presetName: string;
     importFilePath?: string;
     overwriteExisting?: boolean;
+    allowPresetRuntime?: boolean;
     temperature?: number;
     topP?: number;
     topK?: number;
@@ -1484,12 +1487,25 @@ export class VanillaStControlPlane {
       oaiPatch.custom_prompt_post_processing = request.customPromptPostProcessing;
     }
 
+    const allowPresetRuntime = request.allowPresetRuntime !== false;
+    const nextExtSettings: Record<string, unknown> = isRecord(settings.extension_settings)
+      ? structuredClone(settings.extension_settings)
+      : {};
+    const autoAllowApplied = applyPresetRuntimeAllowlists(
+      nextExtSettings,
+      "openai",
+      safePresetName,
+      loadedPreset,
+      { allowPresetRuntime },
+    );
+
     const nextSettings: Record<string, unknown> = {
       ...settings,
       oai_settings: {
         ...currentOai,
         ...oaiPatch,
       },
+      ...(autoAllowApplied.changed ? { extension_settings: nextExtSettings } : {}),
     };
     await this.saveSettings(nextSettings);
 
@@ -1512,12 +1528,21 @@ export class VanillaStControlPlane {
       throw new NoraRequestError("Preset customPromptPostProcessing failed readback verification.", "NORA_SETTINGS_VERIFY_FAILED");
     }
 
+    const afterExt = isRecord(after.settings.extension_settings) ? after.settings.extension_settings : {};
+    const presetRuntimeAllowed = (
+      allowPresetRuntime
+      && (autoAllowApplied.features.hasEnabledRegex || autoAllowApplied.features.hasEnabledTavernHelperScripts)
+    )
+      ? buildAndVerifyPresetRuntimeReceipt(afterExt, "openai", safePresetName, autoAllowApplied)
+      : undefined;
+
     return {
       ok: true,
       saved: true,
       reloadRequired: true,
       presetName: safePresetName,
       updatedFields: Object.keys(oaiPatch),
+      ...(presetRuntimeAllowed ? { presetRuntimeAllowed } : {}),
       ...(request.importFilePath ? { strippedEmptySensitiveKeys } : {}),
       preEditSnapshot,
     };

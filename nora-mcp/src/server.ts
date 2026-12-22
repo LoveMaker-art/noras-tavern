@@ -390,11 +390,12 @@ const postProcessingEnum = z.enum(["", "claude", "merge", "merge_tools", "semi",
 
 server.tool(
   "st.preset.apply",
-  "Select a Chat Completion preset and whitelisted sampling/reasoning parameters via read-merge-save without modifying model endpoints or extension switches. Optionally imports a preset JSON file from uploadRoot or configured inbound media roots first (blocks overwriting a differently named existing preset unless overwriteExisting: true). Requires confirm: true.",
+  "Select a Chat Completion preset and whitelisted sampling/reasoning parameters via read-merge-save without modifying model endpoints or extension switches. Optionally imports a preset JSON file from uploadRoot or configured inbound media roots first (blocks overwriting a differently named existing preset unless overwriteExisting: true), and by default auto-authorizes enabled preset regex/tavern_helper scripts (allowPresetRuntime !== false). Requires confirm: true.",
   {
     presetName: z.string().min(1).max(160),
     importFilePath: z.string().min(1).optional(),
     overwriteExisting: z.boolean().optional(),
+    allowPresetRuntime: z.boolean().optional(),
     temperature: z.number().min(0).max(5).optional(),
     topP: z.number().min(0).max(1).optional(),
     topK: z.number().int().min(0).max(500).optional(),
@@ -529,10 +530,12 @@ server.tool(
 
 server.tool(
   "st.character.manage",
-  "Manage SillyTavern character lifecycle: create (/api/characters/create), rename (/api/characters/rename), duplicate (/api/characters/duplicate), edit_avatar (/api/characters/edit-avatar, validated image <=12 MiB in uploadRoot or inbound media roots), favorite, or enable_card_runtime (atomically authorizes character_allowed_regex and tavern_helper.script.{enabled,popuped}.characters without overwriting manually disabled global switches). Captures pre-edit snapshots and verifies readback. Requires confirm: true.",
+  "Manage SillyTavern character lifecycle: create (/api/characters/create), rename (/api/characters/rename), duplicate (/api/characters/duplicate), edit_avatar (/api/characters/edit-avatar, validated image <=12 MiB in uploadRoot or inbound media roots), favorite, or enable_card_runtime (atomically authorizes character_allowed_regex and tavern_helper.script.{enabled,popuped}.characters for one avatar, avatars[], or all:true across all cards with regex/scripts/external frontends without overwriting manually disabled global switches). Captures pre-edit snapshots and verifies readback. Requires confirm: true.",
   {
     action: z.enum(["create", "rename", "duplicate", "edit_avatar", "favorite", "enable_card_runtime"]),
     avatar: z.string().min(1).max(200).optional(),
+    avatars: z.array(z.string().min(1).max(200)).max(200).optional(),
+    all: z.boolean().optional(),
     name: z.string().min(1).max(200).optional(),
     newName: z.string().min(1).max(200).optional(),
     description: z.string().max(200000).optional(),
@@ -822,6 +825,7 @@ server.tool(
       clearAll: z.boolean().optional(),
     }).optional(),
     removeExtensionKeys: z.array(z.string().min(1).max(120)).max(50).optional(),
+    allowPresetRuntime: z.boolean().optional(),
     selectActive: z.boolean().optional(),
     confirm: z.boolean().optional(),
   },
@@ -1317,9 +1321,16 @@ server.tool(
 
 server.tool(
   "st.connection.get",
-  "Read non-secret SillyTavern API source, active model name, sanitized endpoint URL, and Connection Profiles list. Strictly excludes all secrets and never reads secrets.json or .env.",
-  {},
-  async () => textResult(await chatGroupBgConn.getConnection()),
+  "Read non-secret SillyTavern API source, active model name, sanitized endpoint URL, and Connection Profiles list. Optionally probes upstream /models (includeModels/probe, <=8s, up to 200 models, Cloudflare challenge detection) or runs a 1-token generation probe (testGenerate, <=10s, max_tokens:4) in server memory for the active connection or a target profileName/profileId with 0% plaintext key echo.",
+  {
+    includeModels: z.boolean().optional(),
+    probe: z.boolean().optional(),
+    testGenerate: z.boolean().optional(),
+    profileName: z.string().min(1).max(200).optional(),
+    profileId: z.string().min(1).max(200).optional(),
+    model: z.string().min(1).max(200).optional(),
+  },
+  async (request) => textResult(await chatGroupBgConn.getConnection(request)),
 );
 
 server.tool(
@@ -1357,7 +1368,7 @@ server.tool(
     customUrl: z.string().max(500).optional(),
     profileName: z.string().min(1).max(200).optional(),
     secretLabel: z.string().min(1).max(200).optional(),
-    preset: z.string().min(1).max(200).optional(),
+    preset: z.string().max(200).optional(),
     forceSave: z.boolean().optional(),
     confirm: z.boolean().optional(),
   },
@@ -1366,14 +1377,18 @@ server.tool(
 
 server.tool(
   "st.connection.profile_manage",
-  "Switch or delete a SillyTavern Connection Profile (and its unshared secret handle) or standalone Chat Completion secret handle by name/label/id with readback verification. Preserves all other profiles, presets, appearance, and extensions; zero plaintext keys. Requires confirm: true.",
+  "Switch, delete, or upsert a SillyTavern Connection Profile (upsert reuses an existing stored secret handle without re-entering plaintext keys; supports customUrl, model, preset including '' to clear/unbind, and activate: false/true) or standalone Chat Completion secret handle by name/label/id with readback verification. Preserves all other profiles, presets, appearance, and extensions; zero plaintext keys. Requires confirm: true.",
   {
-    action: z.enum(["switch", "delete"]),
+    action: z.enum(["switch", "delete", "upsert"]),
     profileName: z.string().min(1).max(200).optional(),
     profileId: z.string().min(1).max(200).optional(),
     source: z.string().min(1).max(80).optional(),
+    customUrl: z.string().max(500).optional(),
+    model: z.string().min(1).max(200).optional(),
+    preset: z.string().max(200).optional(),
     secretId: z.string().min(1).max(200).optional(),
     secretLabel: z.string().min(1).max(200).optional(),
+    activate: z.boolean().optional(),
     deleteSecret: z.boolean().optional(),
     confirm: z.boolean().optional(),
   },

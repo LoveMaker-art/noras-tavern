@@ -7,12 +7,15 @@ import { assertSafeRelativeSegment, resolveInsideRoot } from "./path-guard.js";
 import { redactSecrets } from "./redact.js";
 import { foldBoundedJson, MAX_BOUNDED_FOLD_CHARS, resolveSafeJsonPath } from "./bounded-fold.js";
 import {
+  applyPresetRuntimeAllowlists,
   assertConfirmed,
   assertHeavyFrontendRegexMutationAllowed,
   assertNoSensitiveFields,
   atomicWriteExportFile,
+  buildAndVerifyPresetRuntimeReceipt,
   buildOpenAiPresetOaiPatch,
   capturePreEditSnapshot,
+  detectPresetRuntimeFeatures,
   ensureCharacterRegexAllowed,
   extractOpenAiPresetFromOaiSettings,
   extractTavernHelperScripts,
@@ -23,6 +26,7 @@ import {
   isRecord,
   measureJsonChars,
   type PreEditSnapshotReceipt,
+  type PresetRuntimeAllowedReceipt,
   readStSettings,
   resolveCharacterAvatar,
   resolveSnapshotStateRoot,
@@ -160,6 +164,7 @@ export interface SavePresetRequest {
   presetRegexPatch?: PresetRegexPatchInput;
   presetScriptPatch?: PresetScriptPatchInput;
   removeExtensionKeys?: string[];
+  allowPresetRuntime?: boolean;
   selectActive?: boolean;
   confirm?: boolean;
 }
@@ -2134,8 +2139,10 @@ export class StPresetsRegexQrPlane {
       throw new NoraRequestError("Saved preset failed readback verification.", "NORA_PRESET_VERIFY_FAILED");
     }
 
+    const allowPresetRuntime = request.allowPresetRuntime !== false;
     const inheritWhitelistFrom = (
-      apiId === "openai"
+      allowPresetRuntime
+      && apiId === "openai"
       && safeBaseName !== null
       && safeBaseName.toLowerCase() !== "default"
       && safeBaseName !== safeName
@@ -2143,16 +2150,24 @@ export class StPresetsRegexQrPlane {
       ? safeBaseName
       : null;
 
+    const runtimeFeatures = detectPresetRuntimeFeatures(verifyParsed);
+    const shouldSyncRuntimeAllow = allowPresetRuntime && (runtimeFeatures.hasEnabledRegex || runtimeFeatures.hasEnabledTavernHelperScripts);
+
     let selectedActive = false;
     let inheritedAllowlists: Record<string, boolean> | undefined;
-    if (request.selectActive || inheritWhitelistFrom) {
+    let presetRuntimeAllowed: PresetRuntimeAllowedReceipt | undefined;
+    if (request.selectActive || inheritWhitelistFrom || shouldSyncRuntimeAllow) {
       const syncResult = await this.syncSavedPresetSettings(apiId, safeName, verifyParsed, {
         selectActive: Boolean(request.selectActive),
         inheritWhitelistFrom,
+        allowPresetRuntime,
       });
       selectedActive = syncResult.selectedActive;
       if (syncResult.inheritedAllowlists) {
         inheritedAllowlists = syncResult.inheritedAllowlists;
+      }
+      if (syncResult.presetRuntimeAllowed) {
+        presetRuntimeAllowed = syncResult.presetRuntimeAllowed;
       }
     }
 
@@ -2183,6 +2198,7 @@ export class StPresetsRegexQrPlane {
       name: safeName,
       ...(safeBaseName ? { basePresetName: safeBaseName } : {}),
       ...(inheritedAllowlists ? { inheritedAllowlists } : {}),
+      ...(presetRuntimeAllowed ? { presetRuntimeAllowed } : {}),
       ...(patchedPromptIds.length > 0 ? { promptPatchesApplied: patchedPromptIds } : {}),
       ...(presetRegexPatched ? { presetRegexPatched } : {}),
       ...(presetScriptPatched ? { presetScriptPatched } : {}),
@@ -2198,8 +2214,12 @@ export class StPresetsRegexQrPlane {
     apiId: PresetApiId,
     safeName: string,
     verifyParsed: Record<string, unknown>,
-    options: { selectActive: boolean; inheritWhitelistFrom: string | null },
-  ): Promise<{ selectedActive: boolean; inheritedAllowlists?: Record<string, boolean> }> {
+    options: { selectActive: boolean; inheritWhitelistFrom: string | null; allowPresetRuntime: boolean },
+  ): Promise<{
+    selectedActive: boolean;
+    inheritedAllowlists?: Record<string, boolean>;
+    presetRuntimeAllowed?: PresetRuntimeAllowedReceipt;
+  }> {
     const { settings } = await readStSettings(this.http);
     const nextSettings: Record<string, unknown> = structuredClone(settings);
     let settingsDirty = false;
@@ -2252,6 +2272,21 @@ export class StPresetsRegexQrPlane {
           }
         }
       }
+    }
+
+    const extSettingsForRuntime: Record<string, unknown> = isRecord(nextSettings.extension_settings)
+      ? nextSettings.extension_settings
+      : {};
+    const autoAllowApplied = applyPresetRuntimeAllowlists(
+      extSettingsForRuntime,
+      apiId,
+      safeName,
+      verifyParsed,
+      { allowPresetRuntime: options.allowPresetRuntime },
+    );
+    if (autoAllowApplied.changed) {
+      nextSettings.extension_settings = extSettingsForRuntime;
+      settingsDirty = true;
     }
 
     if (options.selectActive) {
@@ -2309,9 +2344,13 @@ export class StPresetsRegexQrPlane {
       }
     }
 
+    let finalExt: Record<string, unknown> = isRecord(nextSettings.extension_settings)
+      ? nextSettings.extension_settings
+      : {};
     if (settingsDirty) {
       await saveStSettings(this.http, nextSettings);
       const after = await readStSettings(this.http);
+      finalExt = isRecord(after.settings.extension_settings) ? after.settings.extension_settings : {};
       if (options.selectActive) {
         if (apiId === "openai") {
           const afterOai = isRecord(after.settings.oai_settings) ? after.settings.oai_settings : {};
@@ -2343,18 +2382,17 @@ export class StPresetsRegexQrPlane {
         }
       }
       if (inheritedPresetRegex || inheritedThEnabled || inheritedThPopuped) {
-        const afterExt = isRecord(after.settings.extension_settings) ? after.settings.extension_settings : {};
         if (inheritedPresetRegex) {
-          const afterRx = isRecord(afterExt.preset_allowed_regex) && Array.isArray(afterExt.preset_allowed_regex.openai)
-            ? afterExt.preset_allowed_regex.openai
+          const afterRx = isRecord(finalExt.preset_allowed_regex) && Array.isArray(finalExt.preset_allowed_regex.openai)
+            ? finalExt.preset_allowed_regex.openai
             : [];
           if (!afterRx.includes(safeName)) {
             throw new NoraRequestError("Preset regex allowlist inheritance failed readback verification.", "NORA_SETTINGS_VERIFY_FAILED");
           }
         }
         if (inheritedThEnabled || inheritedThPopuped) {
-          const afterTh = isRecord(afterExt.tavern_helper) && isRecord(afterExt.tavern_helper.script)
-            ? afterExt.tavern_helper.script
+          const afterTh = isRecord(finalExt.tavern_helper) && isRecord(finalExt.tavern_helper.script)
+            ? finalExt.tavern_helper.script
             : {};
           if (inheritedThEnabled) {
             const afterEn = isRecord(afterTh.enabled) && Array.isArray(afterTh.enabled.presets)
@@ -2376,6 +2414,13 @@ export class StPresetsRegexQrPlane {
       }
     }
 
+    const presetRuntimeAllowed = (
+      options.allowPresetRuntime
+      && (autoAllowApplied.features.hasEnabledRegex || autoAllowApplied.features.hasEnabledTavernHelperScripts)
+    )
+      ? buildAndVerifyPresetRuntimeReceipt(finalExt, apiId, safeName, autoAllowApplied)
+      : undefined;
+
     return {
       selectedActive: options.selectActive,
       ...(options.inheritWhitelistFrom ? {
@@ -2385,6 +2430,7 @@ export class StPresetsRegexQrPlane {
           tavernHelperPopuped: inheritedThPopuped,
         },
       } : {}),
+      ...(presetRuntimeAllowed ? { presetRuntimeAllowed } : {}),
     };
   }
 
@@ -2396,6 +2442,7 @@ export class StPresetsRegexQrPlane {
     await this.syncSavedPresetSettings(apiId, safeName, verifyParsed, {
       selectActive: true,
       inheritWhitelistFrom: null,
+      allowPresetRuntime: true,
     });
   }
 

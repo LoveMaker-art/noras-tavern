@@ -4,7 +4,7 @@ import path from "node:path";
 import type { NoraMcpConfig } from "../config.js";
 import { NoraRequestError } from "../errors.js";
 import { assertNotCredentialPath, assertSafeRelativeSegment, buildAllowedImportRoots, resolveInsideAllowedRoots, resolveInsideRoot } from "./path-guard.js";
-import { redactSecrets } from "./redact.js";
+import { deepRedact, redactSecrets } from "./redact.js";
 import {
   assertConfirmed,
   assertNoSensitiveFields,
@@ -28,12 +28,17 @@ import {
   CHAT_COMPLETION_SOURCE_CONFIG,
   type ConnectionProbeOptions,
   configureConnection as configureStConnection,
+  type GenerateProbeOutcome,
   listConnectionSecrets as listStConnectionSecrets,
   manageConnectionProfile as manageStConnectionProfile,
   markPlatformDefaultOverridden,
+  probeChatCompletionEndpoint,
+  probeChatCompletionGenerate,
+  type ProbeOutcome,
   readPlatformDefaultStatus,
   resolveActiveApiConnectionInMemory,
   resolveBoundOpenAiPresetPatch,
+  resolveConnectionTargetInMemory,
   validateSafeEndpointUrl,
 } from "./connection-config.js";
 
@@ -1073,7 +1078,14 @@ export class StChatGroupBgConnPlane {
     };
   }
 
-  async getConnection(): Promise<Record<string, unknown>> {
+  async getConnection(request: {
+    includeModels?: boolean;
+    probe?: boolean;
+    testGenerate?: boolean;
+    profileName?: string;
+    profileId?: string;
+    model?: string;
+  } = {}): Promise<Record<string, unknown>> {
     const { settings } = await readStSettings(this.http);
     const oai = isRecord(settings.oai_settings) ? settings.oai_settings : {};
     const extSettings = isRecord(settings.extension_settings) ? settings.extension_settings : {};
@@ -1095,7 +1107,7 @@ export class StChatGroupBgConnPlane {
     const rawProfiles = Array.isArray(connMgr.profiles) ? connMgr.profiles.filter(isRecord) : [];
     const connectionProfiles = rawProfiles.map((p) => ({
       id: typeof p.id === "string" ? p.id : "",
-      name: typeof p.name === "string" ? p.name : "",
+      name: typeof p.name === "string" ? redactSecrets(p.name) : "",
       mode: typeof p.mode === "string" ? p.mode : "",
       api: typeof p.api === "string" ? p.api : "",
       model: typeof p.model === "string" ? p.model : "",
@@ -1112,7 +1124,7 @@ export class StChatGroupBgConnPlane {
       profiles: rawProfiles,
     });
 
-    return {
+    const baseResult: Record<string, unknown> = {
       ok: true,
       readOnly: true,
       secretsExcluded: true,
@@ -1125,6 +1137,144 @@ export class StChatGroupBgConnPlane {
       connectionProfiles,
       platformDefault,
     };
+
+    const wantsModelsOrProbe = request.probe === true || request.includeModels === true;
+    const wantsGenerate = request.testGenerate === true;
+    const hasExplicitProfile = Boolean((request.profileId && request.profileId.trim()) || (request.profileName && request.profileName.trim()));
+
+    if (!wantsModelsOrProbe && !wantsGenerate && !hasExplicitProfile) {
+      return baseResult;
+    }
+
+    const resolved = await resolveConnectionTargetInMemory(settings, {
+      userDataRoot: this.config.userDataRoot,
+      stateRoot: this.config.stateRoot,
+      profileName: request.profileName,
+      profileId: request.profileId,
+      modelOverride: request.model,
+    });
+
+    if (resolved.targetProfile) {
+      baseResult.targetProfile = resolved.targetProfile;
+    }
+
+    if (!wantsModelsOrProbe && !wantsGenerate) {
+      return deepRedact(baseResult);
+    }
+
+    const extraSecrets = resolved.apiKey ? [resolved.apiKey] : [];
+    const probeOpts: ConnectionProbeOptions = {
+      ...this.connectionOptions,
+      stateRoot: this.config.stateRoot,
+      userDataRoot: this.config.userDataRoot,
+    };
+
+    const runModelsProbe = async (): Promise<ProbeOutcome> => {
+      if (!resolved.sourceCfg) {
+        return {
+          ok: false,
+          probeStatus: "network_error",
+          httpStatus: null,
+          probeMs: 0,
+          errorCode: "NORA_CONNECTION_SOURCE_UNSUPPORTED",
+          message: `Unsupported Chat Completion source '${resolved.source}'.`,
+          cloudflareChallenge: false,
+          availableModels: [],
+          modelCount: 0,
+          modelsTruncated: false,
+        };
+      }
+      if (!resolved.url) {
+        return {
+          ok: false,
+          probeStatus: "network_error",
+          httpStatus: null,
+          probeMs: 0,
+          errorCode: "NORA_CONNECTION_URL_REQUIRED",
+          message: "Endpoint URL is not configured for this connection/profile.",
+          cloudflareChallenge: false,
+          availableModels: [],
+          modelCount: 0,
+          modelsTruncated: false,
+        };
+      }
+      if (!resolved.apiKey) {
+        return {
+          ok: false,
+          probeStatus: "auth_error",
+          httpStatus: null,
+          probeMs: 0,
+          errorCode: "NORA_SECRET_NOT_FOUND",
+          message: "No stored API key found for this connection/profile.",
+          cloudflareChallenge: false,
+          availableModels: [],
+          modelCount: 0,
+          modelsTruncated: false,
+        };
+      }
+      return probeChatCompletionEndpoint(resolved.sourceCfg, resolved.url, resolved.apiKey, probeOpts);
+    };
+
+    const runGenerateProbe = async (): Promise<GenerateProbeOutcome> => {
+      if (!resolved.sourceCfg) {
+        return {
+          ok: false,
+          status: "network_error",
+          httpStatus: null,
+          probeMs: 0,
+          model: resolved.model,
+          cloudflareChallenge: false,
+          upstreamMessage: null,
+          message: `Unsupported Chat Completion source '${resolved.source}'.`,
+        };
+      }
+      if (!resolved.url) {
+        return {
+          ok: false,
+          status: "network_error",
+          httpStatus: null,
+          probeMs: 0,
+          model: resolved.model,
+          cloudflareChallenge: false,
+          upstreamMessage: null,
+          message: "Endpoint URL is not configured for this connection/profile.",
+        };
+      }
+      if (!resolved.apiKey) {
+        return {
+          ok: false,
+          status: "auth_error",
+          httpStatus: null,
+          probeMs: 0,
+          model: resolved.model,
+          cloudflareChallenge: false,
+          upstreamMessage: null,
+          message: "No stored API key found for this connection/profile.",
+        };
+      }
+      return probeChatCompletionGenerate(resolved.sourceCfg, resolved.url, resolved.apiKey, resolved.model, probeOpts);
+    };
+
+    const [modelsOutcome, generateOutcome] = await Promise.all([
+      wantsModelsOrProbe ? runModelsProbe() : Promise.resolve(null),
+      wantsGenerate ? runGenerateProbe() : Promise.resolve(null),
+    ]);
+
+    if (modelsOutcome) {
+      baseResult.probeStatus = modelsOutcome.probeStatus;
+      baseResult.httpStatus = modelsOutcome.httpStatus;
+      baseResult.probeMs = modelsOutcome.probeMs;
+      baseResult.cloudflareChallenge = modelsOutcome.cloudflareChallenge;
+      baseResult.probeMessage = modelsOutcome.message;
+      baseResult.availableModels = modelsOutcome.availableModels;
+      baseResult.modelCount = modelsOutcome.modelCount;
+      baseResult.modelsTruncated = modelsOutcome.modelsTruncated;
+    }
+    if (generateOutcome) {
+      baseResult.generateProbe = generateOutcome;
+    }
+
+    return deepRedact(baseResult, extraSecrets);
   }
 
   async updateConnection(request: {
@@ -1340,12 +1490,16 @@ export class StChatGroupBgConnPlane {
   }
 
   async manageConnectionProfile(request: {
-    action: "switch" | "delete";
+    action: "switch" | "delete" | "upsert";
     profileName?: string;
     profileId?: string;
     source?: string;
+    customUrl?: string;
+    model?: string;
+    preset?: string;
     secretId?: string;
     secretLabel?: string;
+    activate?: boolean;
     deleteSecret?: boolean;
     confirm?: boolean;
   }): Promise<Record<string, unknown>> {
