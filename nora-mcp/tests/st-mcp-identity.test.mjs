@@ -135,7 +135,8 @@ test('Stdio MCP server identifies itself as st-mcp 0.4.0 when started with ST_MC
     assert.equal(serverVersion?.version, '0.4.0');
 
     const { tools } = await client.listTools();
-    assert.equal(tools.length, 56, 'vanilla-st read-only must expose the 56 active read-capable tools (50 st.* incl. mixed read-only sub-actions + 6 nora.*)');
+    assert.equal(tools.length, 57, 'vanilla-st read-only must expose the 57 active read-capable tools (51 st.* incl. mixed read-only sub-actions + 6 nora.*)');
+    assert.ok(tools.some(t => t.name === 'st.play.snapshot'));
     assert.ok(tools.some(t => t.name === 'st.chat.authors_note'));
     assert.ok(tools.some(t => t.name === 'st.worldbook.settings_get'));
     assert.ok(tools.some(t => t.name === 'st.tag.list'));
@@ -195,7 +196,7 @@ test('Stdio MCP hides all 51 retired 1.x legacy tools in vanilla-st operator mod
 
     const vanillaClient = await startClient('vanilla-st');
     const vanillaTools = (await vanillaClient.listTools()).tools.map((item) => item.name);
-    assert.equal(vanillaTools.length, 96, 'vanilla-st operator must expose exactly 96 active tools (89 st.* + 7 nora.*)');
+    assert.equal(vanillaTools.length, 97, 'vanilla-st operator must expose exactly 97 active tools (90 st.* + 7 nora.*)');
     for (const retired of [
         'nora.world.list', 'nora.world.import', 'nora.story.progress', 'nora.story.card',
         'nora.ledger.status', 'nora.backup.list', 'nora.library.list', 'nora.control.execute',
@@ -205,7 +206,7 @@ test('Stdio MCP hides all 51 retired 1.x legacy tools in vanilla-st operator mod
         assert.ok(!vanillaTools.includes(retired), `Retired 1.x tool leaked in vanilla-st mode: ${retired}`);
     }
     for (const active of [
-        'st.card.create', 'st.card.search_public', 'st.card.fetch_public',
+        'st.card.create', 'st.card.search_public', 'st.card.fetch_public', 'st.play.snapshot',
         'st.character.import', 'st.character.manage', 'st.chat.read_recent', 'st.extension.install',
         'st.worldbook.settings_get', 'st.worldbook.settings_update', 'st.worldbook.manage',
         'st.tag.list', 'st.tag.manage', 'st.preset.manage', 'st.theme.manage',
@@ -225,7 +226,7 @@ test('Stdio MCP hides all 51 retired 1.x legacy tools in vanilla-st operator mod
     const controlMap = JSON.parse(controlMapRes.content[0].text);
     assert.equal(controlMap.runtimeMode, 'vanilla-st');
     assert.equal(controlMap.retiredLegacyTools, 'hidden-in-vanilla-st');
-    assert.equal(controlMap.availableTools.length, 96);
+    assert.equal(controlMap.availableTools.length, 97);
     assert.equal(controlMap.frontendExecution, 'not-used-in-vanilla-st');
 
     const locationsRes = await vanillaClient.callTool({ name: 'nora.config_locations', arguments: {} });
@@ -236,7 +237,7 @@ test('Stdio MCP hides all 51 retired 1.x legacy tools in vanilla-st operator mod
 
     const legacyClient = await startClient('legacy');
     const legacyTools = (await legacyClient.listTools()).tools.map((item) => item.name);
-    assert.equal(legacyTools.length, 147, 'legacy operator mode must preserve all 147 tools for 1.x compatibility');
+    assert.equal(legacyTools.length, 148, 'legacy operator mode must preserve all 148 tools for 1.x compatibility');
     assert.ok(legacyTools.includes('nora.world.import'));
     assert.ok(legacyTools.includes('nora.story.progress'));
 });

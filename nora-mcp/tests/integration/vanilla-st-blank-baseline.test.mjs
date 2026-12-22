@@ -364,4 +364,29 @@ provision_vanilla_st_data(
         confirm: true,
     });
     assert.equal(reimportedChat.isError, false, JSON.stringify(reimportedChat.data));
+
+    // === H. st.play.snapshot 1-call 4-layer snapshot + spoiler shield against real ST 1.19.1 ===
+    const secretTwist = '灯塔地下埋藏着早已沉没的秘银舱，只有触发剧情后才揭晓';
+    const addSecretEntry = await call('st.worldbook.upsert_entry', {
+        book: '新港灯塔档案',
+        comment: '<!-- ACU_META --> 地下秘银舱真相',
+        key: ['地下室', '秘银'],
+        constant: false,
+        content: secretTwist,
+        confirm: true,
+    });
+    assert.equal(addSecretEntry.isError, false, JSON.stringify(addSecretEntry.data));
+
+    const snap = await call('st.play.snapshot', { avatar: '沈明澜改' });
+    assert.equal(snap.isError, false, JSON.stringify(snap.data));
+    const snapSerialized = JSON.stringify(snap.data);
+    assert.ok(snapSerialized.length <= 12000, `Real ST snapshot must be <=12000 chars, got ${snapSerialized.length}`);
+    assert.equal(snapSerialized.includes(secretTwist), false, 'Real ST snapshot must not leak constant:false plot twist content');
+    assert.equal(snap.data.schema, 'st-play-snapshot/v1');
+    assert.equal(snap.data.target.avatar, '沈明澜改.png');
+    assert.ok(snap.data.cardOpening.firstGreeting.visibleText.includes('煤油灯'));
+    assert.equal(snap.data.worldbook.primaryBook, '新港灯塔档案');
+    assert.ok(snap.data.worldbook.directory.some((e) => e.title === '地下秘银舱真相' && e.triggerMode === 'keyword'));
+    assert.equal(snap.data.sessionAndPreset.latestChat.recentMessages.length, 1);
+    assert.equal(snap.data.sessionAndPreset.activePreset.name, 'Default');
 });

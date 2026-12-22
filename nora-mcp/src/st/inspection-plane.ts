@@ -7,6 +7,14 @@ import { NoraRequestError } from "../errors.js";
 import { StMcpError } from "./errors.js";
 import { StHttpClient } from "./http.js";
 import { hasPlaceholderAvatarMarker } from "./card-authoring.js";
+import {
+  extractVisibleText,
+  foldBoundedJson,
+  readPngCardMetadataFast,
+  resolveSafeJsonPath,
+  runWithConcurrency,
+  type UiKind,
+} from "./bounded-fold.js";
 import { assertSafeRelativeSegment, resolveInsideRoot } from "./path-guard.js";
 import type { PresetApiId } from "./presets-regex-qr-plane.js";
 import {
@@ -17,6 +25,7 @@ import {
   isHeavyFrontendRegexScript,
   measureJsonChars,
   resolveCharacterAvatar,
+  stripSensitiveFields,
   truncateText,
 } from "./st-helpers.js";
 
@@ -31,11 +40,12 @@ export class StInspectionPlane {
     return this.config.runtimeMode === "vanilla-st";
   }
 
-  private async inspectAvatarStatus(avatar: string): Promise<{ isPlaceholder: boolean | null; replaceVia: string }> {
-    const replaceVia = "st.character.manage(action='edit_avatar', avatar, avatarFilePath, confirm=true)";
+  private async readLocalCharacterPngMeta(
+    avatar: string,
+  ): Promise<{ isPlaceholder: boolean | null; card: Record<string, unknown> | null }> {
     const userDataRoot = this.config.userDataRoot;
     if (!userDataRoot || !avatar || !avatar.trim()) {
-      return { isPlaceholder: null, replaceVia };
+      return { isPlaceholder: null, card: null };
     }
     try {
       const charactersDir = path.join(userDataRoot, "characters");
@@ -44,13 +54,23 @@ export class StInspectionPlane {
         rejectSymlinkLeaf: true,
       });
       const bytes = await fs.readFile(fullPath);
+      const parsed = readPngCardMetadataFast(bytes);
       return {
-        isPlaceholder: hasPlaceholderAvatarMarker(bytes),
-        replaceVia,
+        isPlaceholder: parsed.isPlaceholder ?? hasPlaceholderAvatarMarker(bytes),
+        card: parsed.card,
       };
     } catch {
-      return { isPlaceholder: null, replaceVia };
+      return { isPlaceholder: null, card: null };
     }
+  }
+
+  private async inspectAvatarStatus(avatar: string): Promise<{ isPlaceholder: boolean | null; replaceVia: string }> {
+    const replaceVia = "st.character.manage(action='edit_avatar', avatar, avatarFilePath, confirm=true)";
+    const local = await this.readLocalCharacterPngMeta(avatar);
+    return {
+      isPlaceholder: local.isPlaceholder,
+      replaceVia,
+    };
   }
 
   async doctor(): Promise<Record<string, unknown>> {
@@ -101,6 +121,7 @@ export class StInspectionPlane {
       fields?: string[];
       regexId?: string;
       scriptId?: string;
+      jsonPath?: string;
       maxFieldChars?: number;
       maxChars?: number;
     } = {},
@@ -125,10 +146,40 @@ export class StInspectionPlane {
         reason: "Library source cards are read-only; edit the active World runtime card through nora.control.execute with cards.fields.",
       };
 
+    // L2 drill-down: safe in-memory jsonPath lookup on sanitized card
+    if (typeof options.jsonPath === "string" && options.jsonPath.trim()) {
+      const targetPath = options.jsonPath.trim();
+      const sanitizedCard = stripSensitiveFields(card).sanitized;
+      const resolvedValue = resolveSafeJsonPath(sanitizedCard, targetPath, { rootAlias: "card" });
+      const maxDetailChars = Math.max(1000, Math.min(24000, Math.floor(options.maxChars ?? 12000)));
+      const folded = options.full === true
+        ? { value: resolvedValue, folded: false, foldedPaths: [] as string[] }
+        : foldBoundedJson(resolvedValue, {
+            maxChars: Math.max(512, maxDetailChars - 600),
+            alreadySanitized: true,
+            pathPrefix: targetPath,
+          });
+      return {
+        schema: "st-character-core/v1",
+        mode: "json-path",
+        avatar: canonicalAvatar,
+        avatarStatus,
+        jsonPath: targetPath,
+        value: folded.value,
+        folded: folded.folded,
+        ...(folded.foldedPaths.length > 0 ? { foldedPaths: folded.foldedPaths } : {}),
+        truncated: folded.folded,
+        totalChars,
+        ...(runtimeReadiness ? { runtimeReadiness } : {}),
+        ...meta,
+      };
+    }
+
     const cardData = isRecord(card.data) ? card.data : card;
     const cardExts = isRecord(cardData.extensions)
       ? cardData.extensions
       : (isRecord(card.extensions) ? card.extensions : {});
+    const visibleTextSummary = buildCharacterVisibleTextSummary(card, cardData, cardExts);
 
     // L2 drill-down: targeted single regex script by id or scriptName
     if (typeof options.regexId === "string" && options.regexId.trim()) {
@@ -364,6 +415,9 @@ export class StInspectionPlane {
       schema: "st-character-core/v1",
       avatar: canonicalAvatar,
       avatarStatus,
+      uiKind: visibleTextSummary.uiKind,
+      externalUrls: visibleTextSummary.externalUrls,
+      visibleTextSummary,
       card: boundedCard,
       coreFields: characterCoreFields(),
       truncated,
@@ -390,37 +444,100 @@ export class StInspectionPlane {
   async listCharacters(): Promise<unknown> {
     const characters = await this.http.post("/api/characters/all", {});
     if (!Array.isArray(characters)) throw new StMcpError("characters endpoint returned non-array response");
-    const summaries = await Promise.all(characters.filter(isRecord).map(async (char) => {
+    const validChars = characters.filter(isRecord);
+    const replaceVia = "st.character.manage(action='edit_avatar', avatar, avatarFilePath, confirm=true)";
+
+    const summaries = await runWithConcurrency(validChars, 8, async (char) => {
+      const avatar = typeof char.avatar === "string" ? char.avatar : "";
       const data = isRecord(char.data) ? char.data : {};
       const exts = isRecord(data.extensions) ? data.extensions : {};
-      const tags = Array.isArray(char.tags)
-        ? char.tags.filter((t): t is string => typeof t === "string")
-        : (Array.isArray(data.tags) ? data.tags.filter((t): t is string => typeof t === "string") : []);
-      const rawAlternateGreetings = Array.isArray(data.alternate_greetings)
+
+      const localMeta = await this.readLocalCharacterPngMeta(avatar);
+      const avatarStatus = {
+        isPlaceholder: localMeta.isPlaceholder,
+        replaceVia,
+      };
+
+      const shallowAlt = Array.isArray(data.alternate_greetings)
         ? data.alternate_greetings
-        : (Array.isArray(char.alternate_greetings) ? char.alternate_greetings : []);
+        : (Array.isArray(char.alternate_greetings) ? char.alternate_greetings : undefined);
+      const shallowFirstMes = (typeof data.first_mes === "string" && data.first_mes.trim().length > 0)
+        ? data.first_mes
+        : (typeof char.first_mes === "string" && char.first_mes.trim().length > 0 ? char.first_mes : undefined);
+
+      let hydratedCard: Record<string, unknown> | null = localMeta.card;
+      if (!hydratedCard && avatar && shallowAlt === undefined && shallowFirstMes === undefined) {
+        const fetched = await this.http.post("/api/characters/get", { avatar_url: avatar }).catch(() => null);
+        if (isRecord(fetched) && fetched.error !== true) {
+          hydratedCard = fetched;
+        }
+      }
+
+      const hydratedData = hydratedCard && isRecord(hydratedCard.data)
+        ? hydratedCard.data
+        : (hydratedCard ?? {});
+      const hydratedExts = isRecord(hydratedData.extensions)
+        ? hydratedData.extensions
+        : (hydratedCard && isRecord(hydratedCard.extensions) ? hydratedCard.extensions : {});
+
+      const tags = Array.isArray(char.tags) && char.tags.length > 0
+        ? char.tags.filter((t): t is string => typeof t === "string")
+        : (Array.isArray(data.tags) && data.tags.length > 0
+          ? data.tags.filter((t): t is string => typeof t === "string")
+          : (Array.isArray(hydratedData.tags)
+            ? hydratedData.tags.filter((t): t is string => typeof t === "string")
+            : []));
+
+      const rawAlternateGreetings = (shallowAlt && shallowAlt.length > 0)
+        ? shallowAlt
+        : (Array.isArray(hydratedData.alternate_greetings)
+          ? hydratedData.alternate_greetings
+          : (hydratedCard && Array.isArray(hydratedCard.alternate_greetings)
+            ? hydratedCard.alternate_greetings
+            : (shallowAlt ?? [])));
       const alternateGreetingCount = rawAlternateGreetings.filter(
         (item): item is string => typeof item === "string" && item.trim().length > 0,
       ).length;
-      const avatar = typeof char.avatar === "string" ? char.avatar : "";
-      const avatarStatus = await this.inspectAvatarStatus(avatar);
+
+      const worldbook = typeof exts.world === "string" && exts.world
+        ? exts.world
+        : (typeof hydratedExts.world === "string" ? hydratedExts.world : "");
+
       return {
         avatar,
         avatarStatus,
-        name: typeof char.name === "string" ? char.name : (typeof data.name === "string" ? data.name : ""),
-        creator: typeof data.creator === "string" ? data.creator : (typeof char.creator === "string" ? char.creator : ""),
-        characterVersion: typeof data.character_version === "string" ? data.character_version : "",
+        name: typeof char.name === "string" && char.name
+          ? char.name
+          : (typeof data.name === "string" && data.name
+            ? data.name
+            : (typeof hydratedData.name === "string" ? hydratedData.name : "")),
+        creator: typeof data.creator === "string" && data.creator
+          ? data.creator
+          : (typeof char.creator === "string" && char.creator
+            ? char.creator
+            : (typeof hydratedData.creator === "string" ? hydratedData.creator : "")),
+        characterVersion: typeof data.character_version === "string" && data.character_version
+          ? data.character_version
+          : (typeof hydratedData.character_version === "string" ? hydratedData.character_version : ""),
         tags,
-        worldbook: typeof exts.world === "string" ? exts.world : "",
-        fav: Boolean(char.fav || exts.fav),
+        worldbook,
+        fav: Boolean(char.fav || exts.fav || hydratedExts.fav),
         chatSize: typeof char.chat_size === "number" ? char.chat_size : 0,
         dateLastChat: char.date_last_chat ?? null,
         dateAdded: char.date_added ?? null,
-        descriptionPreview: buildCharacterListPreview(data.description, char.description, 100),
-        firstMesPreview: buildCharacterListPreview(data.first_mes, char.first_mes, 120),
+        descriptionPreview: buildCharacterListPreview(
+          data.description,
+          char.description ?? hydratedData.description ?? hydratedCard?.description,
+          100,
+        ),
+        firstMesPreview: buildCharacterListPreview(
+          data.first_mes,
+          char.first_mes ?? hydratedData.first_mes ?? hydratedCard?.first_mes,
+          120,
+        ),
         alternateGreetingCount,
       };
-    }));
+    });
     return {
       schema: "st-character-list/v1",
       count: summaries.length,
@@ -532,7 +649,8 @@ export class StInspectionPlane {
     book: string,
     options: { uid?: number; query?: string; full?: boolean; maxEntries?: number; maxContentChars?: number; maxChars?: number } = {},
   ): Promise<unknown> {
-    const data = await this.readWorldbook(book);
+    const rawData = await this.readWorldbook(book);
+    const data = isRecord(stripSensitiveFields(rawData).sanitized) ? stripSensitiveFields(rawData).sanitized as Record<string, unknown> : rawData;
     const allEntries = worldbookEntryRecords(data);
     const totalChars = measureJsonChars(data);
     const query = typeof options.query === "string" ? options.query.trim().toLowerCase() : "";
@@ -550,7 +668,8 @@ export class StInspectionPlane {
       || (Boolean(query) && matched.length === 1);
     const maxEntries = Math.max(1, Math.min(200, Math.floor(options.maxEntries ?? 50)));
     const maxContentChars = Math.max(80, Math.floor(options.maxContentChars ?? 240));
-    const maxChars = Math.max(1000, Math.min(64000, Math.floor(options.maxChars ?? 16000)));
+    const maxChars = Math.max(1000, Math.min(64000, Math.floor(options.maxChars ?? 12000)));
+    const entriesBudget = Math.max(600, maxChars - 800);
 
     let truncated = !wantFullContent && matched.length > maxEntries;
     const entries: Array<Record<string, unknown>> = [];
@@ -559,9 +678,12 @@ export class StInspectionPlane {
     const slice = wantFullContent ? matched : matched.slice(0, maxEntries);
     for (const [uid, entry] of slice) {
       const rawContent = String(entry.content ?? "");
-      const contentRes = wantFullContent
+      const contentCap = options.full === true
+        ? rawContent.length
+        : (wantFullContent ? Math.max(240, entriesBudget - 400) : maxContentChars);
+      const contentRes = options.full === true
         ? { text: rawContent, truncated: false, totalChars: rawContent.length }
-        : truncateText(rawContent, maxContentChars);
+        : truncateText(rawContent, contentCap);
       if (contentRes.truncated) truncated = true;
 
       const record: Record<string, unknown> = {
@@ -578,7 +700,7 @@ export class StInspectionPlane {
         ...(contentRes.truncated ? { contentLength: contentRes.totalChars, contentTruncated: true } : {}),
       };
       const recordChars = measureJsonChars(record) + (entries.length > 0 ? 1 : 0);
-      if (!wantFullContent && entries.length > 0 && usedChars + recordChars > maxChars) {
+      if (options.full !== true && entries.length > 0 && usedChars + recordChars > entriesBudget) {
         truncated = true;
         break;
       }
@@ -659,64 +781,14 @@ export class StInspectionPlane {
 
   async inspectWorldbook(
     book: string,
-    options: { uid?: number; query?: string; full?: boolean; maxEntries?: number; maxContentChars?: number; maxChars?: number } = {},
+    options: { uid?: number; query?: string; jsonPath?: string; full?: boolean; maxEntries?: number; maxContentChars?: number; maxChars?: number } = {},
   ): Promise<unknown> {
-    const data = await this.readWorldbook(book);
+    const rawData = await this.readWorldbook(book);
+    const stripped = stripSensitiveFields(rawData).sanitized;
+    const data: Record<string, unknown> = isRecord(stripped) ? stripped : rawData;
     const allEntries = worldbookEntryRecords(data);
     const totalChars = measureJsonChars(data);
-    const query = typeof options.query === "string" ? options.query.trim().toLowerCase() : "";
-
-    let matched = allEntries;
-    if (options.uid !== undefined) {
-      matched = matched.filter(([uid]) => Number(uid) === options.uid);
-    }
-    if (query) {
-      matched = matched.filter(([, entry]) => worldbookEntryMatchesQuery(entry, query));
-    }
-
-    const wantFullContent = options.full === true
-      || options.uid !== undefined
-      || (Boolean(query) && matched.length === 1);
-    const maxEntries = Math.max(1, Math.min(200, Math.floor(options.maxEntries ?? 50)));
-    const maxContentChars = Math.max(80, Math.floor(options.maxContentChars ?? 240));
-    const maxChars = Math.max(1000, Math.min(64000, Math.floor(options.maxChars ?? 16000)));
-
-    let truncated = false;
-    let boundedData: Record<string, unknown> = data;
-    let returnedEntryCount = allEntries.length;
-
-    if (options.full !== true) {
-      const boundedEntries: Record<string, Record<string, unknown>> = {};
-      if (!wantFullContent && matched.length > maxEntries) truncated = true;
-      const slice = wantFullContent ? matched : matched.slice(0, maxEntries);
-      let usedChars = 2;
-
-      for (const [uid, entry] of slice) {
-        const rawContent = String(entry.content ?? "");
-        const contentRes = wantFullContent
-          ? { text: rawContent, truncated: false, totalChars: rawContent.length }
-          : truncateText(rawContent, maxContentChars);
-        if (contentRes.truncated) truncated = true;
-        const nextEntry: Record<string, unknown> = {
-          ...entry,
-          content: contentRes.text,
-          ...(contentRes.truncated ? { contentLength: contentRes.totalChars, contentTruncated: true } : {}),
-        };
-        const entryChars = measureJsonChars(nextEntry) + uid.length + 4;
-        if (!wantFullContent && Object.keys(boundedEntries).length > 0 && usedChars + entryChars > maxChars) {
-          truncated = true;
-          break;
-        }
-        boundedEntries[uid] = nextEntry;
-        usedChars += entryChars;
-      }
-
-      boundedData = {
-        ...data,
-        entries: boundedEntries,
-      };
-      returnedEntryCount = Object.keys(boundedEntries).length;
-    }
+    const maxChars = Math.max(1000, Math.min(64000, Math.floor(options.maxChars ?? 12000)));
 
     const meta = this.isVanillaSt()
       ? {
@@ -748,6 +820,97 @@ export class StInspectionPlane {
         mutationScope: "active-world-owned-entries",
       };
 
+    if (typeof options.jsonPath === "string" && options.jsonPath.trim()) {
+      const targetPath = options.jsonPath.trim();
+      const resolvedValue = resolveSafeJsonPath(data, targetPath, { rootAlias: "data" });
+      const folded = options.full === true
+        ? { value: resolvedValue, folded: false, foldedPaths: [] as string[] }
+        : foldBoundedJson(resolvedValue, {
+            maxChars: Math.max(512, maxChars - 1000),
+            alreadySanitized: true,
+            pathPrefix: targetPath,
+          });
+      return {
+        schema: "st-worldbook/v1",
+        mode: "json-path",
+        book,
+        jsonPath: targetPath,
+        value: folded.value,
+        folded: folded.folded,
+        ...(folded.foldedPaths.length > 0 ? { foldedPaths: folded.foldedPaths } : {}),
+        entryCount: allEntries.length,
+        truncated: folded.folded,
+        totalChars,
+        ...meta,
+      };
+    }
+
+    const query = typeof options.query === "string" ? options.query.trim().toLowerCase() : "";
+
+    let matched = allEntries;
+    if (options.uid !== undefined) {
+      matched = matched.filter(([uid]) => Number(uid) === options.uid);
+    }
+    if (query) {
+      matched = matched.filter(([, entry]) => worldbookEntryMatchesQuery(entry, query));
+    }
+
+    const wantFullContent = options.full === true
+      || options.uid !== undefined
+      || (Boolean(query) && matched.length === 1);
+    const maxEntries = Math.max(1, Math.min(200, Math.floor(options.maxEntries ?? 50)));
+    const maxContentChars = Math.max(80, Math.floor(options.maxContentChars ?? 240));
+    const dataBudget = Math.max(800, maxChars - 1100);
+
+    let truncated = false;
+    let boundedData: Record<string, unknown> = data;
+    let returnedEntryCount = allEntries.length;
+    let foldedPaths: string[] = [];
+
+    if (options.full !== true) {
+      const boundedEntries: Record<string, Record<string, unknown>> = {};
+      if (!wantFullContent && matched.length > maxEntries) truncated = true;
+      const slice = wantFullContent ? matched : matched.slice(0, maxEntries);
+      let usedChars = 2;
+      const entriesBudget = Math.max(600, dataBudget - 600);
+
+      for (const [uid, entry] of slice) {
+        const rawContent = String(entry.content ?? "");
+        const contentCap = wantFullContent ? Math.max(240, entriesBudget - 400) : maxContentChars;
+        const contentRes = truncateText(rawContent, contentCap);
+        if (contentRes.truncated) truncated = true;
+        const nextEntry: Record<string, unknown> = {
+          ...entry,
+          content: contentRes.text,
+          ...(contentRes.truncated ? { contentLength: contentRes.totalChars, contentTruncated: true } : {}),
+        };
+        const entryChars = measureJsonChars(nextEntry) + uid.length + 4;
+        if (Object.keys(boundedEntries).length > 0 && usedChars + entryChars > entriesBudget) {
+          truncated = true;
+          break;
+        }
+        boundedEntries[uid] = nextEntry;
+        usedChars += entryChars;
+      }
+
+      const candidateData: Record<string, unknown> = {
+        ...data,
+        entries: boundedEntries,
+      };
+      const folded = foldBoundedJson(candidateData, {
+        maxChars: dataBudget,
+        focusPaths: ["entries"],
+        alwaysFoldNonFocusOverChars: 800,
+        alreadySanitized: true,
+      });
+      boundedData = isRecord(folded.value) ? folded.value : candidateData;
+      if (folded.folded) {
+        truncated = true;
+        foldedPaths = folded.foldedPaths;
+      }
+      returnedEntryCount = Object.keys(boundedEntries).length;
+    }
+
     return {
       schema: "st-worldbook/v1",
       book,
@@ -755,6 +918,7 @@ export class StInspectionPlane {
       entryCount: allEntries.length,
       returnedEntryCount,
       truncated,
+      ...(foldedPaths.length > 0 ? { foldedPaths } : {}),
       totalChars,
       ...meta,
     };
@@ -1616,10 +1780,78 @@ function enforceDefaultL1PayloadBudget(
   shrinkFields(32);
   if (measureJsonChars(result) <= maxTotalChars) return;
 
-  // Final safety cap: trim verbose metadata strings if still slightly over budget
+  // Final safety cap: compact visibleTextSummary & verbose metadata strings if still slightly over budget
+  if (isRecord(result.visibleTextSummary) && measureJsonChars(result) > maxTotalChars) {
+    const vts = result.visibleTextSummary;
+    if (Array.isArray(vts.alternateGreetingsPreview) && vts.alternateGreetingsPreview.length > 3) {
+      vts.alternateGreetingsPreview = (vts.alternateGreetingsPreview as unknown[]).slice(0, 3);
+    }
+    if (typeof vts.firstMesVisibleText === "string" && vts.firstMesVisibleText.length > 200) {
+      vts.firstMesVisibleText = clipPreviewText(vts.firstMesVisibleText, 200);
+    }
+    if (measureJsonChars(result) > maxTotalChars) {
+      vts.alternateGreetingsPreview = [];
+      if (typeof vts.firstMesVisibleText === "string" && vts.firstMesVisibleText.length > 80) {
+        vts.firstMesVisibleText = clipPreviewText(vts.firstMesVisibleText, 80);
+      }
+    }
+  }
   if (Array.isArray(result.truncatedFields) && result.truncatedFields.length > 10) {
     result.truncatedFields = [...(result.truncatedFields as string[]).slice(0, 10), "...more"];
   }
+}
+
+function buildCharacterVisibleTextSummary(
+  card: Record<string, unknown>,
+  cardData: Record<string, unknown>,
+  cardExts: Record<string, unknown>,
+): {
+  uiKind: UiKind;
+  externalUrls: string[];
+  firstMesVisibleText: string;
+  firstMesVisibleChars: number;
+  alternateGreetingsCount: number;
+  alternateGreetingsPreview: Array<{ index: number; visiblePreview: string }>;
+} {
+  const rawFirstMes = typeof cardData.first_mes === "string" && cardData.first_mes.trim().length > 0
+    ? cardData.first_mes
+    : (typeof card.first_mes === "string" ? card.first_mes : "");
+  const rawRegex = Array.isArray(cardExts.regex_scripts) ? cardExts.regex_scripts.filter(isRecord) : [];
+  const helperScripts = extractTavernHelperScripts(cardExts);
+  const extraSources: string[] = [];
+  for (const rx of rawRegex) {
+    if (typeof rx.replaceString === "string" && rx.replaceString.length > 0) {
+      extraSources.push(rx.replaceString);
+    }
+  }
+  for (const sc of helperScripts) {
+    if (sc.content) extraSources.push(sc.content);
+  }
+  const firstRes = extractVisibleText(rawFirstMes, {
+    maxChars: 500,
+    preserveNewlines: true,
+    extraSources,
+  });
+
+  const rawAlts = Array.isArray(cardData.alternate_greetings)
+    ? cardData.alternate_greetings
+    : (Array.isArray(card.alternate_greetings) ? card.alternate_greetings : []);
+  const nonEmptyAlts = rawAlts
+    .map((item, idx) => ({ idx, raw: typeof item === "string" ? item : "" }))
+    .filter((entry) => entry.raw.trim().length > 0);
+  const alternateGreetingsPreview = nonEmptyAlts.slice(0, 6).map(({ idx, raw }) => ({
+    index: idx,
+    visiblePreview: extractVisibleText(raw, { maxChars: 80, preserveNewlines: false }).visibleText,
+  }));
+
+  return {
+    uiKind: firstRes.uiKind,
+    externalUrls: firstRes.externalUrls,
+    firstMesVisibleText: firstRes.visibleText,
+    firstMesVisibleChars: firstRes.visibleChars,
+    alternateGreetingsCount: nonEmptyAlts.length,
+    alternateGreetingsPreview,
+  };
 }
 
 function boundAlternateGreetings(
@@ -1706,20 +1938,8 @@ function extensionConfigCandidates(name: string): string[] {
   return [...new Set([withoutPrefix, last, clean].filter(Boolean))];
 }
 
-const PREVIEW_BLOCK_HTML_TAG_PATTERN =
-  /<\/?(?:address|article|aside|blockquote|br|dd|details|div|dl|dt|fieldset|figcaption|figure|footer|form|h[1-6]|header|hr|li|main|nav|ol|p|pre|section|summary|table|tbody|td|tfoot|th|thead|tr|ul)\b[^>]*>/gi;
-const PREVIEW_ANY_HTML_TAG_PATTERN = /<\/?[a-zA-Z!][^>]*>/g;
-
 function stripHtmlForPreview(raw: string): string {
-  return raw
-    .replace(/<script\b[^>]*\/>|<script\b[^>]*>(?:[\s\S]*?<\/script\s*>|[\s\S]*$)/gi, " ")
-    .replace(/<style\b[^>]*\/>|<style\b[^>]*>(?:[\s\S]*?<\/style\s*>|[\s\S]*$)/gi, " ")
-    .replace(/<!--(?:[\s\S]*?-->|[\s\S]*$)/g, " ")
-    .replace(PREVIEW_BLOCK_HTML_TAG_PATTERN, " ")
-    .replace(PREVIEW_ANY_HTML_TAG_PATTERN, "")
-    .replace(/&nbsp;/gi, " ")
-    .replace(/\s+/g, " ")
-    .trim();
+  return extractVisibleText(raw, { preserveNewlines: false }).visibleText;
 }
 
 function clipPreviewText(text: string, maxChars: number): string {

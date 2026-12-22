@@ -5,6 +5,7 @@ import type { NoraMcpConfig } from "../config.js";
 import { NoraRequestError } from "../errors.js";
 import { assertSafeRelativeSegment, resolveInsideRoot } from "./path-guard.js";
 import { redactSecrets } from "./redact.js";
+import { foldBoundedJson, resolveSafeJsonPath } from "./bounded-fold.js";
 import {
   assertConfirmed,
   assertHeavyFrontendRegexMutationAllowed,
@@ -14,6 +15,7 @@ import {
   capturePreEditSnapshot,
   ensureCharacterRegexAllowed,
   extractOpenAiPresetFromOaiSettings,
+  extractTavernHelperScripts,
   fetchCharacterCard,
   type HttpSubset,
   inspectCardRuntimeReadiness,
@@ -303,6 +305,280 @@ function computePresetPromptStats(
   };
 }
 
+const CORE_PRESET_SETTING_KEYS = [
+  "temperature",
+  "top_p",
+  "top_k",
+  "top_a",
+  "min_p",
+  "repetition_penalty",
+  "frequency_penalty",
+  "presence_penalty",
+  "openai_max_context",
+  "openai_max_tokens",
+  "max_context_unlocked",
+  "stream_openai",
+  "function_calling",
+  "custom_prompt_post_processing",
+  "squash_system_messages",
+  "use_sysprompt",
+  "names_behavior",
+  "show_thoughts",
+  "reasoning_effort",
+  "seed",
+] as const;
+
+const PLACEHOLDER_WARNING_PATTERN = /\[请填写[^\]]{0,40}\]|【请填写[^】]{0,40}】|<请填写[^>]{0,40}>|\{\{\s*TODO\b[^}]{0,40}\}\}|\b(?:YOUR_[A-Z0-9_]+_HERE|PLACEHOLDER)\b/gi;
+
+function extractEnabledPromptSet(
+  allPrompts: Record<string, unknown>[],
+  rawPromptOrder: unknown,
+): { enabledIds: Set<string>; orderedPrompts: Record<string, unknown>[] } {
+  const byId = new Map<string, Record<string, unknown>>();
+  for (const p of allPrompts) {
+    if (typeof p.identifier === "string" && p.identifier.length > 0) {
+      byId.set(p.identifier, p);
+    }
+  }
+  const activeGroup = selectActivePromptOrderGroup(extractPromptOrderGroups(rawPromptOrder));
+  if (activeGroup && activeGroup.order.length > 0) {
+    const enabledIds = new Set<string>();
+    const ordered: Record<string, unknown>[] = [];
+    const seen = new Set<string>();
+    for (const entry of activeGroup.order) {
+      const id = typeof entry.identifier === "string" ? entry.identifier : "";
+      if (!id) continue;
+      if (entry.enabled === true) enabledIds.add(id);
+      const found = byId.get(id);
+      if (found && !seen.has(id)) {
+        seen.add(id);
+        ordered.push(found);
+      }
+    }
+    for (const p of allPrompts) {
+      const id = typeof p.identifier === "string" ? p.identifier : "";
+      if (!id || !seen.has(id)) ordered.push(p);
+    }
+    return { enabledIds, orderedPrompts: ordered };
+  }
+  const enabledIds = new Set<string>();
+  for (const p of allPrompts) {
+    if (typeof p.identifier === "string" && p.enabled !== false) {
+      enabledIds.add(p.identifier);
+    }
+  }
+  return { enabledIds, orderedPrompts: allPrompts };
+}
+
+function inferModuleEnabledFlag(node: Record<string, unknown>): boolean | undefined {
+  if (typeof node.enabled === "boolean") return node.enabled;
+  if (typeof node.isEnabled === "boolean") return node.isEnabled;
+  if (typeof node.enable === "boolean") return node.enable;
+  if (typeof node.disabled === "boolean") return !node.disabled;
+  return undefined;
+}
+
+export interface PresetL1Diagnostics {
+  coreSettings: Record<string, unknown>;
+  placeholderWarnings: Array<{ identifier: string; name: string; matches: string[] }>;
+  promptDirectory: Array<Record<string, unknown>>;
+  extensionsSummary: {
+    extensionKeys: string[];
+    tavernHelperScripts: {
+      count: number;
+      enabledCount: number;
+      scripts: Array<Record<string, unknown>>;
+    };
+    regexScripts: {
+      count: number;
+      enabledCount: number;
+      scripts: Array<Record<string, unknown>>;
+    };
+    modules: Record<string, Record<string, unknown>>;
+  };
+}
+
+export function buildPresetL1Diagnostics(
+  sanitizedObj: Record<string, unknown>,
+  options: { maxDirectoryItems?: number; maxPreviewChars?: number } = {},
+): PresetL1Diagnostics {
+  const maxDirectoryItems = Math.max(5, Math.min(80, Math.floor(options.maxDirectoryItems ?? 50)));
+  const maxPreviewChars = Math.max(20, Math.min(100, Math.floor(options.maxPreviewChars ?? 48)));
+
+  const coreSettings: Record<string, unknown> = {};
+  for (const key of CORE_PRESET_SETTING_KEYS) {
+    if (sanitizedObj[key] !== undefined) {
+      coreSettings[key] = sanitizedObj[key];
+    }
+  }
+  if (!("function_calling" in coreSettings)) coreSettings.function_calling = false;
+  if (!("stream_openai" in coreSettings)) coreSettings.stream_openai = null;
+  if (!("custom_prompt_post_processing" in coreSettings)) coreSettings.custom_prompt_post_processing = null;
+
+  const allPrompts = Array.isArray(sanitizedObj.prompts) ? sanitizedObj.prompts.filter(isRecord) : [];
+  const { enabledIds, orderedPrompts } = extractEnabledPromptSet(allPrompts, sanitizedObj.prompt_order);
+
+  const placeholderWarnings: Array<{ identifier: string; name: string; matches: string[] }> = [];
+  const promptDirectory: Array<Record<string, unknown>> = [];
+
+  for (const p of orderedPrompts) {
+    const id = typeof p.identifier === "string" ? p.identifier : "";
+    const name = typeof p.name === "string" ? p.name : id;
+    const content = typeof p.content === "string" ? p.content : "";
+    const enabled = id ? enabledIds.has(id) : p.enabled !== false;
+
+    if (enabled && content && placeholderWarnings.length < 10) {
+      PLACEHOLDER_WARNING_PATTERN.lastIndex = 0;
+      const hits: string[] = [];
+      let m: RegExpExecArray | null;
+      while ((m = PLACEHOLDER_WARNING_PATTERN.exec(content)) !== null && hits.length < 4) {
+        if (!hits.includes(m[0])) hits.push(m[0]);
+      }
+      if (hits.length > 0) {
+        placeholderWarnings.push({ identifier: id, name: name.slice(0, 60), matches: hits });
+      }
+    }
+
+    if (promptDirectory.length < maxDirectoryItems) {
+      const compactPreview = content
+        ? truncateText(content.replace(/\s+/g, " ").trim(), maxPreviewChars, "…").text
+        : "";
+      promptDirectory.push({
+        identifier: id,
+        name: name.slice(0, 60),
+        role: typeof p.role === "string" ? p.role : "system",
+        enabled,
+        ...(p.marker === true ? { marker: true } : {}),
+        contentChars: content.length,
+        ...(compactPreview ? { preview: compactPreview } : {}),
+      });
+    }
+  }
+
+  const extensions = isRecord(sanitizedObj.extensions) ? sanitizedObj.extensions : {};
+  const extensionKeys = Object.keys(extensions);
+
+  const helperScripts = extractTavernHelperScripts(extensions);
+  const tavernHelperScripts = {
+    count: helperScripts.length,
+    enabledCount: helperScripts.filter((s) => s.enabled).length,
+    scripts: helperScripts.slice(0, 15).map((s) => ({
+      id: s.id,
+      name: s.name.slice(0, 80),
+      enabled: s.enabled,
+      contentChars: s.contentChars,
+      ...(s.folder ? { folder: s.folder.slice(0, 60) } : {}),
+      preview: truncateText(s.content.replace(/\s+/g, " ").trim(), 80, "…").text,
+    })),
+  };
+
+  const rawRegexScripts = Array.isArray(extensions.regex_scripts) ? extensions.regex_scripts.filter(isRecord) : [];
+  const regexScripts = {
+    count: rawRegexScripts.length,
+    enabledCount: rawRegexScripts.filter((r) => r.disabled !== true).length,
+    scripts: rawRegexScripts.slice(0, 15).map((r, idx) => {
+      const rep = typeof r.replaceString === "string" ? r.replaceString : "";
+      return {
+        id: typeof r.id === "string" && r.id.trim() ? r.id.trim() : `preset-rx-${idx}`,
+        scriptName: String(r.scriptName ?? "").slice(0, 80),
+        enabled: r.disabled !== true,
+        replaceStringChars: rep.length,
+        isHeavyFrontendHtml: isHeavyFrontendRegexScript(r),
+      };
+    }),
+  };
+
+  const modules: Record<string, Record<string, unknown>> = {};
+  for (const extKey of extensionKeys.slice(0, 20)) {
+    if (extKey === "tavern_helper" || extKey === "TavernHelper_scripts" || extKey === "regex_scripts") continue;
+    const val = extensions[extKey];
+    const totalChars = measureJsonChars(val);
+    if (isRecord(val)) {
+      const enabledFlag = inferModuleEnabledFlag(val);
+      const subModules: Array<Record<string, unknown>> = [];
+      for (const [subKey, subVal] of Object.entries(val).slice(0, 15)) {
+        if (subKey === "enabled" || subKey === "isEnabled" || subKey === "enable" || subKey === "disabled") continue;
+        const subEntry: Record<string, unknown> = {
+          key: subKey,
+          type: Array.isArray(subVal) ? "array" : (isRecord(subVal) ? "object" : typeof subVal),
+          totalChars: measureJsonChars(subVal),
+        };
+        if (isRecord(subVal)) {
+          const subEnabled = inferModuleEnabledFlag(subVal);
+          if (subEnabled !== undefined) subEntry.enabled = subEnabled;
+        }
+        subModules.push(subEntry);
+      }
+      modules[extKey] = {
+        type: "object",
+        totalChars,
+        ...(enabledFlag !== undefined ? { enabled: enabledFlag } : {}),
+        keyCount: Object.keys(val).length,
+        ...(subModules.length > 0 ? { subModules } : {}),
+      };
+    } else if (Array.isArray(val)) {
+      modules[extKey] = { type: "array", length: val.length, totalChars };
+    } else {
+      modules[extKey] = {
+        type: typeof val,
+        totalChars,
+        preview: truncateText(String(val ?? ""), 80, "…").text,
+      };
+    }
+  }
+
+  return {
+    coreSettings,
+    placeholderWarnings,
+    promptDirectory,
+    extensionsSummary: {
+      extensionKeys,
+      tavernHelperScripts,
+      regexScripts,
+      modules,
+    },
+  };
+}
+
+function collectExtensionQueryHits(
+  node: unknown,
+  needleLower: string,
+  curPath: string,
+  out: Array<{ path: string; preview: string }>,
+  depth = 0,
+): void {
+  if (depth > 8 || out.length >= 12 || node === null || node === undefined) return;
+  if (typeof node === "string") {
+    const idx = node.toLowerCase().indexOf(needleLower);
+    if (idx >= 0) {
+      const start = Math.max(0, idx - 40);
+      const snippet = node.slice(start, start + 140).replace(/\s+/g, " ").trim();
+      out.push({ path: curPath, preview: snippet });
+    }
+    return;
+  }
+  if (Array.isArray(node)) {
+    for (let i = 0; i < Math.min(node.length, 60) && out.length < 12; i += 1) {
+      collectExtensionQueryHits(node[i], needleLower, `${curPath}[${i}]`, out, depth + 1);
+    }
+    return;
+  }
+  if (isRecord(node)) {
+    for (const [k, v] of Object.entries(node)) {
+      if (out.length >= 12) break;
+      const nextPath = curPath ? `${curPath}.${k}` : k;
+      if (k.toLowerCase().includes(needleLower)) {
+        out.push({
+          path: nextPath,
+          preview: truncateText(JSON.stringify(v ?? null), 120, "…").text,
+        });
+        continue;
+      }
+      collectExtensionQueryHits(v, needleLower, nextPath, out, depth + 1);
+    }
+  }
+}
+
 function summarizePromptOrder(rawPromptOrder: unknown[], size: number): Record<string, unknown> {
   const groups = extractPromptOrderGroups(rawPromptOrder);
   const activeGroup = selectActivePromptOrderGroup(groups);
@@ -539,9 +815,14 @@ export class StPresetsRegexQrPlane {
     name: string;
     apiId?: PresetApiId;
     identifier?: string;
+    extensionKey?: string;
+    scriptName?: string;
+    query?: string;
+    jsonPath?: string;
     full?: boolean;
     maxPromptChars?: number;
     maxPrompts?: number;
+    maxChars?: number;
   }): Promise<Record<string, unknown>> {
     const apiId = request.apiId || "openai";
     const safeName = assertSafeRelativeSegment(request.name.trim(), "preset name");
@@ -561,6 +842,227 @@ export class StPresetsRegexQrPlane {
           ...computePresetPromptStats(allPrompts, sanitizedObj.prompt_order),
         }
       : {};
+    const maxBudget = Math.max(1000, Math.min(64000, Math.floor(request.maxChars ?? 12000)));
+
+    // L2: safe jsonPath drill-down
+    if (typeof request.jsonPath === "string" && request.jsonPath.trim()) {
+      const targetPath = request.jsonPath.trim();
+      const resolvedValue = resolveSafeJsonPath(sanitizedObj, targetPath, { rootAlias: "preset" });
+      const folded = request.full === true
+        ? { value: resolvedValue, folded: false, foldedPaths: [] as string[] }
+        : foldBoundedJson(resolvedValue, {
+            maxChars: Math.max(512, maxBudget - 800),
+            alreadySanitized: true,
+            pathPrefix: targetPath,
+          });
+      return {
+        ok: true,
+        readOnly: true,
+        apiId,
+        name: safeName,
+        mode: "json-path",
+        jsonPath: targetPath,
+        value: folded.value,
+        folded: folded.folded,
+        ...(folded.foldedPaths.length > 0 ? { foldedPaths: folded.foldedPaths } : {}),
+        redactedKeys,
+        truncated: folded.folded,
+        totalChars,
+        ...promptStatsFields,
+      };
+    }
+
+    // L2: extensionKey drill-down (e.g. "SPreset.OutputPreprocessing")
+    if (typeof request.extensionKey === "string" && request.extensionKey.trim()) {
+      const targetExtKey = request.extensionKey.trim();
+      const extensions = isRecord(sanitizedObj.extensions) ? sanitizedObj.extensions : {};
+      const resolvedValue = resolveSafeJsonPath(extensions, targetExtKey, { rootAlias: "extensions" });
+      const folded = request.full === true
+        ? { value: resolvedValue, folded: false, foldedPaths: [] as string[] }
+        : foldBoundedJson(resolvedValue, {
+            maxChars: Math.max(512, maxBudget - 800),
+            alreadySanitized: true,
+            pathPrefix: `extensions.${targetExtKey}`,
+          });
+      return {
+        ok: true,
+        readOnly: true,
+        apiId,
+        name: safeName,
+        mode: "extension-detail",
+        extensionKey: targetExtKey,
+        value: folded.value,
+        folded: folded.folded,
+        ...(folded.foldedPaths.length > 0 ? { foldedPaths: folded.foldedPaths } : {}),
+        redactedKeys,
+        truncated: folded.folded,
+        totalChars,
+        ...promptStatsFields,
+      };
+    }
+
+    // L2: scriptName drill-down across tavern_helper.scripts & regex_scripts
+    if (typeof request.scriptName === "string" && request.scriptName.trim()) {
+      const needle = request.scriptName.trim();
+      const needleLower = needle.toLowerCase();
+      const extensions = isRecord(sanitizedObj.extensions) ? sanitizedObj.extensions : {};
+      const helperScripts = extractTavernHelperScripts(extensions);
+      const rawRegexScripts = Array.isArray(extensions.regex_scripts) ? extensions.regex_scripts.filter(isRecord) : [];
+
+      const candidates: Array<Record<string, unknown>> = [
+        ...helperScripts.map((s) => ({
+          source: "tavern_helper",
+          id: s.id,
+          name: s.name,
+          enabled: s.enabled,
+          ...(s.folder ? { folder: s.folder } : {}),
+          contentChars: s.contentChars,
+          content: s.content,
+        })),
+        ...rawRegexScripts.map((r, idx) => ({
+          source: "regex_scripts",
+          id: typeof r.id === "string" && r.id.trim() ? r.id.trim() : `preset-rx-${idx}`,
+          name: String(r.scriptName ?? ""),
+          enabled: r.disabled !== true,
+          findRegex: typeof r.findRegex === "string" ? r.findRegex : "",
+          contentChars: typeof r.replaceString === "string" ? r.replaceString.length : 0,
+          content: typeof r.replaceString === "string" ? r.replaceString : "",
+        })),
+      ];
+
+      let matched = candidates.filter((c) => String(c.id) === needle || String(c.name) === needle);
+      if (matched.length === 0) {
+        matched = candidates.filter((c) => String(c.id).toLowerCase() === needleLower || String(c.name).toLowerCase() === needleLower);
+      }
+      if (matched.length === 0) {
+        matched = candidates.filter((c) => String(c.name).toLowerCase().includes(needleLower) || String(c.id).toLowerCase().includes(needleLower));
+      }
+      if (matched.length === 0) {
+        throw new NoraRequestError(`Script '${needle}' not found in preset '${safeName}'.`, "NORA_SCRIPT_NOT_FOUND");
+      }
+
+      let truncated = false;
+      const perScriptBudget = Math.max(400, Math.floor((maxBudget - 900) / Math.min(matched.length, 4)));
+      const boundedMatches = matched.slice(0, 6).map((item) => {
+        if (request.full === true) return item;
+        const content = typeof item.content === "string" ? item.content : "";
+        if (content.length > perScriptBudget) {
+          truncated = true;
+          return {
+            ...item,
+            content: truncateText(content, perScriptBudget).text,
+            contentTruncated: true,
+          };
+        }
+        return item;
+      });
+      if (matched.length > boundedMatches.length) truncated = true;
+
+      return {
+        ok: true,
+        readOnly: true,
+        apiId,
+        name: safeName,
+        mode: "script-detail",
+        scriptName: needle,
+        matchCount: matched.length,
+        matches: boundedMatches,
+        redactedKeys,
+        truncated,
+        totalChars,
+        ...promptStatsFields,
+      };
+    }
+
+    // L2: query search across prompts, scripts, and extensions
+    if (typeof request.query === "string" && request.query.trim()) {
+      const needle = request.query.trim();
+      const needleLower = needle.toLowerCase();
+      const extensions = isRecord(sanitizedObj.extensions) ? sanitizedObj.extensions : {};
+
+      const promptMatches: Array<Record<string, unknown>> = [];
+      for (const p of allPrompts ?? []) {
+        const id = String(p.identifier ?? "");
+        const name = String(p.name ?? "");
+        const content = typeof p.content === "string" ? p.content : "";
+        const hitIdx = content.toLowerCase().indexOf(needleLower);
+        if (id.toLowerCase().includes(needleLower) || name.toLowerCase().includes(needleLower) || hitIdx >= 0) {
+          const start = hitIdx >= 0 ? Math.max(0, hitIdx - 60) : 0;
+          const snippet = content ? truncateText(content.slice(start, start + 240).replace(/\s+/g, " ").trim(), 220, "…").text : "";
+          promptMatches.push({
+            identifier: id,
+            name: name.slice(0, 80),
+            role: typeof p.role === "string" ? p.role : "system",
+            contentChars: content.length,
+            snippet,
+          });
+          if (promptMatches.length >= 12) break;
+        }
+      }
+
+      const scriptMatches: Array<Record<string, unknown>> = [];
+      for (const s of extractTavernHelperScripts(extensions)) {
+        const hitIdx = s.content.toLowerCase().indexOf(needleLower);
+        if (s.name.toLowerCase().includes(needleLower) || s.id.toLowerCase().includes(needleLower) || hitIdx >= 0) {
+          const start = hitIdx >= 0 ? Math.max(0, hitIdx - 60) : 0;
+          scriptMatches.push({
+            source: "tavern_helper",
+            id: s.id,
+            name: s.name.slice(0, 80),
+            enabled: s.enabled,
+            contentChars: s.contentChars,
+            snippet: truncateText(s.content.slice(start, start + 220).replace(/\s+/g, " ").trim(), 200, "…").text,
+          });
+          if (scriptMatches.length >= 8) break;
+        }
+      }
+      const rawRegexScripts = Array.isArray(extensions.regex_scripts) ? extensions.regex_scripts.filter(isRecord) : [];
+      for (const r of rawRegexScripts) {
+        const name = String(r.scriptName ?? "");
+        const rep = typeof r.replaceString === "string" ? r.replaceString : "";
+        const find = typeof r.findRegex === "string" ? r.findRegex : "";
+        if (name.toLowerCase().includes(needleLower) || find.toLowerCase().includes(needleLower) || rep.toLowerCase().includes(needleLower)) {
+          scriptMatches.push({
+            source: "regex_scripts",
+            id: typeof r.id === "string" ? r.id : "",
+            name: name.slice(0, 80),
+            enabled: r.disabled !== true,
+            snippet: truncateText(`${find} => ${rep}`.replace(/\s+/g, " ").trim(), 180, "…").text,
+          });
+          if (scriptMatches.length >= 12) break;
+        }
+      }
+
+      const extensionMatches: Array<{ path: string; preview: string }> = [];
+      for (const [k, v] of Object.entries(extensions)) {
+        if (k === "tavern_helper" || k === "TavernHelper_scripts" || k === "regex_scripts") continue;
+        collectExtensionQueryHits(v, needleLower, `extensions.${k}`, extensionMatches, 0);
+      }
+
+      const queryResult: Record<string, unknown> = {
+        ok: true,
+        readOnly: true,
+        apiId,
+        name: safeName,
+        mode: "query",
+        query: needle,
+        promptMatches,
+        scriptMatches,
+        extensionMatches,
+        redactedKeys,
+        truncated: false,
+        totalChars,
+        ...promptStatsFields,
+      };
+      if (measureJsonChars(queryResult) > maxBudget) {
+        const folded = foldBoundedJson(queryResult, { maxChars: maxBudget, alreadySanitized: true });
+        if (isRecord(folded.value)) {
+          folded.value.truncated = true;
+          return folded.value;
+        }
+      }
+      return queryResult;
+    }
 
     if (request.full === true) {
       return {
@@ -581,7 +1083,7 @@ export class StPresetsRegexQrPlane {
         return { value: truncateText(value, 1000).text, didTruncate: true };
       }
       if (value && typeof value === "object") {
-        const limit = key === "prompt_order" ? PROMPT_ORDER_SUMMARY_THRESHOLD_CHARS : 8000;
+        const limit = key === "prompt_order" ? PROMPT_ORDER_SUMMARY_THRESHOLD_CHARS : 1600;
         const size = measureJsonChars(value);
         if (size > limit) {
           if (key === "prompt_order" && Array.isArray(value)) {
@@ -590,24 +1092,14 @@ export class StPresetsRegexQrPlane {
               didTruncate: true,
             };
           }
-          if (Array.isArray(value)) {
-            return {
-              value: {
-                truncated: true,
-                totalChars: size,
-                length: value.length,
-              },
-              didTruncate: true,
-            };
-          }
-          const keys = Object.keys(value);
+          const folded = foldBoundedJson(value, {
+            maxChars: 1200,
+            alwaysFoldNonFocusOverChars: 400,
+            alreadySanitized: true,
+            pathPrefix: key,
+          });
           return {
-            value: {
-              truncated: true,
-              totalChars: size,
-              keyCount: keys.length,
-              keys: keys.slice(0, 30),
-            },
+            value: folded.value,
             didTruncate: true,
           };
         }
@@ -645,8 +1137,12 @@ export class StPresetsRegexQrPlane {
       };
     }
 
-    const maxPromptChars = Math.max(80, Math.floor(request.maxPromptChars ?? 240));
-    const maxPrompts = Math.max(1, Math.min(200, Math.floor(request.maxPrompts ?? 30)));
+    const diagnostics = buildPresetL1Diagnostics(sanitizedObj, {
+      maxDirectoryItems: request.maxPrompts !== undefined ? Math.min(20, Math.max(8, request.maxPrompts * 3)) : 40,
+      maxPreviewChars: 44,
+    });
+    const maxPromptChars = Math.max(80, Math.floor(request.maxPromptChars ?? 160));
+    const maxPrompts = Math.max(1, Math.min(200, Math.floor(request.maxPrompts ?? 10)));
     let truncated = false;
     const boundedPreset: Record<string, unknown> = {};
 
@@ -673,7 +1169,7 @@ export class StPresetsRegexQrPlane {
       boundedPreset[k] = bounded.value;
     }
 
-    return {
+    const l1Result: Record<string, unknown> = {
       ok: true,
       readOnly: true,
       apiId,
@@ -682,8 +1178,51 @@ export class StPresetsRegexQrPlane {
       truncated,
       totalChars,
       ...promptStatsFields,
+      coreSettings: diagnostics.coreSettings,
+      placeholderWarnings: diagnostics.placeholderWarnings,
+      promptDirectory: diagnostics.promptDirectory,
+      extensionsSummary: diagnostics.extensionsSummary,
       preset: boundedPreset,
     };
+
+    // Enforce strict L1 payload budget <= maxBudget (default 12,000 chars)
+    if (measureJsonChars(l1Result) > maxBudget) {
+      truncated = true;
+      l1Result.truncated = true;
+      // Pass 1: strip previews from promptDirectory and cap count
+      if (Array.isArray(l1Result.promptDirectory)) {
+        l1Result.promptDirectory = (l1Result.promptDirectory as Array<Record<string, unknown>>).slice(0, 30).map((item) => {
+          const { preview: _p, ...rest } = item;
+          return rest;
+        });
+      }
+      // Pass 2: tighten preset.prompts preview if still over budget
+      if (measureJsonChars(l1Result) > maxBudget && Array.isArray(boundedPreset.prompts)) {
+        boundedPreset.prompts = (boundedPreset.prompts as Array<Record<string, unknown>>).map((p) => (
+          typeof p.content === "string" && p.content.length > 80
+            ? { ...p, content: truncateText(p.content, 80).text, contentTruncated: true }
+            : p
+        ));
+      }
+      // Pass 3: fold any oversized keys inside boundedPreset (preserving prompt_order & prompts)
+      if (measureJsonChars(l1Result) > maxBudget) {
+        const overhead = measureJsonChars(l1Result) - measureJsonChars(boundedPreset);
+        const presetBudget = Math.max(800, maxBudget - overhead - 120);
+        const foldedPreset = foldBoundedJson(boundedPreset, {
+          maxChars: presetBudget,
+          focusPaths: ["prompts", "prompt_order"],
+          alreadySanitized: true,
+          pathPrefix: "preset",
+        });
+        l1Result.preset = foldedPreset.value;
+      }
+      // Pass 4: cap promptDirectory further if still over budget
+      if (measureJsonChars(l1Result) > maxBudget && Array.isArray(l1Result.promptDirectory)) {
+        l1Result.promptDirectory = (l1Result.promptDirectory as unknown[]).slice(0, 15);
+      }
+    }
+
+    return l1Result;
   }
 
   private async readPresetFileSafe(apiId: PresetApiId, rawName: string): Promise<Record<string, unknown> | null> {

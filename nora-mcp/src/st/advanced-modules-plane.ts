@@ -4,6 +4,7 @@ import { parse as parseYaml } from "yaml";
 import type { NoraMcpConfig } from "../config.js";
 import { NoraRequestError } from "../errors.js";
 import { assertNotCredentialPath, assertSafeRelativeSegment, buildAllowedImportRoots, resolveInsideAllowedRoots, resolveInsideRoot } from "./path-guard.js";
+import { foldBoundedJson, resolveSafeJsonPath } from "./bounded-fold.js";
 import { deepRedact, redactSecrets } from "./redact.js";
 import {
   asStringArray,
@@ -1633,7 +1634,7 @@ export class StAdvancedModulesPlane {
   }
 
   // 9. ST config.yaml Read-Only Redacted Diagnostics (st.config.inspect)
-  async inspectStConfig(request: { maxChars?: number } = {}): Promise<Record<string, unknown>> {
+  async inspectStConfig(request: { jsonPath?: string; full?: boolean; maxChars?: number } = {}): Promise<Record<string, unknown>> {
     const configPath = String(this.config.configPath || "").trim();
     if (!configPath) {
       throw new NoraRequestError("SillyTavern configPath is not configured.", "NORA_CONFIG_UNAVAILABLE");
@@ -1667,6 +1668,47 @@ export class StAdvancedModulesPlane {
 
     const { sanitized, redactedKeys } = sanitizeConfigValue(parsed);
     const clean = isRecord(sanitized) ? sanitized : {};
+    const uniqueRedactedKeys = [...new Set(redactedKeys)].sort();
+    const maxChars = Math.max(1000, Math.min(24000, Math.floor(request.maxChars ?? 12000)));
+
+    if (typeof request.jsonPath === "string" && request.jsonPath.trim()) {
+      const targetPath = request.jsonPath.trim();
+      const resolvedValue = resolveSafeJsonPath(clean, targetPath, { rootAlias: "config" });
+      if (request.full === true) {
+        return {
+          ok: true,
+          readOnly: true,
+          secretsExcluded: true,
+          mode: "json-path",
+          configFileName: path.basename(configPath),
+          jsonPath: targetPath,
+          value: resolvedValue,
+          redactedKeysCount: uniqueRedactedKeys.length,
+          redactedKeys: uniqueRedactedKeys,
+          truncated: false,
+        };
+      }
+      const foldedVal = foldBoundedJson(resolvedValue, {
+        maxChars: Math.max(512, maxChars - 500),
+        alreadySanitized: true,
+        pathPrefix: targetPath,
+      });
+      return {
+        ok: true,
+        readOnly: true,
+        secretsExcluded: true,
+        mode: "json-path",
+        configFileName: path.basename(configPath),
+        jsonPath: targetPath,
+        value: foldedVal.value,
+        folded: foldedVal.folded,
+        ...(foldedVal.foldedPaths.length > 0 ? { foldedPaths: foldedVal.foldedPaths } : {}),
+        redactedKeysCount: uniqueRedactedKeys.length,
+        redactedKeys: uniqueRedactedKeys,
+        truncated: foldedVal.folded,
+      };
+    }
+
     const extCfg = isRecord(clean.extensions) ? clean.extensions : {};
     const enableExtensions = typeof extCfg.enabled === "boolean"
       ? extCfg.enabled
@@ -1691,9 +1733,12 @@ export class StAdvancedModulesPlane {
       logging: isRecord(clean.logging) ? clean.logging : null,
     };
 
-    const maxChars = Math.max(1000, Math.min(24000, Math.floor(request.maxChars ?? 12000)));
-    const boundedConfig = boundJsonValue(clean, { maxTotalChars: maxChars });
-    const uniqueRedactedKeys = [...new Set(redactedKeys)].sort();
+    const foldedConfig = request.full === true
+      ? { value: clean, folded: false, foldedPaths: [] as string[] }
+      : foldBoundedJson(clean, {
+          maxChars: Math.max(512, maxChars - JSON.stringify(highlights).length - 400),
+          alreadySanitized: true,
+        });
 
     return {
       ok: true,
@@ -1701,10 +1746,11 @@ export class StAdvancedModulesPlane {
       secretsExcluded: true,
       configFileName: path.basename(configPath),
       highlights,
-      config: boundedConfig.value,
+      config: foldedConfig.value,
+      ...(foldedConfig.foldedPaths.length > 0 ? { foldedPaths: foldedConfig.foldedPaths } : {}),
       redactedKeysCount: uniqueRedactedKeys.length,
       redactedKeys: uniqueRedactedKeys,
-      truncated: boundedConfig.truncated,
+      truncated: foldedConfig.folded,
     };
   }
 }

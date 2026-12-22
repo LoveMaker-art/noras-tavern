@@ -117,6 +117,7 @@ const AUDITED_TOOLS = new Set([
   "st.assets.manage",
   "st.advanced_ui.manage",
   "st.config.inspect",
+  "st.play.snapshot",
   "st.logs.read",
   "nora.persona.read_soul",
   "nora.persona.update_soul",

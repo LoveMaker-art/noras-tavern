@@ -25,7 +25,7 @@ export const READ_TOOLS = new Set([
   "st.group.list", "st.background.list", "st.connection.get", "st.connection.secrets_list",
   "st.worldbook.settings_get", "st.tag.list",
   "st.chat.recent", "st.chat.group_read", "st.tokenizer.count",
-  "st.config.inspect",
+  "st.config.inspect", "st.play.snapshot",
 ]);
 export const WRITE_TOOLS = new Set([
   "nora.backup.download", "nora.backup.protect", "nora.backup.delete", "nora.backup.restore",

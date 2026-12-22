@@ -15,6 +15,7 @@ import { StExtensionPersonaPlane } from "./st/extension-persona-plane.js";
 import { StChatGroupBgConnPlane } from "./st/chat-group-bg-conn-plane.js";
 import { StAdvancedModulesPlane } from "./st/advanced-modules-plane.js";
 import { readRecentVanillaChat, searchVanillaChat } from "./st/chat-reader.js";
+import { buildPlaySnapshot } from "./st/play-snapshot.js";
 import { readVanillaStLogs } from "./st/logs-reader.js";
 import { readSoulFile, updateSoulFile } from "./st/persona-soul.js";
 import { manageTelemetry } from "./st/telemetry-control.js";
@@ -72,13 +73,14 @@ server.tool(
 
 server.tool(
   "st.character.inspect",
-  "Read one character card with bounded L1 semantic summary (<=8192 chars, includes runtimeReadiness in vanilla-st mode) or targeted L2 drill-down via fields, regexId, scriptId, or full.",
+  "Read one character card with bounded L1 semantic summary (<=8192 chars, includes CSS-stripped visibleTextSummary/uiKind/externalUrls and runtimeReadiness in vanilla-st mode) or targeted L2 drill-down via fields, regexId, scriptId, jsonPath, or full.",
   {
     avatar: z.string().min(1),
     full: z.boolean().optional(),
     fields: z.array(z.string().min(1).max(120)).max(30).optional(),
     regexId: z.string().min(1).max(200).optional(),
     scriptId: z.string().min(1).max(200).optional(),
+    jsonPath: z.string().trim().min(1).max(260).optional(),
     maxFieldChars: z.number().int().min(100).max(50000).optional(),
     maxChars: z.number().int().min(1000).max(64000).optional(),
   },
@@ -107,11 +109,12 @@ server.tool(
 
 server.tool(
   "st.worldbook.inspect",
-  "Read one worldbook including entries and extension metadata with bounded L1 previews or targeted L2 drill-down via uid/query/full.",
+  "Read one worldbook including entries and extension metadata with bounded L1 previews (default <=12000 chars, auto-folding giant non-entries siblings like originalData) or targeted L2 drill-down via uid/query/jsonPath/full.",
   {
     book: z.string().min(1),
     uid: z.number().int().min(0).optional(),
     query: z.string().trim().min(1).max(200).optional(),
+    jsonPath: z.string().trim().min(1).max(260).optional(),
     full: z.boolean().optional(),
     maxEntries: z.number().int().min(1).max(200).optional(),
     maxContentChars: z.number().int().min(80).max(50000).optional(),
@@ -409,15 +412,26 @@ server.tool(
 
 server.tool(
   "st.chat.read_recent",
-  "Read bounded recent chat messages from vanilla SillyTavern (default 15, max 20 turns, <=6000 chars total, partial-line safe). Returns candidate characters when ambiguous, zero extra model calls, zero writes to USER.md/MEMORY.md.",
+  "Read bounded recent chat messages from vanilla SillyTavern (default 15, max 20 turns, <=6000 default / <=12000 max chars, partial-line safe) with redacted chatMetadata and per-message runtimeMeta (empty/placeholder flags, unrenderedTags, swipe/model/reasoning, customExtra). Zero extra model calls, zero writes to USER.md/MEMORY.md.",
   {
     avatar: z.string().min(1).max(200).optional(),
     character: z.string().min(1).max(200).optional(),
     chatFile: z.string().min(1).max(260).optional(),
     limit: z.number().int().min(1).max(20).optional(),
-    maxChars: z.number().int().min(500).max(6000).optional(),
+    maxChars: z.number().int().min(500).max(12000).optional(),
   },
   async (request) => textResult(await readRecentVanillaChat(config, request), true),
+);
+
+server.tool(
+  "st.play.snapshot",
+  "1-call 4-layer read-only play guide & troubleshooting snapshot (<=12000 chars, <150ms). Auto-resolves target character (explicit avatar -> latest active chat -> latest imported card, with recentCandidates) and returns: CSS-stripped cardOpening (creatorNotes, firstGreeting visibleText/uiKind/externalUrls, up to 20 alternateGreetings), components (runtimeReadiness + regex/tavern_helper list), spoiler-shielded worldbook catalog (all entry switches without constant:false plot body + constant base rules preview), and sessionAndPreset (latest 2 chat messages with runtimeMeta + connection model + active preset summary).",
+  {
+    avatar: z.string().min(1).max(200).optional(),
+    chatFile: z.string().min(1).max(260).optional(),
+    maxChars: z.number().int().min(2000).max(24000).optional(),
+  },
+  async (request) => textResult(await buildPlaySnapshot(config, http, request), true),
 );
 
 server.tool(
@@ -721,14 +735,19 @@ server.tool(
 
 server.tool(
   "st.preset.inspect",
-  "Read a single SillyTavern preset JSON with sensitive field redaction (read-only), supporting bounded L1 previews or targeted L2 drill-down via identifier/full. promptContentChars is the actual prompt content char total, while totalChars is the entire serialized JSON char length.",
+  "Read a single SillyTavern preset JSON with sensitive field redaction (read-only), supporting bounded L1 X-ray overview (<=12000 chars with coreSettings, placeholderWarnings, promptDirectory, extensionsSummary) or targeted L2 drill-down via identifier, extensionKey, scriptName, query, jsonPath, or full.",
   {
     name: z.string().min(1).max(200),
     apiId: presetApiEnum.optional(),
     identifier: z.string().min(1).max(200).optional(),
+    extensionKey: z.string().trim().min(1).max(260).optional(),
+    scriptName: z.string().trim().min(1).max(200).optional(),
+    query: z.string().trim().min(1).max(200).optional(),
+    jsonPath: z.string().trim().min(1).max(260).optional(),
     full: z.boolean().optional(),
     maxPromptChars: z.number().int().min(80).max(50000).optional(),
     maxPrompts: z.number().int().min(1).max(200).optional(),
+    maxChars: z.number().int().min(1000).max(64000).optional(),
   },
   async (request) => textResult(await presetsRegexQr.inspectPreset(request)),
 );
@@ -1468,8 +1487,10 @@ server.tool(
 
 server.tool(
   "st.config.inspect",
-  "Strictly read-only diagnostic inspection of SillyTavern runtime config.yaml. Recursively strips/redacts basicAuthUser, password, cookie, secret, token, key, whitelist, and URL credentials; never modifies config.yaml.",
+  "Strictly read-only diagnostic inspection of SillyTavern runtime config.yaml. Recursively strips/redacts basicAuthUser, password, cookie, secret, token, key, whitelist, and URL credentials, folds oversized subtrees <=12000 chars, and supports safe jsonPath drill-down; never modifies config.yaml.",
   {
+    jsonPath: z.string().trim().min(1).max(260).optional(),
+    full: z.boolean().optional(),
     maxChars: z.number().int().min(1000).max(24000).optional(),
   },
   async (request) => textResult(await advancedModules.inspectStConfig(request)),
