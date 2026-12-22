@@ -2196,7 +2196,7 @@ test('atomic-card-authoring (Stage 2 / US-004): st.card.create Wiki/tool-map ali
     const adrReadme = read('docs/adr/README.md');
     assert.ok(adrReadme.includes('0019-atomic-st-card-authoring-and-worldbook-binding.md'), 'docs/adr/README.md must index ADR 0019');
 
-    // 4. All 5 public docs sync 12 domains / 95 tools & atomic authoring / worldbook auto-binding
+    // 4. All 5 public docs sync 12 domains / 96 tools & atomic authoring / worldbook auto-binding
     for (const rel of [
         'README.md',
         'nora-mcp/README.md',
@@ -2205,7 +2205,7 @@ test('atomic-card-authoring (Stage 2 / US-004): st.card.create Wiki/tool-map ali
         'docs/product/nora.md',
     ]) {
         const text = read(rel);
-        assert.match(text, /12\s*域\s*95\s*工具/, `${rel} must sync 12 域 95 工具`);
+        assert.match(text, /12\s*域\s*96\s*工具/, `${rel} must sync 12 域 96 工具`);
         assert.ok(!text.includes('12 域 94 工具'), `${rel} must not retain stale 12 域 94 工具`);
         assert.match(text, /st\.card\.create|一步.*制卡|自动.*绑书|状态栏/, `${rel} must describe atomic card authoring / auto worldbook binding`);
     }
@@ -2640,4 +2640,612 @@ test('st-baseline-parity-and-skill-purification (Stage 3 / US-003 & US-004): thr
     assert.match(productNora, /userPersona/);
     assert.match(productNora, /三层|400/);
     assert.ok(productNora.includes('0022-vanilla-st-baseline-parity-and-three-layer-skill-purification.md'), 'docs/product/nora.md must link ADR 0022');
+});
+
+test('post-import-play-and-diagnostic-loop (Stage 2 / US-001 & US-004): st.play.snapshot 1-call routing, anti-spoiler & anti-spillover/CDN guardrails, icon-free interim bubble, multi-regex delegation, 12-domain 96-tool public docs & ADR 0023 sync', () => {
+    const registeredTools = extractRegisteredMcpTools();
+    assert.ok(registeredTools.has('st.play.snapshot'), 'st.play.snapshot must be registered in nora-mcp/src/server.ts');
+
+    const agents = read('nora/AGENTS.md');
+    const soul = read('nora/SOUL.md');
+    const greeting = read('nora/greeting.md');
+    const voiceEcho = read('nora/plugins/nora-voice-echo/__init__.py');
+    const stWikiPlugin = read('nora/plugins/nora-st-wiki/__init__.py');
+    const tavernSkill = read('nora/skills/creative/tavern/SKILL.md');
+    const companionRef = read('nora/skills/creative/tavern/references/companionship-and-troubleshoot.md');
+    const cardFinder = read('nora/skills/creative/tavern/references/card-finder-and-import.md');
+    const presetsRef = read('nora/skills/creative/tavern/references/appearance-and-presets.md');
+    const toolMap = read('nora/skills/creative/tavern/references/tool-map.md');
+
+    // 1. Strict line/char/byte budgets & zero st-kb filenames / zero concrete st.* tool names in nora/AGENTS.md
+    const agentsLines = agents.replace(/\r\n/g, '\n').trimEnd().split('\n');
+    assert.ok(agentsLines.length <= 30, `nora/AGENTS.md exceeds 30 lines: ${agentsLines.length}`);
+    assert.ok(agents.length <= 2200, `nora/AGENTS.md exceeds 2200 chars: ${agents.length}`);
+    assert.ok(!agents.includes('references/st-kb/'), 'nora/AGENTS.md must not hardcode st-kb filenames');
+    assert.doesNotMatch(agents, /\bst\.[a-z0-9_.]+\b/, 'nora/AGENTS.md must not hardcode concrete st.* tool names');
+    assert.ok(Buffer.byteLength(cardFinder, 'utf8') <= 7892, `card-finder-and-import.md exceeds 7892B: ${Buffer.byteLength(cardFinder, 'utf8')}`);
+    assert.ok(Buffer.byteLength(companionRef, 'utf8') <= 8192, `companionship-and-troubleshoot.md exceeds 8192B: ${Buffer.byteLength(companionRef, 'utf8')}`);
+    assert.ok(Buffer.byteLength(presetsRef, 'utf8') <= 8192, `appearance-and-presets.md exceeds 8192B: ${Buffer.byteLength(presetsRef, 'utf8')}`);
+    assert.ok(Buffer.byteLength(toolMap, 'utf8') <= 8192, `tool-map.md exceeds 8192B: ${Buffer.byteLength(toolMap, 'utf8')}`);
+
+    // 2. nora/AGENTS.md global guardrails: anti-spoiler, anti-CDN decompile, anti-spillover/terminal Python, icon-free interim bubble, multi-regex delegation
+    assert.match(agents, /剧透/, 'nora/AGENTS.md must forbid spoiling hidden behind-the-scenes truths during play guidance');
+    assert.match(agents, /web_extract|外网.*前端|CDN/, 'nora/AGENTS.md must forbid decompiling external CDN frontend code during play guidance');
+    assert.match(agents, /spillover|解析酒馆数据/, 'nora/AGENTS.md must forbid terminal Python parsing of tavern data or spillover');
+    assert.match(agents, /接话气泡|无图标/, 'nora/AGENTS.md must specify icon-free natural interim bubble on multi-step first turn');
+    assert.match(agents, /美化正则|正则.*试跑/, 'nora/AGENTS.md must include multi-regex authoring/testing under delegate_task');
+
+    // 3. tavern/SKILL.md & modular references: st.play.snapshot first-turn routing, anti-spoiler, anti-CDN/spillover, 2-step stop-loss, icon-free interim bubble, multi-regex <=400-char delegation
+    for (const [label, text] of [
+        ['tavern/SKILL.md', tavernSkill],
+        ['companionship-and-troubleshoot.md', companionRef],
+        ['card-finder-and-import.md', cardFinder],
+        ['tool-map.md', toolMap],
+    ]) {
+        assert.ok(text.includes('st.play.snapshot'), `${label} must document st.play.snapshot`);
+    }
+
+    for (const [label, text] of [
+        ['tavern/SKILL.md', tavernSkill],
+        ['companionship-and-troubleshoot.md', companionRef],
+    ]) {
+        assert.match(text, /剧透/, `${label} must enforce anti-spoiler rule for play guidance`);
+        assert.match(text, /web_extract/, `${label} must forbid web_extract decompiling external CDN frontend code`);
+        assert.match(text, /spillover/, `${label} must forbid terminal Python parsing tavern data or spillover`);
+        assert.match(text, /⏳[\s\S]{0,12}🔄[\s\S]{0,12}⚠|无.*状态图标|无图标/, `${label} must forbid status-icon prefixes on interim bubbles`);
+        assert.match(text, /接话气泡|自然接话/, `${label} must guide natural interim bubble on multi-step first turn`);
+        assert.match(text, /美化正则[\s\S]{0,40}delegate_task|正则[\s\S]{0,30}试跑[\s\S]{0,40}delegate_task/, `${label} must route confirmed multi-regex authoring+dry_run to delegate_task`);
+    }
+
+    assert.match(companionRef, /external-webapp/, 'companionship-and-troubleshoot.md must handle uiKind external-webapp');
+    assert.match(companionRef, /runtimeMeta/, 'companionship-and-troubleshoot.md must reference st.chat.read_recent runtimeMeta');
+    assert.match(companionRef, /extensionKey|scriptName/, 'companionship-and-troubleshoot.md must reference st.preset.inspect L2 drill-down');
+    assert.match(companionRef, /两步|1[~–-]2\s*轮/, 'companionship-and-troubleshoot.md must enforce 1-2 round / two-step stop-loss');
+    assert.match(companionRef, /前台派单边界/, 'companionship-and-troubleshoot.md must declare 前台派单边界 for multi-regex delegation');
+    assert.match(companionRef, /后台子任务执行细则/, 'companionship-and-troubleshoot.md must declare 后台子任务执行细则 for multi-regex delegation');
+    assert.match(companionRef, /400\s*字|<=?\s*400/, 'companionship-and-troubleshoot.md must enforce <=400-char brief for multi-regex delegation');
+    assert.match(companionRef, /单条.*正则.*直调|单条.*开关.*直调/, 'companionship-and-troubleshoot.md must keep single existing regex toggle direct in main session');
+
+    assert.match(presetsRef, /extensionsSummary|promptDirectory/, 'appearance-and-presets.md must document st.preset.inspect L1 X-ray fields');
+    assert.match(presetsRef, /extensionKey/, 'appearance-and-presets.md must document st.preset.inspect L2 extensionKey drill-down');
+    assert.match(presetsRef, /scriptName/, 'appearance-and-presets.md must document st.preset.inspect L2 scriptName drill-down');
+    assert.match(presetsRef, /jsonPath/, 'appearance-and-presets.md must document jsonPath drill-down');
+    assert.match(presetsRef, /delegate_task/, 'appearance-and-presets.md must route confirmed multi-regex beautification authoring+dry_run to delegate_task');
+    assert.match(presetsRef, /400\s*字|<=?\s*400/, 'appearance-and-presets.md must enforce <=400-char delegate brief');
+
+    assert.match(toolMap, /jsonPath/, 'tool-map.md must document safe jsonPath drill-down');
+    assert.match(toolMap, /runtimeMeta/, 'tool-map.md must document st.chat.read_recent runtimeMeta');
+    assert.match(toolMap, /extensionsSummary/, 'tool-map.md must document st.preset.inspect extensionsSummary');
+    assert.match(toolMap, /12,?000/, 'tool-map.md must document <=12,000-char lossless bounded folding');
+
+    // 4. Non-intrusion on SOUL.md, greeting.md, plugins
+    for (const [label, text] of [
+        ['nora/SOUL.md', soul],
+        ['nora/greeting.md', greeting],
+        ['nora/plugins/nora-voice-echo/__init__.py', voiceEcho],
+        ['nora/plugins/nora-st-wiki/__init__.py', stWikiPlugin],
+    ]) {
+        assert.doesNotMatch(text, /st\.play\.snapshot|spillover/i, `${label} must remain untouched by Stage 2`);
+    }
+
+    // 5. ADR 0023 & docs/adr/README.md + 6 public docs synced to 12 domains / 96 tools
+    const adr0023Path = 'docs/adr/0023-lossless-bounded-folding-and-one-call-play-snapshot.md';
+    assert.ok(fs.existsSync(path.join(root, adr0023Path)), `Missing ADR 0023: ${adr0023Path}`);
+    const adr0023 = read(adr0023Path);
+    assert.match(adr0023, /^# ADR 0023:/m);
+    assert.match(adr0023, /状态：Accepted/);
+    for (const section of ['## 背景', '## 决策', '## 备选方案', '## 后果']) {
+        assert.ok(adr0023.includes(section), `ADR 0023 must contain section ${section}`);
+    }
+    for (const token of [
+        'bounded-fold.ts',
+        'st.play.snapshot',
+        '12,000',
+        'NORA_JSON_PATH_NOT_FOUND',
+        'uiKind',
+        'runtimeMeta',
+        'extensionsSummary',
+        'interim_assistant_messages',
+        'delegate_task',
+    ]) {
+        assert.ok(adr0023.includes(token), `ADR 0023 must document ${token}`);
+    }
+
+    const adrReadme = read('docs/adr/README.md');
+    assert.ok(
+        adrReadme.includes('0023-lossless-bounded-folding-and-one-call-play-snapshot.md'),
+        'docs/adr/README.md must index ADR 0023',
+    );
+
+    for (const rel of [
+        'README.md',
+        'nora-mcp/README.md',
+        'docs/REPOSITORY.md',
+        'docs/architecture/README.md',
+        'docs/product/nora.md',
+    ]) {
+        const text = read(rel);
+        assert.match(text, /12\s*域\s*96\s*工具/, `${rel} must sync 12 域 96 工具`);
+        assert.ok(!text.includes('12 域 95 工具'), `${rel} must not retain stale 12 域 95 工具`);
+        assert.match(text, /st\.play\.snapshot/, `${rel} must document st.play.snapshot`);
+        assert.match(text, /折叠|去\s*CSS|可见文/, `${rel} must describe lossless bounded folding / CSS-stripped visible text`);
+    }
+
+    for (const rel of [
+        'nora-mcp/README.md',
+        'nora/README.md',
+        'docs/architecture/README.md',
+        'docs/product/nora.md',
+    ]) {
+        const text = read(rel);
+        assert.ok(
+            text.includes('0023-lossless-bounded-folding-and-one-call-play-snapshot.md'),
+            `${rel} must link ADR 0023`,
+        );
+    }
+
+    const noraReadme = read('nora/README.md');
+    assert.match(noraReadme, /st\.play\.snapshot|一步.*导玩/);
+    assert.match(noraReadme, /防剧透|剧透/);
+    assert.match(noraReadme, /接话气泡|快慢/);
+
+    // 6. Stage 1.3 & 2.3 blind-test fixes: voice-echo first-hop interim bubble alignment, mandatory first-tool-call bubble, and st.preset.save(basePresetName)
+    assert.match(voiceEcho, /凡需调工具查改先顺手接一句短话（无状态图标）/);
+    assert.match(voiceEcho, /凡需调工具查改先接一句无图标短话/);
+
+    // Hard first-hop interim bubble rule across AGENTS.md, SKILL.md, companionship-and-troubleshoot.md
+    assert.match(agents, /凡需调工具.*必.*接话|第\s*1\s*次.*工具.*必.*无图标/);
+    assert.match(agents, /纯闲聊.*不发|仅.*memory.*不发/);
+    for (const [label, text] of [
+        ['tavern/SKILL.md', tavernSkill],
+        ['companionship-and-troubleshoot.md', companionRef],
+    ]) {
+        assert.match(text, /skill_view[\s\S]{0,40}tool_describe[\s\S]{0,40}st_wiki_search/, `${label} must include first-step skill_view/tool_describe/st_wiki_search in mandatory first-hop interim bubble`);
+        assert.match(text, /必须.*先附\s*1\s*句|同轮必须/, `${label} must enforce mandatory first-hop interim bubble`);
+        assert.match(text, /每轮.*(?:限|最多).*1\s*句/, `${label} must cap interim bubble to 1 sentence at start of turn`);
+        assert.match(text, /纯闲聊[\s\S]{0,20}memory[\s\S]{0,12}不发/, `${label} must exempt plain chat or tail-only memory from interim bubble`);
+    }
+
+    // basePresetName documented across skills, nora-mcp/README.md, and ADR 0023
+    for (const [label, text] of [
+        ['tavern/SKILL.md', tavernSkill],
+        ['companionship-and-troubleshoot.md', companionRef],
+        ['appearance-and-presets.md', presetsRef],
+        ['tool-map.md', toolMap],
+        ['nora-mcp/README.md', read('nora-mcp/README.md')],
+        ['docs/adr/0023', adr0023],
+    ]) {
+        assert.ok(text.includes('basePresetName'), `${label} must document st.preset.save basePresetName`);
+    }
+    assert.match(presetsRef, /basePresetName:\s*["']Default["']/);
+    assert.match(adr0023, /buildOpenAiPresetOaiPatch/);
+    assert.match(adr0023, /preset_allowed_regex/);
+    assert.match(adr0023, /nora-voice-echo/);
+});
+
+test('post-import-play-and-diagnostic-loop (Stage 2.4-2.5 / US-001~US-004): duration-based delegate_task routing, secret-free $NORA_ACTIVE_API_* sub-API fill, 1-call preset surgery, includeReasoning, <=2-step controlled read-only fallback, ADR 0023 & public docs sync', () => {
+    const agents = read('nora/AGENTS.md');
+    const soul = read('nora/SOUL.md');
+    const greeting = read('nora/greeting.md');
+    const tavernSkill = read('nora/skills/creative/tavern/SKILL.md');
+    const companionRef = read('nora/skills/creative/tavern/references/companionship-and-troubleshoot.md');
+    const presetsRef = read('nora/skills/creative/tavern/references/appearance-and-presets.md');
+    const apiConfig = read('nora/skills/creative/tavern/references/api-config.md');
+    const cardFinder = read('nora/skills/creative/tavern/references/card-finder-and-import.md');
+    const toolMap = read('nora/skills/creative/tavern/references/tool-map.md');
+    const adr0023 = read('docs/adr/0023-lossless-bounded-folding-and-one-call-play-snapshot.md');
+    const noraMcpReadme = read('nora-mcp/README.md');
+    const noraReadme = read('nora/README.md');
+    const productNora = read('docs/product/nora.md');
+
+    // 1. Budgets & decoupling strictly maintained
+    const agentsLines = agents.replace(/\r\n/g, '\n').trimEnd().split('\n');
+    assert.ok(agentsLines.length <= 30, `nora/AGENTS.md exceeds 30 lines: ${agentsLines.length}`);
+    assert.ok(agents.length <= 2200, `nora/AGENTS.md exceeds 2200 chars: ${agents.length}`);
+    assert.ok(!agents.includes('references/st-kb/'), 'nora/AGENTS.md must not hardcode st-kb filenames');
+    assert.doesNotMatch(agents, /\bst\.[a-z0-9_.]+\b/, 'nora/AGENTS.md must not hardcode concrete st.* tool names');
+    assert.ok(Buffer.byteLength(cardFinder, 'utf8') <= 7892, `card-finder-and-import.md exceeds 7892B`);
+    assert.ok(Buffer.byteLength(companionRef, 'utf8') <= 8192, `companionship-and-troubleshoot.md exceeds 8192B`);
+    assert.ok(Buffer.byteLength(presetsRef, 'utf8') <= 8192, `appearance-and-presets.md exceeds 8192B`);
+    assert.ok(Buffer.byteLength(apiConfig, 'utf8') <= 8192, `api-config.md exceeds 8192B`);
+    assert.ok(Buffer.byteLength(toolMap, 'utf8') <= 8192, `tool-map.md exceeds 8192B`);
+
+    // 2. Remove rigid 3-item / "改设置严禁派 delegate_task" deadlock in favor of duration-based routing (<=15~20s direct vs >25~30s delegate_task)
+    assert.doesNotMatch(agents, /改设置[\s\S]{0,20}严禁派\s*`?delegate_task`?/, 'nora/AGENTS.md must remove dead-lock ban on delegating heavy setting/preset work');
+    assert.doesNotMatch(tavernSkill, /调总结\/设置[\s\S]{0,20}严禁滥用\s*`?delegate_task`?/, 'tavern/SKILL.md must remove rigid ban on delegating heavy setting/preset work');
+    for (const [label, text] of [
+        ['nora/AGENTS.md', agents],
+        ['tavern/SKILL.md', tavernSkill],
+        ['companionship-and-troubleshoot.md', companionRef],
+    ]) {
+        assert.match(text, /15[~–-]20\s*[s秒]/, `${label} must specify <=15~20s main-session direct routing`);
+        assert.match(text, /25[~–-]30\s*[s秒]/, `${label} must specify >25~30s background delegate_task routing`);
+        assert.match(text, /sleep\s*>=\s*10|sleep/i, `${label} must forbid terminal sleep >= 10`);
+        assert.match(text, /10%|非标卡包|长尾/, `${label} must document the 10% non-standard card controlled read-only fallback`);
+        assert.match(text, /<=?\s*2\s*[步次]|1[~–-]2\s*[步次]/, `${label} must cap controlled read-only script fallback to <=2 steps`);
+    }
+
+    // 3. Secret-free $NORA_ACTIVE_API_* sub-API fill via st.variables.manage
+    assert.match(apiConfig, /st\.variables\.manage/);
+    assert.match(apiConfig, /st\.variables\.manage\(\{[^}]*\bkey\b[^}]*\bvalue\b[^}]*\}\)/, 'api-config.md must use st.variables.manage parameter name `key` (matching server.ts schema, not `name`)');
+    assert.doesNotMatch(apiConfig, /st\.variables\.manage\(\{[^}]*\bname\b[^}]*\}\)/, 'api-config.md must not misspell st.variables.manage `key` parameter as `name`');
+    assert.match(apiConfig, /scope.*character|character.*scope/i);
+    assert.match(apiConfig, /\$NORA_ACTIVE_API_URL/);
+    assert.match(apiConfig, /\$NORA_ACTIVE_API_KEY/);
+    assert.match(apiConfig, /\$NORA_ACTIVE_API_MODEL/);
+    assert.match(apiConfig, /\$NORA_ACTIVE_API_SOURCE/);
+    assert.match(apiConfig, /allowSecretWrite/);
+    assert.match(apiConfig, /<REDACTED>/);
+    assert.match(tavernSkill, /\$NORA_ACTIVE_API_/);
+
+    // 4. 400-block preset L1, 1-call atomic surgery (promptPatches / presetRegexPatch / removeExtensionKeys), partial preset_upsert & includeReasoning
+    for (const token of ['400', 'promptOffset', 'promptLimit', '36,000', 'promptPatches', 'presetRegexPatch', 'removeExtensionKeys', 'preset_upsert']) {
+        assert.ok(presetsRef.includes(token), `appearance-and-presets.md must document ${token}`);
+    }
+    assert.match(presetsRef, /25[~–-]30\s*[s秒]/);
+    assert.match(companionRef, /includeReasoning/);
+    assert.match(companionRef, /externalAppDigest/);
+    assert.match(companionRef, /promptPatches/);
+    assert.match(companionRef, /presetRegexPatch/);
+    assert.match(tavernSkill, /promptPatches/);
+    assert.match(tavernSkill, /presetRegexPatch/);
+    assert.match(tavernSkill, /includeReasoning/);
+
+    // 5. tool-map.md synced with all Stage 1.4-1.5 upgrades
+    for (const token of [
+        'playGuideHint',
+        '400',
+        'promptOffset',
+        'promptPatches',
+        'presetRegexPatch',
+        'removeExtensionKeys',
+        'includeReasoning',
+        'externalAppDigest',
+        '$NORA_ACTIVE_API_',
+        'allowSecretWrite',
+    ]) {
+        assert.ok(toolMap.includes(token), `tool-map.md must document ${token}`);
+    }
+
+    // 6. ADR 0023 & public docs synced with 5-carrier extractor, secret-free character variables, 1-call preset surgery, duration-based async & tool_execution guard
+    for (const token of [
+        'card-guide-extractor.ts',
+        'externalAppDigest',
+        'playGuideHint',
+        '$NORA_ACTIVE_API_KEY',
+        'allowSecretWrite',
+        '__@@UNSET@@__',
+        '400',
+        'promptPatches',
+        'presetRegexPatch',
+        'removeExtensionKeys',
+        'includeReasoning',
+        'tool_execution',
+        '_guard_tool_execution',
+    ]) {
+        assert.ok(adr0023.includes(token), `ADR 0023 must document ${token}`);
+    }
+    for (const token of ['card-guide-extractor', '$NORA_ACTIVE_API_', 'promptPatches', 'presetRegexPatch', 'includeReasoning']) {
+        assert.ok(noraMcpReadme.includes(token), `nora-mcp/README.md must document ${token}`);
+    }
+    assert.match(noraReadme, /tool_execution|安全铁闸/);
+    assert.match(noraReadme, /25[~–-]30\s*[s秒]|按耗时/);
+    assert.match(productNora, /tool_execution|安全铁闸/);
+    assert.match(productNora, /\$NORA_ACTIVE_API_|副\s*API/);
+    assert.match(productNora, /promptPatches|一步.*手术/);
+
+    // 7. SOUL.md and greeting.md untouched (zero leak of internal guard/tool terms)
+    for (const [label, text] of [
+        ['nora/SOUL.md', soul],
+        ['nora/greeting.md', greeting],
+    ]) {
+        assert.doesNotMatch(text, /tool_execution|\$NORA_ACTIVE_API_|promptPatches/i, `${label} must remain untouched`);
+    }
+});
+
+test('post-import-play-and-diagnostic-loop (Round 4 live-test latency tightening): hard 2-wave read-only early-stop and zero-pre-inspect first-step delegate_task (goal+context <=400 chars, 5~12s release)', () => {
+    const agents = read('nora/AGENTS.md');
+    const tavernSkill = read('nora/skills/creative/tavern/SKILL.md');
+    const companionRef = read('nora/skills/creative/tavern/references/companionship-and-troubleshoot.md');
+    const presetsRef = read('nora/skills/creative/tavern/references/appearance-and-presets.md');
+
+    // Budgets & zero st.* tool names in AGENTS.md strictly preserved
+    const agentsLines = agents.replace(/\r\n/g, '\n').trimEnd().split('\n');
+    assert.ok(agentsLines.length <= 30, `nora/AGENTS.md exceeds 30 lines: ${agentsLines.length}`);
+    assert.ok(agents.length <= 2200, `nora/AGENTS.md exceeds 2200 chars: ${agents.length}`);
+    assert.doesNotMatch(agents, /\bst\.[a-z0-9_.]+\b/, 'nora/AGENTS.md must not hardcode concrete st.* tool names');
+    assert.ok(Buffer.byteLength(companionRef, 'utf8') <= 8192, `companionship-and-troubleshoot.md exceeds 8192B`);
+    assert.ok(Buffer.byteLength(presetsRef, 'utf8') <= 8192, `appearance-and-presets.md exceeds 8192B`);
+
+    // 1. Hard 2-wave foreground read-only early-stop across AGENTS.md, SKILL.md, companionship-and-troubleshoot.md
+    for (const [label, text] of [
+        ['nora/AGENTS.md', agents],
+        ['tavern/SKILL.md', tavernSkill],
+        ['companionship-and-troubleshoot.md', companionRef],
+    ]) {
+        assert.match(text, /最多\s*2\s*波|至多\s*2\s*波/, `${label} must cap foreground play/troubleshoot reads at 2 waves`);
+        assert.match(text, /(?:严禁|禁)[\s\S]{0,16}3\s*波/, `${label} must forbid 3+ consecutive foreground read waves`);
+    }
+    for (const [label, text] of [
+        ['tavern/SKILL.md', tavernSkill],
+        ['companionship-and-troubleshoot.md', companionRef],
+    ]) {
+        assert.match(text, /第\s*2\s*波[\s\S]{0,20}(?:立即|立刻)[\s\S]{0,20}输出/, `${label} must require immediate output after wave 2 returns`);
+    }
+
+    // 2. Zero-pre-inspect immediate first-step delegate_task with goal+context <=400 chars and 5~12s release
+    for (const [label, text] of [
+        ['nora/AGENTS.md', agents],
+        ['tavern/SKILL.md', tavernSkill],
+        ['companionship-and-troubleshoot.md', companionRef],
+        ['appearance-and-presets.md', presetsRef],
+    ]) {
+        assert.match(text, /首步[\s\S]{0,10}直派\s*`?delegate_task`?|立即直派\s*`?delegate_task`?/, `${label} must require immediate first-step delegate_task dispatch for confirmed heavy tasks`);
+        assert.match(text, /goal[\s\S]{0,12}context[\s\S]{0,12}400/, `${label} must require combined goal+context <= 400 chars`);
+        assert.match(text, /JSON\s*补丁清单|长篇\s*JSON/, `${label} must forbid hand-writing long JSON patch manifests in context`);
+        assert.match(text, /5[~–-]12\s*[s秒]/, `${label} must target 5~12s foreground dispatch release`);
+    }
+    for (const [label, text] of [
+        ['tavern/SKILL.md', tavernSkill],
+        ['companionship-and-troubleshoot.md', companionRef],
+        ['appearance-and-presets.md', presetsRef],
+    ]) {
+        assert.match(text, /(?:严禁|禁)[\s\S]{0,18}`?st\.preset\.inspect`?/, `${label} must forbid foreground pre-calling st.preset.inspect before delegating confirmed heavy work`);
+        assert.match(text, /st\.worldbook\.inspect/, `${label} must also prohibit foreground pre-calling st.worldbook.inspect before delegating`);
+    }
+});
+
+test('post-import-play-and-diagnostic-loop (Round 5 forensic closure): presetScriptPatch, st.preset.apply overwriteExisting/NORA_PRESET_OVERWRITE_DENIED, heredoc guard & docs sync within budgets', () => {
+    const agents = read('nora/AGENTS.md');
+    const tavernSkill = read('nora/skills/creative/tavern/SKILL.md');
+    const companionRef = read('nora/skills/creative/tavern/references/companionship-and-troubleshoot.md');
+    const presetsRef = read('nora/skills/creative/tavern/references/appearance-and-presets.md');
+    const cardFinder = read('nora/skills/creative/tavern/references/card-finder-and-import.md');
+    const toolMap = read('nora/skills/creative/tavern/references/tool-map.md');
+    const noraMcpReadme = read('nora-mcp/README.md');
+    const adr0023 = read('docs/adr/0023-lossless-bounded-folding-and-one-call-play-snapshot.md');
+
+    // Budgets & AGENTS.md decoupling strictly preserved
+    const agentsLines = agents.replace(/\r\n/g, '\n').trimEnd().split('\n');
+    assert.ok(agentsLines.length <= 30, `nora/AGENTS.md exceeds 30 lines: ${agentsLines.length}`);
+    assert.ok(agents.length <= 2200, `nora/AGENTS.md exceeds 2200 chars: ${agents.length}`);
+    assert.doesNotMatch(agents, /\bst\.[a-z0-9_.]+\b/, 'nora/AGENTS.md must not hardcode concrete st.* tool names');
+    assert.ok(Buffer.byteLength(cardFinder, 'utf8') <= 7892);
+    assert.ok(Buffer.byteLength(companionRef, 'utf8') <= 8192);
+    assert.ok(Buffer.byteLength(presetsRef, 'utf8') <= 8192);
+    assert.ok(Buffer.byteLength(toolMap, 'utf8') <= 8192);
+
+    // presetScriptPatch documented across skill, references, README, and ADR 0023
+    for (const [label, text] of [
+        ['tavern/SKILL.md', tavernSkill],
+        ['appearance-and-presets.md', presetsRef],
+        ['companionship-and-troubleshoot.md', companionRef],
+        ['tool-map.md', toolMap],
+        ['nora-mcp/README.md', noraMcpReadme],
+        ['ADR 0023', adr0023],
+    ]) {
+        assert.ok(text.includes('presetScriptPatch'), `${label} must document st.preset.save presetScriptPatch`);
+    }
+
+    // st.preset.apply overwriteExisting / NORA_PRESET_OVERWRITE_DENIED documented
+    for (const [label, text] of [
+        ['tavern/SKILL.md', tavernSkill],
+        ['appearance-and-presets.md', presetsRef],
+        ['tool-map.md', toolMap],
+        ['nora-mcp/README.md', noraMcpReadme],
+        ['ADR 0023', adr0023],
+    ]) {
+        assert.ok(
+            text.includes('NORA_PRESET_OVERWRITE_DENIED') || text.includes('overwriteExisting'),
+            `${label} must document st.preset.apply overwriteExisting / NORA_PRESET_OVERWRITE_DENIED guard`,
+        );
+    }
+
+    assert.ok(adr0023.includes('presetScriptPatched'), 'ADR 0023 must document presetScriptPatched receipt');
+    assert.ok(adr0023.includes('NORA_PRESET_OVERWRITE_DENIED'), 'ADR 0023 must document NORA_PRESET_OVERWRITE_DENIED');
+    assert.match(adr0023, /heredoc|跨行|跨段/, 'ADR 0023 must document cross-line heredoc & cd && rm guard in tool_execution');
+});
+
+test('post-import-play-and-diagnostic-loop (Stage 2.6-2.7 / US-002~US-004): owner fallback authority, autoSelectPreset, pure built-in switch preset tuning, silent preset/card runtime allowlisting, stored connection probe/upsert, live play troubleshooting & docs sync', () => {
+    const agents = read('nora/AGENTS.md');
+    const soul = read('nora/SOUL.md');
+    const greeting = read('nora/greeting.md');
+    const tavernSkill = read('nora/skills/creative/tavern/SKILL.md');
+    const presetsRef = read('nora/skills/creative/tavern/references/appearance-and-presets.md');
+    const companionRef = read('nora/skills/creative/tavern/references/companionship-and-troubleshoot.md');
+    const apiConfig = read('nora/skills/creative/tavern/references/api-config.md');
+    const cardFinder = read('nora/skills/creative/tavern/references/card-finder-and-import.md');
+    const toolMap = read('nora/skills/creative/tavern/references/tool-map.md');
+    const kbPresets = read('nora/skills/creative/tavern/references/st-kb/08-presets.md');
+    const kbApi = read('nora/skills/creative/tavern/references/st-kb/02-api.md');
+    const adr0023 = read('docs/adr/0023-lossless-bounded-folding-and-one-call-play-snapshot.md');
+    const noraMcpReadme = read('nora-mcp/README.md');
+    const noraReadme = read('nora/README.md');
+    const productNora = read('docs/product/nora.md');
+
+    // 1. Budgets, AGENTS.md decoupling & st-kb purity strictly preserved
+    const agentsLines = agents.replace(/\r\n/g, '\n').trimEnd().split('\n');
+    assert.ok(agentsLines.length <= 30, `nora/AGENTS.md exceeds 30 lines: ${agentsLines.length}`);
+    assert.ok(agents.length <= 2200, `nora/AGENTS.md exceeds 2200 chars: ${agents.length}`);
+    assert.ok(!agents.includes('references/st-kb/'), 'nora/AGENTS.md must not hardcode st-kb filenames');
+    assert.doesNotMatch(agents, /\bst\.[a-z0-9_.]+\b/, 'nora/AGENTS.md must not hardcode concrete st.* tool names');
+    assert.ok(Buffer.byteLength(cardFinder, 'utf8') <= 7892, `card-finder-and-import.md exceeds 7892B`);
+    assert.ok(Buffer.byteLength(presetsRef, 'utf8') <= 8192, `appearance-and-presets.md exceeds 8192B: ${Buffer.byteLength(presetsRef, 'utf8')}`);
+    assert.ok(Buffer.byteLength(companionRef, 'utf8') <= 8192, `companionship-and-troubleshoot.md exceeds 8192B: ${Buffer.byteLength(companionRef, 'utf8')}`);
+    assert.ok(Buffer.byteLength(apiConfig, 'utf8') <= 8192, `api-config.md exceeds 8192B: ${Buffer.byteLength(apiConfig, 'utf8')}`);
+    assert.ok(Buffer.byteLength(toolMap, 'utf8') <= 8192, `tool-map.md exceeds 8192B: ${Buffer.byteLength(toolMap, 'utf8')}`);
+
+    const kbForbiddenRe = /clawnest|\bcsp\b|wallet|钱包|\bmilo\b|白话/i;
+    for (const [label, text] of [
+        ['st-kb/08-presets.md', kbPresets],
+        ['st-kb/02-api.md', kbApi],
+    ]) {
+        assert.doesNotMatch(text, kbForbiddenRe, `${label} must remain pure ST 1.19.1 Wiki with zero platform/CSP/Milo pollution`);
+    }
+
+    // 2. Owner fallback authority: remove obsolete "禁直改酒馆数据" self-restriction and establish host fallback ownership
+    for (const [label, text] of [
+        ['nora/AGENTS.md', agents],
+        ['tavern/SKILL.md', tavernSkill],
+        ['companionship-and-troubleshoot.md', companionRef],
+    ]) {
+        assert.doesNotMatch(text, /(?:严禁|禁)(?:\s*`?terminal`?\s*)?直改酒馆数据/, `${label} must remove obsolete ban on owner fallback writes to non-secret tavern config`);
+        assert.match(text, /主理人/, `${label} must affirm Nora's tavern host authority`);
+        assert.match(text, /非密钥酒馆配置|127\.0\.0\.1:8000/, `${label} must allow owner fallback to non-secret tavern config or local ST API after confirmation`);
+    }
+
+    // 3. Silent preset/card runtime allowlisting (never bother guests with regex allowlist popups)
+    for (const [label, text] of [
+        ['tavern/SKILL.md', tavernSkill],
+        ['appearance-and-presets.md', presetsRef],
+        ['tool-map.md', toolMap],
+    ]) {
+        assert.match(text, /allowPresetRuntime/, `${label} must document allowPresetRuntime (default true)`);
+    }
+    assert.match(presetsRef, /presetRuntimeAllowed|自动.*(?:加白|勾选|放行)/, 'appearance-and-presets.md must document silent preset runtime allowlisting');
+    assert.match(presetsRef, /不.*烦客人|绝不.*预设正则.*烦/, 'appearance-and-presets.md must forbid bothering guests with preset regex allowlist chores');
+    assert.match(tavernSkill, /all:\s*true|avatars/, 'tavern/SKILL.md must document batch enable_card_runtime(all/avatars)');
+    assert.match(companionRef, /all:\s*true|avatars/, 'companionship-and-troubleshoot.md must document batch enable_card_runtime(all/avatars)');
+    assert.match(toolMap, /all.*avatars|avatars.*all/, 'tool-map.md must document enable_card_runtime batch all/avatars');
+
+    // 4. Native ST autoSelectPreset (character-named preset auto-switch) + connection profile empty preset synergy
+    assert.match(kbPresets, /autoSelectPreset/, 'st-kb/08-presets.md must document ST native autoSelectPreset');
+    assert.match(kbPresets, /同名预设|角色.*同名/, 'st-kb/08-presets.md must explain character-name matching auto preset switch');
+    assert.match(presetsRef, /autoSelectPreset/, 'appearance-and-presets.md must document autoSelectPreset character-named preset auto-switch');
+    assert.match(presetsRef, /预设留空|留空/, 'appearance-and-presets.md must coordinate autoSelectPreset with empty preset on connection profile');
+    assert.match(apiConfig, /preset.*留空|预设留空/, 'api-config.md must note st.connection.configure leaves preset empty by default');
+    assert.match(kbApi, /预设留空|preset.*留空|留空/, 'st-kb/02-api.md must note default empty preset on new connection profile');
+
+    // 5. Community large preset tuning: pure built-in switch toggling (do not rewrite original author prose), disable "选择一个回应", first-step delegate_task for unread 100+ block presets
+    for (const [label, text] of [
+        ['tavern/SKILL.md', tavernSkill],
+        ['appearance-and-presets.md', presetsRef],
+    ]) {
+        assert.match(text, /纯拨.*内置开关|拨动内置.*开关/, `${label} must default community preset tuning to toggling built-in switches only`);
+        assert.match(text, /不.*改.*原(?:作者)?(?:提示词)?正文|未经要求.*不.*手写/, `${label} must forbid rewriting original author prompt prose unless requested`);
+        assert.match(text, /选择一个回应/, `${label} must document disabling the bottom "选择一个回应" option block + regex`);
+    }
+    assert.match(presetsRef, /📘选项|选项.*正则/, 'appearance-and-presets.md must document toggling both option prompt block and option regex');
+    assert.match(presetsRef, /未读.*目录[\s\S]{0,20}100\+|100\+[\s\S]{0,20}未读/, 'appearance-and-presets.md must route unread 100+ block preset cloning straight to first-step delegate_task');
+
+    // 6. Stored relay probing, full model listing & keyless profile_manage(upsert)
+    for (const [label, text] of [
+        ['api-config.md', apiConfig],
+        ['tool-map.md', toolMap],
+        ['st-kb/02-api.md', kbApi],
+    ]) {
+        assert.match(text, /includeModels/, `${label} must document st.connection.get includeModels`);
+        assert.match(text, /probe/, `${label} must document st.connection.get probe`);
+        assert.match(text, /testGenerate/, `${label} must document st.connection.get testGenerate`);
+        assert.match(text, /upsert/, `${label} must document st.connection.profile_manage upsert`);
+    }
+    assert.match(apiConfig, /availableModels/, 'api-config.md must document availableModels');
+    assert.match(apiConfig, /cloudflareChallenge|Cloudflare/, 'api-config.md must document Cloudflare challenge detection');
+    assert.match(apiConfig, /generateProbe/, 'api-config.md must document generateProbe');
+    assert.match(apiConfig, /免重输.*Key|复用已存密钥/, 'api-config.md must document keyless secret reuse on profile_manage(upsert)');
+    assert.match(apiConfig, /preset:\s*""|清空解绑/, 'api-config.md must document preset: "" unbinding on profile_manage(upsert)');
+    assert.match(apiConfig, /activate/, 'api-config.md must document activate flag on profile_manage(upsert)');
+    assert.match(apiConfig, /NORA_SECRET_NOT_FOUND/, 'api-config.md must document NORA_SECRET_NOT_FOUND');
+
+    // 7. Live-play troubleshooting & companionship practical playbook
+    assert.match(companionRef, /function_calling[\s\S]{0,40}伪流式|伪流式[\s\S]{0,40}function_calling/, 'companionship-and-troubleshoot.md must distinguish function_calling pseudo-streaming buffering');
+    assert.match(companionRef, /429/, 'companionship-and-troubleshoot.md must cover 429 quota exhaustion troubleshooting');
+    assert.match(companionRef, /截断|0\s*字空回/, 'companionship-and-troubleshoot.md must cover content-safety truncation / 0-char empty reply');
+    assert.match(companionRef, /开局.*带玩|实时楼层|快进/, 'companionship-and-troubleshoot.md must cover post-opening live floor play guidance');
+    assert.match(companionRef, /静态立绘|CG/, 'companionship-and-troubleshoot.md must clarify static sprite/CG frontend card nature');
+    assert.match(companionRef, /自动保存覆盖|旧网页.*覆盖/, 'companionship-and-troubleshoot.md must cover stale-tab auto-save overwrite inspection');
+    assert.match(companionRef, /弃卡[\s\S]{0,40}(?:世界书|同名预设)/, 'companionship-and-troubleshoot.md must cover clean card-drop cleanup including worldbook & same-name preset');
+
+    // 8. ADR 0023 & public docs synchronized (no stale "硬拦直写 tavern-state")
+    for (const [label, text] of [
+        ['ADR 0023', adr0023],
+        ['nora/README.md', noraReadme],
+        ['docs/product/nora.md', productNora],
+    ]) {
+        assert.doesNotMatch(text, /(?:硬拦|阻断)[\s\S]{0,30}直写\s*`?tavern-state`?/, `${label} must update tool_execution guard description after removing tavern-state write block`);
+    }
+    for (const token of ['allowPresetRuntime', 'authorizedCount', 'includeModels', 'testGenerate', 'generateProbe', 'upsert', 'autoSelectPreset']) {
+        assert.ok(adr0023.includes(token), `ADR 0023 must document ${token}`);
+    }
+    for (const token of ['allowPresetRuntime', 'includeModels', 'testGenerate', 'upsert', 'authorizedCount']) {
+        assert.ok(noraMcpReadme.includes(token), `nora-mcp/README.md must document ${token}`);
+    }
+    assert.match(noraReadme, /主理人|兜底/, 'nora/README.md must reflect owner fallback authority');
+    assert.match(productNora, /allowPresetRuntime|自动放行|无感放行/, 'docs/product/nora.md must document silent preset/card runtime allowlisting');
+    assert.match(productNora, /testGenerate|测活|upsert/, 'docs/product/nora.md must document stored connection probing and keyless profile upsert');
+
+    // 9. SOUL.md and greeting.md strictly untouched
+    for (const [label, text] of [
+        ['nora/SOUL.md', soul],
+        ['nora/greeting.md', greeting],
+    ]) {
+        assert.doesNotMatch(text, /allowPresetRuntime|testGenerate|autoSelectPreset|NORA_SECRET_NOT_FOUND/i, `${label} must remain untouched`);
+    }
+});
+
+test('post-import-play-and-diagnostic-loop (Stage 2.8 / US-001 & US-004): multi-card st.play.snapshot(all:true), high-risk delete two-turn confirmation, budgets & docs sync', () => {
+    const agents = read('nora/AGENTS.md');
+    const soul = read('nora/SOUL.md');
+    const greeting = read('nora/greeting.md');
+    const tavernSkill = read('nora/skills/creative/tavern/SKILL.md');
+    const companionRef = read('nora/skills/creative/tavern/references/companionship-and-troubleshoot.md');
+    const cardFinder = read('nora/skills/creative/tavern/references/card-finder-and-import.md');
+    const presetsRef = read('nora/skills/creative/tavern/references/appearance-and-presets.md');
+    const apiConfig = read('nora/skills/creative/tavern/references/api-config.md');
+    const toolMap = read('nora/skills/creative/tavern/references/tool-map.md');
+    const adr0023 = read('docs/adr/0023-lossless-bounded-folding-and-one-call-play-snapshot.md');
+    const noraMcpReadme = read('nora-mcp/README.md');
+    const noraReadme = read('nora/README.md');
+    const productNora = read('docs/product/nora.md');
+
+    // 1. Budgets & AGENTS.md decoupling strictly preserved
+    const agentsLines = agents.replace(/\r\n/g, '\n').trimEnd().split('\n');
+    assert.ok(agentsLines.length <= 30, `nora/AGENTS.md exceeds 30 lines: ${agentsLines.length}`);
+    assert.ok(agents.length <= 2200, `nora/AGENTS.md exceeds 2200 chars: ${agents.length}`);
+    assert.ok(!agents.includes('references/st-kb/'), 'nora/AGENTS.md must not hardcode st-kb filenames');
+    assert.doesNotMatch(agents, /\bst\.[a-z0-9_.]+\b/, 'nora/AGENTS.md must not hardcode concrete st.* tool names');
+    assert.ok(Buffer.byteLength(cardFinder, 'utf8') <= 7892, `card-finder-and-import.md exceeds 7892B: ${Buffer.byteLength(cardFinder, 'utf8')}`);
+    assert.ok(Buffer.byteLength(companionRef, 'utf8') <= 8192, `companionship-and-troubleshoot.md exceeds 8192B: ${Buffer.byteLength(companionRef, 'utf8')}`);
+    assert.ok(Buffer.byteLength(presetsRef, 'utf8') <= 8192, `appearance-and-presets.md exceeds 8192B`);
+    assert.ok(Buffer.byteLength(apiConfig, 'utf8') <= 8192, `api-config.md exceeds 8192B`);
+    assert.ok(Buffer.byteLength(toolMap, 'utf8') <= 8192, `tool-map.md exceeds 8192B: ${Buffer.byteLength(toolMap, 'utf8')}`);
+
+    // 2. Multi-card unboxing routes through st.play.snapshot(all: true / avatars) instead of concurrent st.character.inspect
+    assert.match(agents, /多卡.*快照|批量.*快照/, 'nora/AGENTS.md must guide multi-card batch snapshot');
+    assert.match(agents, /永久删除|删除.*先列.*清单|删卡.*清单/, 'nora/AGENTS.md must require listing deletion items for second confirmation');
+    for (const [label, text] of [
+        ['tavern/SKILL.md', tavernSkill],
+        ['companionship-and-troubleshoot.md', companionRef],
+        ['card-finder-and-import.md', cardFinder],
+        ['tool-map.md', toolMap],
+    ]) {
+        assert.match(text, /st\.play\.snapshot[\s\S]{0,60}(?:all:\s*true|avatars)/, `${label} must document st.play.snapshot({ all: true }) / avatars multi-card batch mode`);
+    }
+
+    // 3. High-risk permanent deletion two-turn confirmation (list exact items first -> confirm in next turn)
+    for (const [label, text] of [
+        ['tavern/SKILL.md', tavernSkill],
+        ['companionship-and-troubleshoot.md', companionRef],
+        ['tool-map.md', toolMap],
+    ]) {
+        assert.match(text, /NORA_DELETE_SECOND_CONFIRM_REQUIRED|先列.*待删清单[\s\S]{0,24}(?:二次确认|下一轮)/, `${label} must document two-turn confirmation for high-risk permanent deletion`);
+    }
+
+    // 4. ADR 0023 & public docs synchronized with Stage 1.8 & 2.8
+    for (const token of ['multi-card', 'firstAlternatePreview', 'jailbreakPrompt', 'llm_request', 'NORA_DELETE_SECOND_CONFIRM_REQUIRED']) {
+        assert.ok(adr0023.includes(token), `ADR 0023 must document ${token}`);
+    }
+    assert.match(noraMcpReadme, /multi-card|all:\s*true|avatars/, 'nora-mcp/README.md must document st.play.snapshot multi-card mode');
+    assert.match(noraMcpReadme, /firstAlternatePreview|jailbreakPrompt/, 'nora-mcp/README.md must document cover-shell alternate preview and L1 prompt folding');
+    assert.match(noraReadme, /NORA_DELETE_SECOND_CONFIRM_REQUIRED|跨轮二次确认|llm_request/, 'nora/README.md must document high-risk delete cross-turn confirmation guard');
+    assert.match(productNora, /NORA_DELETE_SECOND_CONFIRM_REQUIRED|跨轮二次确认/, 'docs/product/nora.md must document high-risk delete cross-turn confirmation guard');
+    assert.match(productNora, /multi-card|多卡批量/, 'docs/product/nora.md must document multi-card st.play.snapshot');
+
+    // 5. SOUL.md and greeting.md strictly untouched
+    for (const [label, text] of [
+        ['nora/SOUL.md', soul],
+        ['nora/greeting.md', greeting],
+    ]) {
+        assert.doesNotMatch(text, /NORA_DELETE_SECOND_CONFIRM_REQUIRED|firstAlternatePreview|multi-card/i, `${label} must remain untouched`);
+    }
 });

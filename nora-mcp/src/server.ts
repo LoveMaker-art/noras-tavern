@@ -15,6 +15,7 @@ import { StExtensionPersonaPlane } from "./st/extension-persona-plane.js";
 import { StChatGroupBgConnPlane } from "./st/chat-group-bg-conn-plane.js";
 import { StAdvancedModulesPlane } from "./st/advanced-modules-plane.js";
 import { readRecentVanillaChat, searchVanillaChat } from "./st/chat-reader.js";
+import { buildPlaySnapshot } from "./st/play-snapshot.js";
 import { readVanillaStLogs } from "./st/logs-reader.js";
 import { readSoulFile, updateSoulFile } from "./st/persona-soul.js";
 import { manageTelemetry } from "./st/telemetry-control.js";
@@ -72,13 +73,14 @@ server.tool(
 
 server.tool(
   "st.character.inspect",
-  "Read one character card with bounded L1 semantic summary (<=8192 chars, includes runtimeReadiness in vanilla-st mode) or targeted L2 drill-down via fields, regexId, scriptId, or full.",
+  "Read one character card with bounded L1 semantic summary (<=8192 chars, includes CSS-stripped visibleTextSummary/uiKind/externalUrls and runtimeReadiness in vanilla-st mode) or targeted L2 drill-down via fields, regexId, scriptId, jsonPath, or full.",
   {
     avatar: z.string().min(1),
     full: z.boolean().optional(),
     fields: z.array(z.string().min(1).max(120)).max(30).optional(),
     regexId: z.string().min(1).max(200).optional(),
     scriptId: z.string().min(1).max(200).optional(),
+    jsonPath: z.string().trim().min(1).max(260).optional(),
     maxFieldChars: z.number().int().min(100).max(50000).optional(),
     maxChars: z.number().int().min(1000).max(64000).optional(),
   },
@@ -107,11 +109,12 @@ server.tool(
 
 server.tool(
   "st.worldbook.inspect",
-  "Read one worldbook including entries and extension metadata with bounded L1 previews or targeted L2 drill-down via uid/query/full.",
+  "Read one worldbook including entries and extension metadata with bounded L1 previews (default <=12000 chars, auto-folding giant non-entries siblings like originalData) or targeted L2 drill-down via uid/query/jsonPath/full.",
   {
     book: z.string().min(1),
     uid: z.number().int().min(0).optional(),
     query: z.string().trim().min(1).max(200).optional(),
+    jsonPath: z.string().trim().min(1).max(260).optional(),
     full: z.boolean().optional(),
     maxEntries: z.number().int().min(1).max(200).optional(),
     maxContentChars: z.number().int().min(80).max(50000).optional(),
@@ -387,10 +390,12 @@ const postProcessingEnum = z.enum(["", "claude", "merge", "merge_tools", "semi",
 
 server.tool(
   "st.preset.apply",
-  "Select a Chat Completion preset and whitelisted sampling/reasoning parameters via read-merge-save without modifying model endpoints or extension switches. Optionally imports a preset JSON file from uploadRoot or configured inbound media roots first. Requires confirm: true.",
+  "Select a Chat Completion preset and whitelisted sampling/reasoning parameters via read-merge-save without modifying model endpoints or extension switches. Optionally imports a preset JSON file from uploadRoot or configured inbound media roots first (blocks overwriting a differently named existing preset unless overwriteExisting: true), and by default auto-authorizes enabled preset regex/tavern_helper scripts (allowPresetRuntime !== false). Requires confirm: true.",
   {
     presetName: z.string().min(1).max(160),
     importFilePath: z.string().min(1).optional(),
+    overwriteExisting: z.boolean().optional(),
+    allowPresetRuntime: z.boolean().optional(),
     temperature: z.number().min(0).max(5).optional(),
     topP: z.number().min(0).max(1).optional(),
     topK: z.number().int().min(0).max(500).optional(),
@@ -409,15 +414,29 @@ server.tool(
 
 server.tool(
   "st.chat.read_recent",
-  "Read bounded recent chat messages from vanilla SillyTavern (default 15, max 20 turns, <=6000 chars total, partial-line safe). Returns candidate characters when ambiguous, zero extra model calls, zero writes to USER.md/MEMORY.md.",
+  "Read bounded recent chat messages from vanilla SillyTavern (default 15, max 20 turns, <=6000 default / <=12000 max chars, partial-line safe) with redacted chatMetadata and per-message runtimeMeta (empty/placeholder flags, unrenderedTags, swipe/model/reasoning, optional includeReasoning for latest 1-2 turns, customExtra). Zero extra model calls, zero writes to USER.md/MEMORY.md.",
   {
     avatar: z.string().min(1).max(200).optional(),
     character: z.string().min(1).max(200).optional(),
     chatFile: z.string().min(1).max(260).optional(),
     limit: z.number().int().min(1).max(20).optional(),
-    maxChars: z.number().int().min(500).max(6000).optional(),
+    maxChars: z.number().int().min(500).max(12000).optional(),
+    includeReasoning: z.boolean().optional(),
   },
   async (request) => textResult(await readRecentVanillaChat(config, request), true),
+);
+
+server.tool(
+  "st.play.snapshot",
+  "1-call 4-layer read-only play guide & troubleshooting snapshot (<=12000 chars). Supports single-card mode (explicit avatar -> latest active chat -> latest imported card) and multi-card batch overview mode (all: true or avatars: string[], up to 8 cards, bounded concurrency <=4) without dumping raw jailbreakPrompt overrides. Surfaces page-2 opening preview when first_mes is a short cover shell (<40 visible chars), CSS-stripped cardOpening, components, spoiler-shielded worldbook catalog/authorGuides, and sessionAndPreset.",
+  {
+    avatar: z.string().min(1).max(200).optional(),
+    avatars: z.array(z.string().min(1).max(200)).max(8).optional(),
+    all: z.boolean().optional(),
+    chatFile: z.string().min(1).max(260).optional(),
+    maxChars: z.number().int().min(2000).max(24000).optional(),
+  },
+  async (request) => textResult(await buildPlaySnapshot(config, http, request), true),
 );
 
 server.tool(
@@ -513,10 +532,12 @@ server.tool(
 
 server.tool(
   "st.character.manage",
-  "Manage SillyTavern character lifecycle: create (/api/characters/create), rename (/api/characters/rename), duplicate (/api/characters/duplicate), edit_avatar (/api/characters/edit-avatar, validated image <=12 MiB in uploadRoot or inbound media roots), favorite, or enable_card_runtime (atomically authorizes character_allowed_regex and tavern_helper.script.{enabled,popuped}.characters without overwriting manually disabled global switches). Captures pre-edit snapshots and verifies readback. Requires confirm: true.",
+  "Manage SillyTavern character lifecycle: create (/api/characters/create), rename (/api/characters/rename), duplicate (/api/characters/duplicate), edit_avatar (/api/characters/edit-avatar, validated image <=12 MiB in uploadRoot or inbound media roots), favorite, or enable_card_runtime (atomically authorizes character_allowed_regex and tavern_helper.script.{enabled,popuped}.characters for one avatar, avatars[], or all:true across all cards with regex/scripts/external frontends without overwriting manually disabled global switches). Captures pre-edit snapshots and verifies readback. Requires confirm: true.",
   {
     action: z.enum(["create", "rename", "duplicate", "edit_avatar", "favorite", "enable_card_runtime"]),
     avatar: z.string().min(1).max(200).optional(),
+    avatars: z.array(z.string().min(1).max(200)).max(200).optional(),
+    all: z.boolean().optional(),
     name: z.string().min(1).max(200).optional(),
     newName: z.string().min(1).max(200).optional(),
     description: z.string().max(200000).optional(),
@@ -721,24 +742,32 @@ server.tool(
 
 server.tool(
   "st.preset.inspect",
-  "Read a single SillyTavern preset JSON with sensitive field redaction (read-only), supporting bounded L1 previews or targeted L2 drill-down via identifier/full. promptContentChars is the actual prompt content char total, while totalChars is the entire serialized JSON char length.",
+  "Read a single SillyTavern preset JSON with sensitive field redaction (read-only), supporting bounded L1 X-ray overview (up to 400 promptDirectory blocks <=16000 chars with coreSettings, placeholderWarnings, extensionsSummary) or targeted L2 drill-down via identifier, promptOffset/promptLimit (1..50), extensionKey, scriptName, query, jsonPath, or full (capped <=36000 chars).",
   {
     name: z.string().min(1).max(200),
     apiId: presetApiEnum.optional(),
     identifier: z.string().min(1).max(200).optional(),
+    extensionKey: z.string().trim().min(1).max(260).optional(),
+    scriptName: z.string().trim().min(1).max(200).optional(),
+    query: z.string().trim().min(1).max(200).optional(),
+    jsonPath: z.string().trim().min(1).max(260).optional(),
+    promptOffset: z.number().int().min(0).max(2000).optional(),
+    promptLimit: z.number().int().min(1).max(50).optional(),
     full: z.boolean().optional(),
     maxPromptChars: z.number().int().min(80).max(50000).optional(),
     maxPrompts: z.number().int().min(1).max(200).optional(),
+    maxChars: z.number().int().min(1000).max(64000).optional(),
   },
   async (request) => textResult(await presetsRegexQr.inspectPreset(request)),
 );
 
 server.tool(
   "st.preset.save",
-  "Create or merge-update a SillyTavern preset (sampling parameters, typed preset fields per apiId, and Prompt Manager blocks/ordering) via /api/presets/save with unknown-key & secret blocking and readback verification. Requires confirm: true.",
+  "Create or merge-update a SillyTavern preset (sampling parameters, typed preset fields per apiId, optional basePresetName for clean Default or disk clone with whitelist inheritance, Prompt Manager blocks/ordering, atomic promptPatches, presetRegexPatch, presetScriptPatch, and removeExtensionKeys) via /api/presets/save with unknown-key & secret blocking and readback verification. Requires confirm: true.",
   {
     name: z.string().min(1).max(200),
     apiId: presetApiEnum.optional(),
+    basePresetName: z.string().trim().min(1).max(200).optional(),
     preset: stPresetPatchSchema.optional(),
     sampling: z.object({
       temperature: z.number().min(0).max(5).optional(),
@@ -769,11 +798,36 @@ server.tool(
       injection_order: z.number().int().min(0).max(10000).optional(),
       forbid_overrides: z.boolean().optional(),
     })).max(200).optional(),
+    promptPatches: z.array(z.object({
+      identifier: z.string().min(1).max(160),
+      name: z.string().max(200).optional(),
+      role: z.enum(["system", "user", "assistant"]).optional(),
+      enabled: z.boolean().optional(),
+      replacements: z.array(z.object({
+        find: z.string().min(1).max(20000),
+        replace: z.string().max(50000),
+        replaceAll: z.boolean().optional(),
+      })).max(50).optional(),
+    })).max(100).optional(),
     promptOrder: z.array(z.object({
       identifier: z.string().min(1).max(160),
       enabled: z.boolean(),
     })).max(300).optional(),
     removePromptIdentifiers: z.array(z.string().min(1).max(160)).max(100).optional(),
+    presetRegexPatch: z.object({
+      enable: z.array(z.string().min(1).max(200)).max(100).optional(),
+      disable: z.array(z.string().min(1).max(200)).max(100).optional(),
+      delete: z.array(z.string().min(1).max(200)).max(100).optional(),
+      clearAll: z.boolean().optional(),
+    }).optional(),
+    presetScriptPatch: z.object({
+      enable: z.array(z.string().min(1).max(200)).max(100).optional(),
+      disable: z.array(z.string().min(1).max(200)).max(100).optional(),
+      delete: z.array(z.string().min(1).max(200)).max(100).optional(),
+      clearAll: z.boolean().optional(),
+    }).optional(),
+    removeExtensionKeys: z.array(z.string().min(1).max(120)).max(50).optional(),
+    allowPresetRuntime: z.boolean().optional(),
     selectActive: z.boolean().optional(),
     confirm: z.boolean().optional(),
   },
@@ -1165,15 +1219,16 @@ server.tool(
 
 server.tool(
   "st.variables.manage",
-  "Read (action: 'get', read-only, strips sensitive fields) or mutate (action: 'set'/'delete', requires confirm: true, rejects secrets) SillyTavern global (extension_settings.variables.global) or local chat (chat_metadata.variables) variables with pre-edit snapshots.",
+  "Read (action: 'get', read-only, masks sensitive fields as '<REDACTED>') or mutate (action: 'set'/'delete', requires confirm: true) SillyTavern global (extension_settings.variables.global), local chat (chat_metadata.variables), or character card (data.extensions.tavern_helper.variables, object & tuple formats) variables with server-side $NORA_ACTIVE_API_* placeholder substitution, optional allowSecretWrite, and zero-secret pre-edit snapshots.",
   {
     action: z.enum(["get", "set", "delete"]),
-    scope: z.enum(["global", "local"]).optional(),
+    scope: z.enum(["global", "local", "character"]).optional(),
     avatar: z.string().min(1).max(200).optional(),
     chatFile: z.string().min(1).max(260).optional(),
     isGroup: z.boolean().optional(),
     key: z.string().min(1).max(200).optional(),
     value: z.unknown().optional(),
+    allowSecretWrite: z.boolean().optional(),
     maxChars: z.number().int().min(500).max(16000).optional(),
     confirm: z.boolean().optional(),
   },
@@ -1268,9 +1323,16 @@ server.tool(
 
 server.tool(
   "st.connection.get",
-  "Read non-secret SillyTavern API source, active model name, sanitized endpoint URL, and Connection Profiles list. Strictly excludes all secrets and never reads secrets.json or .env.",
-  {},
-  async () => textResult(await chatGroupBgConn.getConnection()),
+  "Read non-secret SillyTavern API source, active model name, sanitized endpoint URL, and Connection Profiles list. Optionally probes upstream /models (includeModels/probe, <=8s, up to 200 models, Cloudflare challenge detection) or runs a 1-token generation probe (testGenerate, <=10s, max_tokens:4) in server memory for the active connection or a target profileName/profileId with 0% plaintext key echo.",
+  {
+    includeModels: z.boolean().optional(),
+    probe: z.boolean().optional(),
+    testGenerate: z.boolean().optional(),
+    profileName: z.string().min(1).max(200).optional(),
+    profileId: z.string().min(1).max(200).optional(),
+    model: z.string().min(1).max(200).optional(),
+  },
+  async (request) => textResult(await chatGroupBgConn.getConnection(request)),
 );
 
 server.tool(
@@ -1308,7 +1370,7 @@ server.tool(
     customUrl: z.string().max(500).optional(),
     profileName: z.string().min(1).max(200).optional(),
     secretLabel: z.string().min(1).max(200).optional(),
-    preset: z.string().min(1).max(200).optional(),
+    preset: z.string().max(200).optional(),
     forceSave: z.boolean().optional(),
     confirm: z.boolean().optional(),
   },
@@ -1317,14 +1379,18 @@ server.tool(
 
 server.tool(
   "st.connection.profile_manage",
-  "Switch or delete a SillyTavern Connection Profile (and its unshared secret handle) or standalone Chat Completion secret handle by name/label/id with readback verification. Preserves all other profiles, presets, appearance, and extensions; zero plaintext keys. Requires confirm: true.",
+  "Switch, delete, or upsert a SillyTavern Connection Profile (upsert reuses an existing stored secret handle without re-entering plaintext keys; supports customUrl, model, preset including '' to clear/unbind, and activate: false/true) or standalone Chat Completion secret handle by name/label/id with readback verification. Preserves all other profiles, presets, appearance, and extensions; zero plaintext keys. Requires confirm: true.",
   {
-    action: z.enum(["switch", "delete"]),
+    action: z.enum(["switch", "delete", "upsert"]),
     profileName: z.string().min(1).max(200).optional(),
     profileId: z.string().min(1).max(200).optional(),
     source: z.string().min(1).max(80).optional(),
+    customUrl: z.string().max(500).optional(),
+    model: z.string().min(1).max(200).optional(),
+    preset: z.string().max(200).optional(),
     secretId: z.string().min(1).max(200).optional(),
     secretLabel: z.string().min(1).max(200).optional(),
+    activate: z.boolean().optional(),
     deleteSecret: z.boolean().optional(),
     confirm: z.boolean().optional(),
   },
@@ -1468,8 +1534,10 @@ server.tool(
 
 server.tool(
   "st.config.inspect",
-  "Strictly read-only diagnostic inspection of SillyTavern runtime config.yaml. Recursively strips/redacts basicAuthUser, password, cookie, secret, token, key, whitelist, and URL credentials; never modifies config.yaml.",
+  "Strictly read-only diagnostic inspection of SillyTavern runtime config.yaml. Recursively strips/redacts basicAuthUser, password, cookie, secret, token, key, whitelist, and URL credentials, folds oversized subtrees <=12000 chars, and supports safe jsonPath drill-down; never modifies config.yaml.",
   {
+    jsonPath: z.string().trim().min(1).max(260).optional(),
+    full: z.boolean().optional(),
     maxChars: z.number().int().min(1000).max(24000).optional(),
   },
   async (request) => textResult(await advancedModules.inspectStConfig(request)),

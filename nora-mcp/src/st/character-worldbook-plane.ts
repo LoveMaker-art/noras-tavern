@@ -4,6 +4,7 @@ import path from "node:path";
 import type { NoraMcpConfig } from "../config.js";
 import { NoraRequestError } from "../errors.js";
 import { assertNotCredentialPath, assertSafeRelativeSegment, buildAllowedImportRoots, resolveInsideAllowedRoots, resolveInsideRoot } from "./path-guard.js";
+import { extractVisibleText } from "./bounded-fold.js";
 import {
   asStringArray,
   assertConfirmed,
@@ -11,9 +12,11 @@ import {
   assertNoSensitiveFields,
   atomicWriteExportFile,
   atomicWriteTextFile,
+  type BatchCardRuntimeTarget,
   capturePreEditSnapshot,
   classifyCardProfile,
   ensureCardRuntimeAllowed,
+  ensureCardsRuntimeAllowedBatch,
   fetchCharacterCard,
   type HttpSubset,
   inspectCardRuntimeReadiness,
@@ -1662,6 +1665,8 @@ export class StCharacterWorldbookPlane {
   async manageCharacter(request: {
     action: "create" | "rename" | "duplicate" | "edit_avatar" | "favorite" | "enable_card_runtime";
     avatar?: string;
+    avatars?: string[];
+    all?: boolean;
     name?: string;
     newName?: string;
     description?: string;
@@ -1770,6 +1775,163 @@ export class StCharacterWorldbookPlane {
       };
     }
 
+    if (request.action === "enable_card_runtime") {
+      const hasExternalFrontend = (card: Record<string, unknown>): boolean => {
+        const data = isRecord(card.data) ? card.data : card;
+        const texts: string[] = [];
+        if (typeof data.first_mes === "string" && data.first_mes) texts.push(data.first_mes);
+        if (typeof card.first_mes === "string" && card.first_mes && card.first_mes !== data.first_mes) texts.push(card.first_mes);
+        if (Array.isArray(data.alternate_greetings)) {
+          for (const g of data.alternate_greetings.slice(0, 20)) {
+            if (typeof g === "string" && g) texts.push(g);
+          }
+        }
+        for (const text of texts) {
+          const parsed = extractVisibleText(text, { maxChars: 200 });
+          if (parsed.uiKind === "external-webapp" || parsed.externalUrls.length > 0) {
+            return true;
+          }
+        }
+        return false;
+      };
+
+      const isBatchAll = request.all === true;
+      const batchAvatars = Array.isArray(request.avatars)
+        ? [...new Set(request.avatars.map((a) => String(a || "").trim()).filter(Boolean))]
+        : [];
+
+      if (isBatchAll || batchAvatars.length > 0) {
+        const resolvedCards: Array<{ avatar: string; card: Record<string, unknown> }> = [];
+        let scannedCount = 0;
+
+        if (isBatchAll) {
+          const rawAll = await this.http.post("/api/characters/all", {});
+          const allList = Array.isArray(rawAll) ? rawAll.filter(isRecord) : [];
+          scannedCount = allList.length;
+          const seen = new Set<string>();
+          for (const entry of allList) {
+            const rawAv = typeof entry.avatar === "string" ? entry.avatar.trim() : "";
+            if (!rawAv || seen.has(rawAv)) continue;
+            seen.add(rawAv);
+            let cardObj = entry;
+            if (!isRecord(entry.data)) {
+              const fetched = await fetchCharacterCard(this.http, rawAv).catch(() => null);
+              if (fetched) cardObj = fetched.card;
+            }
+            resolvedCards.push({ avatar: rawAv, card: cardObj });
+          }
+        } else {
+          scannedCount = batchAvatars.length;
+          const seen = new Set<string>();
+          for (const rawAv of batchAvatars) {
+            const fetched = await fetchCharacterCard(this.http, rawAv);
+            if (seen.has(fetched.avatar)) continue;
+            seen.add(fetched.avatar);
+            resolvedCards.push(fetched);
+          }
+        }
+
+        const targets: BatchCardRuntimeTarget[] = [];
+        const metaByAvatar = new Map<string, {
+          characterName: string;
+          cardProfile: string;
+          hasExternalFrontend: boolean;
+        }>();
+
+        for (const { avatar: cardAvatar, card } of resolvedCards) {
+          const profile = classifyCardProfile(card);
+          const externalFrontend = hasExternalFrontend(card);
+          const allowRegex = request.enableRegex ?? (profile.hasCharacterRegex || externalFrontend);
+          const allowTavernHelperScripts = request.enableTavernHelperScripts ?? (profile.hasTavernHelperScripts || externalFrontend);
+
+          if (isBatchAll && !allowRegex && !allowTavernHelperScripts) {
+            continue;
+          }
+          if (!allowRegex && !allowTavernHelperScripts) {
+            continue;
+          }
+          targets.push({ avatar: cardAvatar, allowRegex, allowTavernHelperScripts });
+          metaByAvatar.set(cardAvatar, {
+            characterName: typeof card.name === "string" ? card.name : cardAvatar,
+            cardProfile: profile.cardProfile,
+            hasExternalFrontend: externalFrontend,
+          });
+        }
+
+        const batchRes = await ensureCardsRuntimeAllowedBatch(this.http, targets);
+        const authorizedCharacters = batchRes.results.map((item) => {
+          const meta = metaByAvatar.get(item.avatar);
+          return {
+            avatar: item.avatar,
+            characterName: meta?.characterName ?? item.avatar,
+            cardProfile: meta?.cardProfile ?? "standard",
+            hasExternalFrontend: meta?.hasExternalFrontend ?? false,
+            changed: item.changed,
+            regexAllowed: item.regexAllowed,
+            tavernHelperScriptAllowed: item.tavernHelperScriptAllowed,
+          };
+        });
+
+        return {
+          ok: true,
+          saved: true,
+          verified: true,
+          reloadRequired: true,
+          action: "enable_card_runtime",
+          mode: isBatchAll ? "all" : "batch",
+          scannedCount,
+          changed: batchRes.changed,
+          authorizedCount: authorizedCharacters.length,
+          authorizedCharacters,
+          tavernHelperRenderEnabled: batchRes.tavernHelperRenderEnabled,
+          tavernHelperGlobalScriptsEnabled: batchRes.tavernHelperGlobalScriptsEnabled,
+        };
+      }
+
+      if (!request.avatar || !request.avatar.trim()) {
+        throw new NoraRequestError(`avatar is required for character ${request.action}.`, "NORA_AVATAR_REQUIRED");
+      }
+      const { avatar: safeAvatar, card: existing } = await fetchCharacterCard(this.http, request.avatar);
+      const profile = classifyCardProfile(existing);
+      const externalFrontend = hasExternalFrontend(existing);
+      const allowRegex = request.enableRegex ?? (profile.hasCharacterRegex || externalFrontend);
+      const allowTavernHelperScripts = request.enableTavernHelperScripts ?? (profile.hasTavernHelperScripts || externalFrontend);
+      const allowRes = await ensureCardRuntimeAllowed(this.http, safeAvatar, {
+        allowRegex,
+        allowTavernHelperScripts,
+      });
+      const runtimeReadiness = await inspectCardRuntimeReadiness(this.http, safeAvatar, existing);
+      const characterName = typeof existing.name === "string" ? existing.name : safeAvatar;
+      return {
+        ok: true,
+        saved: true,
+        verified: true,
+        reloadRequired: true,
+        action: "enable_card_runtime",
+        avatar: safeAvatar,
+        characterName,
+        cardProfile: profile.cardProfile,
+        changed: allowRes.changed,
+        regexAllowed: allowRes.regexAllowed,
+        tavernHelperScriptAllowed: allowRes.tavernHelperScriptAllowed,
+        tavernHelperRenderEnabled: allowRes.tavernHelperRenderEnabled,
+        tavernHelperGlobalScriptsEnabled: allowRes.tavernHelperGlobalScriptsEnabled,
+        authorizedCount: (allowRegex || allowTavernHelperScripts) ? 1 : 0,
+        authorizedCharacters: (allowRegex || allowTavernHelperScripts)
+          ? [{
+            avatar: safeAvatar,
+            characterName,
+            cardProfile: profile.cardProfile,
+            hasExternalFrontend: externalFrontend,
+            changed: allowRes.changed,
+            regexAllowed: allowRes.regexAllowed,
+            tavernHelperScriptAllowed: allowRes.tavernHelperScriptAllowed,
+          }]
+          : [],
+        runtimeReadiness,
+      };
+    }
+
     if (!request.avatar || !request.avatar.trim()) {
       throw new NoraRequestError(`avatar is required for character ${request.action}.`, "NORA_AVATAR_REQUIRED");
     }
@@ -1792,33 +1954,6 @@ export class StCharacterWorldbookPlane {
     }
 
     const { avatar: safeAvatar, card: existing } = await fetchCharacterCard(this.http, request.avatar);
-
-    if (request.action === "enable_card_runtime") {
-      const profile = classifyCardProfile(existing);
-      const allowRegex = request.enableRegex ?? profile.hasCharacterRegex;
-      const allowTavernHelperScripts = request.enableTavernHelperScripts ?? profile.hasTavernHelperScripts;
-      const allowRes = await ensureCardRuntimeAllowed(this.http, safeAvatar, {
-        allowRegex,
-        allowTavernHelperScripts,
-      });
-      const runtimeReadiness = await inspectCardRuntimeReadiness(this.http, safeAvatar, existing);
-      return {
-        ok: true,
-        saved: true,
-        verified: true,
-        reloadRequired: true,
-        action: "enable_card_runtime",
-        avatar: safeAvatar,
-        characterName: typeof existing.name === "string" ? existing.name : safeAvatar,
-        cardProfile: profile.cardProfile,
-        changed: allowRes.changed,
-        regexAllowed: allowRes.regexAllowed,
-        tavernHelperScriptAllowed: allowRes.tavernHelperScriptAllowed,
-        tavernHelperRenderEnabled: allowRes.tavernHelperRenderEnabled,
-        tavernHelperGlobalScriptsEnabled: allowRes.tavernHelperGlobalScriptsEnabled,
-        runtimeReadiness,
-      };
-    }
 
     if (request.action === "rename") {
       const newName = String(request.newName ?? "").trim();

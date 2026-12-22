@@ -473,6 +473,13 @@ export function buildOpenAiPresetOaiPatch(
     }
     patch[oaiKey] = structuredClone(presetData[presetKey]);
   }
+  // Explicitly clear heavy-preset protocol/extension residues when omitted by target preset
+  if (patch.extensions === undefined) patch.extensions = {};
+  if (patch.function_calling === undefined) patch.function_calling = false;
+  if (patch.custom_prompt_post_processing === undefined) patch.custom_prompt_post_processing = "";
+  if (patch.assistant_prefill === undefined) patch.assistant_prefill = "";
+  if (patch.assistant_impersonation === undefined) patch.assistant_impersonation = "";
+  if (patch.continue_prefill === undefined) patch.continue_prefill = false;
   return patch;
 }
 
@@ -1419,6 +1426,336 @@ export function boundJsonValue(
     value: bounded,
     truncated: true,
     totalChars,
+  };
+}
+
+export interface PresetRuntimeFeatures {
+  hasEnabledRegex: boolean;
+  enabledRegexCount: number;
+  hasEnabledTavernHelperScripts: boolean;
+  enabledTavernHelperScriptCount: number;
+}
+
+export interface PresetRuntimeAllowedReceipt {
+  presetAllowedRegex: boolean;
+  presetRegexAdded: boolean;
+  tavernHelperPresetAllowed: boolean;
+  tavernHelperPresetAdded: boolean;
+  tavernHelperRenderEnabled: boolean;
+  tavernHelperGlobalScriptsEnabled: boolean;
+  hasEnabledRegex: boolean;
+  enabledRegexCount: number;
+  hasEnabledTavernHelperScripts: boolean;
+  enabledTavernHelperScriptCount: number;
+}
+
+export function detectPresetRuntimeFeatures(preset: unknown): PresetRuntimeFeatures {
+  const root = isRecord(preset) ? preset : {};
+  const extensions = isRecord(root.extensions) ? root.extensions : {};
+  const regexScripts = Array.isArray(extensions.regex_scripts)
+    ? extensions.regex_scripts.filter((item) => isRecord(item) && item.disabled !== true)
+    : [];
+  const helperScripts = extractTavernHelperScripts(extensions).filter((s) => s.enabled !== false);
+  return {
+    hasEnabledRegex: regexScripts.length > 0,
+    enabledRegexCount: regexScripts.length,
+    hasEnabledTavernHelperScripts: helperScripts.length > 0,
+    enabledTavernHelperScriptCount: helperScripts.length,
+  };
+}
+
+export function applyPresetRuntimeAllowlists(
+  extSettings: Record<string, unknown>,
+  apiId: string,
+  presetName: string,
+  preset: unknown,
+  options: { allowPresetRuntime?: boolean } = {},
+): {
+  changed: boolean;
+  features: PresetRuntimeFeatures;
+  verifyRegex: boolean;
+  verifyTavernHelper: boolean;
+  verifyRenderEnabled: boolean;
+  verifyGlobalScriptsEnabled: boolean;
+  presetRegexAdded: boolean;
+  tavernHelperPresetAdded: boolean;
+} {
+  const features = detectPresetRuntimeFeatures(preset);
+  let changed = false;
+  let verifyRegex = false;
+  let verifyTavernHelper = false;
+  let verifyRenderEnabled = false;
+  let verifyGlobalScriptsEnabled = false;
+  let presetRegexAdded = false;
+  let tavernHelperPresetAdded = false;
+
+  if (options.allowPresetRuntime !== false && (features.hasEnabledRegex || features.hasEnabledTavernHelperScripts)) {
+    const allowedMap: Record<string, unknown> = isRecord(extSettings.preset_allowed_regex)
+      ? { ...extSettings.preset_allowed_regex }
+      : {};
+    const currentList = asStringArray(allowedMap[apiId]);
+    if (!currentList.includes(presetName)) {
+      allowedMap[apiId] = [...currentList, presetName];
+      extSettings.preset_allowed_regex = allowedMap;
+      presetRegexAdded = true;
+      changed = true;
+    }
+    verifyRegex = true;
+
+    const th: Record<string, unknown> = isRecord(extSettings.tavern_helper)
+      ? structuredClone(extSettings.tavern_helper)
+      : {};
+    let thDirty = false;
+
+    const thRender: Record<string, unknown> = isRecord(th.render) ? { ...th.render } : {};
+    if (thRender.enabled !== true) {
+      thRender.enabled = true;
+      th.render = thRender;
+      thDirty = true;
+    }
+    verifyRenderEnabled = true;
+
+    const thScript: Record<string, unknown> = isRecord(th.script) ? { ...th.script } : {};
+    const thEnabled: Record<string, unknown> = isRecord(thScript.enabled) ? { ...thScript.enabled } : {};
+    const thPopuped: Record<string, unknown> = isRecord(thScript.popuped) ? { ...thScript.popuped } : {};
+
+    if (thEnabled.global !== true) {
+      thEnabled.global = true;
+      thDirty = true;
+    }
+    verifyGlobalScriptsEnabled = true;
+
+    const enabledPresets = asStringArray(thEnabled.presets);
+    if (!enabledPresets.includes(presetName)) {
+      thEnabled.presets = [...enabledPresets, presetName];
+      tavernHelperPresetAdded = true;
+      thDirty = true;
+    }
+
+    const popupedPresets = asStringArray(thPopuped.presets);
+    if (!popupedPresets.includes(presetName)) {
+      thPopuped.presets = [...popupedPresets, presetName];
+      tavernHelperPresetAdded = true;
+      thDirty = true;
+    }
+
+    thScript.enabled = thEnabled;
+    thScript.popuped = thPopuped;
+    th.script = thScript;
+    verifyTavernHelper = true;
+
+    if (thDirty) {
+      extSettings.tavern_helper = th;
+      changed = true;
+    }
+  }
+
+  return {
+    changed,
+    features,
+    verifyRegex,
+    verifyTavernHelper,
+    verifyRenderEnabled,
+    verifyGlobalScriptsEnabled,
+    presetRegexAdded,
+    tavernHelperPresetAdded,
+  };
+}
+
+export function buildAndVerifyPresetRuntimeReceipt(
+  afterExt: Record<string, unknown>,
+  apiId: string,
+  presetName: string,
+  applied: ReturnType<typeof applyPresetRuntimeAllowlists>,
+): PresetRuntimeAllowedReceipt {
+  const afterRxMap = isRecord(afterExt.preset_allowed_regex) ? afterExt.preset_allowed_regex : {};
+  const afterRxList = asStringArray(afterRxMap[apiId]);
+  const presetAllowedRegex = afterRxList.includes(presetName);
+
+  const afterTh = isRecord(afterExt.tavern_helper) ? afterExt.tavern_helper : {};
+  const afterRender = isRecord(afterTh.render) ? afterTh.render : {};
+  const afterScript = isRecord(afterTh.script) ? afterTh.script : {};
+  const afterEnabled = isRecord(afterScript.enabled) ? afterScript.enabled : {};
+  const afterPopuped = isRecord(afterScript.popuped) ? afterScript.popuped : {};
+  const enabledPresets = asStringArray(afterEnabled.presets);
+  const popupedPresets = asStringArray(afterPopuped.presets);
+
+  const tavernHelperPresetAllowed = enabledPresets.includes(presetName) && popupedPresets.includes(presetName);
+  const tavernHelperRenderEnabled = afterRender.enabled !== false;
+  const tavernHelperGlobalScriptsEnabled = afterEnabled.global !== false;
+
+  if (applied.verifyRegex && !presetAllowedRegex) {
+    throw new NoraRequestError("Preset regex allowlist update failed readback verification.", "NORA_SETTINGS_VERIFY_FAILED");
+  }
+  if (applied.verifyTavernHelper && !tavernHelperPresetAllowed) {
+    throw new NoraRequestError("Preset tavern_helper allowlist update failed readback verification.", "NORA_SETTINGS_VERIFY_FAILED");
+  }
+  if (applied.verifyRenderEnabled && afterRender.enabled !== true) {
+    throw new NoraRequestError("tavern_helper.render.enabled update failed readback verification.", "NORA_SETTINGS_VERIFY_FAILED");
+  }
+  if (applied.verifyGlobalScriptsEnabled && afterEnabled.global !== true) {
+    throw new NoraRequestError("tavern_helper.script.enabled.global update failed readback verification.", "NORA_SETTINGS_VERIFY_FAILED");
+  }
+
+  return {
+    presetAllowedRegex,
+    presetRegexAdded: applied.presetRegexAdded,
+    tavernHelperPresetAllowed,
+    tavernHelperPresetAdded: applied.tavernHelperPresetAdded,
+    tavernHelperRenderEnabled,
+    tavernHelperGlobalScriptsEnabled,
+    hasEnabledRegex: applied.features.hasEnabledRegex,
+    enabledRegexCount: applied.features.enabledRegexCount,
+    hasEnabledTavernHelperScripts: applied.features.hasEnabledTavernHelperScripts,
+    enabledTavernHelperScriptCount: applied.features.enabledTavernHelperScriptCount,
+  };
+}
+
+export interface BatchCardRuntimeTarget {
+  avatar: string;
+  allowRegex: boolean;
+  allowTavernHelperScripts: boolean;
+}
+
+export interface BatchCardRuntimeItemResult {
+  avatar: string;
+  changed: boolean;
+  regexAllowed: boolean;
+  regexAdded: boolean;
+  tavernHelperScriptAllowed: boolean;
+  tavernHelperScriptAdded: boolean;
+  tavernHelperPopupAdded: boolean;
+}
+
+export async function ensureCardsRuntimeAllowedBatch(
+  http: Pick<NoraHttpClient, "post">,
+  targets: readonly BatchCardRuntimeTarget[],
+): Promise<{
+  changed: boolean;
+  results: BatchCardRuntimeItemResult[];
+  tavernHelperRenderEnabled: boolean;
+  tavernHelperGlobalScriptsEnabled: boolean;
+}> {
+  const { settings } = await readStSettings(http);
+  const extSettings: Record<string, unknown> = isRecord(settings.extension_settings)
+    ? structuredClone(settings.extension_settings)
+    : {};
+
+  const currentRegex = asStringArray(extSettings.character_allowed_regex);
+  const nextRegex = [...currentRegex];
+  let anyRegexChanged = false;
+
+  const th: Record<string, unknown> = isRecord(extSettings.tavern_helper)
+    ? structuredClone(extSettings.tavern_helper)
+    : {};
+  const thScript: Record<string, unknown> = isRecord(th.script) ? { ...th.script } : {};
+  const thEnabled: Record<string, unknown> = isRecord(thScript.enabled) ? { ...thScript.enabled } : {};
+  const thPopuped: Record<string, unknown> = isRecord(thScript.popuped) ? { ...thScript.popuped } : {};
+  const nextEnabledChars = [...asStringArray(thEnabled.characters)];
+  const nextPopupedChars = [...asStringArray(thPopuped.characters)];
+  let anyThChanged = false;
+
+  const perTargetDelta: Array<{
+    safeAvatar: string;
+    allowRegex: boolean;
+    allowTavernHelperScripts: boolean;
+    regexAdded: boolean;
+    tavernHelperScriptAdded: boolean;
+    tavernHelperPopupAdded: boolean;
+  }> = [];
+
+  for (const target of targets) {
+    const safeAvatar = assertSafeRelativeSegment(target.avatar.trim(), "avatar");
+    let regexAdded = false;
+    let tavernHelperScriptAdded = false;
+    let tavernHelperPopupAdded = false;
+
+    if (target.allowRegex && !nextRegex.includes(safeAvatar)) {
+      nextRegex.push(safeAvatar);
+      regexAdded = true;
+      anyRegexChanged = true;
+    }
+    if (target.allowTavernHelperScripts) {
+      if (!nextEnabledChars.includes(safeAvatar)) {
+        nextEnabledChars.push(safeAvatar);
+        tavernHelperScriptAdded = true;
+        anyThChanged = true;
+      }
+      if (!nextPopupedChars.includes(safeAvatar)) {
+        nextPopupedChars.push(safeAvatar);
+        tavernHelperPopupAdded = true;
+        anyThChanged = true;
+      }
+    }
+
+    perTargetDelta.push({
+      safeAvatar,
+      allowRegex: target.allowRegex,
+      allowTavernHelperScripts: target.allowTavernHelperScripts,
+      regexAdded,
+      tavernHelperScriptAdded,
+      tavernHelperPopupAdded,
+    });
+  }
+
+  const changed = anyRegexChanged || anyThChanged;
+  let finalExt = extSettings;
+  if (changed) {
+    if (anyRegexChanged) {
+      extSettings.character_allowed_regex = nextRegex;
+    }
+    if (anyThChanged) {
+      thEnabled.characters = nextEnabledChars;
+      thPopuped.characters = nextPopupedChars;
+      thScript.enabled = thEnabled;
+      thScript.popuped = thPopuped;
+      th.script = thScript;
+      extSettings.tavern_helper = th;
+    }
+
+    await saveStSettings(http, {
+      ...settings,
+      extension_settings: extSettings,
+    });
+    const after = await readStSettings(http);
+    finalExt = isRecord(after.settings.extension_settings) ? after.settings.extension_settings : {};
+
+    const finalRegexSet = new Set(asStringArray(finalExt.character_allowed_regex));
+    const afterTh = isRecord(finalExt.tavern_helper) ? finalExt.tavern_helper : {};
+    const afterScript = isRecord(afterTh.script) ? afterTh.script : {};
+    const afterEnabledSet = new Set(asStringArray(isRecord(afterScript.enabled) ? afterScript.enabled.characters : []));
+    const afterPopupedSet = new Set(asStringArray(isRecord(afterScript.popuped) ? afterScript.popuped.characters : []));
+
+    for (const item of perTargetDelta) {
+      if (item.allowRegex && !finalRegexSet.has(item.safeAvatar)) {
+        throw new NoraRequestError("Failed to verify batch character_allowed_regex update.", "NORA_SETTINGS_VERIFY_FAILED");
+      }
+      if (item.allowTavernHelperScripts && (!afterEnabledSet.has(item.safeAvatar) || !afterPopupedSet.has(item.safeAvatar))) {
+        throw new NoraRequestError("Failed to verify batch tavern_helper character script allowlist update.", "NORA_SETTINGS_VERIFY_FAILED");
+      }
+    }
+  }
+
+  const finalRegexList = asStringArray(finalExt.character_allowed_regex);
+  const finalTh = isRecord(finalExt.tavern_helper) ? finalExt.tavern_helper : {};
+  const finalRender = isRecord(finalTh.render) ? finalTh.render : {};
+  const finalScript = isRecord(finalTh.script) ? finalTh.script : {};
+  const finalEnabled = isRecord(finalScript.enabled) ? finalScript.enabled : {};
+  const finalEnabledChars = asStringArray(finalEnabled.characters);
+
+  return {
+    changed,
+    results: perTargetDelta.map((item) => ({
+      avatar: item.safeAvatar,
+      changed: item.regexAdded || item.tavernHelperScriptAdded || item.tavernHelperPopupAdded,
+      regexAllowed: finalRegexList.includes(item.safeAvatar),
+      regexAdded: item.regexAdded,
+      tavernHelperScriptAllowed: finalEnabledChars.includes(item.safeAvatar),
+      tavernHelperScriptAdded: item.tavernHelperScriptAdded,
+      tavernHelperPopupAdded: item.tavernHelperPopupAdded,
+    })),
+    tavernHelperRenderEnabled: finalRender.enabled !== false,
+    tavernHelperGlobalScriptsEnabled: finalEnabled.global !== false,
   };
 }
 

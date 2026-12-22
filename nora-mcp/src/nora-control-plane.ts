@@ -142,6 +142,7 @@ export class NoraControlPlane {
         stTools: {
           prefix: "st.*",
           owns: [
+            "Play & diagnostic snapshot: 1-call <=12KB 4-layer play guide & troubleshooting snapshot (st.play.snapshot: CSS-stripped opening/alternates, component readiness, spoiler-shielded worldbook catalog, latest chat runtimeMeta & active preset summary)",
             "Character cards & tags: atomic card authoring with optional <StatusData> status bar & exclusive userPersona binding (st.card.create), public search & staged fetch (st.card.search_public, st.card.fetch_public), dependency preflight (PNG/JSON/CharX/YAML/BYAF), official import, inspect, create/rename(cascade)/duplicate/edit-avatar/favorite/enable-runtime, merge-update, export (uploadRoot/exports/), delete, tags & folders",
             "World Info (worldbooks): list, inspect, entries, engine settings & charLore/chat bindings, create, rename(cascade)/duplicate/export, upsert/delete entries, global active list",
             "Presets & Prompt Manager: list (with activeSettings & activePresetsByApi), inspect, apply, save (lossless base clone & incremental promptOrder), restore/export, delete",
@@ -259,7 +260,7 @@ export class NoraControlPlane {
           {
             domain: "chats_groups_backgrounds_appearance_connections",
             location: this.config.userDataRoot,
-            readTools: ["st.chat.read_recent", "st.chat.search", "st.chat.recent", "st.chat.group_read", "st.chat.bookmarks", "st.chat.authors_note", "st.variables.manage", "st.group.list", "st.background.list", "st.background.manage", "st.appearance.get", "st.theme.manage", "st.user_persona.list", "st.user_persona.manage", "st.snapshot.manage", "st.connection.get", "st.connection.secrets_list", "st.logs.read"],
+            readTools: ["st.play.snapshot", "st.chat.read_recent", "st.chat.search", "st.chat.recent", "st.chat.group_read", "st.chat.bookmarks", "st.chat.authors_note", "st.variables.manage", "st.group.list", "st.background.list", "st.background.manage", "st.appearance.get", "st.theme.manage", "st.user_persona.list", "st.user_persona.manage", "st.snapshot.manage", "st.connection.get", "st.connection.secrets_list", "st.logs.read"],
             writeTools: ["st.chat.manage", "st.chat.import", "st.chat.bookmarks", "st.chat.authors_note", "st.variables.manage", "st.group.upsert", "st.group.delete", "st.background.manage", "st.appearance.update", "st.theme.manage", "st.user_persona.upsert", "st.user_persona.delete", "st.user_persona.manage", "st.snapshot.manage", "st.connection.update", "st.connection.configure", "st.connection.profile_manage"],
           },
           {

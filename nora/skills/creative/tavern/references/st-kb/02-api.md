@@ -116,12 +116,12 @@
 
 ## 6. 对应 `st-mcp` 工具与零明文只写安全通道
 
-- **只读查看**：
-  - `st.connection.get`：查看当前生效的 API 大类、来源、模型名、非敏感端点、连接方案与云端 `platformDefault` 状态（零明文 Key）；
-  - `st.connection.secrets_list`：列出已保存的密钥句柄（脱敏 ID 与标签，绝无明文）和全部连接配置档，供切换或删除前精确确认目标。
+- **只读查看与已存中转站测活**：
+  - `st.connection.get`：查看当前生效的 API 大类、来源、模型名、非敏感端点与连接方案（零明文 Key）；可选传 `includeModels: true` / `probe: true` / `testGenerate: true` 及目标 `profileName`/`profileId`/`model`，在服务端内存读取已存密钥请求上游 `/models`（`<= 8s`，返回 `availableModels` 最多 200 项、`modelCount`、Cloudflare 质询拦截 `cloudflareChallenge` 与脱敏状态）或发 1-token 极轻生成测活（`<= 10s`、`max_tokens: 4`，返回 `generateProbe` 区分 `200`/`429` 额度耗尽/`400` 思考档位不支持/`401` 密钥错/超时），全程 0% 明文回显；
+  - `st.connection.secrets_list`：列出已保存的密钥句柄（脱敏 ID 与标签，绝无明文）和全部连接配置档，供切换、编辑或删除前精确确认目标。
 - **安全只写配置与方案管理（均强制 `confirm: true`，自动落盘改前滚动快照）**：
-  - `st.connection.configure`：对话内代配主流 `聊天补全` 官方源或 OpenAI 兼容中转站。先确认作用范围（仅酒馆 / 仅诺拉 / 两边同时；双配独立算账），展示不含明文 Key 的确认摘要；获确认后由工具内置执行单次 **≤ 8 秒**只读连通探测（零自动重试、阻断非法协议与内网/云元数据 SSRF 地址），探测通过才写入 ST 原生密钥库并同步连接配置档，返回 `reloadRequired: true`。若探测失败，原运行态与旧密钥 100% 不动（仅用户明确要求跳过探测并二次确认时才传 `forceSave: true`）。
-  - `st.connection.profile_manage`：按名称切换或删除指定连接配置档与密钥句柄；若删除当前激活项，先明确提示“删除后酒馆将无可用密钥”。
+  - `st.connection.configure`：对话内代配主流 `聊天补全` 官方源或 OpenAI 兼容中转站。先确认作用范围（仅酒馆 / 仅诺拉 / 两边同时；双配独立算账），展示不含明文 Key 的确认摘要；获确认后由工具内置执行单次 **≤ 8 秒**只读连通探测（零自动重试、阻断非法协议与内网/云元数据 SSRF 地址），探测通过才写入 ST 原生密钥库并同步连接配置档，返回 `reloadRequired: true`。未显式传入非空 `preset` 时新建连接档默认将 `preset` 留空（不强行绑死当前预设，避免切线冲掉角色同名预设）。若探测失败，原运行态与旧密钥 100% 不动（仅用户明确要求跳过探测并二次确认时才传 `forceSave: true`）。
+  - `st.connection.profile_manage`：支持 `switch`（切换）、`delete`（删除；若删当前激活项须先明确提示“删除后酒馆将无可用密钥”）与 `upsert`（免重输明文 Key 直接复用已存密钥句柄新建或更新连接配置档，支持 `customUrl`/`model`/`preset`——传 `""` 显式清空解绑预设——及 `activate` 默认 `false` 不打断当前线路、传 `true` 立即切换并同步预设）。
   - `st.connection.update`：更新非敏感模型名、来源、端点、提示词后处理或切换已有连接配置档。
 - **不可逾越的凭据红线**：
   - **永不读取、严禁导出、永不回显任何已保存 API 密钥明文或掩码片段**（一律写「已接收（不回显）」）；用户索要旧 Key 明文时直接拒答；

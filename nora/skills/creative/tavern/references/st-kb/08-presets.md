@@ -17,7 +17,8 @@
 - **`重命名当前预设`**（铅笔图标）：修改预设名称；
 - **`另存预设为`**（文件带加号图标）：把当前参数另存为全新预设，保留原预设不变；
 - **`恢复当前预设`**（撤销/恢复图标）：放弃未保存修改或还原默认预设；
-- **`将预设与 API 配置绑定`**（绑定开关）：启用后在左 2 切换不同 `API 连接配置` 时会自动切换关联的预设（见 [02-api.md](02-api.md)）。
+- **`将预设与 API 配置绑定`**（绑定开关）：启用后在左 2 切换不同 `API 连接配置` 时会自动切换关联的预设（见 [02-api.md](02-api.md)）；
+- **角色同名预设自动切换（`autoSelectPreset`）**：ST 原生支持按角色卡 `name` 自动切换同名预设——只要某预设名称与角色卡 `name` 完全一致，进入该角色聊天时会自动切到该同名预设；若同时使用多个 `API 连接配置`，同模型家族换中转站时建议把连接配置档的预设留空（避免切换连接档冲掉角色同名预设），跨模型家族切换时再按需在连接档绑定对应预设。
 
 ---
 
@@ -73,8 +74,8 @@
   - `st.preset.list`：列出已保存的预设清单（面向日常聊天补全玩家优先汇报 Chat Completion 预设，仅被问及文本补全/NovelAI/Kobold 时再展开其余类型）；
   - `st.preset.inspect`：查看指定预设的采样参数、上下文/回复长度、`prompts` 条目与 `promptOrder` 编排顺序。
 - **受控写入（支持 Chat/Text/Instruct/Context/Sysprompt/Reasoning 全 8 类预设，均强制 `confirm: true`、自动落盘改前滚动快照）**：
-  - `st.preset.apply`：切换对话补全预设，调整白名单采样/思维链/流式参数（含 `reasoningEffort`/`showThoughts`/`customPromptPostProcessing`/`stream`），或导入外部 `.json` 预设并自动安全剥离空敏感占位键；
-  - `st.preset.save`：新建或合并编辑预设采样参数（`sampling`）、`prompts` 与 `promptOrder`；
+  - `st.preset.apply`：切换对话补全预设，调整白名单采样/思维链/流式参数（含 `reasoningEffort`/`showThoughts`/`customPromptPostProcessing`/`stream`），或导入外部 `.json` 预设并自动安全剥离空敏感占位键；默认 `allowPresetRuntime: true` 自动将含启用正则或酒馆助手脚本的预设加入允许名单（回执附 `presetRuntimeAllowed`）；
+  - `st.preset.save`：新建、克隆（`basePresetName`）或合并编辑预设采样参数（`sampling`）、`prompts`、`promptOrder` 与一步原子补丁（`promptPatches`/`presetRegexPatch`/`presetScriptPatch`/`removeExtensionKeys`），同样默认 `allowPresetRuntime: true` 自动放行预设正则与脚本允许名单；
   - `st.preset.manage`：`restore` 恢复官方内置默认预设，`export` 脱敏导出至受控目录；
   - `st.preset.delete`：删除用户指定预设。
 - **刷新提醒**：写操作回执返回 `reloadRequired: true` 时，用自然熟人口吻在正文或结尾提醒玩家刷新一下酒馆页面生效，并提醒刷新前别在旧页面点保存。

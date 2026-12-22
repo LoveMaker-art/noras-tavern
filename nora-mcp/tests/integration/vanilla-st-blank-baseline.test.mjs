@@ -364,4 +364,107 @@ provision_vanilla_st_data(
         confirm: true,
     });
     assert.equal(reimportedChat.isError, false, JSON.stringify(reimportedChat.data));
+
+    // === H. st.play.snapshot 1-call 4-layer snapshot + spoiler shield against real ST 1.19.1 ===
+    const secretTwist = '灯塔地下埋藏着早已沉没的秘银舱，只有触发剧情后才揭晓';
+    const addSecretEntry = await call('st.worldbook.upsert_entry', {
+        book: '新港灯塔档案',
+        comment: '<!-- ACU_META --> 地下秘银舱真相',
+        key: ['地下室', '秘银'],
+        constant: false,
+        content: secretTwist,
+        confirm: true,
+    });
+    assert.equal(addSecretEntry.isError, false, JSON.stringify(addSecretEntry.data));
+
+    const snap = await call('st.play.snapshot', { avatar: '沈明澜改' });
+    assert.equal(snap.isError, false, JSON.stringify(snap.data));
+    const snapSerialized = JSON.stringify(snap.data);
+    assert.ok(snapSerialized.length <= 12000, `Real ST snapshot must be <=12000 chars, got ${snapSerialized.length}`);
+    assert.equal(snapSerialized.includes(secretTwist), false, 'Real ST snapshot must not leak constant:false plot twist content');
+    assert.equal(snap.data.schema, 'st-play-snapshot/v1');
+    assert.equal(snap.data.target.avatar, '沈明澜改.png');
+    assert.ok(snap.data.cardOpening.firstGreeting.visibleText.includes('煤油灯'));
+    assert.equal(snap.data.worldbook.primaryBook, '新港灯塔档案');
+    assert.ok(snap.data.worldbook.directory.some((e) => e.title === '地下秘银舱真相' && e.triggerMode === 'keyword'));
+    assert.equal(snap.data.sessionAndPreset.latestChat.recentMessages.length, 1);
+    assert.equal(snap.data.sessionAndPreset.activePreset.name, 'Default');
+
+    // === I. Real ST 1.19.1 Stage 1.5: disabled worldbook authorGuide, character variable set/delete (__@@UNSET@@__), & preset atomic surgery ===
+    const addAuthorFaq = await call('st.worldbook.upsert_entry', {
+        book: '新港灯塔档案',
+        comment: '【必看】作者玩法说明 FAQ',
+        key: [],
+        constant: false,
+        disable: true,
+        content: '游玩说明：先检查灯塔油量，再自由探索港口支线。',
+        confirm: true,
+    });
+    assert.equal(addAuthorFaq.isError, false, JSON.stringify(addAuthorFaq.data));
+
+    const snapWithFaq = await call('st.play.snapshot', { avatar: '沈明澜改' });
+    assert.equal(snapWithFaq.isError, false, JSON.stringify(snapWithFaq.data));
+    assert.ok(
+        Array.isArray(snapWithFaq.data.worldbook?.authorGuides)
+        && snapWithFaq.data.worldbook.authorGuides.some((g) => g.enabled === false && g.preview.includes('灯塔油量')),
+        `Expected disabled authorGuide in real ST snapshot: ${JSON.stringify(snapWithFaq.data.worldbook)}`,
+    );
+    assert.equal(JSON.stringify(snapWithFaq.data).includes(secretTwist), false);
+
+    // Character variable set + get (masked) + delete via real ST 1.19.1 /api/characters/merge-attributes (__@@UNSET@@__)
+    const setCharVar = await call('st.variables.manage', {
+        action: 'set',
+        scope: 'character',
+        avatar: '沈明澜改',
+        key: 'auxApi',
+        value: { url: 'https://aux.example/v1', apiKey: 'sk-real-st-subkey-1234', model: 'gpt-4o-mini' },
+        allowSecretWrite: true,
+        confirm: true,
+    });
+    assert.equal(setCharVar.isError, false, JSON.stringify(setCharVar.data));
+    assert.equal(setCharVar.data.value.apiKey, '<REDACTED>');
+    assert.equal(JSON.stringify(setCharVar.data).includes('sk-real-st-subkey-1234'), false);
+
+    const getCharVar = await call('st.variables.manage', {
+        action: 'get',
+        scope: 'character',
+        avatar: '沈明澜改',
+        key: 'auxApi',
+    });
+    assert.equal(getCharVar.isError, false, JSON.stringify(getCharVar.data));
+    assert.equal(getCharVar.data.found, true);
+    assert.equal(getCharVar.data.value.url, 'https://aux.example/v1');
+    assert.equal(getCharVar.data.value.apiKey, '<REDACTED>');
+
+    const delCharVar = await call('st.variables.manage', {
+        action: 'delete',
+        scope: 'character',
+        avatar: '沈明澜改',
+        key: 'auxApi',
+        confirm: true,
+    });
+    assert.equal(delCharVar.isError, false, JSON.stringify(delCharVar.data));
+    assert.equal(delCharVar.data.deleted, true);
+
+    const getCharVarAfterDel = await call('st.variables.manage', {
+        action: 'get',
+        scope: 'character',
+        avatar: '沈明澜改',
+        key: 'auxApi',
+    });
+    assert.equal(getCharVarAfterDel.data.found, false);
+
+    // Preset atomic surgery (basePresetName + promptPatches + presetRegexPatch + partial preset_upsert)
+    const surgicalPreset = await call('st.preset.save', {
+        name: 'WarmNight-Surgery',
+        apiId: 'openai',
+        basePresetName: 'WarmNight',
+        promptPatches: [
+            { identifier: 'main', name: 'Main Tuned', enabled: true },
+        ],
+        presetRegexPatch: { clearAll: true },
+        confirm: true,
+    });
+    assert.equal(surgicalPreset.isError, false, JSON.stringify(surgicalPreset.data));
+    assert.deepEqual(surgicalPreset.data.promptPatchesApplied, ['main']);
 });

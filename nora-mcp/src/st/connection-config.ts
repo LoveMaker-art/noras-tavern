@@ -18,7 +18,10 @@ import {
 } from "./st-helpers.js";
 
 export const DEFAULT_PROBE_TIMEOUT_MS = 8000;
+export const DEFAULT_GENERATE_PROBE_TIMEOUT_MS = 10000;
 export const MAX_PROBE_RESPONSE_BYTES = 256 * 1024;
+export const MAX_MODELS_RESPONSE_BYTES = 1024 * 1024;
+export const MAX_AVAILABLE_MODELS = 200;
 export const VANILLA_ST_DEFAULT_API_FILE = "vanilla-st-default-api.json";
 export const VANILLA_ST_DEFAULT_API_SCHEMA = "nora-vanilla-st-default-api/1";
 export const PLATFORM_DEFAULT_SEEDED_BY = "clawling-platform-default";
@@ -48,7 +51,18 @@ export interface PlatformDefaultContext {
 }
 
 export type ProbeStyle = "bearer_models" | "anthropic_models" | "google_models";
-export type ProbeStatus = "ok" | "auth_error" | "network_error" | "timeout" | "skipped";
+export type ProbeStatus = "ok" | "auth_error" | "cloudflare_challenge" | "network_error" | "timeout" | "skipped";
+export type GenerateProbeStatus =
+  | "ok"
+  | "quota_exhausted"
+  | "rate_limited"
+  | "unsupported_parameter"
+  | "bad_request"
+  | "auth_error"
+  | "cloudflare_challenge"
+  | "timeout"
+  | "network_error"
+  | "model_missing";
 
 export interface ChatCompletionSourceConfig {
   source: string;
@@ -603,6 +617,95 @@ export interface ProbeOutcome {
   probeMs: number;
   errorCode: string | null;
   message: string;
+  cloudflareChallenge: boolean;
+  availableModels: string[];
+  modelCount: number;
+  modelsTruncated: boolean;
+}
+
+export interface GenerateProbeOutcome {
+  ok: boolean;
+  status: GenerateProbeStatus;
+  httpStatus: number | null;
+  probeMs: number;
+  model: string | null;
+  cloudflareChallenge: boolean;
+  upstreamMessage: string | null;
+  message: string;
+}
+
+const CLOUDFLARE_BODY_RE = /just a moment\.\.\.|cf-browser-verification|challenge-platform|__cf_chl_|attention required!\s*\|\s*cloudflare|enable javascript and cookies to continue/i;
+const QUOTA_EXHAUSTED_RE = /quota|insufficient_quota|今日|额度|配额|daily.*limit|limit.*exceeded|balance|余额|exhausted|billing|credit/i;
+const UNSUPPORTED_PARAM_RE = /reasoning|thinking|effort|budget_tokens|unsupported.*param|not support|unknown.*field|invalid.*param|思考|推理档位|不支持/i;
+
+function detectCloudflareChallenge(response: Response, bodyText: string): boolean {
+  if (response.headers.get("cf-mitigated")) return true;
+  if ((response.status === 403 || response.status === 503 || response.status === 429) && CLOUDFLARE_BODY_RE.test(bodyText)) {
+    return true;
+  }
+  return false;
+}
+
+function extractModelIdsFromModelsBody(bodyText: string, apiKey: string): string[] {
+  if (!bodyText || !bodyText.trim()) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(bodyText);
+  } catch {
+    return [];
+  }
+  const rawList: unknown[] = Array.isArray(parsed)
+    ? parsed
+    : (isRecord(parsed) && Array.isArray(parsed.data)
+      ? parsed.data
+      : (isRecord(parsed) && Array.isArray(parsed.models) ? parsed.models : []));
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of rawList) {
+    let rawId = "";
+    if (typeof item === "string") {
+      rawId = item.trim();
+    } else if (isRecord(item)) {
+      if (typeof item.id === "string" && item.id.trim()) {
+        rawId = item.id.trim();
+      } else if (typeof item.name === "string" && item.name.trim()) {
+        rawId = item.name.trim().replace(/^models\//i, "");
+      }
+    }
+    if (!rawId) continue;
+    const safeId = redactSecrets(rawId, apiKey ? [apiKey] : []);
+    if (!seen.has(safeId)) {
+      seen.add(safeId);
+      out.push(safeId);
+    }
+  }
+  return out;
+}
+
+function extractUpstreamErrorMessage(bodyText: string, apiKey: string): string | null {
+  const trimmed = String(bodyText || "").trim();
+  if (!trimmed) return null;
+  let candidate = "";
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (isRecord(parsed)) {
+      if (isRecord(parsed.error) && typeof parsed.error.message === "string" && parsed.error.message.trim()) {
+        candidate = parsed.error.message.trim();
+      } else if (typeof parsed.error === "string" && parsed.error.trim()) {
+        candidate = parsed.error.trim();
+      } else if (typeof parsed.message === "string" && parsed.message.trim()) {
+        candidate = parsed.message.trim();
+      } else if (typeof parsed.detail === "string" && parsed.detail.trim()) {
+        candidate = parsed.detail.trim();
+      }
+    }
+  } catch {
+    // Non-JSON upstream error body (e.g. HTML or plain text)
+    candidate = trimmed.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+  }
+  if (!candidate) return null;
+  const bounded = candidate.length > 360 ? `${candidate.slice(0, 360)}…` : candidate;
+  return redactSecrets(bounded, apiKey ? [apiKey] : []);
 }
 
 export async function probeChatCompletionEndpoint(
@@ -634,9 +737,14 @@ export async function probeChatCompletionEndpoint(
     const probeMs = Math.max(0, Date.now() - started);
 
     // Always drain bounded body so sockets close cleanly and memory stays capped
-    await readBoundedResponseText(response, MAX_PROBE_RESPONSE_BYTES).catch(() => "");
+    const maxBytes = response.status >= 200 && response.status < 300
+      ? MAX_MODELS_RESPONSE_BYTES
+      : MAX_PROBE_RESPONSE_BYTES;
+    const bodyText = await readBoundedResponseText(response, maxBytes).catch(() => "");
+    const cloudflareChallenge = detectCloudflareChallenge(response, bodyText);
 
     if (response.status >= 200 && response.status < 300) {
+      const allModels = extractModelIdsFromModelsBody(bodyText, apiKey);
       return {
         ok: true,
         probeStatus: "ok",
@@ -644,6 +752,28 @@ export async function probeChatCompletionEndpoint(
         probeMs,
         errorCode: null,
         message: "Connectivity probe succeeded.",
+        cloudflareChallenge: false,
+        availableModels: allModels.slice(0, MAX_AVAILABLE_MODELS),
+        modelCount: allModels.length,
+        modelsTruncated: allModels.length > MAX_AVAILABLE_MODELS,
+      };
+    }
+
+    if (cloudflareChallenge) {
+      return {
+        ok: false,
+        probeStatus: "cloudflare_challenge",
+        httpStatus: response.status,
+        probeMs,
+        errorCode: "NORA_CONNECTION_CLOUDFLARE_CHALLENGE",
+        message: redactSecrets(
+          `Upstream endpoint is gated by a Cloudflare challenge (HTTP ${response.status}).`,
+          [apiKey],
+        ),
+        cloudflareChallenge: true,
+        availableModels: [],
+        modelCount: 0,
+        modelsTruncated: false,
       };
     }
 
@@ -658,6 +788,10 @@ export async function probeChatCompletionEndpoint(
           `Connectivity probe rejected by upstream (HTTP ${response.status}): API key is invalid or lacks permission.`,
           [apiKey],
         ),
+        cloudflareChallenge: false,
+        availableModels: [],
+        modelCount: 0,
+        modelsTruncated: false,
       };
     }
 
@@ -669,6 +803,10 @@ export async function probeChatCompletionEndpoint(
         probeMs,
         errorCode: "NORA_CONNECTION_PROBE_FAILED",
         message: `Connectivity probe blocked an upstream HTTP redirect (HTTP ${response.status}). Check the endpoint URL.`,
+        cloudflareChallenge: false,
+        availableModels: [],
+        modelCount: 0,
+        modelsTruncated: false,
       };
     }
 
@@ -682,6 +820,10 @@ export async function probeChatCompletionEndpoint(
         `Connectivity probe failed with HTTP ${response.status}. Check the endpoint URL (for example, whether /v1 is required) or provider status.`,
         [apiKey],
       ),
+      cloudflareChallenge: false,
+      availableModels: [],
+      modelCount: 0,
+      modelsTruncated: false,
     };
   } catch (error) {
     const probeMs = Math.max(0, Date.now() - started);
@@ -693,6 +835,10 @@ export async function probeChatCompletionEndpoint(
         probeMs,
         errorCode: "NORA_CONNECTION_PROBE_TIMEOUT",
         message: `Connectivity probe timed out after ${timeoutMs}ms without a response.`,
+        cloudflareChallenge: false,
+        availableModels: [],
+        modelCount: 0,
+        modelsTruncated: false,
       };
     }
     const rawMsg = error instanceof Error ? error.message : String(error);
@@ -703,6 +849,261 @@ export async function probeChatCompletionEndpoint(
       probeMs,
       errorCode: "NORA_CONNECTION_PROBE_FAILED",
       message: redactSecrets(`Connectivity probe failed to reach endpoint: ${rawMsg}`, [apiKey]),
+      cloudflareChallenge: false,
+      availableModels: [],
+      modelCount: 0,
+      modelsTruncated: false,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function buildGenerateProbeRequest(
+  sourceCfg: ChatCompletionSourceConfig,
+  baseUrl: string,
+  apiKey: string,
+  model: string,
+): { url: string; headers: Record<string, string>; body: string } {
+  const trimmed = baseUrl.replace(/\/+$/, "");
+  if (sourceCfg.probeStyle === "anthropic_models") {
+    let url: string;
+    if (trimmed.endsWith("/messages")) {
+      url = trimmed;
+    } else if (trimmed.endsWith("/models")) {
+      url = `${trimmed.slice(0, -"/models".length)}/messages`;
+    } else {
+      url = `${trimmed}/messages`;
+    }
+    return {
+      url,
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        "x-api-key": apiKey,
+        "anthropic-version": "2023-06-01",
+      },
+      body: JSON.stringify({
+        model,
+        messages: [{ role: "user", content: "ping" }],
+        max_tokens: 4,
+        stream: false,
+      }),
+    };
+  }
+  if (sourceCfg.probeStyle === "google_models") {
+    const cleanModel = model.replace(/^models\//i, "");
+    let base = trimmed;
+    if (/\/v1(?:beta)?\/models$/i.test(base)) {
+      base = base.replace(/\/models$/i, "");
+    } else if (!/\/v1(?:beta)?$/i.test(base)) {
+      base = `${base}/v1beta`;
+    }
+    return {
+      url: `${base}/models/${encodeURIComponent(cleanModel)}:generateContent`,
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        "x-goog-api-key": apiKey,
+      },
+      body: JSON.stringify({
+        contents: [{ role: "user", parts: [{ text: "ping" }] }],
+        generationConfig: { maxOutputTokens: 4 },
+      }),
+    };
+  }
+
+  let url: string;
+  if (trimmed.endsWith("/chat/completions")) {
+    url = trimmed;
+  } else if (trimmed.endsWith("/models")) {
+    url = `${trimmed.slice(0, -"/models".length)}/chat/completions`;
+  } else {
+    url = `${trimmed}/chat/completions`;
+  }
+  return {
+    url,
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      model,
+      messages: [{ role: "user", content: "ping" }],
+      max_tokens: 4,
+      stream: false,
+    }),
+  };
+}
+
+export async function probeChatCompletionGenerate(
+  sourceCfg: ChatCompletionSourceConfig,
+  baseUrl: string,
+  apiKey: string,
+  model: string | null,
+  options?: ConnectionProbeOptions,
+): Promise<GenerateProbeOutcome> {
+  const cleanModel = typeof model === "string" ? model.trim() : "";
+  if (!cleanModel) {
+    return {
+      ok: false,
+      status: "model_missing",
+      httpStatus: null,
+      probeMs: 0,
+      model: null,
+      cloudflareChallenge: false,
+      upstreamMessage: null,
+      message: "No target model is configured for generation probe.",
+    };
+  }
+
+  await assertSafeProbeTarget(baseUrl, options);
+
+  const timeoutMs = Math.min(
+    DEFAULT_GENERATE_PROBE_TIMEOUT_MS,
+    Math.max(100, options?.probeTimeoutMs ?? DEFAULT_GENERATE_PROBE_TIMEOUT_MS),
+  );
+  const probeFetch = options?.probeFetch ?? fetch;
+  const { url, headers, body } = buildGenerateProbeRequest(sourceCfg, baseUrl, apiKey, cleanModel);
+
+  const started = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const response = await probeFetch(url, {
+      method: "POST",
+      headers,
+      body,
+      redirect: "manual",
+      signal: controller.signal,
+    });
+    const probeMs = Math.max(0, Date.now() - started);
+    const bodyText = await readBoundedResponseText(response, 64 * 1024).catch(() => "");
+    const cloudflareChallenge = detectCloudflareChallenge(response, bodyText);
+    const upstreamMessage = extractUpstreamErrorMessage(bodyText, apiKey);
+
+    if (response.status >= 200 && response.status < 300) {
+      return {
+        ok: true,
+        status: "ok",
+        httpStatus: response.status,
+        probeMs,
+        model: cleanModel,
+        cloudflareChallenge: false,
+        upstreamMessage: null,
+        message: `Generation probe succeeded in ${probeMs}ms (HTTP ${response.status}).`,
+      };
+    }
+
+    if (cloudflareChallenge) {
+      return {
+        ok: false,
+        status: "cloudflare_challenge",
+        httpStatus: response.status,
+        probeMs,
+        model: cleanModel,
+        cloudflareChallenge: true,
+        upstreamMessage,
+        message: redactSecrets(
+          `Generation probe blocked by Cloudflare challenge (HTTP ${response.status}).`,
+          [apiKey],
+        ),
+      };
+    }
+
+    if (response.status === 401 || response.status === 403) {
+      return {
+        ok: false,
+        status: "auth_error",
+        httpStatus: response.status,
+        probeMs,
+        model: cleanModel,
+        cloudflareChallenge: false,
+        upstreamMessage,
+        message: redactSecrets(
+          `Generation probe rejected by upstream (HTTP ${response.status}): API key invalid or lacks model access.`,
+          [apiKey],
+        ),
+      };
+    }
+
+    if (response.status === 429) {
+      const isQuota = Boolean(upstreamMessage && QUOTA_EXHAUSTED_RE.test(upstreamMessage));
+      return {
+        ok: false,
+        status: isQuota ? "quota_exhausted" : "rate_limited",
+        httpStatus: 429,
+        probeMs,
+        model: cleanModel,
+        cloudflareChallenge: false,
+        upstreamMessage,
+        message: redactSecrets(
+          isQuota
+            ? `Generation probe failed (HTTP 429): quota/daily balance exhausted${upstreamMessage ? ` — ${upstreamMessage}` : ""}.`
+            : `Generation probe rate-limited (HTTP 429)${upstreamMessage ? ` — ${upstreamMessage}` : ""}.`,
+          [apiKey],
+        ),
+      };
+    }
+
+    if (response.status === 400 || response.status === 422) {
+      const isUnsupported = Boolean(upstreamMessage && UNSUPPORTED_PARAM_RE.test(upstreamMessage));
+      return {
+        ok: false,
+        status: isUnsupported ? "unsupported_parameter" : "bad_request",
+        httpStatus: response.status,
+        probeMs,
+        model: cleanModel,
+        cloudflareChallenge: false,
+        upstreamMessage,
+        message: redactSecrets(
+          isUnsupported
+            ? `Generation probe rejected (HTTP ${response.status}): unsupported parameter or thinking/reasoning effort${upstreamMessage ? ` — ${upstreamMessage}` : ""}.`
+            : `Generation probe bad request (HTTP ${response.status})${upstreamMessage ? ` — ${upstreamMessage}` : ""}.`,
+          [apiKey],
+        ),
+      };
+    }
+
+    return {
+      ok: false,
+      status: "network_error",
+      httpStatus: response.status,
+      probeMs,
+      model: cleanModel,
+      cloudflareChallenge: false,
+      upstreamMessage,
+      message: redactSecrets(
+        `Generation probe failed with HTTP ${response.status}${upstreamMessage ? ` — ${upstreamMessage}` : ""}.`,
+        [apiKey],
+      ),
+    };
+  } catch (error) {
+    const probeMs = Math.max(0, Date.now() - started);
+    if (controller.signal.aborted) {
+      return {
+        ok: false,
+        status: "timeout",
+        httpStatus: null,
+        probeMs,
+        model: cleanModel,
+        cloudflareChallenge: false,
+        upstreamMessage: null,
+        message: `Generation probe timed out after ${timeoutMs}ms (upstream queueing or unreachable).`,
+      };
+    }
+    const rawMsg = error instanceof Error ? error.message : String(error);
+    return {
+      ok: false,
+      status: "network_error",
+      httpStatus: null,
+      probeMs,
+      model: cleanModel,
+      cloudflareChallenge: false,
+      upstreamMessage: redactSecrets(rawMsg, [apiKey]),
+      message: redactSecrets(`Generation probe failed to reach endpoint: ${rawMsg}`, [apiKey]),
     };
   } finally {
     clearTimeout(timer);
@@ -1111,11 +1512,7 @@ export async function configureConnection(
       : [];
 
     const existingIdx = existingProfiles.findIndex((p) => String(p.name || "") === profileName);
-    const activePreset = typeof request.preset === "string" && request.preset.trim()
-      ? request.preset.trim()
-      : (typeof nextOai.preset_settings_openai === "string" && nextOai.preset_settings_openai
-        ? nextOai.preset_settings_openai
-        : undefined);
+    const explicitPreset = typeof request.preset === "string" ? request.preset.trim() : undefined;
 
     if (existingIdx !== -1) {
       profileAction = "update";
@@ -1135,8 +1532,8 @@ export async function configureConnection(
       } else {
         delete updatedProfile["api-url"];
       }
-      if (request.preset !== undefined && request.preset.trim()) {
-        updatedProfile.preset = request.preset.trim();
+      if (explicitPreset !== undefined) {
+        updatedProfile.preset = explicitPreset;
       }
       existingProfiles[existingIdx] = updatedProfile;
     } else {
@@ -1148,14 +1545,12 @@ export async function configureConnection(
         mode: "cc",
         api: sourceCfg.source,
         model,
+        preset: explicitPreset ?? "",
         "secret-id": newSecretId,
         exclude: [],
       };
       if (normalizedCustomUrl) {
         newProfile["api-url"] = normalizedCustomUrl;
-      }
-      if (activePreset) {
-        newProfile.preset = activePreset;
       }
       existingProfiles.push(newProfile);
     }
@@ -1250,18 +1645,293 @@ export async function configureConnection(
 export async function manageConnectionProfile(
   http: HttpSubset,
   request: {
-    action: "switch" | "delete";
+    action: "switch" | "delete" | "upsert";
     profileName?: string;
     profileId?: string;
     source?: string;
+    customUrl?: string;
+    model?: string;
+    preset?: string;
     secretId?: string;
     secretLabel?: string;
+    activate?: boolean;
     deleteSecret?: boolean;
     confirm?: boolean;
   },
   options?: ConnectionProbeOptions,
 ): Promise<Record<string, unknown>> {
   assertConfirmed(request.confirm);
+
+  if (request.action === "upsert") {
+    const { envelope, settings } = await readStSettings(http);
+    const nextSettings: Record<string, unknown> = structuredClone(settings);
+    const nextOai: Record<string, unknown> = isRecord(nextSettings.oai_settings) ? { ...nextSettings.oai_settings } : {};
+    const extSettings: Record<string, unknown> = isRecord(nextSettings.extension_settings)
+      ? { ...nextSettings.extension_settings }
+      : {};
+    const connMgr: Record<string, unknown> = isRecord(extSettings.connectionManager)
+      ? { ...extSettings.connectionManager }
+      : {};
+    const profiles = Array.isArray(connMgr.profiles)
+      ? connMgr.profiles.filter(isRecord).map((p) => ({ ...p }))
+      : [];
+
+    const wantId = request.profileId?.trim() || "";
+    const wantName = request.profileName?.trim() || "";
+
+    let existingIdx = -1;
+    if (wantId) {
+      existingIdx = profiles.findIndex((p) => String(p.id || "") === wantId);
+      if (existingIdx === -1) {
+        throw new NoraRequestError("Requested Connection Profile was not found.", "NORA_CONNECTION_PROFILE_NOT_FOUND");
+      }
+    } else if (wantName) {
+      const nameMatches = profiles
+        .map((p, idx) => ({ p, idx }))
+        .filter(({ p }) => String(p.name || "") === wantName);
+      if (nameMatches.length > 1) {
+        throw new NoraRequestError(
+          "Multiple Connection Profiles match that name; specify profileId instead.",
+          "NORA_CONNECTION_PROFILE_AMBIGUOUS",
+          null,
+          "rejected",
+          {
+            candidates: nameMatches.map(({ p }) => ({
+              id: typeof p.id === "string" ? p.id : "",
+              name: typeof p.name === "string" ? redactSecrets(p.name) : "",
+              api: typeof p.api === "string" ? p.api : "",
+              model: typeof p.model === "string" ? p.model : "",
+            })),
+          },
+        );
+      }
+      if (nameMatches.length === 1) {
+        existingIdx = nameMatches[0].idx;
+      }
+    } else {
+      throw new NoraRequestError(
+        "profileName or profileId is required for profile_manage upsert.",
+        "NORA_CONNECTION_PROFILE_INVALID",
+      );
+    }
+
+    const existing = existingIdx !== -1 ? profiles[existingIdx] : null;
+    const profileAction: "create" | "update" = existing ? "update" : "create";
+    const resolvedName = wantName || (existing && typeof existing.name === "string" ? existing.name.trim() : "");
+    if (!resolvedName || resolvedName === "<None>") {
+      throw new NoraRequestError("Invalid Connection Profile name.", "NORA_CONNECTION_PROFILE_INVALID");
+    }
+
+    const rawSource = (request.source !== undefined && request.source.trim())
+      ? request.source.trim()
+      : (existing && typeof existing.api === "string" && existing.api.trim()
+        ? existing.api.trim()
+        : (typeof nextOai.chat_completion_source === "string" && nextOai.chat_completion_source.trim()
+          ? nextOai.chat_completion_source.trim()
+          : ""));
+    const sourceCfg = getSourceConfig(rawSource);
+
+    let normalizedCustomUrl: string | null = null;
+    if (request.customUrl !== undefined) {
+      const trimmedUrl = request.customUrl.trim();
+      if (trimmedUrl) {
+        if (sourceCfg.source !== "custom" && !sourceCfg.supportsReverseProxy) {
+          throw new NoraRequestError(
+            `Provider '${sourceCfg.source}' does not support a custom reverse proxy URL in SillyTavern.`,
+            "NORA_CONNECTION_URL_UNSUPPORTED_FOR_SOURCE",
+          );
+        }
+        normalizedCustomUrl = validateSafeEndpointUrl(trimmedUrl, options);
+      } else if (sourceCfg.source === "custom") {
+        throw new NoraRequestError("customUrl is required when source is 'custom'.", "NORA_CONNECTION_URL_REQUIRED");
+      }
+    } else if (existing && typeof existing["api-url"] === "string" && existing["api-url"].trim()) {
+      const prevUrl = existing["api-url"].trim();
+      if (sourceCfg.source === "custom" || sourceCfg.supportsReverseProxy) {
+        normalizedCustomUrl = validateSafeEndpointUrl(prevUrl, options);
+      }
+    } else if (sourceCfg.source === "custom") {
+      throw new NoraRequestError("customUrl is required when source is 'custom'.", "NORA_CONNECTION_URL_REQUIRED");
+    }
+
+    const resolvedModel = request.model !== undefined
+      ? request.model.trim()
+      : (existing && typeof existing.model === "string" ? existing.model.trim() : "");
+    if (!resolvedModel) {
+      throw new NoraRequestError("A non-empty model name is required.", "NORA_CONNECTION_MODEL_REQUIRED");
+    }
+
+    let resolvedPreset = existing && typeof existing.preset === "string" ? existing.preset : "";
+    if (request.preset !== undefined) {
+      const trimmedPreset = request.preset.trim();
+      resolvedPreset = trimmedPreset ? assertSafeRelativeSegment(trimmedPreset, "preset") : "";
+    }
+
+    // Resolve stored secret handle WITHOUT requiring plaintext API key
+    const sourceSecrets = parseSanitizedSecretState(await http.post("/api/secrets/read", {}), sourceCfg.source);
+    const wantSecretId = request.secretId?.trim() || "";
+    const wantSecretLabel = request.secretLabel?.trim() || "";
+    let resolvedSecret: SanitizedSecretMetadata | undefined;
+
+    if (wantSecretId) {
+      resolvedSecret = sourceSecrets.find((s) => s.id === wantSecretId);
+      if (!resolvedSecret) {
+        throw new NoraRequestError("Requested API key secret handle was not found.", "NORA_SECRET_NOT_FOUND");
+      }
+    } else if (wantSecretLabel) {
+      const labelMatches = sourceSecrets.filter((s) => s.label === wantSecretLabel);
+      if (labelMatches.length === 0) {
+        throw new NoraRequestError("Requested API key secret handle was not found.", "NORA_SECRET_NOT_FOUND");
+      }
+      if (labelMatches.length > 1) {
+        throw new NoraRequestError(
+          "Multiple API key secret handles share that label; specify secretId instead.",
+          "NORA_SECRET_AMBIGUOUS",
+          null,
+          "rejected",
+          { candidates: labelMatches.map((s) => ({ id: s.id, label: s.label, active: s.active })) },
+        );
+      }
+      resolvedSecret = labelMatches[0];
+    } else {
+      const existingSecretId = existing && typeof existing["secret-id"] === "string" ? existing["secret-id"].trim() : "";
+      if (existingSecretId) {
+        resolvedSecret = sourceSecrets.find((s) => s.id === existingSecretId);
+      }
+      if (!resolvedSecret) {
+        resolvedSecret = sourceSecrets.find((s) => s.active);
+      }
+      if (!resolvedSecret) {
+        throw new NoraRequestError(
+          `No stored secret handle found for source '${sourceCfg.source}'. Save a key first with st.connection.configure or specify secretId/secretLabel.`,
+          "NORA_SECRET_NOT_FOUND",
+        );
+      }
+    }
+
+    const targetId = existing && typeof existing.id === "string" && existing.id
+      ? existing.id
+      : crypto.randomUUID();
+
+    const upsertedProfile: Record<string, unknown> = {
+      ...(existing ? existing : { exclude: [] }),
+      id: targetId,
+      name: resolvedName,
+      mode: "cc",
+      api: sourceCfg.source,
+      model: resolvedModel,
+      preset: resolvedPreset,
+      "secret-id": resolvedSecret.id,
+    };
+    if (normalizedCustomUrl) {
+      upsertedProfile["api-url"] = normalizedCustomUrl;
+    } else {
+      delete upsertedProfile["api-url"];
+    }
+
+    if (existingIdx !== -1) {
+      profiles[existingIdx] = upsertedProfile;
+    } else {
+      profiles.push(upsertedProfile);
+    }
+
+    const activate = request.activate === true;
+    let secretRotated = false;
+    let priorActiveSecretId: string | null = null;
+    let boundPreset: { presetName: string; patch: Record<string, unknown> } | null = null;
+
+    if (activate) {
+      nextSettings.main_api = "openai";
+      nextOai.chat_completion_source = sourceCfg.source;
+      nextOai[sourceCfg.modelKey] = resolvedModel;
+      if (sourceCfg.source === "custom" && normalizedCustomUrl) {
+        nextOai.custom_url = normalizedCustomUrl;
+      } else if (sourceCfg.supportsReverseProxy) {
+        nextOai.reverse_proxy = normalizedCustomUrl || "";
+      }
+      boundPreset = await resolveBoundOpenAiPresetPatch(resolvedPreset, options?.userDataRoot, envelope);
+      if (boundPreset) {
+        Object.assign(nextOai, boundPreset.patch);
+      }
+      nextSettings.oai_settings = nextOai;
+      connMgr.selectedProfile = targetId;
+
+      const activePrior = sourceSecrets.find((s) => s.active);
+      priorActiveSecretId = activePrior ? activePrior.id : null;
+      await http.post("/api/secrets/rotate", { key: sourceCfg.secretKey, id: resolvedSecret.id }, { acceptTextOk: true });
+      secretRotated = true;
+    }
+
+    connMgr.profiles = profiles;
+    extSettings.connectionManager = connMgr;
+    nextSettings.extension_settings = extSettings;
+
+    try {
+      await saveStSettings(http, nextSettings);
+    } catch (error) {
+      if (secretRotated && priorActiveSecretId && priorActiveSecretId !== resolvedSecret.id) {
+        await http.post("/api/secrets/rotate", { key: sourceCfg.secretKey, id: priorActiveSecretId }, { acceptTextOk: true }).catch(() => {});
+      }
+      throw error;
+    }
+
+    const { settings: afterSettings } = await readStSettings(http);
+    const afterOai = isRecord(afterSettings.oai_settings) ? afterSettings.oai_settings : {};
+    const afterExt = isRecord(afterSettings.extension_settings) ? afterSettings.extension_settings : {};
+    const afterConnMgr = isRecord(afterExt.connectionManager) ? afterExt.connectionManager : {};
+    const afterProfiles = Array.isArray(afterConnMgr.profiles) ? afterConnMgr.profiles.filter(isRecord) : [];
+    const verifiedProfile = afterProfiles.find((p) => String(p.id || "") === targetId);
+    if (
+      !verifiedProfile
+      || String(verifiedProfile.name || "") !== resolvedName
+      || String(verifiedProfile.api || "") !== sourceCfg.source
+      || String(verifiedProfile.model || "") !== resolvedModel
+      || String(verifiedProfile.preset ?? "") !== resolvedPreset
+      || String(verifiedProfile["secret-id"] || "") !== resolvedSecret.id
+    ) {
+      throw new NoraRequestError("Connection Profile upsert failed readback verification.", "NORA_SETTINGS_VERIFY_FAILED");
+    }
+    if (activate) {
+      const urlOk = sourceCfg.source === "custom"
+        ? afterOai.custom_url === normalizedCustomUrl
+        : (sourceCfg.supportsReverseProxy
+          ? String(afterOai.reverse_proxy ?? "") === (normalizedCustomUrl || "")
+          : true);
+      if (
+        afterConnMgr.selectedProfile !== targetId
+        || afterOai.chat_completion_source !== sourceCfg.source
+        || afterOai[sourceCfg.modelKey] !== resolvedModel
+        || !urlOk
+        || (boundPreset && afterOai.preset_settings_openai !== boundPreset.presetName)
+      ) {
+        throw new NoraRequestError("Activated Connection Profile upsert failed readback verification.", "NORA_SETTINGS_VERIFY_FAILED");
+      }
+      await markPlatformDefaultOverridden(options?.stateRoot, "mcp_profile_upsert_activate");
+    }
+
+    return {
+      ok: true,
+      saved: true,
+      verified: true,
+      reloadRequired: true,
+      secretsExcluded: true,
+      action: "upsert",
+      profileAction,
+      activated: activate,
+      secretRotated,
+      ...(boundPreset ? { presetSynced: boundPreset.presetName } : {}),
+      profile: {
+        id: targetId,
+        name: redactSecrets(resolvedName),
+        api: sourceCfg.source,
+        model: resolvedModel,
+        preset: resolvedPreset,
+        apiUrl: normalizedCustomUrl ? redactSecrets(normalizedCustomUrl) : null,
+        secretId: resolvedSecret.id,
+        secretLabel: resolvedSecret.label,
+      },
+    };
+  }
 
   const hasProfileTarget = Boolean((request.profileId && request.profileId.trim()) || (request.profileName && request.profileName.trim()));
   const hasSecretTarget = Boolean(request.source && ((request.secretId && request.secretId.trim()) || (request.secretLabel && request.secretLabel.trim())));
@@ -1549,5 +2219,318 @@ export async function manageConnectionProfile(
     source: sourceCfg.source,
     secretId: targetSecret.id,
     secretLabel: targetSecret.label,
+  };
+}
+
+export interface ActiveApiConnectionInMemory {
+  source: string;
+  url: string | null;
+  model: string | null;
+  apiKey: string | null;
+}
+
+function upgradeClawlingHttpUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "http:" && parsed.hostname.toLowerCase() === "api.clawling.io") {
+      return trimmed.replace(/^http:\/\//i, "https://");
+    }
+  } catch {
+    // keep raw trimmed string if non-URL
+  }
+  return trimmed;
+}
+
+function normalizeUrlForComparison(rawUrl: string): string {
+  return upgradeClawlingHttpUrl(rawUrl).replace(/\/+$/, "");
+}
+
+function pickSecretValueFromStore(
+  rawEntry: unknown,
+  preferredSecretIds: readonly (string | null | undefined)[],
+  options: {
+    strictPreferredOnly?: boolean;
+    excludeSecretIds?: readonly (string | null | undefined)[];
+  } = {},
+): string | null {
+  const strictPreferredOnly = options.strictPreferredOnly === true;
+  if (typeof rawEntry === "string") {
+    if (strictPreferredOnly) return null;
+    const t = rawEntry.trim();
+    return t || null;
+  }
+  if (!Array.isArray(rawEntry)) return null;
+
+  const excluded = new Set(
+    (options.excludeSecretIds ?? [])
+      .filter((id): id is string => typeof id === "string" && Boolean(id.trim()))
+      .map((id) => id.trim()),
+  );
+
+  for (const preferredId of preferredSecretIds) {
+    if (!preferredId || !preferredId.trim()) continue;
+    const wanted = preferredId.trim();
+    if (excluded.has(wanted)) continue;
+    for (const item of rawEntry) {
+      if (isRecord(item) && item.id === wanted && typeof item.value === "string" && item.value.trim()) {
+        return item.value.trim();
+      }
+    }
+  }
+  if (strictPreferredOnly) {
+    return null;
+  }
+  for (const item of rawEntry) {
+    if (
+      isRecord(item)
+      && item.active === true
+      && !(typeof item.id === "string" && excluded.has(item.id.trim()))
+      && typeof item.value === "string"
+      && item.value.trim()
+    ) {
+      return item.value.trim();
+    }
+  }
+  for (const item of rawEntry) {
+    if (typeof item === "string" && item.trim()) return item.trim();
+    if (
+      isRecord(item)
+      && !(typeof item.id === "string" && excluded.has(item.id.trim()))
+      && typeof item.value === "string"
+      && item.value.trim()
+    ) {
+      return item.value.trim();
+    }
+  }
+  return null;
+}
+
+export interface ResolvedTargetConnectionInMemory {
+  source: string;
+  sourceCfg: ChatCompletionSourceConfig | null;
+  url: string | null;
+  model: string | null;
+  apiKey: string | null;
+  targetProfile: {
+    id: string;
+    name: string;
+    api: string;
+    model: string;
+    preset: string;
+    apiUrl: string | null;
+  } | null;
+}
+
+/**
+ * Server-memory-only resolver for a specific Connection Profile (by profileId/profileName)
+ * or the active connection. Reads `secrets.json` / `vanilla-st-default-api.json` strictly in
+ * server memory; callers MUST NEVER echo `apiKey` and MUST pass outputs through `deepRedact`.
+ */
+export async function resolveConnectionTargetInMemory(
+  settings: Record<string, unknown>,
+  options: {
+    userDataRoot: string;
+    stateRoot?: string;
+    profileName?: string;
+    profileId?: string;
+    modelOverride?: string;
+  },
+): Promise<ResolvedTargetConnectionInMemory> {
+  const oai = isRecord(settings.oai_settings) ? settings.oai_settings : {};
+  const extSettings = isRecord(settings.extension_settings) ? settings.extension_settings : {};
+  const connMgr = isRecord(extSettings.connectionManager) ? extSettings.connectionManager : {};
+  const selectedProfileId = typeof connMgr.selectedProfile === "string" ? connMgr.selectedProfile : "";
+  const profiles = Array.isArray(connMgr.profiles) ? connMgr.profiles.filter(isRecord) : [];
+
+  const wantId = options.profileId?.trim() || "";
+  const wantName = options.profileName?.trim() || "";
+  let matchedProfile: Record<string, unknown> | null = null;
+
+  if (wantId || wantName) {
+    const matches = profiles.filter((p) =>
+      (wantId && String(p.id || "") === wantId)
+      || (!wantId && wantName && String(p.name || "") === wantName),
+    );
+    if (matches.length === 0) {
+      throw new NoraRequestError("Requested Connection Profile was not found.", "NORA_CONNECTION_PROFILE_NOT_FOUND");
+    }
+    if (matches.length > 1) {
+      throw new NoraRequestError(
+        "Multiple Connection Profiles match that name; specify profileId instead.",
+        "NORA_CONNECTION_PROFILE_AMBIGUOUS",
+      );
+    }
+    matchedProfile = matches[0];
+  } else if (selectedProfileId) {
+    matchedProfile = profiles.find((p) => String(p.id || "") === selectedProfileId) ?? null;
+  }
+
+  let defaultApiState: Record<string, unknown> | null = null;
+  if (options.stateRoot && options.stateRoot.trim()) {
+    try {
+      const parsedDefault = JSON.parse(await fs.readFile(path.join(options.stateRoot, VANILLA_ST_DEFAULT_API_FILE), "utf8"));
+      if (isRecord(parsedDefault)) defaultApiState = parsedDefault;
+    } catch {
+      defaultApiState = null;
+    }
+  }
+
+  const isExplicitProfile = Boolean(wantId || wantName);
+  const rawSource = isExplicitProfile && matchedProfile && typeof matchedProfile.api === "string" && matchedProfile.api.trim()
+    ? matchedProfile.api.trim().toLowerCase()
+    : (typeof oai.chat_completion_source === "string" && oai.chat_completion_source.trim()
+      ? oai.chat_completion_source.trim().toLowerCase()
+      : (matchedProfile && typeof matchedProfile.api === "string" && matchedProfile.api.trim()
+        ? matchedProfile.api.trim().toLowerCase()
+        : "openai"));
+  const sourceCfg = CHAT_COMPLETION_SOURCE_CONFIG[rawSource] ?? null;
+
+  const seededUrl = defaultApiState && typeof defaultApiState.apiUrl === "string" && defaultApiState.apiUrl.trim()
+    ? upgradeClawlingHttpUrl(defaultApiState.apiUrl)
+    : "";
+  const seededProfileId = defaultApiState && typeof defaultApiState.seededProfileId === "string"
+    ? defaultApiState.seededProfileId.trim()
+    : "";
+  const seededSecretId = defaultApiState && typeof defaultApiState.seededSecretId === "string"
+    ? defaultApiState.seededSecretId.trim()
+    : "";
+  const matchedProfileId = matchedProfile && typeof matchedProfile.id === "string"
+    ? matchedProfile.id.trim()
+    : "";
+
+  // Resolve model
+  let model: string | null = options.modelOverride?.trim() || null;
+  if (!model) {
+    if (isExplicitProfile && matchedProfile && typeof matchedProfile.model === "string" && matchedProfile.model.trim()) {
+      model = matchedProfile.model.trim();
+    } else if (sourceCfg && typeof oai[sourceCfg.modelKey] === "string" && (oai[sourceCfg.modelKey] as string).trim()) {
+      model = (oai[sourceCfg.modelKey] as string).trim();
+    } else if (matchedProfile && typeof matchedProfile.model === "string" && matchedProfile.model.trim()) {
+      model = matchedProfile.model.trim();
+    } else if (defaultApiState && typeof defaultApiState.model === "string" && defaultApiState.model.trim()) {
+      model = defaultApiState.model.trim();
+    }
+  }
+
+  // Resolve URL
+  let rawUrl = "";
+  const profileUrl = matchedProfile && typeof matchedProfile["api-url"] === "string" ? matchedProfile["api-url"].trim() : "";
+  if (isExplicitProfile) {
+    if (profileUrl) {
+      rawUrl = profileUrl;
+    } else if (rawSource === "custom" && seededUrl && seededProfileId && matchedProfileId === seededProfileId) {
+      rawUrl = seededUrl;
+    } else if (sourceCfg?.defaultBaseUrl) {
+      rawUrl = sourceCfg.defaultBaseUrl;
+    }
+  } else if (rawSource === "custom") {
+    if (typeof oai.custom_url === "string" && oai.custom_url.trim()) {
+      rawUrl = oai.custom_url.trim();
+    } else if (profileUrl) {
+      rawUrl = profileUrl;
+    } else if (seededUrl) {
+      rawUrl = seededUrl;
+    }
+  } else if (sourceCfg?.supportsReverseProxy && typeof oai.reverse_proxy === "string" && oai.reverse_proxy.trim()) {
+    rawUrl = oai.reverse_proxy.trim();
+  } else if (profileUrl) {
+    rawUrl = profileUrl;
+  } else if (sourceCfg?.defaultBaseUrl) {
+    rawUrl = sourceCfg.defaultBaseUrl;
+  }
+  const url = rawUrl ? upgradeClawlingHttpUrl(rawUrl) : null;
+
+  // Strict cross-profile & cross-endpoint credential isolation:
+  // only treat a connection as the seeded default when URL and profile identity match.
+  const urlMatchesSeeded = Boolean(
+    seededUrl
+    && url
+    && normalizeUrlForComparison(seededUrl) === normalizeUrlForComparison(url),
+  );
+  const profileMatchesSeeded = seededProfileId
+    ? (matchedProfile !== null ? matchedProfileId === seededProfileId : !isExplicitProfile)
+    : !isExplicitProfile;
+  const matchesSeeded = Boolean(
+    defaultApiState
+    && defaultApiState.userOverridden !== true
+    && rawSource === "custom"
+    && urlMatchesSeeded
+    && profileMatchesSeeded,
+  );
+
+  // Resolve API key strictly in server memory
+  const secretKeyName = sourceCfg?.secretKey ?? "api_key_custom";
+  const boundSecretId = matchedProfile && typeof matchedProfile["secret-id"] === "string"
+    ? matchedProfile["secret-id"].trim()
+    : "";
+  const preferredSecretIds = boundSecretId
+    ? [boundSecretId]
+    : (matchesSeeded && seededSecretId ? [seededSecretId] : []);
+  const excludeSecretIds = !boundSecretId && !matchesSeeded && seededSecretId
+    ? [seededSecretId]
+    : [];
+
+  let apiKey: string | null = null;
+  try {
+    const secretsPath = path.join(options.userDataRoot, "secrets.json");
+    const parsedSecrets = JSON.parse(await fs.readFile(secretsPath, "utf8"));
+    if (isRecord(parsedSecrets)) {
+      apiKey = pickSecretValueFromStore(parsedSecrets[secretKeyName], preferredSecretIds, {
+        strictPreferredOnly: Boolean(boundSecretId),
+        excludeSecretIds,
+      });
+    }
+  } catch {
+    apiKey = null;
+  }
+
+  const allowSeededFallbackKey = boundSecretId
+    ? (matchesSeeded && Boolean(seededSecretId) && boundSecretId === seededSecretId)
+    : matchesSeeded;
+  if (!apiKey && allowSeededFallbackKey && defaultApiState) {
+    const fallbackKey = typeof defaultApiState.apiKey === "string"
+      ? defaultApiState.apiKey.trim()
+      : (typeof defaultApiState.api_key === "string" ? defaultApiState.api_key.trim() : "");
+    if (fallbackKey) apiKey = fallbackKey;
+  }
+
+  return {
+    source: rawSource,
+    sourceCfg,
+    url,
+    model,
+    apiKey,
+    targetProfile: matchedProfile
+      ? {
+        id: typeof matchedProfile.id === "string" ? matchedProfile.id : "",
+        name: typeof matchedProfile.name === "string" ? redactSecrets(matchedProfile.name) : "",
+        api: typeof matchedProfile.api === "string" ? matchedProfile.api : "",
+        model: typeof matchedProfile.model === "string" ? matchedProfile.model : "",
+        preset: typeof matchedProfile.preset === "string" ? matchedProfile.preset : "",
+        apiUrl: profileUrl ? redactSecrets(profileUrl) : null,
+      }
+      : null,
+  };
+}
+
+/**
+ * Server-memory-only active API connection resolver for `$NORA_ACTIVE_API_*` placeholders.
+ * Reads ST settings + local `secrets.json` / `vanilla-st-default-api.json` strictly in server memory
+ * (never invokes ST plaintext secret HTTP endpoints and never echoes keys to callers).
+ * Automatically upgrades historical `http://api.clawling.io` URLs to `https://api.clawling.io`.
+ */
+export async function resolveActiveApiConnectionInMemory(
+  http: HttpSubset,
+  options: { userDataRoot: string; stateRoot?: string },
+): Promise<ActiveApiConnectionInMemory> {
+  const { settings } = await readStSettings(http);
+  const resolved = await resolveConnectionTargetInMemory(settings, options);
+  return {
+    source: resolved.source,
+    url: resolved.url,
+    model: resolved.model,
+    apiKey: resolved.apiKey,
   };
 }

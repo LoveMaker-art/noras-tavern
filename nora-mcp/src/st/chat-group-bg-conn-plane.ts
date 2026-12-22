@@ -4,7 +4,7 @@ import path from "node:path";
 import type { NoraMcpConfig } from "../config.js";
 import { NoraRequestError } from "../errors.js";
 import { assertNotCredentialPath, assertSafeRelativeSegment, buildAllowedImportRoots, resolveInsideAllowedRoots, resolveInsideRoot } from "./path-guard.js";
-import { redactSecrets } from "./redact.js";
+import { deepRedact, redactSecrets } from "./redact.js";
 import {
   assertConfirmed,
   assertNoSensitiveFields,
@@ -12,6 +12,7 @@ import {
   atomicWriteTextFile,
   boundJsonValue,
   capturePreEditSnapshot,
+  fetchCharacterCard,
   type HttpSubset,
   isRecord,
   isSensitiveKeyName,
@@ -22,15 +23,22 @@ import {
   stripSensitiveFields,
   truncateText,
 } from "./st-helpers.js";
+import { extractTavernHelperVariables } from "./card-guide-extractor.js";
 import {
   CHAT_COMPLETION_SOURCE_CONFIG,
   type ConnectionProbeOptions,
   configureConnection as configureStConnection,
+  type GenerateProbeOutcome,
   listConnectionSecrets as listStConnectionSecrets,
   manageConnectionProfile as manageStConnectionProfile,
   markPlatformDefaultOverridden,
+  probeChatCompletionEndpoint,
+  probeChatCompletionGenerate,
+  type ProbeOutcome,
   readPlatformDefaultStatus,
+  resolveActiveApiConnectionInMemory,
   resolveBoundOpenAiPresetPatch,
+  resolveConnectionTargetInMemory,
   validateSafeEndpointUrl,
 } from "./connection-config.js";
 
@@ -1070,7 +1078,14 @@ export class StChatGroupBgConnPlane {
     };
   }
 
-  async getConnection(): Promise<Record<string, unknown>> {
+  async getConnection(request: {
+    includeModels?: boolean;
+    probe?: boolean;
+    testGenerate?: boolean;
+    profileName?: string;
+    profileId?: string;
+    model?: string;
+  } = {}): Promise<Record<string, unknown>> {
     const { settings } = await readStSettings(this.http);
     const oai = isRecord(settings.oai_settings) ? settings.oai_settings : {};
     const extSettings = isRecord(settings.extension_settings) ? settings.extension_settings : {};
@@ -1092,7 +1107,7 @@ export class StChatGroupBgConnPlane {
     const rawProfiles = Array.isArray(connMgr.profiles) ? connMgr.profiles.filter(isRecord) : [];
     const connectionProfiles = rawProfiles.map((p) => ({
       id: typeof p.id === "string" ? p.id : "",
-      name: typeof p.name === "string" ? p.name : "",
+      name: typeof p.name === "string" ? redactSecrets(p.name) : "",
       mode: typeof p.mode === "string" ? p.mode : "",
       api: typeof p.api === "string" ? p.api : "",
       model: typeof p.model === "string" ? p.model : "",
@@ -1109,7 +1124,7 @@ export class StChatGroupBgConnPlane {
       profiles: rawProfiles,
     });
 
-    return {
+    const baseResult: Record<string, unknown> = {
       ok: true,
       readOnly: true,
       secretsExcluded: true,
@@ -1122,6 +1137,144 @@ export class StChatGroupBgConnPlane {
       connectionProfiles,
       platformDefault,
     };
+
+    const wantsModelsOrProbe = request.probe === true || request.includeModels === true;
+    const wantsGenerate = request.testGenerate === true;
+    const hasExplicitProfile = Boolean((request.profileId && request.profileId.trim()) || (request.profileName && request.profileName.trim()));
+
+    if (!wantsModelsOrProbe && !wantsGenerate && !hasExplicitProfile) {
+      return baseResult;
+    }
+
+    const resolved = await resolveConnectionTargetInMemory(settings, {
+      userDataRoot: this.config.userDataRoot,
+      stateRoot: this.config.stateRoot,
+      profileName: request.profileName,
+      profileId: request.profileId,
+      modelOverride: request.model,
+    });
+
+    if (resolved.targetProfile) {
+      baseResult.targetProfile = resolved.targetProfile;
+    }
+
+    if (!wantsModelsOrProbe && !wantsGenerate) {
+      return deepRedact(baseResult);
+    }
+
+    const extraSecrets = resolved.apiKey ? [resolved.apiKey] : [];
+    const probeOpts: ConnectionProbeOptions = {
+      ...this.connectionOptions,
+      stateRoot: this.config.stateRoot,
+      userDataRoot: this.config.userDataRoot,
+    };
+
+    const runModelsProbe = async (): Promise<ProbeOutcome> => {
+      if (!resolved.sourceCfg) {
+        return {
+          ok: false,
+          probeStatus: "network_error",
+          httpStatus: null,
+          probeMs: 0,
+          errorCode: "NORA_CONNECTION_SOURCE_UNSUPPORTED",
+          message: `Unsupported Chat Completion source '${resolved.source}'.`,
+          cloudflareChallenge: false,
+          availableModels: [],
+          modelCount: 0,
+          modelsTruncated: false,
+        };
+      }
+      if (!resolved.url) {
+        return {
+          ok: false,
+          probeStatus: "network_error",
+          httpStatus: null,
+          probeMs: 0,
+          errorCode: "NORA_CONNECTION_URL_REQUIRED",
+          message: "Endpoint URL is not configured for this connection/profile.",
+          cloudflareChallenge: false,
+          availableModels: [],
+          modelCount: 0,
+          modelsTruncated: false,
+        };
+      }
+      if (!resolved.apiKey) {
+        return {
+          ok: false,
+          probeStatus: "auth_error",
+          httpStatus: null,
+          probeMs: 0,
+          errorCode: "NORA_SECRET_NOT_FOUND",
+          message: "No stored API key found for this connection/profile.",
+          cloudflareChallenge: false,
+          availableModels: [],
+          modelCount: 0,
+          modelsTruncated: false,
+        };
+      }
+      return probeChatCompletionEndpoint(resolved.sourceCfg, resolved.url, resolved.apiKey, probeOpts);
+    };
+
+    const runGenerateProbe = async (): Promise<GenerateProbeOutcome> => {
+      if (!resolved.sourceCfg) {
+        return {
+          ok: false,
+          status: "network_error",
+          httpStatus: null,
+          probeMs: 0,
+          model: resolved.model,
+          cloudflareChallenge: false,
+          upstreamMessage: null,
+          message: `Unsupported Chat Completion source '${resolved.source}'.`,
+        };
+      }
+      if (!resolved.url) {
+        return {
+          ok: false,
+          status: "network_error",
+          httpStatus: null,
+          probeMs: 0,
+          model: resolved.model,
+          cloudflareChallenge: false,
+          upstreamMessage: null,
+          message: "Endpoint URL is not configured for this connection/profile.",
+        };
+      }
+      if (!resolved.apiKey) {
+        return {
+          ok: false,
+          status: "auth_error",
+          httpStatus: null,
+          probeMs: 0,
+          model: resolved.model,
+          cloudflareChallenge: false,
+          upstreamMessage: null,
+          message: "No stored API key found for this connection/profile.",
+        };
+      }
+      return probeChatCompletionGenerate(resolved.sourceCfg, resolved.url, resolved.apiKey, resolved.model, probeOpts);
+    };
+
+    const [modelsOutcome, generateOutcome] = await Promise.all([
+      wantsModelsOrProbe ? runModelsProbe() : Promise.resolve(null),
+      wantsGenerate ? runGenerateProbe() : Promise.resolve(null),
+    ]);
+
+    if (modelsOutcome) {
+      baseResult.probeStatus = modelsOutcome.probeStatus;
+      baseResult.httpStatus = modelsOutcome.httpStatus;
+      baseResult.probeMs = modelsOutcome.probeMs;
+      baseResult.cloudflareChallenge = modelsOutcome.cloudflareChallenge;
+      baseResult.probeMessage = modelsOutcome.message;
+      baseResult.availableModels = modelsOutcome.availableModels;
+      baseResult.modelCount = modelsOutcome.modelCount;
+      baseResult.modelsTruncated = modelsOutcome.modelsTruncated;
+    }
+    if (generateOutcome) {
+      baseResult.generateProbe = generateOutcome;
+    }
+
+    return deepRedact(baseResult, extraSecrets);
   }
 
   async updateConnection(request: {
@@ -1337,12 +1490,16 @@ export class StChatGroupBgConnPlane {
   }
 
   async manageConnectionProfile(request: {
-    action: "switch" | "delete";
+    action: "switch" | "delete" | "upsert";
     profileName?: string;
     profileId?: string;
     source?: string;
+    customUrl?: string;
+    model?: string;
+    preset?: string;
     secretId?: string;
     secretLabel?: string;
+    activate?: boolean;
     deleteSecret?: boolean;
     confirm?: boolean;
   }): Promise<Record<string, unknown>> {
@@ -1826,16 +1983,129 @@ export class StChatGroupBgConnPlane {
 
   async manageVariables(request: {
     action: "get" | "set" | "delete";
-    scope?: "global" | "local";
+    scope?: "global" | "local" | "character";
     avatar?: string;
     chatFile?: string;
     isGroup?: boolean;
     key?: string;
     value?: unknown;
+    allowSecretWrite?: boolean;
     maxChars?: number;
     confirm?: boolean;
   }): Promise<Record<string, unknown>> {
     const scope = request.scope || "global";
+    const allowSecretWrite = request.allowSecretWrite === true;
+    const UNSET_SENTINEL = "__@@UNSET@@__";
+    const ACTIVE_API_PLACEHOLDERS = new Set([
+      "$NORA_ACTIVE_API_URL",
+      "$NORA_ACTIVE_API_KEY",
+      "$NORA_ACTIVE_API_MODEL",
+      "$NORA_ACTIVE_API_SOURCE",
+    ]);
+    const SECRET_VALUE_RE = /(?:\bsk-[A-Za-z0-9_-]{4,}|\bAIza[A-Za-z0-9_-]{10,}|\bgsk_[A-Za-z0-9_-]{10,}|\bpplx-[A-Za-z0-9_-]{10,}|\bxai-[A-Za-z0-9_-]{10,}|\bhf_[A-Za-z0-9_-]{10,}|\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_.-]+|\bBearer\s+\S+)/i;
+
+    const validateMutationValue = (val: unknown, currentPath: string): void => {
+      if (allowSecretWrite) return;
+      if (typeof val === "string") {
+        if (!ACTIVE_API_PLACEHOLDERS.has(val) && SECRET_VALUE_RE.test(val)) {
+          throw new NoraRequestError(
+            `Credential or secret value is strictly forbidden at '${currentPath || "value"}' unless allowSecretWrite: true or $NORA_ACTIVE_API_KEY placeholder is used.`,
+            "NORA_SENSITIVE_FIELD_DENIED",
+          );
+        }
+        return;
+      }
+      if (Array.isArray(val)) {
+        for (let i = 0; i < val.length; i += 1) {
+          validateMutationValue(val[i], `${currentPath}[${i}]`);
+        }
+        return;
+      }
+      if (isRecord(val)) {
+        for (const [k, v] of Object.entries(val)) {
+          const nextPath = currentPath ? `${currentPath}.${k}` : k;
+          if (isSensitiveKeyName(k)) {
+            if (v !== "$NORA_ACTIVE_API_KEY") {
+              throw new NoraRequestError(
+                `Sensitive credential field '${nextPath}' cannot be written through st-mcp without allowSecretWrite: true or '$NORA_ACTIVE_API_KEY'.`,
+                "NORA_SENSITIVE_FIELD_DENIED",
+              );
+            }
+            continue;
+          }
+          validateMutationValue(v, nextPath);
+        }
+      }
+    };
+
+    const containsPlaceholder = (val: unknown): boolean => {
+      if (typeof val === "string") return ACTIVE_API_PLACEHOLDERS.has(val);
+      if (Array.isArray(val)) return val.some(containsPlaceholder);
+      if (isRecord(val)) return Object.values(val).some(containsPlaceholder);
+      return false;
+    };
+
+    const extraSecrets: string[] = [];
+    const collectCandidateSecrets = (val: unknown, keyHint?: string): void => {
+      if (typeof val === "string") {
+        const t = val.trim();
+        if (t.length >= 4 && ((keyHint && isSensitiveKeyName(keyHint)) || SECRET_VALUE_RE.test(t))) {
+          extraSecrets.push(t);
+        }
+        return;
+      }
+      if (Array.isArray(val)) {
+        for (const item of val) collectCandidateSecrets(item);
+        return;
+      }
+      if (isRecord(val)) {
+        for (const [k, v] of Object.entries(val)) {
+          collectCandidateSecrets(v, k);
+        }
+      }
+    };
+
+    const maskSensitiveNode = (
+      val: unknown,
+      currentPath: string,
+      redactedKeys: string[],
+      stripTopLevelSensitive: boolean,
+      depth: number,
+    ): unknown => {
+      if (typeof val === "string") {
+        return redactSecrets(val, extraSecrets);
+      }
+      if (Array.isArray(val)) {
+        return val.map((item, idx) => maskSensitiveNode(item, `${currentPath}[${idx}]`, redactedKeys, false, depth + 1));
+      }
+      if (isRecord(val)) {
+        const out: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(val)) {
+          const nextPath = currentPath ? `${currentPath}.${k}` : k;
+          if (isSensitiveKeyName(k)) {
+            redactedKeys.push(nextPath);
+            if (depth === 0 && stripTopLevelSensitive) {
+              continue;
+            }
+            const isEmpty = v === "" || v === null || v === undefined;
+            out[k] = isEmpty ? v : "<REDACTED>";
+            continue;
+          }
+          out[k] = maskSensitiveNode(v, nextPath, redactedKeys, false, depth + 1);
+        }
+        return out;
+      }
+      return val;
+    };
+
+    const maskValueForKey = (keyName: string, val: unknown): unknown => {
+      if (isSensitiveKeyName(keyName)) {
+        return val === "" || val === null || val === undefined ? val : "<REDACTED>";
+      }
+      return maskSensitiveNode(val, keyName, [], false, 1);
+    };
+
+    let resolvedValue: unknown = request.value;
 
     if (request.action !== "get") {
       assertConfirmed(request.confirm);
@@ -1843,12 +2113,194 @@ export class StChatGroupBgConnPlane {
         throw new NoraRequestError("key is required for variable set/delete.", "NORA_VARIABLE_INVALID");
       }
       const key = request.key.trim();
-      if (isSensitiveKeyName(key)) {
+      if (request.action === "set") {
+        if (isSensitiveKeyName(key) && !allowSecretWrite && request.value !== "$NORA_ACTIVE_API_KEY") {
+          throw new NoraRequestError(`Sensitive variable key '${key}' is strictly forbidden.`, "NORA_SENSITIVE_FIELD_DENIED");
+        }
+        validateMutationValue(request.value, `variables.${key}`);
+
+        if (containsPlaceholder(request.value)) {
+          const active = await resolveActiveApiConnectionInMemory(this.http, {
+            userDataRoot: this.config.userDataRoot,
+            stateRoot: resolveSnapshotStateRoot(this.config),
+          });
+          if (active.apiKey) extraSecrets.push(active.apiKey);
+
+          const substitute = (node: unknown): unknown => {
+            if (typeof node === "string") {
+              if (node === "$NORA_ACTIVE_API_KEY") {
+                if (!active.apiKey) {
+                  throw new NoraRequestError(
+                    "Active API key is unavailable in secrets.json or vanilla-st-default-api.json.",
+                    "NORA_ACTIVE_API_KEY_UNAVAILABLE",
+                  );
+                }
+                return active.apiKey;
+              }
+              if (node === "$NORA_ACTIVE_API_URL") {
+                if (!active.url) {
+                  throw new NoraRequestError(
+                    "Active API base URL is unavailable in current SillyTavern connection settings.",
+                    "NORA_ACTIVE_API_URL_UNAVAILABLE",
+                  );
+                }
+                return active.url;
+              }
+              if (node === "$NORA_ACTIVE_API_MODEL") {
+                return active.model ?? "";
+              }
+              if (node === "$NORA_ACTIVE_API_SOURCE") {
+                return active.source;
+              }
+              return node;
+            }
+            if (Array.isArray(node)) return node.map(substitute);
+            if (isRecord(node)) {
+              const out: Record<string, unknown> = {};
+              for (const [k, v] of Object.entries(node)) {
+                out[k] = substitute(v);
+              }
+              return out;
+            }
+            return node;
+          };
+          resolvedValue = substitute(request.value);
+        }
+
+        collectCandidateSecrets(resolvedValue, key);
+      } else if (isSensitiveKeyName(key) && !allowSecretWrite) {
         throw new NoraRequestError(`Sensitive variable key '${key}' is strictly forbidden.`, "NORA_SENSITIVE_FIELD_DENIED");
       }
-      if (request.action === "set") {
-        assertNoSensitiveFields({ [key]: request.value }, "variables");
+    }
+
+    if (scope === "character") {
+      if (!request.avatar || !request.avatar.trim()) {
+        throw new NoraRequestError("avatar is required when variable scope is 'character'.", "NORA_AVATAR_REQUIRED");
       }
+      const { avatar: canonicalAvatar, card } = await fetchCharacterCard(this.http, request.avatar);
+      const cardData = isRecord(card.data) ? card.data : {};
+      const cardExts = isRecord(cardData.extensions)
+        ? cardData.extensions
+        : (isRecord(card.extensions) ? card.extensions : {});
+      const { format, variables: charVars } = extractTavernHelperVariables(cardExts);
+
+      if (request.action === "get") {
+        const redactedKeys: string[] = [];
+        const maskedMap = maskSensitiveNode(charVars, "", redactedKeys, false, 0);
+        const safeMap = isRecord(maskedMap) ? maskedMap : {};
+        if (request.key !== undefined && request.key.trim()) {
+          const wantKey = request.key.trim();
+          const found = Object.prototype.hasOwnProperty.call(charVars, wantKey);
+          return {
+            ok: true,
+            readOnly: true,
+            scope: "character",
+            avatar: canonicalAvatar,
+            format,
+            key: wantKey,
+            found,
+            value: found ? safeMap[wantKey] : null,
+          };
+        }
+        const bounded = boundJsonValue(safeMap, { maxTotalChars: Math.max(500, Math.min(16000, Math.floor(request.maxChars ?? 8000))) });
+        return {
+          ok: true,
+          readOnly: true,
+          scope: "character",
+          avatar: canonicalAvatar,
+          format,
+          count: Object.keys(safeMap).length,
+          redactedKeys,
+          truncated: bounded.truncated,
+          variables: bounded.value,
+        };
+      }
+
+      const key = request.key!.trim();
+      if (request.action === "delete" && !Object.prototype.hasOwnProperty.call(charVars, key)) {
+        throw new NoraRequestError(`Character variable '${key}' not found on '${canonicalAvatar}'.`, "NORA_VARIABLE_NOT_FOUND");
+      }
+
+      const safeBeforeVars = maskSensitiveNode(charVars, "", [], false, 0);
+      const preEditSnapshot = await capturePreEditSnapshot({
+        stateRoot: resolveSnapshotStateRoot(this.config),
+        domain: "variables",
+        targetKey: `character__${canonicalAvatar}`,
+        operation: `st.variables.manage:${request.action}`,
+        state: { scope: "character", avatar: canonicalAvatar, format, variables: safeBeforeVars },
+      });
+
+      let tavernHelperPatch: unknown;
+      if (format === "tuple" && Array.isArray(cardExts.tavern_helper)) {
+        const nextVars = structuredClone(charVars);
+        if (request.action === "set") {
+          nextVars[key] = resolvedValue;
+        } else {
+          delete nextVars[key];
+        }
+        const nextTuple = structuredClone(cardExts.tavern_helper) as unknown[];
+        let updated = false;
+        for (let i = 0; i < nextTuple.length; i += 1) {
+          const entry = nextTuple[i];
+          if (Array.isArray(entry) && entry.length >= 2 && entry[0] === "variables") {
+            nextTuple[i] = ["variables", nextVars];
+            updated = true;
+            break;
+          }
+        }
+        if (!updated) {
+          nextTuple.push(["variables", nextVars]);
+        }
+        tavernHelperPatch = nextTuple;
+      } else {
+        // Object format (or absent): use ST 1.19.1 '__@@UNSET@@__' sentinel on delete so sibling scripts & vars stay intact
+        tavernHelperPatch = {
+          variables: {
+            [key]: request.action === "set" ? resolvedValue : UNSET_SENTINEL,
+          },
+        };
+      }
+
+      await this.http.post(
+        "/api/characters/merge-attributes",
+        {
+          avatar: canonicalAvatar,
+          data: {
+            extensions: {
+              tavern_helper: tavernHelperPatch,
+            },
+          },
+        },
+        { acceptTextOk: true },
+      );
+
+      const afterResp = await this.http.post("/api/characters/get", { avatar_url: canonicalAvatar });
+      if (!isRecord(afterResp)) {
+        throw new NoraRequestError("Character variable readback failed.", "NORA_CHARACTER_VERIFY_FAILED");
+      }
+      const afterData = isRecord(afterResp.data) ? afterResp.data : {};
+      const afterExts = isRecord(afterData.extensions)
+        ? afterData.extensions
+        : (isRecord(afterResp.extensions) ? afterResp.extensions : {});
+      const afterExtracted = extractTavernHelperVariables(afterExts);
+      const existsAfter = Object.prototype.hasOwnProperty.call(afterExtracted.variables, key);
+      if ((request.action === "set" && !existsAfter) || (request.action === "delete" && existsAfter)) {
+        throw new NoraRequestError("Character variable update failed readback verification.", "NORA_CHARACTER_VERIFY_FAILED");
+      }
+
+      return {
+        ok: true,
+        saved: true,
+        verified: true,
+        reloadRequired: true,
+        scope: "character",
+        avatar: canonicalAvatar,
+        format: afterExtracted.format,
+        action: request.action,
+        key,
+        ...(request.action === "set" ? { value: maskValueForKey(key, afterExtracted.variables[key]) } : { deleted: true }),
+        preEditSnapshot,
+      };
     }
 
     if (scope === "global") {
@@ -1858,23 +2310,21 @@ export class StChatGroupBgConnPlane {
       const globalVars: Record<string, unknown> = isRecord(varContainer.global) ? { ...varContainer.global } : {};
 
       if (request.action === "get") {
-        const { sanitized, redactedKeys } = stripSensitiveFields(globalVars);
-        const safeMap = isRecord(sanitized) ? sanitized : {};
         if (request.key !== undefined && request.key.trim()) {
           const wantKey = request.key.trim();
-          if (isSensitiveKeyName(wantKey)) {
-            throw new NoraRequestError(`Sensitive variable key '${wantKey}' cannot be read.`, "NORA_SENSITIVE_FIELD_DENIED");
-          }
-          const found = Object.prototype.hasOwnProperty.call(safeMap, wantKey);
+          const found = Object.prototype.hasOwnProperty.call(globalVars, wantKey);
           return {
             ok: true,
             readOnly: true,
             scope: "global",
             key: wantKey,
             found,
-            value: found ? safeMap[wantKey] : null,
+            value: found ? maskValueForKey(wantKey, globalVars[wantKey]) : null,
           };
         }
+        const redactedKeys: string[] = [];
+        const masked = maskSensitiveNode(globalVars, "", redactedKeys, true, 0);
+        const safeMap = isRecord(masked) ? masked : {};
         const bounded = boundJsonValue(safeMap, { maxTotalChars: Math.max(500, Math.min(16000, Math.floor(request.maxChars ?? 8000))) });
         return {
           ok: true,
@@ -1888,16 +2338,17 @@ export class StChatGroupBgConnPlane {
       }
 
       const key = request.key!.trim();
+      const safeBeforeGlobal = maskSensitiveNode(globalVars, "", [], false, 0);
       const preEditSnapshot = await capturePreEditSnapshot({
         stateRoot: resolveSnapshotStateRoot(this.config),
         domain: "variables",
         targetKey: "global",
         operation: `st.variables.manage:${request.action}`,
-        state: { scope: "global", variables: globalVars },
+        state: { scope: "global", variables: safeBeforeGlobal },
       });
 
       if (request.action === "set") {
-        globalVars[key] = request.value;
+        globalVars[key] = resolvedValue;
       } else {
         if (!Object.prototype.hasOwnProperty.call(globalVars, key)) {
           throw new NoraRequestError(`Global variable '${key}' not found.`, "NORA_VARIABLE_NOT_FOUND");
@@ -1929,7 +2380,7 @@ export class StChatGroupBgConnPlane {
         scope: "global",
         action: request.action,
         key,
-        ...(request.action === "set" ? { value: afterGlobal[key] } : { deleted: true }),
+        ...(request.action === "set" ? { value: maskValueForKey(key, afterGlobal[key]) } : { deleted: true }),
         preEditSnapshot,
       };
     }
@@ -1950,14 +2401,9 @@ export class StChatGroupBgConnPlane {
     const localVars: Record<string, unknown> = isRecord(meta.variables) ? { ...meta.variables } : {};
 
     if (request.action === "get") {
-      const { sanitized, redactedKeys } = stripSensitiveFields(localVars);
-      const safeMap = isRecord(sanitized) ? sanitized : {};
       if (request.key !== undefined && request.key.trim()) {
         const wantKey = request.key.trim();
-        if (isSensitiveKeyName(wantKey)) {
-          throw new NoraRequestError(`Sensitive variable key '${wantKey}' cannot be read.`, "NORA_SENSITIVE_FIELD_DENIED");
-        }
-        const found = Object.prototype.hasOwnProperty.call(safeMap, wantKey);
+        const found = Object.prototype.hasOwnProperty.call(localVars, wantKey);
         return {
           ok: true,
           readOnly: true,
@@ -1966,9 +2412,12 @@ export class StChatGroupBgConnPlane {
           chatFile: loc.fileName,
           key: wantKey,
           found,
-          value: found ? safeMap[wantKey] : null,
+          value: found ? maskValueForKey(wantKey, localVars[wantKey]) : null,
         };
       }
+      const redactedKeys: string[] = [];
+      const masked = maskSensitiveNode(localVars, "", redactedKeys, false, 0);
+      const safeMap = isRecord(masked) ? masked : {};
       const bounded = boundJsonValue(safeMap, { maxTotalChars: Math.max(500, Math.min(16000, Math.floor(request.maxChars ?? 8000))) });
       return {
         ok: true,
@@ -1984,16 +2433,17 @@ export class StChatGroupBgConnPlane {
     }
 
     const key = request.key!.trim();
+    const safeBeforeLocal = maskSensitiveNode(localVars, "", [], false, 0);
     const preEditSnapshot = await capturePreEditSnapshot({
       stateRoot: resolveSnapshotStateRoot(this.config),
       domain: "variables",
       targetKey: `local__${loc.fileName}`,
       operation: `st.variables.manage:${request.action}`,
-      state: { scope: "local", chatFile: loc.fileName, variables: localVars },
+      state: { scope: "local", chatFile: loc.fileName, variables: safeBeforeLocal },
     });
 
     if (request.action === "set") {
-      localVars[key] = request.value;
+      localVars[key] = resolvedValue;
     } else {
       if (!Object.prototype.hasOwnProperty.call(localVars, key)) {
         throw new NoraRequestError(`Local variable '${key}' not found in '${loc.fileName}'.`, "NORA_VARIABLE_NOT_FOUND");
@@ -2025,7 +2475,7 @@ export class StChatGroupBgConnPlane {
       chatFile: loc.fileName,
       action: request.action,
       key,
-      ...(request.action === "set" ? { value: verifiedVars[key] } : { deleted: true }),
+      ...(request.action === "set" ? { value: maskValueForKey(key, verifiedVars[key]) } : { deleted: true }),
       preEditSnapshot,
     };
   }

@@ -702,21 +702,21 @@ test('inspectPreset reports accurate promptContentChars/enabled stats and summar
         `Expected identifier-focused serialized payload < 10000 chars, got ${JSON.stringify(focused).length}`,
     );
 
-    // full: true mode returns unmodified prompt_order while keeping accurate top-level stats
+    // full: true enforces <= 36,000 char safe ceiling on >1MB presets (zero >50KB spillover) while keeping accurate top-level stats
     const fullRes = await plane.inspectPreset({
         name: 'GiantBloatPreset',
         apiId: 'openai',
         full: true,
     });
     assert.equal(fullRes.ok, true);
-    assert.equal(fullRes.truncated, false);
+    assert.equal(fullRes.truncated, true);
+    assert.ok(JSON.stringify(fullRes).length <= 36000, `Expected full:true <=36000 chars, got ${JSON.stringify(fullRes).length}`);
+    assert.ok(typeof fullRes.paginationHint === 'string' && fullRes.paginationHint.length > 0);
     assert.ok(fullRes.totalChars > 1_000_000);
     assert.equal(fullRes.promptCount, 238);
     assert.equal(fullRes.promptContentChars, expectedPromptContentChars);
     assert.equal(fullRes.enabledPromptCount, expectedEnabledCount);
     assert.equal(fullRes.enabledPromptContentChars, expectedEnabledContentChars);
-    assert.deepEqual(fullRes.preset.prompt_order, rawPromptOrder);
-    assert.equal(fullRes.preset.prompts.length, 238);
 
     // 2) Small prompt_order (<= 2000 chars) without character_id=100001 falls back to first group and is NOT truncated
     const smallOrder = [
