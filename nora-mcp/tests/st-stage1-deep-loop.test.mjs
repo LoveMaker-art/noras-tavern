@@ -257,6 +257,60 @@ const RE_OPT = /<options\\b[^>]*>/i;
     assert.ok((digest.tagProtocols || []).includes('options'), `Expected options tag protocol, got: ${JSON.stringify(digest.tagProtocols)}`);
 });
 
+test('Stage 1.4 (1c): card-guide-extractor — immune to JS regex /[\'"]/g and // don\'t comments quote-flipping in 900KB+ minified React bundles', async () => {
+    const {
+        extractExternalAppDigest,
+        clearExternalAppDigestCache,
+    } = await import('../dist/st/card-guide-extractor.js');
+
+    clearExternalAppDigestCache();
+
+    // Realistic minified JS prefix with regex literals containing unmatched quotes & single-line / block comments with apostrophes
+    const trickyPrefix = [
+        `function esc(s){return String(s).replace(/['"]/g,'').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}`,
+        `// don't flip quote state on apostrophes in comments`,
+        `/* it's also a block comment with ' and " inside */`,
+        `const ratio = total / count; const rx = /['\`"]/g;`,
+        // Unquoted single-line minified chunk (no newlines!) so a flipped quote swallows everything across the whole chunk
+        `const ui=[{title:'天气系统',desc:'晴天与雨天切换'},{title:'账单面板',desc:'每日收益统计'}];function run(x){return x.replace(/[']/g,'');}`,
+    ].join('\n');
+    const pad900k = `/*${'a'.repeat(900_000)}*/`;
+    // Single minified line with regex /['"]/g right before the manual/FAQ array!
+    const lateMinifiedLine = `function clean(v){return v.replace(/['"]/g,'');}const GUIDE=[{key:'核心应用',desc:'点击 Roll Dispatch 开始今日派单，查看日程与账单。'},{desc:'在右上角填写独立地址和密钥，用于小手机后台解析。',key:'副API'},{key:'Q5',desc:'为什么老是掉格式？\\n→ 看看自己是不是 DS，如果是，把格式和变量等修改为用户深度 1'}];const EXTRA_TIP="注意事项：遇到白屏请先确认酒馆助手渲染器已启用。";`;
+    const html = `<!DOCTYPE html><html><head><title>RentBF Bundle</title></head><body><div id="root"></div><script>${trickyPrefix}\n${pad900k}\n${lateMinifiedLine}</script></body></html>`;
+    assert.ok(html.length > 900_000 && html.length < 1_500_000);
+
+    const digest = await extractExternalAppDigest('https://example.com/react-quote-flip.html', {
+        dnsLookup: async () => [{ address: '93.184.216.34', family: 4 }],
+        fetchImpl: async () => new Response(html, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } }),
+    });
+
+    assert.equal(digest.status, 'ok');
+    const guides = digest.scriptGuides || [];
+    const joined = guides.join('\n');
+    assert.ok(
+        joined.includes('Q5: 为什么老是掉格式？') && joined.includes('用户深度 1'),
+        `Expected Q5 DS depth guide despite /['"]/g & // don't prefix, got:\n${joined}`,
+    );
+    assert.ok(
+        joined.includes('核心应用: 点击 Roll Dispatch'),
+        `Expected 核心应用 guide, got:\n${joined}`,
+    );
+    assert.ok(
+        joined.includes('副API:') && joined.includes('小手机后台解析'),
+        `Expected reversed {desc,key} 副API guide, got:\n${joined}`,
+    );
+    assert.ok(
+        joined.includes('注意事项：遇到白屏请先确认酒馆助手渲染器已启用'),
+        `Expected standalone string after /['"]/g regex literal, got:\n${joined}`,
+    );
+    for (const g of guides) {
+        assert.equal(g.includes("'}]},{"), false, `Must not emit quote-flipped code gap fragment: ${g}`);
+        assert.equal(g.includes('"}]},{'), false, `Must not emit quote-flipped code gap fragment: ${g}`);
+        assert.doesNotMatch(g, /^['"`]?\s*[\]})]+[,;:]/, `Must not start with closing code punctuation: ${g}`);
+    }
+});
+
 test('Stage 1.4 (2): st.play.snapshot 5-carrier extraction (disable:true worldbook FAQ, zero-creator_notes regex UI + tuple tavern_helper, zero spoiler) + playGuideHint on character.inspect & worldbook.entries L1', async (t) => {
     const { buildPlaySnapshot } = await import('../dist/st/play-snapshot.js');
     const { StInspectionPlane } = await import('../dist/st/inspection-plane.js');

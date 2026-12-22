@@ -67,8 +67,14 @@ const STANDARD_HTML_AND_SVG_TAGS = new Set([
 const GUIDE_STRING_SIGNAL_RE = /(?:Q[1-9]\s*[：:.、）)]|常见问题|FAQ|使用说明|游玩指南|操作说明|操作指南|玩法说明|注意事项|核心应用|用户深度|深度(?:改为|设为|调为|建议|为\s*\d)|掉格式|DeepSeek|(?<![A-Za-z])DS(?![A-Za-z])|副\s*API|subApi|auxApi|secondaryApi|JS-Slash-Runner|酒馆助手|派单|接单|开局|白屏|无法显示|不显示|状态栏|小手机|正则|世界书|破限|预设|标签|<[A-Za-z][A-Za-z0-9_-]{2,20}>)/i;
 
 const GUIDE_PAIR_KEY_PROPS = new Set(["key", "title", "label", "q", "question"]);
-const GUIDE_PAIR_DESC_PROPS = new Set(["desc", "description", "content", "text", "a", "answer"]);
-const MINIFIED_CODE_FRAGMENT_RE = /(?:^(?:M\d|rgba?\(|linear-gradient|function\s*\()|\bconst\s+[A-Za-z_$[\]{}]|\breturn\s+[\w$([{!'"`]|\bawait\s*\(|=>|\.slice\s*\()/;
+const GUIDE_PAIR_DESC_PROPS = new Set(["desc", "description", "content", "text", "a", "answer", "value"]);
+const MINIFIED_CODE_FRAGMENT_RE = /(?:^(?:M\d|rgba?\(|linear-gradient|function\s*\()|^(?:['"`]?\s*[\]})]+[,;:])|['"]\}\]\},\{|['"]\);|\bconst\s+[A-Za-z_$[\]{}]|\breturn\s+[\w$([{!'"`]|\bawait\s*\(|=>|\.slice\s*\()/;
+const REGEX_PRECEDING_KEYWORDS = new Set([
+  "return", "case", "throw", "in", "of", "typeof", "void", "delete", "new", "else", "do", "yield", "await",
+]);
+const REGEX_PRECEDING_PUNCT = new Set([
+  "(", "[", "{", "}", ",", ";", ":", "=", "!", "?", "&", "|", "^", "~", "+", "-", "*", "%", "<", ">",
+]);
 const MAX_GUIDE_CANDIDATE_POOL = 120;
 
 const CONFIG_KEY_SIGNAL_RE = /\b(subApi|auxApi|secondaryApi|backupApi|phoneApi|extraApi|customApi|apiUrl|apiKey|baseUrl|modelName|tavern_helper)\b/g;
@@ -420,32 +426,86 @@ function decodeJsEscape(raw: string): string {
   return out;
 }
 
-function readPrecedingPropertyName(src: string, quoteStartIdx: number): string | null {
-  let p = quoteStartIdx - 1;
-  while (p >= 0 && /\s/.test(src[p])) p -= 1;
-  if (p < 0 || src[p] !== ":") return null;
-  p -= 1;
-  while (p >= 0 && /\s/.test(src[p])) p -= 1;
-  if (p < 0) return null;
-
-  let quoteChar = "";
-  if (src[p] === "\"" || src[p] === "'") {
-    quoteChar = src[p];
-    p -= 1;
+function readJsStringAt(
+  src: string,
+  quoteIdx: number,
+  limit: number,
+): { raw: string; endQuoteIdx: number } | null {
+  const quote = src[quoteIdx];
+  if (quote !== "\"" && quote !== "'" && quote !== "`") return null;
+  let i = quoteIdx + 1;
+  let escaped = false;
+  while (i < limit) {
+    const c = src[i];
+    if (escaped) {
+      escaped = false;
+      i += 1;
+      continue;
+    }
+    if (c === "\\") {
+      escaped = true;
+      i += 1;
+      continue;
+    }
+    if (c === quote) {
+      return { raw: src.slice(quoteIdx + 1, i), endQuoteIdx: i };
+    }
+    if (quote !== "`" && (c === "\n" || c === "\r")) {
+      return null;
+    }
+    i += 1;
   }
-  const end = p + 1;
-  while (p >= 0 && /[A-Za-z0-9_$]/.test(src[p])) p -= 1;
-  const start = p + 1;
-  if (end <= start || end - start > 32) return null;
-  const prop = src.slice(start, end);
+  return null;
+}
 
-  if (quoteChar) {
-    if (p < 0 || src[p] !== quoteChar) return null;
-    p -= 1;
+function skipJsRegexLiteral(src: string, slashIdx: number, limit: number): number | null {
+  let i = slashIdx + 1;
+  let escaped = false;
+  let inCharClass = false;
+  while (i < limit) {
+    const c = src[i];
+    if (escaped) {
+      escaped = false;
+      i += 1;
+      continue;
+    }
+    if (c === "\\") {
+      escaped = true;
+      i += 1;
+      continue;
+    }
+    if (c === "\n" || c === "\r") {
+      return null;
+    }
+    if (inCharClass) {
+      if (c === "]") inCharClass = false;
+      i += 1;
+      continue;
+    }
+    if (c === "[") {
+      inCharClass = true;
+      i += 1;
+      continue;
+    }
+    if (c === "/") {
+      i += 1;
+      while (i < limit && /[a-zA-Z]/.test(src[i])) i += 1;
+      return i;
+    }
+    i += 1;
   }
-  while (p >= 0 && /\s/.test(src[p])) p -= 1;
-  if (p >= 0 && src[p] !== "{" && src[p] !== ",") return null;
-  return prop.toLowerCase();
+  return null;
+}
+
+function isQualifiedGuidePair(keyText: string, descText: string): boolean {
+  if (!keyText || descText.length < 6) return false;
+  if (MINIFIED_CODE_FRAGMENT_RE.test(keyText) || MINIFIED_CODE_FRAGMENT_RE.test(descText)) return false;
+  const combined = `${keyText}: ${descText}`;
+  return (
+    GUIDE_STRING_SIGNAL_RE.test(combined)
+    || /^(?:Q[1-9]\b|FAQ\b)/i.test(keyText)
+    || (/[\u4e00-\u9fff]{2,}/.test(keyText) && /[\u4e00-\u9fff]{6,}/.test(descText))
+  );
 }
 
 function scoreGuideText(text: string, isPaired: boolean): number {
@@ -461,15 +521,17 @@ function scoreGuideText(text: string, isPaired: boolean): number {
 /**
  * Linear-time JS string literal extractor (zero regex backtracking) targeting
  * embedded Chinese/English manuals, FAQ Q1..Q9, model depth hints, and protocol guides.
- * Scans the entire bounded <=1.5MB script without early break, pairs compiled
- * `{key/title/label/q, desc/content/text/a}` object entries into `'key: desc'`,
- * and filters out minified JS code fragments.
+ * Pass 1: Stateless self-synchronizing local key/desc pair extractor immune to upstream
+ * regex/comment quote parity issues (matches both forward and reversed object layouts).
+ * Pass 2: Full <=1.5MB lexical scan skipping // comments, /*...*\/ comments, and
+ * expression-position /.../flags regex literals while filtering minified code fragments.
  */
 function extractGuideLiteralsFromScripts(scriptText: string, maxItems = 12): string[] {
   if (!scriptText) return [];
   const scored: Array<{ text: string; score: number; order: number }> = [];
   const seen = new Set<string>();
   const len = Math.min(scriptText.length, EXTERNAL_APP_MAX_BYTES);
+  const boundedText = scriptText.length > len ? scriptText.slice(0, len) : scriptText;
   let orderCounter = 0;
 
   const pushCandidate = (rawText: string, score: number) => {
@@ -491,61 +553,33 @@ function extractGuideLiteralsFromScripts(scriptText: string, maxItems = 12): str
     }
   };
 
-  let pendingKey: { text: string; endPos: number } | null = null;
-  let pendingDesc: { text: string; endPos: number } | null = null;
-
-  let i = 0;
-  while (i < len) {
-    const ch = scriptText[i];
-    if (ch !== "\"" && ch !== "'" && ch !== "`") {
-      if (ch === "}") {
-        pendingKey = null;
-        pendingDesc = null;
-      }
-      i += 1;
-      continue;
+  // Pass 1: Stateless self-synchronizing local {key/title/label/q/question, desc/description/content/text/a/answer/value} pair extractor
+  const propAnchorRe = /(?:^|[{,\s])(?:["']?)(key|title|label|q|question|desc|description|content|text|a|answer|value)(?:["']?)\s*:\s*(?=["'`])/gi;
+  let pendingKey: { text: string; endIdx: number } | null = null;
+  let pendingDesc: { text: string; endIdx: number } | null = null;
+  let anchorMatch: RegExpExecArray | null;
+  while ((anchorMatch = propAnchorRe.exec(boundedText)) !== null) {
+    const prop = anchorMatch[1].toLowerCase();
+    const quoteIdx = anchorMatch.index + anchorMatch[0].length;
+    const str = readJsStringAt(boundedText, quoteIdx, len);
+    if (!str) continue;
+    // Advance regex cursor past the string body so keys inside string content aren't re-anchored
+    if (str.endQuoteIdx + 1 > propAnchorRe.lastIndex) {
+      propAnchorRe.lastIndex = str.endQuoteIdx + 1;
     }
-    const quoteIdx = i;
-    const quote = ch;
-    const start = i + 1;
-    i += 1;
-    let escaped = false;
-    while (i < len) {
-      const c = scriptText[i];
-      if (escaped) {
-        escaped = false;
-        i += 1;
-        continue;
-      }
-      if (c === "\\") {
-        escaped = true;
-        i += 1;
-        continue;
-      }
-      if (c === quote) break;
-      if (quote !== "`" && (c === "\n" || c === "\r")) break;
-      i += 1;
-    }
-    const end = i;
-    if (i < len && scriptText[i] === quote) i += 1;
-
-    const rawLen = end - start;
+    const rawLen = str.raw.length;
     if (rawLen < 1 || rawLen > 2400) continue;
 
-    const propName = readPrecedingPropertyName(scriptText, quoteIdx);
-    const rawSlice = scriptText.slice(start, end);
-
-    // Pair compiled adjacent {key/title/label/q, desc/content/text/a} object literals
-    if (propName && GUIDE_PAIR_KEY_PROPS.has(propName) && rawLen <= 120) {
-      const keyDecoded = redactSecrets(decodeJsEscape(rawSlice).replace(/\s+/g, " ").trim());
+    if (GUIDE_PAIR_KEY_PROPS.has(prop) && rawLen <= 120) {
+      const keyDecoded = redactSecrets(decodeJsEscape(str.raw).replace(/\s+/g, " ").trim());
       if (keyDecoded && !MINIFIED_CODE_FRAGMENT_RE.test(keyDecoded)) {
-        if (pendingDesc && quoteIdx - pendingDesc.endPos <= 160 && !scriptText.slice(pendingDesc.endPos, quoteIdx).includes("}")) {
-          const combined = `${keyDecoded}: ${pendingDesc.text}`;
-          if (
-            GUIDE_STRING_SIGNAL_RE.test(combined)
-            || /^(?:Q[1-9]\b|FAQ\b)/i.test(keyDecoded)
-            || (/[\u4e00-\u9fff]{2,}/.test(keyDecoded) && /[\u4e00-\u9fff]{4,}/.test(pendingDesc.text))
-          ) {
+        if (
+          pendingDesc
+          && quoteIdx - pendingDesc.endIdx <= 180
+          && !boundedText.slice(pendingDesc.endIdx, quoteIdx).includes("}")
+        ) {
+          if (isQualifiedGuidePair(keyDecoded, pendingDesc.text)) {
+            const combined = `${keyDecoded}: ${pendingDesc.text}`;
             pushCandidate(combined, scoreGuideText(combined, true));
             seen.add(clipClean(pendingDesc.text, 260).slice(0, 60));
           }
@@ -553,21 +587,21 @@ function extractGuideLiteralsFromScripts(scriptText: string, maxItems = 12): str
           pendingDesc = null;
           continue;
         }
-        pendingKey = { text: keyDecoded, endPos: end };
-        continue;
+        pendingKey = { text: keyDecoded, endIdx: str.endQuoteIdx + 1 };
       }
+      continue;
     }
 
-    if (propName && GUIDE_PAIR_DESC_PROPS.has(propName) && rawLen >= 6) {
-      const descDecoded = redactSecrets(decodeJsEscape(rawSlice).replace(/\s+/g, " ").trim());
+    if (GUIDE_PAIR_DESC_PROPS.has(prop) && rawLen >= 6) {
+      const descDecoded = redactSecrets(decodeJsEscape(str.raw).replace(/\s+/g, " ").trim());
       if (descDecoded.length >= 6 && !MINIFIED_CODE_FRAGMENT_RE.test(descDecoded)) {
-        if (pendingKey && quoteIdx - pendingKey.endPos <= 160 && !scriptText.slice(pendingKey.endPos, quoteIdx).includes("}")) {
-          const combined = `${pendingKey.text}: ${descDecoded}`;
-          if (
-            GUIDE_STRING_SIGNAL_RE.test(combined)
-            || /^(?:Q[1-9]\b|FAQ\b)/i.test(pendingKey.text)
-            || (/[\u4e00-\u9fff]{2,}/.test(pendingKey.text) && /[\u4e00-\u9fff]{4,}/.test(descDecoded))
-          ) {
+        if (
+          pendingKey
+          && quoteIdx - pendingKey.endIdx <= 180
+          && !boundedText.slice(pendingKey.endIdx, quoteIdx).includes("}")
+        ) {
+          if (isQualifiedGuidePair(pendingKey.text, descDecoded)) {
+            const combined = `${pendingKey.text}: ${descDecoded}`;
             pushCandidate(combined, scoreGuideText(combined, true));
             seen.add(clipClean(descDecoded, 260).slice(0, 60));
           }
@@ -575,19 +609,89 @@ function extractGuideLiteralsFromScripts(scriptText: string, maxItems = 12): str
           pendingDesc = null;
           continue;
         }
-        pendingDesc = { text: descDecoded, endPos: end };
+        pendingDesc = { text: descDecoded, endIdx: str.endQuoteIdx + 1 };
       }
     }
+  }
 
-    if (rawLen < 12) continue;
-    if (!GUIDE_STRING_SIGNAL_RE.test(rawSlice) && !/\\u[4-9a-f][0-9a-f]{3}/i.test(rawSlice)) continue;
+  // Pass 2: Full lexical scan for standalone guide literals (skipping // comments, /*...*/ comments, and /.../flags regex literals)
+  let canStartRegex = true;
+  let i = 0;
+  while (i < len) {
+    const ch = boundedText[i];
 
-    const decoded = redactSecrets(decodeJsEscape(rawSlice).replace(/\s+/g, " ").trim());
-    if (decoded.length < 10) continue;
-    if (!GUIDE_STRING_SIGNAL_RE.test(decoded)) continue;
-    if (MINIFIED_CODE_FRAGMENT_RE.test(decoded)) continue;
+    // Skip whitespace without changing expression-start state
+    if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
+      i += 1;
+      continue;
+    }
 
-    pushCandidate(decoded, scoreGuideText(decoded, false));
+    // Comments and regex literals
+    if (ch === "/") {
+      const next = i + 1 < len ? boundedText[i + 1] : "";
+      if (next === "/") {
+        const nl = boundedText.indexOf("\n", i + 2);
+        i = nl < 0 ? len : nl + 1;
+        continue;
+      }
+      if (next === "*") {
+        const close = boundedText.indexOf("*/", i + 2);
+        i = close < 0 ? len : close + 2;
+        continue;
+      }
+      if (canStartRegex) {
+        const afterRegex = skipJsRegexLiteral(boundedText, i, len);
+        if (afterRegex !== null) {
+          i = afterRegex;
+          canStartRegex = false;
+          continue;
+        }
+      }
+      i += 1;
+      canStartRegex = true;
+      continue;
+    }
+
+    // String literals
+    if (ch === "\"" || ch === "'" || ch === "`") {
+      const str = readJsStringAt(boundedText, i, len);
+      if (!str) {
+        i += 1;
+        continue;
+      }
+      i = str.endQuoteIdx + 1;
+      canStartRegex = false;
+
+      const rawLen = str.raw.length;
+      if (rawLen < 12 || rawLen > 2400) continue;
+      if (!GUIDE_STRING_SIGNAL_RE.test(str.raw) && !/\\u[4-9a-f][0-9a-f]{3}/i.test(str.raw)) continue;
+
+      const decoded = redactSecrets(decodeJsEscape(str.raw).replace(/\s+/g, " ").trim());
+      if (decoded.length < 10) continue;
+      if (!GUIDE_STRING_SIGNAL_RE.test(decoded)) continue;
+      if (MINIFIED_CODE_FRAGMENT_RE.test(decoded)) continue;
+
+      pushCandidate(decoded, scoreGuideText(decoded, false));
+      continue;
+    }
+
+    // Identifiers / numbers (distinguish keywords that can precede regex literals)
+    if (/[A-Za-z0-9_$]/.test(ch)) {
+      const idStart = i;
+      i += 1;
+      while (i < len && /[A-Za-z0-9_$]/.test(boundedText[i])) i += 1;
+      const ident = boundedText.slice(idStart, i);
+      canStartRegex = REGEX_PRECEDING_KEYWORDS.has(ident);
+      continue;
+    }
+
+    // Punctuators
+    if (REGEX_PRECEDING_PUNCT.has(ch)) {
+      canStartRegex = true;
+    } else if (ch === ")" || ch === "]" || ch === ".") {
+      canStartRegex = false;
+    }
+    i += 1;
   }
 
   scored.sort((a, b) => (b.score - a.score) || (a.order - b.order));
