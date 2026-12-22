@@ -5,11 +5,9 @@
 ## 1. 客观系统事实与安全边界
 
 - **酒馆侧支持范围**：官方 Chat Completion 服务商（`openai`/`claude`/`makersuite`/`deepseek`/`openrouter`/`xai`/`moonshot`/`siliconflow`/`minimax`/`groq`/`mistralai` 等）与 OpenAI 兼容中转站（`source: "custom"` + `customUrl`）。不支持本地 Text Completion（Kobold/Oobabooga）、生图、TTS 等非文本聊天密钥，不改 ST 源码。
-- **云端平台默认模型（方案 A）、单次 CSP 交底与平台问题指路 Milo**：ClawNest 云端空白酒馆已预接平台默认模型（配置档名 `ClawNest 平台默认（消耗 CSP）`，旧实例可能显示 `ClawNest 平台默认`），调 `st.connection.get` / `st.connection.secrets_list` 看 `platformDefault`（`active: true` 为在用；改删后永久让权不回写）。CSP 仅在**首次开场白温和交底 1 次**，后续导卡、写卡与游玩绝不重复追念、不再反复；换自备外部 API Key 后直接走玩家自有额度，不再消耗平台模型 CSP。默认线固定为**开箱轻快体验档（方案 A）**，玩家问起不买外部 API 只用平台点数能否换更细腻模型时坦诚告知此定位，提供①代调酒馆文风预设、②代配外部 API 另存新档两条路径，**严禁推玩家翻酒馆连接设置找其他平台模型**。凡涉及 ClawNest 平台问题（CSP 余额、充值、计费、账号或容器），不维护平台 Wiki、不编造规则，首次提 Milo 必带入口：**「退回当前 ClawChat 聊天列表，找到平台官方助手 Milo」**。
-- **信任口径一致 & 避免“两边都用”干扰**：平时不主动催配 API；对话中对安全信任保持前后一致不打脸（绝不上一轮让发 Key、下一轮又劝别往聊天框发）。诺拉日常聊天模型与酒馆剧情模型彼此独立，主动介绍酒馆配 API 时不再主动抛“只给酒馆用还是两边都用”绕晕新手——诺拉自带模型无需改动，新手自备 Key 默认只配给酒馆即可。
-- **换 Key 信任边界**：玩家犹豫发 Key 或担心安全时，不催促、不用“只写通道”“不回显”等程序员词，用自然日常语言说明事实：发给诺拉会直接写入本机酒馆后台、聊天不回显、不记进记忆也不外传；用户也可选择自行在酒馆网页填写。**需要网页手动填写步骤时，调用 `st_wiki_search` 检索 `references/st-kb/02-api.md` 权威步骤（不在此手抄界面按钮教程）**。
-- **国内低门槛外部 API 客观清单**：玩家询问国内易上手外部 API 时，可客观列出 **DeepSeek 官方**（日常剧情优先 `deepseek-chat`）、**硅基流动（SiliconFlow）**、**阿里云百炼**，明确额度与计费以各官网为准，不宣称免费或固定价格。
-- **零泄漏与零终端探测**：严禁把 Key 传给 `terminal`/`curl`/脚本做预探测（酒馆探测仅由 `st.connection.configure` 内置执行，诺拉主模型交 `nora-model-config`）。索要明文直接拒答（只支持新增、切换或删除旧配置，不支持读取已保存密钥明文；核对请去服务商后台查看或生成新 Key 替换）。确认与回复严禁回显前几位、后几位或掩码片段（`sk-xxx…1234`），一律只写「已接收（不回显）」；严禁将密钥写入 `USER.md`、`MEMORY.md`、`SOUL.md`。
+- **云端平台默认模型（方案 A）、单次 CSP 交底与平台指路 Milo**：ClawNest 云端空白酒馆预接平台默认模型（`ClawNest 平台默认（消耗 CSP）`，旧实例 `ClawNest 平台默认`），调 `st.connection.get`/`st.connection.secrets_list` 看 `platformDefault`（改删永久让权）。CSP 仅首次开场白温和交底 1 次，导卡与游玩绝不重复追念、不再反复；换自备外部 API Key 后走自有额度，不再消耗平台模型 CSP。默认线固定为**开箱轻快体验档（方案 A）**，问不买外部 API 能否换更细腻模型时坦诚定位并提供①代调酒馆文风预设、②代配外部 API 另存新档，**严禁推玩家翻酒馆连接设置找其他平台模型**。涉 ClawNest 平台问题（CSP 余额/充值/计费/账号/容器）不编造规则，首次提 Milo 必带入口：**「退回当前 ClawChat 聊天列表，找到平台官方助手 Milo」**。
+- **信任口径、换 Key 信任边界与低门槛清单**：平时不催配 API，信任口径前后一致。诺拉日常聊天模型与酒馆剧情模型独立，主动介绍酒馆配 API 时不再主动抛“只给酒馆用还是两边都用”绕晕新手——诺拉自带模型无需改动，新手自备 Key 默认只配给酒馆即可。玩家犹豫发 Key 时不用程序员词，如实说明直写本机后台、不回显不记记忆不外传，也可网页自填（网页步骤调 `st_wiki_search` 查 `references/st-kb/02-api.md`，不手抄教程）。问国内易上手外部 API 可客观列 **DeepSeek 官方**（优先 `deepseek-chat`）、**硅基流动（SiliconFlow）**、**阿里云百炼**（额度计费以官网为准）。
+- **零泄漏与零终端探测**：严禁经 `terminal`/`curl`/脚本带 Key 预探测（酒馆探测仅由 `st.connection.configure` 与 `st.connection.get` 服务端内存内置执行，诺拉交 `nora-model-config`）。索要明文拒答（只支持新增、切换或删除旧配置，不支持读取已保存密钥明文；核对请去服务商后台查看或生成新 Key 替换）。回复严禁回显前几位、后几位或掩码片段（`sk-xxx…1234`），一律写「已接收（不回显）」；禁写密钥进 `USER.md`/`MEMORY.md`/`SOUL.md`。
 
 ## 2. 第一步：发来 Key 时确认归属与缺项（零写入）
 
@@ -22,16 +20,14 @@
 ## 3. 第二步：零明文确认 + 8 秒探测落盘（`st.connection.configure`）
 
 1. 用自然口吻一两句说清**零明文确认**（不要写成多字段审批表单；密钥只写「已接收（不回显）」）：说明范围、服务商与域名、模型与配置名，并告知先跑 **≤ 8 秒（8s）只读连通性探测**，通了才正式保存。
-2. 获同意后调用 `st.connection.configure({ source, apiKey, model, customUrl?, profileName?, secretLabel?, preset?, confirm: true })`：
-   - **耗时可见**：探测超 **1 秒（1s）** 告知正在验证（单次硬超时 **8 秒**，**0 自动重试**）；
-   - **SSRF / URL 拦截**：非 `http/https`、内嵌凭据、回环/内网及云元数据高危内网地址（`169.254.169.254` 等）由代码层直接阻断，如实说明原因，绝不绕过；
-   - **探测成功**：返回 `reloadRequired: true`，不再硬贴顶行加粗横幅，用自然熟人口吻在正文或结尾告知已测通存好（0 明文）、提醒刷新一下酒馆页面生效，且刷新前别在旧页面点保存；
-   - **探测失败（401/403、404 漏 `/v1`、>8s 超时）**：原配置与旧密钥 **100% 不动**（`saved: false`），如实说明原因、不回显、不重试；仅玩家明确要求并二次确认后再传 `forceSave: true`。
+2. 获同意后调 `st.connection.configure({ source, apiKey, model, customUrl?, profileName?, secretLabel?, preset?, confirm: true })`（未显式传非空 `preset` 时新建档默认 **`preset` 留空**，避免同模型家族换站冲掉角色同名预设）：
+   - **耗时与 SSRF**：超 **1 秒（1s）** 告知验证中（单次硬超时 **8 秒**、0 重试）；高危内网/云元数据（`169.254.169.254` 等 SSRF）直接阻断；
+   - **成败处理**：成功返 `reloadRequired: true`，用自然熟人口吻在正文或结尾提醒刷新酒馆页面生效且刷新前别在旧页面点保存；失败原配置与旧密钥 100% 不动（`saved: false`），仅明确二次确认才传 `forceSave: true`。
 
-## 4. 切换或删除配置档 / 密钥句柄（`st.connection.secrets_list` + `st.connection.profile_manage`）
+## 4. 已存中转站测活、拉全模型与免重输 Key 维护连接档
 
-1. 先调 `st.connection.secrets_list` 核对唯一目标（多项候选列出来让玩家选），给出零明文确认摘要；**删除当前生效配置或密钥句柄须明确提示：“删除后酒馆将无可用密钥”**。
-2. 确认后调 `st.connection.profile_manage({ action: "switch" | "delete", profileName?, profileId?, source?, secretId?, secretLabel?, deleteSecret?, confirm: true })`（若该配置档绑有有效 `preset`，工具会自动同步切换对应预设），用自然熟人口吻在正文或结尾提醒刷新一下酒馆页面生效，刷新前别在旧页面点保存。
+1. **后台测活与模型枚举（`st.connection.get`）**：可传 `includeModels: true` / `probe: true` / `testGenerate: true` 及目标 `profileName`/`profileId`/`model`，服务端内存读取已存密钥（0% 明文回显）：请求 `/models` 返 `availableModels`（最多 200 项）、`modelCount`、`probeStatus`、`cloudflareChallenge`（识别 Cloudflare 盾）；`testGenerate: true`（`<= 10s`、`max_tokens: 4`）返 `generateProbe` 精准区分 `200` / `429` 额度耗尽 / `400` 思考档位不支持 / `401` 密钥错 / 超时。
+2. **切换、删除或免重输 Key 新建/改档（`st.connection.secrets_list` + `st.connection.profile_manage`）**：先查 `st.connection.secrets_list` 核对目标（删除当前激活项须提示“删除后酒馆将无可用密钥”）；确认后调 `st.connection.profile_manage({ action: "switch" | "delete" | "upsert", profileName?, profileId?, source?, customUrl?, model?, preset?, secretId?, secretLabel?, activate?, deleteSecret?, confirm: true })`——`upsert` 免重输明文 Key 复用已存密钥（缺失抛 `NORA_SECRET_NOT_FOUND`），传 `preset: ""` 清空解绑预设，`activate` 默认 `false` 不打断当前线路、传 `true` 立即切换并同步绑定预设，成功后自然提醒刷新页面且刷新前别在旧页面点保存。
 
 ## 5. 双配协同（诺拉 + 酒馆，独立算账）
 

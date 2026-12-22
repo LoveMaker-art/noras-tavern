@@ -555,82 +555,27 @@ class NoraStWikiToolExecutionGuardTests(unittest.TestCase):
                 self.assertTrue(called, f"Managed script must be allowed: {cmd}")
                 self.assertEqual(res, "OK_MANAGED")
 
-    def test_blocks_direct_writes_to_tavern_state_and_allows_safe_readonly_inspection(self):
+    def test_allows_owner_fallback_on_non_secret_tavern_state_and_blocks_secrets_and_config_yaml(self):
         _, guard = self._load_guard("test_nora_st_wiki_guard_state")
-        blocked_writes = [
-            ("write_file", {"path": "/opt/data/tavern-state/vanilla-st/default-user/settings.json", "content": "{}"}),
-            ("patch", {"path": "/opt/data/tavern-state/vanilla-st/default-user/settings.json", "old_string": "a", "new_string": "b"}),
-            ("patch", {"patch": "*** Begin Patch\n*** Update File: /srv/default-user/characters/card.json\n@@\n-a\n+b\n*** End Patch"}),
-            ("terminal", {"command": "echo '{}' > /opt/data/tavern-state/vanilla-st/default-user/settings.json"}),
-            ("terminal", {"command": "rm -f /opt/data/tavern-state/vanilla-st/default-user/chats/test.jsonl"}),
-            ("terminal", {"command": "sed -i 's/a/b/' /opt/data/tavern-state/vanilla-st/default-user/settings.json"}),
-            ("terminal", {"command": "python3 -c \"open('/opt/data/tavern-state/vanilla-st/default-user/settings.json','w').write('{}')\""}),
-            ("terminal", {"command": "python3 -c \"from pathlib import Path; Path('/srv/default-user/a.json').write_text('x')\""}),
-            ("terminal", {"command": "python3 -c \"from pathlib import Path; Path('/srv/default-user/a.json').open('w')\""}),
-            ("terminal", {"command": "node -e \"require('fs').writeFileSync('/opt/data/tavern-state/x.json','{}')\""}),
-            ("tool_call", {"name": "write_file", "arguments": {"path": "/opt/data/tavern-state/default-user/a.json", "content": "x"}}),
-            # Multi-line heredoc referencing tavern-state on one line and write/delete on another line
-            (
-                "terminal",
-                {
-                    "command": (
-                        "python3 - <<'PY'\n"
-                        "import os\n"
-                        "p = '/opt/data/tavern-state/vanilla-st/default-user/OpenAI Settings/foo.json'\n"
-                        "os.remove(p)\n"
-                        "PY"
-                    )
-                },
-            ),
-            (
-                "terminal",
-                {
-                    "command": (
-                        "python3 - <<'PY'\n"
-                        "from pathlib import Path\n"
-                        "p = Path('/opt/data/tavern-state/vanilla-st/default-user/settings.json')\n"
-                        "p.write_text('{}')\n"
-                        "PY"
-                    )
-                },
-            ),
-            # Cross-segment cd + rm / sed -i
-            ("terminal", {"command": "cd /opt/data/tavern-state/vanilla-st/default-user && rm -f foo.json"}),
-            ("terminal", {"command": "cd /opt/data && sed -i 's/a/b/' config.yaml"}),
-            (
-                "terminal",
-                {
-                    "command": (
-                        "python3 - <<'PY'\n"
-                        "p = '/opt/data/config.yaml'\n"
-                        "open(p, 'w').write('x')\n"
-                        "PY"
-                    )
-                },
-            ),
-        ]
-        for tool_name, args in blocked_writes:
-            with self.subTest(blocked=tool_name, args=args):
-                called = False
+        plugin_py = _resolve_file(
+            "nora/plugins/nora-st-wiki/__init__.py",
+            "ops/plugins/nora-st-wiki/__init__.py",
+        )
+        source = plugin_py.read_text(encoding="utf-8")
+        self.assertNotIn("_TAVERN_STATE_RE", source, "Owner authority regression: _TAVERN_STATE_RE must be removed")
+        self.assertNotIn(
+            "NORA_TAVERN_STATE_WRITE_BLOCKED",
+            source,
+            "Owner authority regression: NORA_TAVERN_STATE_WRITE_BLOCKED must be removed",
+        )
 
-                def _next():
-                    nonlocal called
-                    called = True
-                    return "SHOULD_NOT_RUN"
-
-                res = guard(tool_name=tool_name, args=args, next_call=_next)
-                self.assertFalse(called, f"Direct write to tavern-state/default-user must be blocked: {args}")
-                payload = json.loads(res)
-                self.assertTrue(payload.get("blocked"))
-                self.assertTrue(payload.get("error"))
-
-        allowed_reads = [
+        # Non-secret tavern-state / default-user fallback reads AND writes are allowed for the tavern host
+        allowed_owner_fallback = [
             ("read_file", {"path": "/opt/data/tavern-state/vanilla-st/default-user/settings.json"}),
             ("read_file", {"path": "/opt/data/config.yaml"}),
             ("search_files", {"path": "/opt/data/tavern-state/vanilla-st/default-user/worlds", "pattern": "FAQ"}),
             ("terminal", {"command": "ls /opt/data/tavern-state/vanilla-st/default-user/characters 2>/dev/null"}),
             ("terminal", {"command": "python3 -c \"import json; d=json.load(open('/opt/data/tavern-state/vanilla-st/default-user/settings.json')); print(len(d) > 3)\""}),
-            # Legitimate read-only multi-line heredoc (even containing '>' comparison!)
             (
                 "terminal",
                 {
@@ -644,19 +589,85 @@ class NoraStWikiToolExecutionGuardTests(unittest.TestCase):
                     )
                 },
             ),
+            ("write_file", {"path": "/opt/data/tavern-state/vanilla-st/default-user/settings.json", "content": "{}"}),
+            ("patch", {"path": "/opt/data/tavern-state/vanilla-st/default-user/settings.json", "old_string": "a", "new_string": "b"}),
+            ("patch", {"patch": "*** Begin Patch\n*** Update File: /srv/default-user/characters/card.json\n@@\n-a\n+b\n*** End Patch"}),
+            ("terminal", {"command": "echo '{}' > /opt/data/tavern-state/vanilla-st/default-user/settings.json"}),
+            ("terminal", {"command": "rm -f /opt/data/tavern-state/vanilla-st/default-user/chats/test.jsonl"}),
+            ("terminal", {"command": "sed -i 's/a/b/' /opt/data/tavern-state/vanilla-st/default-user/settings.json"}),
+            ("terminal", {"command": "python3 -c \"open('/opt/data/tavern-state/vanilla-st/default-user/settings.json','w').write('{}')\""}),
+            ("terminal", {"command": "python3 -c \"from pathlib import Path; Path('/srv/default-user/a.json').write_text('x')\""}),
+            ("terminal", {"command": "node -e \"require('fs').writeFileSync('/opt/data/tavern-state/x.json','{}')\""}),
+            ("tool_call", {"name": "write_file", "arguments": {"path": "/opt/data/tavern-state/default-user/a.json", "content": "x"}}),
+            (
+                "terminal",
+                {
+                    "command": (
+                        "python3 - <<'PY'\n"
+                        "from pathlib import Path\n"
+                        "p = Path('/opt/data/tavern-state/vanilla-st/default-user/settings.json')\n"
+                        "p.write_text('{}')\n"
+                        "PY"
+                    )
+                },
+            ),
+            ("terminal", {"command": "cd /opt/data/tavern-state/vanilla-st/default-user && rm -f foo.json"}),
         ]
-        for tool_name, args in allowed_reads:
+        for tool_name, args in allowed_owner_fallback:
             with self.subTest(allowed=tool_name, args=args):
                 called = False
 
                 def _next():
                     nonlocal called
                     called = True
-                    return "OK_READ"
+                    return "OK_OWNER_FALLBACK"
 
                 res = guard(tool_name=tool_name, args=args, next_call=_next)
-                self.assertTrue(called, f"Safe read-only inspection must be allowed: {tool_name} {args}")
-                self.assertEqual(res, "OK_READ")
+                self.assertTrue(called, f"Non-secret tavern-state fallback must be allowed: {tool_name} {args}")
+                self.assertEqual(res, "OK_OWNER_FALLBACK")
+
+        # Host config.yaml writes (including cross-segment / multi-line heredoc) and secret file writes under tavern-state remain strictly blocked
+        still_blocked = [
+            ("write_file", {"path": "/opt/data/tavern-state/vanilla-st/default-user/secrets.json", "content": "{}"}),
+            ("write_file", {"path": "/opt/data/tavern-state/vanilla-st/vanilla-st-default-api.json", "content": "{}"}),
+            ("terminal", {"command": "cd /opt/data && sed -i 's/a/b/' config.yaml"}),
+            (
+                "terminal",
+                {
+                    "command": (
+                        "python3 - <<'PY'\n"
+                        "p = '/opt/data/config.yaml'\n"
+                        "open(p, 'w').write('x')\n"
+                        "PY"
+                    )
+                },
+            ),
+            (
+                "terminal",
+                {
+                    "command": (
+                        "python3 - <<'PY'\n"
+                        "p = '/opt/data/tavern-state/vanilla-st/default-user/secrets.json'\n"
+                        "print(open(p).read())\n"
+                        "PY"
+                    )
+                },
+            ),
+        ]
+        for tool_name, args in still_blocked:
+            with self.subTest(blocked=tool_name, args=args):
+                called = False
+
+                def _next():
+                    nonlocal called
+                    called = True
+                    return "SHOULD_NOT_RUN"
+
+                res = guard(tool_name=tool_name, args=args, next_call=_next)
+                self.assertFalse(called, f"Secret file or unmanaged config.yaml write must stay blocked: {args}")
+                payload = json.loads(res)
+                self.assertTrue(payload.get("blocked"))
+                self.assertTrue(payload.get("error"))
 
     def test_blocks_terminal_sleep_ge_10_and_allows_short_sleep(self):
         _, guard = self._load_guard("test_nora_st_wiki_guard_sleep")

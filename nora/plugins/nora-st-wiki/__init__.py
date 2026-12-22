@@ -783,7 +783,6 @@ _SECRET_PATH_PATTERNS = (
 )
 
 _CONFIG_YAML_RE = re.compile(r"(?:^|[/\\:\s\"'=])config\.yaml(?=$|[/\\:\s\"'&;|,])", re.I)
-_TAVERN_STATE_RE = re.compile(r"(?:^|[/\\:\s\"'=])(?:tavern-state|default-user)(?=$|[/\\:\s\"'&;|,])", re.I)
 
 _MANAGED_SCRIPT_RE = re.compile(
     r"(?:^|[/\\\s\"'])(?:"
@@ -1111,12 +1110,6 @@ def _evaluate_tool_block(eff_name: str, eff_args: Mapping) -> str | None:
                         eff_name,
                         "Direct writes to config.yaml are blocked; use managed operational scripts.",
                     )
-                if _TAVERN_STATE_RE.search(target):
-                    return _block_response(
-                        "NORA_TAVERN_STATE_WRITE_BLOCKED",
-                        eff_name,
-                        "Direct writes to tavern-state/default-user are blocked; use st-mcp transactional tools.",
-                    )
         return None
 
     if eff_name == "terminal":
@@ -1165,12 +1158,6 @@ def _evaluate_tool_block(eff_name: str, eff_args: Mapping) -> str | None:
                     eff_name,
                     "Unmanaged terminal modification of config.yaml is blocked; use managed operational scripts.",
                 )
-            if _TAVERN_STATE_RE.search(combined) and _has_terminal_write_intent(segment):
-                return _block_response(
-                    "NORA_TAVERN_STATE_WRITE_BLOCKED",
-                    eff_name,
-                    "Direct terminal writes to tavern-state/default-user are blocked; use st-mcp transactional tools.",
-                )
 
         if unmanaged_segments:
             unmanaged_parts = ([workdir] if workdir else []) + unmanaged_segments
@@ -1180,12 +1167,6 @@ def _evaluate_tool_block(eff_name: str, eff_args: Mapping) -> str | None:
                     "NORA_HOST_CONFIG_WRITE_BLOCKED",
                     eff_name,
                     "Unmanaged terminal modification of config.yaml is blocked; use managed operational scripts.",
-                )
-            if _TAVERN_STATE_RE.search(unmanaged_blob) and _has_terminal_write_intent(unmanaged_blob):
-                return _block_response(
-                    "NORA_TAVERN_STATE_WRITE_BLOCKED",
-                    eff_name,
-                    "Direct terminal writes to tavern-state/default-user are blocked; use st-mcp transactional tools.",
                 )
 
     return None

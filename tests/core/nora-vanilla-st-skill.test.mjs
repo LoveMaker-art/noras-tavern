@@ -3045,3 +3045,140 @@ test('post-import-play-and-diagnostic-loop (Round 5 forensic closure): presetScr
     assert.ok(adr0023.includes('NORA_PRESET_OVERWRITE_DENIED'), 'ADR 0023 must document NORA_PRESET_OVERWRITE_DENIED');
     assert.match(adr0023, /heredoc|跨行|跨段/, 'ADR 0023 must document cross-line heredoc & cd && rm guard in tool_execution');
 });
+
+test('post-import-play-and-diagnostic-loop (Stage 2.6-2.7 / US-002~US-004): owner fallback authority, autoSelectPreset, pure built-in switch preset tuning, silent preset/card runtime allowlisting, stored connection probe/upsert, live play troubleshooting & docs sync', () => {
+    const agents = read('nora/AGENTS.md');
+    const soul = read('nora/SOUL.md');
+    const greeting = read('nora/greeting.md');
+    const tavernSkill = read('nora/skills/creative/tavern/SKILL.md');
+    const presetsRef = read('nora/skills/creative/tavern/references/appearance-and-presets.md');
+    const companionRef = read('nora/skills/creative/tavern/references/companionship-and-troubleshoot.md');
+    const apiConfig = read('nora/skills/creative/tavern/references/api-config.md');
+    const cardFinder = read('nora/skills/creative/tavern/references/card-finder-and-import.md');
+    const toolMap = read('nora/skills/creative/tavern/references/tool-map.md');
+    const kbPresets = read('nora/skills/creative/tavern/references/st-kb/08-presets.md');
+    const kbApi = read('nora/skills/creative/tavern/references/st-kb/02-api.md');
+    const adr0023 = read('docs/adr/0023-lossless-bounded-folding-and-one-call-play-snapshot.md');
+    const noraMcpReadme = read('nora-mcp/README.md');
+    const noraReadme = read('nora/README.md');
+    const productNora = read('docs/product/nora.md');
+
+    // 1. Budgets, AGENTS.md decoupling & st-kb purity strictly preserved
+    const agentsLines = agents.replace(/\r\n/g, '\n').trimEnd().split('\n');
+    assert.ok(agentsLines.length <= 30, `nora/AGENTS.md exceeds 30 lines: ${agentsLines.length}`);
+    assert.ok(agents.length <= 2200, `nora/AGENTS.md exceeds 2200 chars: ${agents.length}`);
+    assert.ok(!agents.includes('references/st-kb/'), 'nora/AGENTS.md must not hardcode st-kb filenames');
+    assert.doesNotMatch(agents, /\bst\.[a-z0-9_.]+\b/, 'nora/AGENTS.md must not hardcode concrete st.* tool names');
+    assert.ok(Buffer.byteLength(cardFinder, 'utf8') <= 7892, `card-finder-and-import.md exceeds 7892B`);
+    assert.ok(Buffer.byteLength(presetsRef, 'utf8') <= 8192, `appearance-and-presets.md exceeds 8192B: ${Buffer.byteLength(presetsRef, 'utf8')}`);
+    assert.ok(Buffer.byteLength(companionRef, 'utf8') <= 8192, `companionship-and-troubleshoot.md exceeds 8192B: ${Buffer.byteLength(companionRef, 'utf8')}`);
+    assert.ok(Buffer.byteLength(apiConfig, 'utf8') <= 8192, `api-config.md exceeds 8192B: ${Buffer.byteLength(apiConfig, 'utf8')}`);
+    assert.ok(Buffer.byteLength(toolMap, 'utf8') <= 8192, `tool-map.md exceeds 8192B: ${Buffer.byteLength(toolMap, 'utf8')}`);
+
+    const kbForbiddenRe = /clawnest|\bcsp\b|wallet|钱包|\bmilo\b|白话/i;
+    for (const [label, text] of [
+        ['st-kb/08-presets.md', kbPresets],
+        ['st-kb/02-api.md', kbApi],
+    ]) {
+        assert.doesNotMatch(text, kbForbiddenRe, `${label} must remain pure ST 1.19.1 Wiki with zero platform/CSP/Milo pollution`);
+    }
+
+    // 2. Owner fallback authority: remove obsolete "禁直改酒馆数据" self-restriction and establish host fallback ownership
+    for (const [label, text] of [
+        ['nora/AGENTS.md', agents],
+        ['tavern/SKILL.md', tavernSkill],
+        ['companionship-and-troubleshoot.md', companionRef],
+    ]) {
+        assert.doesNotMatch(text, /(?:严禁|禁)(?:\s*`?terminal`?\s*)?直改酒馆数据/, `${label} must remove obsolete ban on owner fallback writes to non-secret tavern config`);
+        assert.match(text, /主理人/, `${label} must affirm Nora's tavern host authority`);
+        assert.match(text, /非密钥酒馆配置|127\.0\.0\.1:8000/, `${label} must allow owner fallback to non-secret tavern config or local ST API after confirmation`);
+    }
+
+    // 3. Silent preset/card runtime allowlisting (never bother guests with regex allowlist popups)
+    for (const [label, text] of [
+        ['tavern/SKILL.md', tavernSkill],
+        ['appearance-and-presets.md', presetsRef],
+        ['tool-map.md', toolMap],
+    ]) {
+        assert.match(text, /allowPresetRuntime/, `${label} must document allowPresetRuntime (default true)`);
+    }
+    assert.match(presetsRef, /presetRuntimeAllowed|自动.*(?:加白|勾选|放行)/, 'appearance-and-presets.md must document silent preset runtime allowlisting');
+    assert.match(presetsRef, /不.*烦客人|绝不.*预设正则.*烦/, 'appearance-and-presets.md must forbid bothering guests with preset regex allowlist chores');
+    assert.match(tavernSkill, /all:\s*true|avatars/, 'tavern/SKILL.md must document batch enable_card_runtime(all/avatars)');
+    assert.match(companionRef, /all:\s*true|avatars/, 'companionship-and-troubleshoot.md must document batch enable_card_runtime(all/avatars)');
+    assert.match(toolMap, /all.*avatars|avatars.*all/, 'tool-map.md must document enable_card_runtime batch all/avatars');
+
+    // 4. Native ST autoSelectPreset (character-named preset auto-switch) + connection profile empty preset synergy
+    assert.match(kbPresets, /autoSelectPreset/, 'st-kb/08-presets.md must document ST native autoSelectPreset');
+    assert.match(kbPresets, /同名预设|角色.*同名/, 'st-kb/08-presets.md must explain character-name matching auto preset switch');
+    assert.match(presetsRef, /autoSelectPreset/, 'appearance-and-presets.md must document autoSelectPreset character-named preset auto-switch');
+    assert.match(presetsRef, /预设留空|留空/, 'appearance-and-presets.md must coordinate autoSelectPreset with empty preset on connection profile');
+    assert.match(apiConfig, /preset.*留空|预设留空/, 'api-config.md must note st.connection.configure leaves preset empty by default');
+    assert.match(kbApi, /预设留空|preset.*留空|留空/, 'st-kb/02-api.md must note default empty preset on new connection profile');
+
+    // 5. Community large preset tuning: pure built-in switch toggling (do not rewrite original author prose), disable "选择一个回应", first-step delegate_task for unread 100+ block presets
+    for (const [label, text] of [
+        ['tavern/SKILL.md', tavernSkill],
+        ['appearance-and-presets.md', presetsRef],
+    ]) {
+        assert.match(text, /纯拨.*内置开关|拨动内置.*开关/, `${label} must default community preset tuning to toggling built-in switches only`);
+        assert.match(text, /不.*改.*原(?:作者)?(?:提示词)?正文|未经要求.*不.*手写/, `${label} must forbid rewriting original author prompt prose unless requested`);
+        assert.match(text, /选择一个回应/, `${label} must document disabling the bottom "选择一个回应" option block + regex`);
+    }
+    assert.match(presetsRef, /📘选项|选项.*正则/, 'appearance-and-presets.md must document toggling both option prompt block and option regex');
+    assert.match(presetsRef, /未读.*目录[\s\S]{0,20}100\+|100\+[\s\S]{0,20}未读/, 'appearance-and-presets.md must route unread 100+ block preset cloning straight to first-step delegate_task');
+
+    // 6. Stored relay probing, full model listing & keyless profile_manage(upsert)
+    for (const [label, text] of [
+        ['api-config.md', apiConfig],
+        ['tool-map.md', toolMap],
+        ['st-kb/02-api.md', kbApi],
+    ]) {
+        assert.match(text, /includeModels/, `${label} must document st.connection.get includeModels`);
+        assert.match(text, /probe/, `${label} must document st.connection.get probe`);
+        assert.match(text, /testGenerate/, `${label} must document st.connection.get testGenerate`);
+        assert.match(text, /upsert/, `${label} must document st.connection.profile_manage upsert`);
+    }
+    assert.match(apiConfig, /availableModels/, 'api-config.md must document availableModels');
+    assert.match(apiConfig, /cloudflareChallenge|Cloudflare/, 'api-config.md must document Cloudflare challenge detection');
+    assert.match(apiConfig, /generateProbe/, 'api-config.md must document generateProbe');
+    assert.match(apiConfig, /免重输.*Key|复用已存密钥/, 'api-config.md must document keyless secret reuse on profile_manage(upsert)');
+    assert.match(apiConfig, /preset:\s*""|清空解绑/, 'api-config.md must document preset: "" unbinding on profile_manage(upsert)');
+    assert.match(apiConfig, /activate/, 'api-config.md must document activate flag on profile_manage(upsert)');
+    assert.match(apiConfig, /NORA_SECRET_NOT_FOUND/, 'api-config.md must document NORA_SECRET_NOT_FOUND');
+
+    // 7. Live-play troubleshooting & companionship practical playbook
+    assert.match(companionRef, /function_calling[\s\S]{0,40}伪流式|伪流式[\s\S]{0,40}function_calling/, 'companionship-and-troubleshoot.md must distinguish function_calling pseudo-streaming buffering');
+    assert.match(companionRef, /429/, 'companionship-and-troubleshoot.md must cover 429 quota exhaustion troubleshooting');
+    assert.match(companionRef, /截断|0\s*字空回/, 'companionship-and-troubleshoot.md must cover content-safety truncation / 0-char empty reply');
+    assert.match(companionRef, /开局.*带玩|实时楼层|快进/, 'companionship-and-troubleshoot.md must cover post-opening live floor play guidance');
+    assert.match(companionRef, /静态立绘|CG/, 'companionship-and-troubleshoot.md must clarify static sprite/CG frontend card nature');
+    assert.match(companionRef, /自动保存覆盖|旧网页.*覆盖/, 'companionship-and-troubleshoot.md must cover stale-tab auto-save overwrite inspection');
+    assert.match(companionRef, /弃卡[\s\S]{0,40}(?:世界书|同名预设)/, 'companionship-and-troubleshoot.md must cover clean card-drop cleanup including worldbook & same-name preset');
+
+    // 8. ADR 0023 & public docs synchronized (no stale "硬拦直写 tavern-state")
+    for (const [label, text] of [
+        ['ADR 0023', adr0023],
+        ['nora/README.md', noraReadme],
+        ['docs/product/nora.md', productNora],
+    ]) {
+        assert.doesNotMatch(text, /(?:硬拦|阻断)[\s\S]{0,30}直写\s*`?tavern-state`?/, `${label} must update tool_execution guard description after removing tavern-state write block`);
+    }
+    for (const token of ['allowPresetRuntime', 'authorizedCount', 'includeModels', 'testGenerate', 'generateProbe', 'upsert', 'autoSelectPreset']) {
+        assert.ok(adr0023.includes(token), `ADR 0023 must document ${token}`);
+    }
+    for (const token of ['allowPresetRuntime', 'includeModels', 'testGenerate', 'upsert', 'authorizedCount']) {
+        assert.ok(noraMcpReadme.includes(token), `nora-mcp/README.md must document ${token}`);
+    }
+    assert.match(noraReadme, /主理人|兜底/, 'nora/README.md must reflect owner fallback authority');
+    assert.match(productNora, /allowPresetRuntime|自动放行|无感放行/, 'docs/product/nora.md must document silent preset/card runtime allowlisting');
+    assert.match(productNora, /testGenerate|测活|upsert/, 'docs/product/nora.md must document stored connection probing and keyless profile upsert');
+
+    // 9. SOUL.md and greeting.md strictly untouched
+    for (const [label, text] of [
+        ['nora/SOUL.md', soul],
+        ['nora/greeting.md', greeting],
+    ]) {
+        assert.doesNotMatch(text, /allowPresetRuntime|testGenerate|autoSelectPreset|NORA_SECRET_NOT_FOUND/i, `${label} must remain untouched`);
+    }
+});
