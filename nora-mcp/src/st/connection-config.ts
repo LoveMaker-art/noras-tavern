@@ -2243,32 +2243,64 @@ function upgradeClawlingHttpUrl(rawUrl: string): string {
   return trimmed;
 }
 
+function normalizeUrlForComparison(rawUrl: string): string {
+  return upgradeClawlingHttpUrl(rawUrl).replace(/\/+$/, "");
+}
+
 function pickSecretValueFromStore(
   rawEntry: unknown,
   preferredSecretIds: readonly (string | null | undefined)[],
+  options: {
+    strictPreferredOnly?: boolean;
+    excludeSecretIds?: readonly (string | null | undefined)[];
+  } = {},
 ): string | null {
+  const strictPreferredOnly = options.strictPreferredOnly === true;
   if (typeof rawEntry === "string") {
+    if (strictPreferredOnly) return null;
     const t = rawEntry.trim();
     return t || null;
   }
   if (!Array.isArray(rawEntry)) return null;
 
+  const excluded = new Set(
+    (options.excludeSecretIds ?? [])
+      .filter((id): id is string => typeof id === "string" && Boolean(id.trim()))
+      .map((id) => id.trim()),
+  );
+
   for (const preferredId of preferredSecretIds) {
     if (!preferredId || !preferredId.trim()) continue;
+    const wanted = preferredId.trim();
+    if (excluded.has(wanted)) continue;
     for (const item of rawEntry) {
-      if (isRecord(item) && item.id === preferredId && typeof item.value === "string" && item.value.trim()) {
+      if (isRecord(item) && item.id === wanted && typeof item.value === "string" && item.value.trim()) {
         return item.value.trim();
       }
     }
   }
+  if (strictPreferredOnly) {
+    return null;
+  }
   for (const item of rawEntry) {
-    if (isRecord(item) && item.active === true && typeof item.value === "string" && item.value.trim()) {
+    if (
+      isRecord(item)
+      && item.active === true
+      && !(typeof item.id === "string" && excluded.has(item.id.trim()))
+      && typeof item.value === "string"
+      && item.value.trim()
+    ) {
       return item.value.trim();
     }
   }
   for (const item of rawEntry) {
     if (typeof item === "string" && item.trim()) return item.trim();
-    if (isRecord(item) && typeof item.value === "string" && item.value.trim()) {
+    if (
+      isRecord(item)
+      && !(typeof item.id === "string" && excluded.has(item.id.trim()))
+      && typeof item.value === "string"
+      && item.value.trim()
+    ) {
       return item.value.trim();
     }
   }
@@ -2355,6 +2387,19 @@ export async function resolveConnectionTargetInMemory(
         : "openai"));
   const sourceCfg = CHAT_COMPLETION_SOURCE_CONFIG[rawSource] ?? null;
 
+  const seededUrl = defaultApiState && typeof defaultApiState.apiUrl === "string" && defaultApiState.apiUrl.trim()
+    ? upgradeClawlingHttpUrl(defaultApiState.apiUrl)
+    : "";
+  const seededProfileId = defaultApiState && typeof defaultApiState.seededProfileId === "string"
+    ? defaultApiState.seededProfileId.trim()
+    : "";
+  const seededSecretId = defaultApiState && typeof defaultApiState.seededSecretId === "string"
+    ? defaultApiState.seededSecretId.trim()
+    : "";
+  const matchedProfileId = matchedProfile && typeof matchedProfile.id === "string"
+    ? matchedProfile.id.trim()
+    : "";
+
   // Resolve model
   let model: string | null = options.modelOverride?.trim() || null;
   if (!model) {
@@ -2375,8 +2420,8 @@ export async function resolveConnectionTargetInMemory(
   if (isExplicitProfile) {
     if (profileUrl) {
       rawUrl = profileUrl;
-    } else if (rawSource === "custom" && defaultApiState && typeof defaultApiState.apiUrl === "string" && defaultApiState.apiUrl.trim()) {
-      rawUrl = defaultApiState.apiUrl.trim();
+    } else if (rawSource === "custom" && seededUrl && seededProfileId && matchedProfileId === seededProfileId) {
+      rawUrl = seededUrl;
     } else if (sourceCfg?.defaultBaseUrl) {
       rawUrl = sourceCfg.defaultBaseUrl;
     }
@@ -2385,8 +2430,8 @@ export async function resolveConnectionTargetInMemory(
       rawUrl = oai.custom_url.trim();
     } else if (profileUrl) {
       rawUrl = profileUrl;
-    } else if (defaultApiState && typeof defaultApiState.apiUrl === "string" && defaultApiState.apiUrl.trim()) {
-      rawUrl = defaultApiState.apiUrl.trim();
+    } else if (seededUrl) {
+      rawUrl = seededUrl;
     }
   } else if (sourceCfg?.supportsReverseProxy && typeof oai.reverse_proxy === "string" && oai.reverse_proxy.trim()) {
     rawUrl = oai.reverse_proxy.trim();
@@ -2397,39 +2442,58 @@ export async function resolveConnectionTargetInMemory(
   }
   const url = rawUrl ? upgradeClawlingHttpUrl(rawUrl) : null;
 
+  // Strict cross-profile & cross-endpoint credential isolation:
+  // only treat a connection as the seeded default when URL and profile identity match.
+  const urlMatchesSeeded = Boolean(
+    seededUrl
+    && url
+    && normalizeUrlForComparison(seededUrl) === normalizeUrlForComparison(url),
+  );
+  const profileMatchesSeeded = seededProfileId
+    ? (matchedProfile !== null ? matchedProfileId === seededProfileId : !isExplicitProfile)
+    : !isExplicitProfile;
+  const matchesSeeded = Boolean(
+    defaultApiState
+    && defaultApiState.userOverridden !== true
+    && rawSource === "custom"
+    && urlMatchesSeeded
+    && profileMatchesSeeded,
+  );
+
   // Resolve API key strictly in server memory
   const secretKeyName = sourceCfg?.secretKey ?? "api_key_custom";
-  const preferredSecretIds = [
-    matchedProfile && typeof matchedProfile["secret-id"] === "string" ? matchedProfile["secret-id"] : null,
-    defaultApiState && typeof defaultApiState.seededSecretId === "string" ? defaultApiState.seededSecretId : null,
-  ];
+  const boundSecretId = matchedProfile && typeof matchedProfile["secret-id"] === "string"
+    ? matchedProfile["secret-id"].trim()
+    : "";
+  const preferredSecretIds = boundSecretId
+    ? [boundSecretId]
+    : (matchesSeeded && seededSecretId ? [seededSecretId] : []);
+  const excludeSecretIds = !boundSecretId && !matchesSeeded && seededSecretId
+    ? [seededSecretId]
+    : [];
+
   let apiKey: string | null = null;
   try {
     const secretsPath = path.join(options.userDataRoot, "secrets.json");
     const parsedSecrets = JSON.parse(await fs.readFile(secretsPath, "utf8"));
     if (isRecord(parsedSecrets)) {
-      apiKey = pickSecretValueFromStore(parsedSecrets[secretKeyName], preferredSecretIds);
+      apiKey = pickSecretValueFromStore(parsedSecrets[secretKeyName], preferredSecretIds, {
+        strictPreferredOnly: Boolean(boundSecretId),
+        excludeSecretIds,
+      });
     }
   } catch {
     apiKey = null;
   }
-  if (!apiKey && defaultApiState && rawSource === "custom") {
-    const seededUrl = typeof defaultApiState.apiUrl === "string" && defaultApiState.apiUrl.trim()
-      ? upgradeClawlingHttpUrl(defaultApiState.apiUrl)
-      : "";
-    const seededProfileId = typeof defaultApiState.seededProfileId === "string"
-      ? defaultApiState.seededProfileId.trim()
-      : "";
-    const urlMatchesSeeded = !seededUrl || !url || seededUrl === url;
-    const profileMatchesSeeded = !isExplicitProfile
-      || !seededProfileId
-      || (matchedProfile !== null && String(matchedProfile.id || "") === seededProfileId);
-    if (urlMatchesSeeded && profileMatchesSeeded) {
-      const fallbackKey = typeof defaultApiState.apiKey === "string"
-        ? defaultApiState.apiKey.trim()
-        : (typeof defaultApiState.api_key === "string" ? defaultApiState.api_key.trim() : "");
-      if (fallbackKey) apiKey = fallbackKey;
-    }
+
+  const allowSeededFallbackKey = boundSecretId
+    ? (matchesSeeded && Boolean(seededSecretId) && boundSecretId === seededSecretId)
+    : matchesSeeded;
+  if (!apiKey && allowSeededFallbackKey && defaultApiState) {
+    const fallbackKey = typeof defaultApiState.apiKey === "string"
+      ? defaultApiState.apiKey.trim()
+      : (typeof defaultApiState.api_key === "string" ? defaultApiState.api_key.trim() : "");
+    if (fallbackKey) apiKey = fallbackKey;
   }
 
   return {

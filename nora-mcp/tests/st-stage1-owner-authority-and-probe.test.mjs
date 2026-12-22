@@ -343,18 +343,6 @@ test('Stage 1.6 (3): st.connection.get supports includeModels/probe/testGenerate
         }),
     );
 
-    // Also write vanilla-st-default-api.json for fallback key test
-    await fs.writeFile(
-        path.join(stateRoot, 'vanilla-st-default-api.json'),
-        JSON.stringify({
-            schema: 'nora-vanilla-st-default-api/1',
-            seededBy: 'clawling-platform-default',
-            provider: 'clawling',
-            model: 'deepseek-v4',
-            apiKey: SECRET_FALLBACK_DEFAULT,
-        }),
-    );
-
     let mode = 'ok';
     let lastModelsAuth = '';
     let lastGenBody = null;
@@ -422,6 +410,21 @@ test('Stage 1.6 (3): st.connection.get supports includeModels/probe/testGenerate
         res.statusCode = 404;
         res.end('not found');
     });
+
+    // Also write vanilla-st-default-api.json matching the seeded default profile (apiUrl + seededProfileId + seededSecretId) for test 3i
+    await fs.writeFile(
+        path.join(stateRoot, 'vanilla-st-default-api.json'),
+        JSON.stringify({
+            schema: 'nora-vanilla-st-default-api/1',
+            seededBy: 'clawling-platform-default',
+            provider: 'clawling',
+            apiUrl: stub.baseUrl,
+            seededProfileId: 'prof-main',
+            seededSecretId: 'sec-main',
+            model: 'deepseek-v4',
+            apiKey: SECRET_FALLBACK_DEFAULT,
+        }),
+    );
 
     const settings = {
         main_api: 'openai',
@@ -823,4 +826,280 @@ test('Stage 1.6 (5): server.ts registers all Stage 1.6-1.7 MCP tool schema field
     assert.match(profManage, /\bmodel\b/);
     assert.match(profManage, /\bpreset\b/);
     assert.match(profManage, /\bactivate\b/);
+});
+
+test('Stage 1.6 (6): cross-profile & cross-endpoint secret isolation prevents sending other keys or platform default key', async (t) => {
+    const { StChatGroupBgConnPlane } = await import('../dist/st/chat-group-bg-conn-plane.js');
+    const { resolveActiveApiConnectionInMemory } = await import('../dist/st/connection-config.js');
+
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'st-conn-isolation-')));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const stateRoot = path.join(root, 'tavern-state');
+    const userDataRoot = path.join(stateRoot, 'vanilla-st', 'default-user');
+    await fs.mkdir(userDataRoot, { recursive: true });
+
+    const SECRET_SEEDED = ['sk', 'platform-seeded-secret-111111'].join('-');
+    const SECRET_SEEDED_FALLBACK = ['sk', 'platform-fallback-secret-222222'].join('-');
+    const SECRET_OTHER_ACTIVE = ['sk', 'other-relay-active-333333'].join('-');
+    const SECRET_OTHER_FIRST = ['sk', 'other-relay-first-444444'].join('-');
+
+    let seededHits = 0;
+    let lastSeededAuth = '';
+    const seededStub = await startLocalStub(t, (req, res) => {
+        seededHits += 1;
+        lastSeededAuth = String(req.headers.authorization || '');
+        res.statusCode = 200;
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ object: 'list', data: [{ id: 'seeded-model' }] }));
+    });
+
+    let thirdPartyHits = 0;
+    let lastThirdPartyAuth = '';
+    const thirdPartyStub = await startLocalStub(t, (req, res) => {
+        thirdPartyHits += 1;
+        lastThirdPartyAuth = String(req.headers.authorization || '');
+        res.statusCode = 200;
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ object: 'list', data: [{ id: 'thirdparty-model' }] }));
+    });
+
+    await fs.writeFile(
+        path.join(userDataRoot, 'secrets.json'),
+        JSON.stringify({
+            api_key_custom: [
+                { id: 'sec-other-first', label: '一号中转', value: SECRET_OTHER_FIRST, active: false },
+                { id: 'sec-seeded', label: '平台默认', value: SECRET_SEEDED, active: false },
+                { id: 'sec-other-active', label: '二号中转', value: SECRET_OTHER_ACTIVE, active: true },
+            ],
+        }),
+    );
+
+    await fs.writeFile(
+        path.join(stateRoot, 'vanilla-st-default-api.json'),
+        JSON.stringify({
+            schema: 'nora-vanilla-st-default-api/1',
+            seededBy: 'clawling-platform-default',
+            provider: 'clawling',
+            apiUrl: seededStub.baseUrl,
+            seededProfileId: 'prof-seeded',
+            seededSecretId: 'sec-seeded',
+            model: 'seeded-model',
+            apiKey: SECRET_SEEDED_FALLBACK,
+        }),
+    );
+
+    const settings = {
+        main_api: 'openai',
+        oai_settings: {
+            chat_completion_source: 'custom',
+            custom_url: thirdPartyStub.baseUrl,
+            custom_model: 'thirdparty-model',
+            preset_settings_openai: 'Default',
+        },
+        extension_settings: {
+            connectionManager: {
+                selectedProfile: 'prof-missing-active',
+                profiles: [
+                    {
+                        id: 'prof-seeded',
+                        name: 'ClawNest 平台默认（消耗 CSP）',
+                        mode: 'cc',
+                        api: 'custom',
+                        'api-url': seededStub.baseUrl,
+                        model: 'seeded-model',
+                        preset: '',
+                        'secret-id': 'sec-seeded',
+                    },
+                    {
+                        id: 'prof-missing-active',
+                        name: '缺密钥当前档',
+                        mode: 'cc',
+                        api: 'custom',
+                        'api-url': thirdPartyStub.baseUrl,
+                        model: 'thirdparty-model',
+                        preset: '',
+                        'secret-id': 'sec-missing',
+                    },
+                    {
+                        id: 'prof-missing-explicit',
+                        name: '缺密钥指定档',
+                        mode: 'cc',
+                        api: 'custom',
+                        'api-url': thirdPartyStub.baseUrl,
+                        model: 'thirdparty-model',
+                        preset: '',
+                        'secret-id': 'sec-missing-2',
+                    },
+                    {
+                        id: 'prof-missing-seeded-url',
+                        name: '同址异ID缺密钥档',
+                        mode: 'cc',
+                        api: 'custom',
+                        'api-url': seededStub.baseUrl,
+                        model: 'seeded-model',
+                        preset: '',
+                        'secret-id': 'sec-missing-3',
+                    },
+                    {
+                        id: 'prof-unbound-thirdparty',
+                        name: '未绑密钥外站',
+                        mode: 'cc',
+                        api: 'custom',
+                        'api-url': thirdPartyStub.baseUrl,
+                        model: 'thirdparty-model',
+                        preset: '',
+                        'secret-id': '',
+                    },
+                    {
+                        id: 'prof-unbound-other-id',
+                        name: '同址异档未绑密钥',
+                        mode: 'cc',
+                        api: 'custom',
+                        'api-url': seededStub.baseUrl,
+                        model: 'seeded-model',
+                        preset: '',
+                        'secret-id': '',
+                    },
+                    {
+                        id: 'prof-no-url-other',
+                        name: '无地址非默认档',
+                        mode: 'cc',
+                        api: 'custom',
+                        'api-url': '',
+                        model: 'thirdparty-model',
+                        preset: '',
+                        'secret-id': '',
+                    },
+                ],
+            },
+        },
+    };
+
+    const fakeHttp = {
+        async get() { return []; },
+        async post(route) {
+            if (route === '/api/settings/get') return { settings: JSON.stringify(settings) };
+            throw new Error(`Unexpected POST ${route}`);
+        },
+    };
+
+    const plane = new StChatGroupBgConnPlane(
+        { stateRoot, userDataRoot, uploadRoot: root },
+        fakeHttp,
+        { allowLoopbackForTest: true, probeTimeoutMs: 600 },
+    );
+
+    // Scenario A1: active selectedProfile has missing explicit secret-id -> auth_error + 0 upstream requests
+    const resActiveMissing = await plane.getConnection({ probe: true, includeModels: true, testGenerate: true });
+    assert.equal(resActiveMissing.probeStatus, 'auth_error');
+    assert.equal(resActiveMissing.generateProbe.status, 'auth_error');
+    assert.equal(thirdPartyHits, 0, 'Active profile with missing secret-id must send 0 requests to third-party stub');
+    assert.equal(seededHits, 0);
+
+    // Also verify resolveActiveApiConnectionInMemory returns apiKey: null (never leaks other keys into $NORA_ACTIVE_API_KEY)
+    const activeInMem = await resolveActiveApiConnectionInMemory(fakeHttp, { userDataRoot, stateRoot });
+    assert.equal(activeInMem.apiKey, null, 'resolveActiveApiConnectionInMemory must not fall back when bound secret-id is missing');
+
+    // Scenario A2: explicit profileName with missing secret-id -> auth_error + 0 upstream requests
+    const resNameMissing = await plane.getConnection({
+        profileName: '缺密钥指定档',
+        probe: true,
+        includeModels: true,
+        testGenerate: true,
+    });
+    assert.equal(resNameMissing.probeStatus, 'auth_error');
+    assert.equal(resNameMissing.generateProbe.status, 'auth_error');
+    assert.equal(thirdPartyHits, 0);
+
+    // Scenario A3: explicit profileId with missing secret-id -> auth_error + 0 upstream requests
+    const resIdMissing = await plane.getConnection({
+        profileId: 'prof-missing-explicit',
+        probe: true,
+        includeModels: true,
+        testGenerate: true,
+    });
+    assert.equal(resIdMissing.probeStatus, 'auth_error');
+    assert.equal(resIdMissing.generateProbe.status, 'auth_error');
+    assert.equal(thirdPartyHits, 0);
+
+    // Scenario A4: same URL as seeded default, but explicit different missing secret-id -> auth_error + 0 upstream requests
+    const resSameUrlMissing = await plane.getConnection({
+        profileId: 'prof-missing-seeded-url',
+        probe: true,
+        includeModels: true,
+        testGenerate: true,
+    });
+    assert.equal(resSameUrlMissing.probeStatus, 'auth_error');
+    assert.equal(resSameUrlMissing.generateProbe.status, 'auth_error');
+    assert.equal(seededHits, 0);
+
+    // Scenario B1: unbound secret-id on third-party URL must NOT prefer seededSecretId (uses other active key instead)
+    const resUnboundThirdParty = await plane.getConnection({
+        profileName: '未绑密钥外站',
+        probe: true,
+    });
+    assert.equal(resUnboundThirdParty.probeStatus, 'ok');
+    assert.equal(thirdPartyHits, 1);
+    assert.equal(lastThirdPartyAuth, `Bearer ${SECRET_OTHER_ACTIVE}`, 'Unbound third-party profile must never pick seededSecretId');
+
+    // Scenario B2: unbound secret-id when only seededSecretId exists in secrets.json (or empty secrets.json)
+    // must NOT use seededSecretId or defaultApiState.apiKey for different URL OR different profileId
+    thirdPartyHits = 0;
+    seededHits = 0;
+    await fs.writeFile(
+        path.join(userDataRoot, 'secrets.json'),
+        JSON.stringify({
+            api_key_custom: [
+                { id: 'sec-seeded', label: '平台默认', value: SECRET_SEEDED, active: true },
+            ],
+        }),
+    );
+    const resUnboundDiffUrlOnlySeeded = await plane.getConnection({
+        profileId: 'prof-unbound-thirdparty',
+        probe: true,
+        includeModels: true,
+        testGenerate: true,
+    });
+    assert.equal(resUnboundDiffUrlOnlySeeded.probeStatus, 'auth_error');
+    assert.equal(resUnboundDiffUrlOnlySeeded.generateProbe.status, 'auth_error');
+    assert.equal(thirdPartyHits, 0, 'Non-seeded URL must never borrow seededSecretId or defaultApiState.apiKey');
+
+    const resUnboundDiffProfileId = await plane.getConnection({
+        profileId: 'prof-unbound-other-id',
+        probe: true,
+        includeModels: true,
+        testGenerate: true,
+    });
+    assert.equal(resUnboundDiffProfileId.probeStatus, 'auth_error');
+    assert.equal(resUnboundDiffProfileId.generateProbe.status, 'auth_error');
+    assert.equal(seededHits, 0, 'Profile with id !== seededProfileId must never borrow seededSecretId or defaultApiState.apiKey');
+
+    // Also with completely empty secrets.json: defaultApiState.apiKey must still be denied for non-seeded profiles
+    await fs.writeFile(path.join(userDataRoot, 'secrets.json'), JSON.stringify({}));
+    const resEmptySecretsThirdParty = await plane.getConnection({
+        profileId: 'prof-unbound-thirdparty',
+        probe: true,
+        includeModels: true,
+        testGenerate: true,
+    });
+    assert.equal(resEmptySecretsThirdParty.probeStatus, 'auth_error');
+    assert.equal(resEmptySecretsThirdParty.generateProbe.status, 'auth_error');
+    assert.equal(thirdPartyHits, 0);
+
+    // Scenario B3: explicit profile with empty api-url and id !== seededProfileId must NOT inherit defaultApiState.apiUrl
+    const resNoUrlOther = await plane.getConnection({
+        profileId: 'prof-no-url-other',
+        probe: true,
+    });
+    assert.equal(resNoUrlOther.probeStatus, 'network_error');
+    assert.equal(seededHits, 0);
+
+    // Scenario B4: genuine seeded profile matching seededProfileId + apiUrl + seededSecretId DOES fall back to defaultApiState.apiKey when secrets.json is empty
+    const resGenuineSeeded = await plane.getConnection({
+        profileId: 'prof-seeded',
+        probe: true,
+    });
+    assert.equal(resGenuineSeeded.probeStatus, 'ok');
+    assert.equal(seededHits, 1);
+    assert.equal(lastSeededAuth, `Bearer ${SECRET_SEEDED_FALLBACK}`);
 });
