@@ -37,3 +37,8 @@
 
 1. 玩家明确要求**两边同时配置（双配）**时，展示合并零明文确认摘要，分列 `1. 诺拉主对话模型`（验证可能产生少量费用，下次新会话生效）与 `2. 酒馆模型`（8 秒探测后落盘，需刷新页面）。
 2. 获同意后顺序调 `nora-model-config` 与 `st.connection.configure`，**独立算账与部分失败隔离**：分段汇报结果；一边成功一边失败时保留成功侧生效（酒馆侧成功即提醒刷新页面且刷新前别在旧页面点保存），失败侧原配置 100% 不动，零自动重试。
+
+## 6. 角色卡小手机「副 API」免明文代填（`st.variables.manage`）
+
+1. 先经 `st.play.snapshot`（`characterVariablesSummary`）或 `st.variables.manage({ action: "get", scope: "character" | "local" | "global", avatar? })` 看清卡片实际变量结构（不硬编码字段名，`character` 兼容对象与二维元组并保留 `scripts`）。
+2. 获确认后用 `st.variables.manage({ action: "set", scope, avatar?, name, value, confirm: true })` 写入：复用当前连接填服务端占位 **`"$NORA_ACTIVE_API_URL"`**（自动升 `https://`）、**`"$NORA_ACTIVE_API_KEY"`**（缺失抛 `NORA_ACTIVE_API_KEY_UNAVAILABLE`）、**`"$NORA_ACTIVE_API_MODEL"`**、**`"$NORA_ACTIVE_API_SOURCE"`**；玩家自备副 Key 传 `allowSecretWrite: true`。快照、回执与 `get` 一律脱敏为 **`"<REDACTED>"`**，`reloadRequired: true` 自然提醒刷新页面。

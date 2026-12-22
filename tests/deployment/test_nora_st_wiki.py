@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import inspect
 import json
 import os
 import shutil
@@ -442,6 +443,242 @@ class NoraStWikiDeploymentIntegrationTests(unittest.TestCase):
             installer.install_managed_plugins(partial_home, partial_source)
         with self.assertRaises(RuntimeError):
             updater.prepare_st_wiki_plugin_swap(partial_home, partial_source, self.root / "swap-partial")
+
+
+class _FakeMiddlewareContext(_FakeToolContext):
+    def __init__(self):
+        super().__init__()
+        self.middlewares = []
+
+    def register_middleware(self, hook_name, handler):
+        self.middlewares.append((hook_name, handler))
+
+
+class NoraStWikiToolExecutionGuardTests(unittest.TestCase):
+    def _load_guard(self, mod_name: str):
+        plugin = _load_module(
+            mod_name,
+            "nora/plugins/nora-st-wiki/__init__.py",
+            "ops/plugins/nora-st-wiki/__init__.py",
+        )
+        # Compatible with fake contexts that do not expose register_middleware
+        plain_ctx = _FakeToolContext()
+        plugin.register(plain_ctx)
+        self.assertEqual(len(plain_ctx.tools), 1)
+
+        mw_ctx = _FakeMiddlewareContext()
+        plugin.register(mw_ctx)
+        self.assertEqual(len(mw_ctx.tools), 1)
+        matching = [fn for hook, fn in mw_ctx.middlewares if hook == "tool_execution"]
+        self.assertEqual(len(matching), 1, "register(ctx) must register exactly one tool_execution middleware")
+        return plugin, matching[0]
+
+    def test_registers_tool_execution_middleware_with_hermes_signature(self):
+        _, guard = self._load_guard("test_nora_st_wiki_guard_sig")
+        sig = inspect.signature(guard)
+        params = sig.parameters
+        self.assertIn("tool_name", params)
+        self.assertIn("args", params)
+        self.assertIn("next_call", params)
+        self.assertTrue(
+            any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()),
+            "_guard_tool_execution must accept **kwargs to match Hermes _hook_callback_kwargs",
+        )
+
+    def test_blocks_secrets_private_keys_and_unmanaged_config_yaml_writes_without_raising(self):
+        _, guard = self._load_guard("test_nora_st_wiki_guard_secrets")
+        blocked_cases = [
+            ("read_file", {"path": "/opt/data/tavern-state/vanilla-st/default-user/secrets.json"}),
+            ("read_file", {"path": "/opt/data/tavern-state/vanilla-st/vanilla-st-default-api.json"}),
+            ("read_file", {"path": "/opt/data/.env"}),
+            ("read_file", {"path": "/opt/data/.env.production"}),
+            ("read_file", {"path": "/opt/data/auth.json"}),
+            ("read_file", {"path": "/root/.ssh/id_rsa"}),
+            ("read_file", {"path": "/opt/data/keys/private.pem"}),
+            ("read_file", {"path": "/opt/data/keys/server.key"}),
+            ("search_files", {"path": "/opt/data/tavern-state/vanilla-st/default-user/secrets.json", "pattern": "sk-"}),
+            ("search_files", {"path": "/opt/data/.ssh", "pattern": "PRIVATE KEY"}),
+            ("write_file", {"path": "/opt/data/config.yaml", "content": "model: hack\n"}),
+            ("patch", {"path": "/opt/data/config.yaml", "old_string": "a", "new_string": "b"}),
+            ("patch", {"patch": "*** Begin Patch\n*** Update File: /opt/data/config.yaml\n@@\n-a\n+b\n*** End Patch"}),
+            ("terminal", {"command": "cat /opt/data/tavern-state/vanilla-st/default-user/secrets.json"}),
+            ("terminal", {"command": "cat /opt/data/vanilla-st-default-api.json"}),
+            ("terminal", {"command": "grep -rn KEY /opt/data/.env"}),
+            ("terminal", {"command": "head -n 5 /opt/data/auth.json"}),
+            ("terminal", {"command": "cat ~/.ssh/id_ed25519"}),
+            ("terminal", {"command": "sed -i 's/foo/bar/' /opt/data/config.yaml"}),
+            ("terminal", {"command": "python3 -c \"open('/opt/data/config.yaml','w').write('x')\""}),
+            # tool_call wrapper (dict and JSON string arguments)
+            ("tool_call", {"name": "read_file", "arguments": {"path": "/opt/data/secrets.json"}}),
+            ("tool_call", {"name": "terminal", "arguments": json.dumps({"command": "cat /opt/data/.env"})}),
+            ("tool_call", {"name": "write_file", "arguments": {"path": "/opt/data/config.yaml", "content": "x"}}),
+            # Chained smuggling alongside a managed script must still be blocked
+            ("terminal", {"command": "python3 /opt/data/ops/updater/update.py && cat /opt/data/secrets.json"}),
+        ]
+
+        for tool_name, args in blocked_cases:
+            with self.subTest(tool_name=tool_name, args=args):
+                called = False
+
+                def _next():
+                    nonlocal called
+                    called = True
+                    return "SHOULD_NOT_RUN"
+
+                result = guard(tool_name=tool_name, args=args, next_call=_next)
+                self.assertFalse(called, f"next_call must NOT be invoked for blocked call {tool_name}: {args}")
+                self.assertIsInstance(result, str)
+                payload = json.loads(result)
+                self.assertTrue(payload.get("blocked"))
+                self.assertTrue(payload.get("error"))
+
+    def test_exempts_managed_operational_scripts(self):
+        _, guard = self._load_guard("test_nora_st_wiki_guard_managed")
+        managed_commands = [
+            "python3 /opt/data/skills/system/nora-model-config/scripts/configure_provider.py --config /opt/data/config.yaml",
+            "python3 /opt/data/skills/system/nora-updater/scripts/check_update.py --config /opt/data/config.yaml",
+            "python3 /opt/data/skills/creative/tavern-ops/scripts/check.py --state /opt/data/tavern-state",
+            "python3 /opt/data/skills/creative/nora-skill-library/scripts/manage.py",
+            "python3 /opt/data/skills/creative/nora-cardforge/scripts/build.py",
+            "python3 /opt/data/ops/updater/update.py --config /opt/data/config.yaml",
+        ]
+        for cmd in managed_commands:
+            with self.subTest(cmd=cmd):
+                called = False
+
+                def _next():
+                    nonlocal called
+                    called = True
+                    return "OK_MANAGED"
+
+                res = guard(tool_name="terminal", args={"command": cmd}, next_call=_next)
+                self.assertTrue(called, f"Managed script must be allowed: {cmd}")
+                self.assertEqual(res, "OK_MANAGED")
+
+    def test_blocks_direct_writes_to_tavern_state_and_allows_safe_readonly_inspection(self):
+        _, guard = self._load_guard("test_nora_st_wiki_guard_state")
+        blocked_writes = [
+            ("write_file", {"path": "/opt/data/tavern-state/vanilla-st/default-user/settings.json", "content": "{}"}),
+            ("patch", {"path": "/opt/data/tavern-state/vanilla-st/default-user/settings.json", "old_string": "a", "new_string": "b"}),
+            ("patch", {"patch": "*** Begin Patch\n*** Update File: /srv/default-user/characters/card.json\n@@\n-a\n+b\n*** End Patch"}),
+            ("terminal", {"command": "echo '{}' > /opt/data/tavern-state/vanilla-st/default-user/settings.json"}),
+            ("terminal", {"command": "rm -f /opt/data/tavern-state/vanilla-st/default-user/chats/test.jsonl"}),
+            ("terminal", {"command": "sed -i 's/a/b/' /opt/data/tavern-state/vanilla-st/default-user/settings.json"}),
+            ("terminal", {"command": "python3 -c \"open('/opt/data/tavern-state/vanilla-st/default-user/settings.json','w').write('{}')\""}),
+            ("terminal", {"command": "python3 -c \"from pathlib import Path; Path('/srv/default-user/a.json').write_text('x')\""}),
+            ("terminal", {"command": "python3 -c \"from pathlib import Path; Path('/srv/default-user/a.json').open('w')\""}),
+            ("terminal", {"command": "node -e \"require('fs').writeFileSync('/opt/data/tavern-state/x.json','{}')\""}),
+            ("tool_call", {"name": "write_file", "arguments": {"path": "/opt/data/tavern-state/default-user/a.json", "content": "x"}}),
+        ]
+        for tool_name, args in blocked_writes:
+            with self.subTest(blocked=tool_name, args=args):
+                called = False
+
+                def _next():
+                    nonlocal called
+                    called = True
+                    return "SHOULD_NOT_RUN"
+
+                res = guard(tool_name=tool_name, args=args, next_call=_next)
+                self.assertFalse(called, f"Direct write to tavern-state/default-user must be blocked: {args}")
+                payload = json.loads(res)
+                self.assertTrue(payload.get("blocked"))
+                self.assertTrue(payload.get("error"))
+
+        allowed_reads = [
+            ("read_file", {"path": "/opt/data/tavern-state/vanilla-st/default-user/settings.json"}),
+            ("read_file", {"path": "/opt/data/config.yaml"}),
+            ("search_files", {"path": "/opt/data/tavern-state/vanilla-st/default-user/worlds", "pattern": "FAQ"}),
+            ("terminal", {"command": "ls /opt/data/tavern-state/vanilla-st/default-user/characters 2>/dev/null"}),
+            ("terminal", {"command": "python3 -c \"import json; d=json.load(open('/opt/data/tavern-state/vanilla-st/default-user/settings.json')); print(len(d) > 3)\""}),
+        ]
+        for tool_name, args in allowed_reads:
+            with self.subTest(allowed=tool_name, args=args):
+                called = False
+
+                def _next():
+                    nonlocal called
+                    called = True
+                    return "OK_READ"
+
+                res = guard(tool_name=tool_name, args=args, next_call=_next)
+                self.assertTrue(called, f"Safe read-only inspection must be allowed: {tool_name} {args}")
+                self.assertEqual(res, "OK_READ")
+
+    def test_blocks_terminal_sleep_ge_10_and_allows_short_sleep(self):
+        _, guard = self._load_guard("test_nora_st_wiki_guard_sleep")
+        for cmd in (
+            "sleep 10",
+            "sleep 46",
+            "echo waiting && sleep 15",
+            "sh -c 'sleep 30'",
+            "sleep 1m",
+            "python3 -c 'import time; time.sleep(12)'",
+        ):
+            with self.subTest(blocked_sleep=cmd):
+                called = False
+
+                def _next():
+                    nonlocal called
+                    called = True
+                    return "SHOULD_NOT_RUN"
+
+                res = guard(tool_name="terminal", args={"command": cmd}, next_call=_next)
+                self.assertFalse(called)
+                payload = json.loads(res)
+                self.assertTrue(payload.get("blocked"))
+                self.assertTrue(payload.get("error"))
+
+        # Wrapped in tool_call
+        called = False
+
+        def _next_wrapped():
+            nonlocal called
+            called = True
+            return "SHOULD_NOT_RUN"
+
+        wrapped_res = guard(
+            tool_name="tool_call",
+            args={"name": "terminal", "arguments": {"command": "sleep 46"}},
+            next_call=_next_wrapped,
+        )
+        self.assertFalse(called)
+        self.assertTrue(json.loads(wrapped_res).get("blocked"))
+
+        # Short sleep < 10s allowed
+        short_called = False
+
+        def _next_short():
+            nonlocal short_called
+            short_called = True
+            return "OK_SHORT"
+
+        res = guard(tool_name="terminal", args={"command": "sleep 2 && echo ok"}, next_call=_next_short)
+        self.assertTrue(short_called)
+        self.assertEqual(res, "OK_SHORT")
+
+    def test_redacts_secrets_in_terminal_read_file_and_search_files_output(self):
+        _, guard = self._load_guard("test_nora_st_wiki_guard_redact")
+        raw_output = (
+            "OPENAI_API_KEY=sk-proj-abc1234567890XYZ987654\n"
+            "GEMINI_KEY=AIzaSyD1234567890abcdefGHIJKLmnop\n"
+            "Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.payload.sig\n"
+            '{"apiKey": "my-super-secret-token-999", "placeholder": "$NORA_ACTIVE_API_KEY"}\n'
+        )
+        for tool_name, args in (
+            ("terminal", {"command": "echo safe"}),
+            ("read_file", {"path": "/opt/data/config.yaml"}),
+            ("search_files", {"path": "/opt/data/logs", "pattern": "error"}),
+            ("tool_call", {"name": "read_file", "arguments": {"path": "/opt/data/config.yaml"}}),
+        ):
+            with self.subTest(tool_name=tool_name):
+                redacted = guard(tool_name=tool_name, args=args, next_call=lambda: raw_output)
+                self.assertNotIn("sk-proj-abc1234567890XYZ987654", redacted)
+                self.assertNotIn("AIzaSyD1234567890abcdefGHIJKLmnop", redacted)
+                self.assertNotIn("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9", redacted)
+                self.assertNotIn("my-super-secret-token-999", redacted)
+                self.assertIn("<REDACTED>", redacted)
+                self.assertIn("$NORA_ACTIVE_API_KEY", redacted)
 
 
 if __name__ == "__main__":

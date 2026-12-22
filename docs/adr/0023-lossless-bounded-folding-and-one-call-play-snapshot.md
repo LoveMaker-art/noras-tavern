@@ -1,50 +1,51 @@
-# ADR 0023: 通用无损体积折叠、去 CSS 富文本提纯、一步四层导玩快照与快慢反馈双轨
+# ADR 0023: 通用无损体积折叠、五载体一步导玩快照、免明文副 API、一步预设手术与程序级安全铁闸
 
 日期：2026-12-22
 状态：Accepted
 
 ## 背景
 
-在实测机真实社区重卡与复杂重预设回放中（如含 `14KB` HTML/万字 `<style>` 导航页 + 15 个备用开场 + 47 条世界书与 `92KB` `originalData` 的卡片、含 `215KB` `originalData` 与 jsDelivr 外部全屏界面的卡片，以及 `724KB` 带 `SPreset`/`tavern_helper` 脚本的社区重预设），导卡后询问“怎么开局 / 为什么没有正文 / 有什么开关”暴露出四类跨层根因：
+在实测机真实社区重卡与复杂重预设回放中（如含 `14KB` HTML/万字 `<style>` 导航页 + 15 个备用开场 + 47 条世界书与 `92KB` `originalData` 的卡片、含 `215KB` `originalData` 与 jsDelivr 403 外链 1.07MB React 单页手机前端的卡片、无 `creator_notes` 纯内嵌 `[界面]` 正则卡，以及 `124 ~ 265` 块带 `SPreset`/`tavern_helper` 脚本的社区超大预设），导卡后导玩、副 API 代配与大预设精调暴露出五类跨层根因：
 
-1. **旁路巨型字段触发 `>50KB` 宿主溢出落盘**：`st.worldbook.inspect` 仅裁剪 `entries`，未折叠同级 `originalData`，单条 `uid` 精确读取仍返回 `128KB ~ 219KB` 撞穿宿主 `50KB` 上限写入 `/opt/data/cache/spillover/`，迫使 Agent 连开多次 `terminal` Python 解析临时文件。
-2. **HTML/CSS 遮挡核心文字、浅层列表假 `0` 与外网反编译**：`/api/characters/all` 浅层返回导致 `st.character.list` 将 15 个备用开场误报为 `0`、`firstMesPreview` 误报为空；`st.character.inspect` 截断前 800 字全落在 `<style>` CSS 变量内迫使二次拉取 46KB 源码；遇到外部 CDN 全屏前端卡片时，Agent 误用 `web_extract` 爬取远程 JS 并写 Python 反编译，同时翻遍世界书剧透了面向 AI 的幕后隐藏真相。
-3. **聊天运行态与重预设扩展失明**：`st.chat.read_recent` 丢弃消息楼层 `extra` 与第三方预设状态，无法一眼看穿空正文/`dummy` 占位、未渲染自定义 XML 标签与模式冲突；`st.preset.inspect` 默认倒出 `37,000+` 字全量提示词触发中途上下文压缩冻结，却截断了 `extensions` 内嵌脚本。
-4. **多轮串行拼图与同步重施工导致 `65s ~ 389s` 死寂超时**：单次导玩与四层排障需串行调用 6 轮以上不同只读工具且无中间反馈，而定制多条美化正则并逐条 `dry_run` 试跑在主会话同步阻塞近 6 分钟。
+1. **旁路巨型字段与 `st.preset.inspect` 截断触发 `>50KB` 宿主溢出落盘**：`st.worldbook.inspect` 仅裁剪 `entries` 未折叠 `originalData`，而 `st.preset.inspect` 早期 `promptDirectory` 硬截前 `40` 块迫使模型调用 `full: true` 撞穿 `50KB` 落盘 `/opt/data/cache/spillover/`。
+2. **五类玩法载体分散且外链 CDN/无 `creator_notes` 卡失明**：浅层 `/api/characters/all` 将多开场误报为 `0`；HTML/CSS 遮挡正文；社区卡的作者说明/FAQ 常藏于 `disable: true` 世界书条目、内嵌 `[界面]` 正则 HTML、`tavern_helper` 二维元组 `[["scripts",...],["variables",...]]` 或打包在外部 React `<script>` 字符串字面量内（且 `cdn.jsdelivr.net` 超过 50MB 仓库返回 `403`）；长会话压缩裁掉技能正文后基础只读工具缺提醒。
+3. **角色卡小手机“副 API”缺免明文写入通路**：`st.variables.manage` 此前仅支持 `global`/`local`，不支持读写 `card.data.extensions.tavern_helper.variables`（对象与二维元组双形态），也缺乏服务端安全凭据占位代填。
+4. **百块大预设精调缺一步原子手术与完整思考链会诊**：`st.chat.read_recent` 仅返回短截思考链预览；`st.preset.save` 缺乏单块局部词句替换与批量预设正则开关，且 `st.regex.manage(preset_upsert)` 要求重传整段 `replaceString`，导致关多条预设正则连调撞限流并触发 `terminal("sleep 46")` 超时。
+5. **死板 3 项异步白名单与缺少程序级安全铁闸**：将 `delegate_task` 锁死在 3 项任务导致耗时 `>25~30s` 的百块陌生大预设深拆卡死前台；若为约 10% 未知非标长尾卡包放开只读脚本兜底，仅靠提示词无法从代码层物理锁死密钥、宿主 `config.yaml`、`tavern-state` 写盘与 `sleep >= 10`。
 
 ## 决策
 
-延续 [ADR 0017](0017-hermes-native-context-hygiene-and-lossless-soul-upgrade.md)、[ADR 0021](0021-background-heavy-delegation-and-typed-st-settings.md) 与 [ADR 0022](0022-vanilla-st-baseline-parity-and-three-layer-skill-purification.md)，在 `st-mcp` 与 `nora/` 之间建立“通用无损折叠底座 + 一步四层快照 + 原生快慢双轨”架构：
+延续 [ADR 0017](0017-hermes-native-context-hygiene-and-lossless-soul-upgrade.md)、[ADR 0021](0021-background-heavy-delegation-and-typed-st-settings.md) 与 [ADR 0022](0022-vanilla-st-baseline-parity-and-three-layer-skill-purification.md)，在 `st-mcp` 与 `nora/` 之间建立“通用无损折叠 + 五载体快照 + 免明文角色变量 + 一步预设原子手术 + 按耗时动态异步 + `tool_execution` 安全铁闸”闭环：
 
-1. **抽离纯函数通用数据清洗与折叠深模块 `nora-mcp/src/st/bounded-fold.ts`**：
-   - **脱敏后无损键保留与 `<= 12,000` 字符递归体积折叠**：所有只读检查出口先经 `stripSensitiveFields`/`redactSecrets` 脱敏，再按子树体积从大到小自动将非焦点大节点折叠为 `{ folded: true, type, totalChars, preview, path }`（默认预算 `12,000` 字符，安全有界上限 `24,000` 字符，`full: true` 除外），保留未知业务键名而不手工维护删字段白名单，物理消灭 `>50KB` 宿主溢出文件；
-   - **线性无回溯可见文本提纯**：以线性扫描剥离 `<style>`/`<script>`/`<noscript>`/`<template>` 与 HTML 标签（严防 ReDoS），产出纯可见文字 `visibleText`、界面形态标记 `uiKind`（`"plain"` | `"inline-html"` | `"external-webapp"`）与 `externalUrls`；
-   - **内存只读安全 `jsonPath` 点读**：仅在已脱敏内存对象上寻址，硬拒 `__proto__`/`constructor`/`prototype` 等原型链污染键，路径不存在时抛出 `NORA_JSON_PATH_NOT_FOUND` 并返回顶层可用键提示；
-   - **轻量本地 PNG 元数据水合**：`st.character.list` 以有界并发（`<= 8`）扫描本地 PNG `tEXt`/`zTXt`/`iTXt` 块，补齐浅层 `/api/characters/all` 缺失的 `alternateGreetingCount` 与去 CSS `firstMesPreview`。
-2. **升级既有只读面并新增第 96 个工具 `st.play.snapshot`（12 域 96 工具）**：
-   - `st.worldbook.{inspect,entries}` 默认折叠 `data.originalData` 等巨型同级字段并支持 `jsonPath`；`st.character.inspect` 增量返回去 CSS `visibleTextSummary`/`uiKind`/`externalUrls` 与 `jsonPath`；
-   - `st.chat.read_recent` 保留首行 `chatMetadata` 折叠摘要与每条消息的有界脱敏 `runtimeMeta`（`isEmptyText`、`isPlaceholderLike`、`unrenderedTags`、`swipeId`/`swipeCount`、`model`/`api`、`hasReasoning`/`reasoningChars`/`reasoningPreview` 及第三方扩展 `customExtra`）；
-   - `st.preset.inspect` 与 `st.config.inspect` 默认 L1 收敛至 `<= 12,000` 字符，返回核心采样/上下文/`function_calling`/后处理开关、未填占位告警、紧凑 `promptDirectory` 与通用 `extensionsSummary`（覆盖 `tavern_helper.scripts`、`regex_scripts` 与 `SPreset` 等任意扩展），并新增 `extensionKey`、`scriptName`、`query`、`jsonPath` 四类 L2 点读；同时修复 `buildOpenAiPresetOaiPatch`（目标预设未声明 `extensions`/`function_calling`/`custom_prompt_post_processing`/`assistant_prefill`/`assistant_impersonation`/`continue_prefill` 时显式重置为 `{}`/`false`/`""`，杜绝重脚本预设残留 `SPreset` 跨预设串染）并为 `st.preset.save` 新增可选 `basePresetName`（`"Default"` 产出零扩展 12 块干净底板并保留较大上下文/回复上限；指定已装预设名则从磁盘干净克隆并在 `openai` 下原子继承 `preset_allowed_regex.openai` 与 `tavern_helper.script.{enabled,popuped}.presets` 白名单）；
-   - 新增只读工具 `st.play.snapshot`（注册于 `READ_TOOLS`、`server.ts`、`nora.control_map`、`nora.config_locations`）：自动锁定目标角色（`avatar` → 最新活跃聊天 → 最新导入卡，附 `recentCandidates`），在 `<150ms`、`<= 12,000` 字符内一次返回卡面开局区（完整 `creatorNotes <= 2,000` 字、去 CSS `firstGreeting <= 2,400` 字、最多 20 页 `alternateGreetings` 页码与可见首句）、组件就绪区（`runtimeReadiness` + 正则/脚本清单 + `externalUrls`）、世界书防剧透目录区（全条目 `{ uid, title, triggerMode, enabled, keysPreview }` 剥除冗余 HTML 注释块 + 仅已启用常驻基础规则预览，默认不展开 `constant: false` 触发剧情正文）及当前牌局连接预设区（最新 2 条聊天含 `runtimeMeta` + 连接模型 + 生效预设摘要）。
-3. **`nora/` 一步导玩防剧透、末尾回声解绑与首跳必发无图标接话（零改 ClawChat 显示配置）**：
-   - 不篡改 ClawChat 官方受管的 `output_visibility: normal`（`hermes_context_hygiene.py` 保持零改动），直接利用其默认开启的 `interim_assistant_messages: true`，并同步更新 `nora/plugins/nora-voice-echo/__init__.py`（保持 `<= 120` 字与实时 `SOUL.md` 称呼提取，解除“无论闲聊还是办正事都先给结论”对首跳接话的压制，改为“凡需调工具查改先顺手接一句无状态图标短话，办完或闲聊先给结论、追问再展开”）；
-   - `nora/AGENTS.md`（严守 `<= 30` 行 / `<= 2,200` 字 / 零 `st-kb` 文件名 / 零具体 `st.*` 工具名）与 `tavern` 技能收口为硬约束：凡需调工具查酒馆导玩、排报错或改预设/世界书/设置（含首步先调 `skill_view`/`tool_describe`/`st_wiki_search`），本轮第 1 次发起工具调用同轮必须先附 1 句无状态图标（严禁 `⏳`/`🔄`/`⚠`/`ℹ` 前缀，每轮限开头 1 句，纯闲聊或仅末尾记 `memory` 不发）自然接话气泡；导玩与站内排障首轮直调 `st.play.snapshot`（最多 1 次 L2 点读，1~2 轮早停收敛）；新建干净预设替代报错重预设必传 `basePresetName: "Default"`，社区预设另存微调传 `basePresetName: "<原预设名>"`；严禁导玩剧透幕后隐藏真相、严禁用 `web_extract`/`curl` 反编译外部 CDN 前端代码、严禁用 `terminal` Python/Shell 解析酒馆数据或 `cache/spillover`/`cache/web`；确认后的多条美化正则定制编写与 `dry_run` 试跑纳入 `<= 400` 字单层 `delegate_task` 后台异步交办（单条现成正则开关仍由主会话直调）。
+1. **纯函数折叠底座 `nora-mcp/src/st/bounded-fold.ts` 与五载体提取深模块 `nora-mcp/src/st/card-guide-extractor.ts`**：
+   - **无损键保留与有界折叠**：所有只读出口先脱敏再按子树体积从大到小折叠为 `{ folded: true, type, totalChars, preview, path }`（默认 `<= 12,000` 字符，安全上限 `<= 24,000` 字符，`st.preset.inspect(full: true)` 封顶 `<= 36,000` 字符），线性扫描去 `<style>`/`<script>`/HTML 产出 `visibleText`/`uiKind`/`externalUrls`，支持防原型链污染的内存 `jsonPath` 点读（不存在抛 `NORA_JSON_PATH_NOT_FOUND`）；`st.character.list` 有界并发（`<= 8`）水合真实 `alternateGreetingCount` 与去 CSS `firstMesPreview`；
+   - **五载体零剧透提取（`card-guide-extractor.ts` 接入 `st.play.snapshot` 与 `inspection-plane.ts`，总回包仍 `<= 12,000` 字符）**：① 卡面 `creatorNotes` + 去 CSS 开局与 20 页备用开场；② 世界书防剧透目录 + 不受 `disable: true/false` 限制的作者元说明/FAQ `authorGuides`（严格屏蔽剧情/幕后底牌正文）；③ 兼容 `tavern_helper` 对象与二维元组数组双形态，从内嵌 `regex_scripts` 与 `tavern_helper.scripts` 提取 `embeddedUiGuides`、`tagProtocols`（`<content>`/`<options>`/`<SUOT>`/`<StatusData>` 等）、`persistenceSignals` 与脱敏 `characterVariablesSummary`；④ SSRF 安全服务端外链 `https://` 前端应用摘要 `externalAppDigest`（过滤字体/图片/基础库如 `MagVarUpdate`/`mvu_zod`，硬拒非 `https:`、内嵌凭据、localhost 及环回/私网/链路本地/元数据 IP；单应用 `<= 4s`、`<= 1.5MB`、5 分钟缓存；`cdn.jsdelivr.net/gh/<owner>/<repo>@<ref>/<path>` 遇 `403/404` 自动回退 `raw.githubusercontent.com/<owner>/<repo>/<ref>/<path>`；同时提取 HTML 可见正文与 `<script>` 中文说明书/`FAQ Q1..Q9`/深度建议/标签协议/配置键，壳页最多跟进 1 个同源相对 `./assets/*.js`，离线静默降级不抛错）；⑤ `st.character.inspect` 与 `st.worldbook.entries` L1 返回 1 行抗压缩 `playGuideHint`。
+2. **角色变量读写、服务端免明文主/副 API 占位与百块大预设一步原子手术（12 域 96 工具）**：
+   - `st.variables.manage`：`scope` 扩展为 `"global" | "local" | "character"`（`character` 读写删 `card.data.extensions.tavern_helper.variables`，无损兼容对象与二维元组双形态并保留 `scripts`，对象形态 `delete` 使用 ST `1.19.1` `/api/characters/merge-attributes` 的 `__@@UNSET@@__` 哨兵删键，写前零密钥快照 + 回读校验）；服务端内存解析 `"$NORA_ACTIVE_API_URL"`（`http://api.clawling.io` 自动升 `https://`）、`"$NORA_ACTIVE_API_KEY"`（直读 `secrets.json` / `vanilla-st-default-api.json`，缺失抛 `NORA_ACTIVE_API_KEY_UNAVAILABLE`）、`"$NORA_ACTIVE_API_MODEL"`、`"$NORA_ACTIVE_API_SOURCE"` 并提供 `allowSecretWrite?: boolean` 支持玩家自备独立副 Key；快照、回执与 `get` 一律脱敏为 `"<REDACTED>"`；
+   - `st.preset.inspect`：默认 L1 `promptDirectory` 扩展至最多 **`400` 块**全量列出（`>60` 块省略单行 `preview` 使 `265` 块预设 `<= 16,000` 字符），新增 `promptOffset` + `promptLimit`（`1..50`）分页点读，`full: true` 封顶 `<= 36,000` 字符物理消灭 `>50KB` 溢出；继续保留 `extensionsSummary` 与 `extensionKey`/`scriptName`/`query`/`jsonPath` L2 点读；
+   - `st.preset.apply` / `st.preset.save`：经 `buildOpenAiPresetOaiPatch` 显式清零未声明的 `extensions`/`function_calling`/预填充残留；`st.preset.save` 在 `basePresetName`（`"Default"` 12 块干净底板或社区预设磁盘克隆 + 自动继承 `preset_allowed_regex.openai` 与 `tavern_helper.script.{enabled,popuped}.presets` 双白名单）基础上，新增一步原子参数 **`promptPatches`**（按 `identifier` 做精确 `find`/`replace` 与可选 `name`/`role`/`enabled` 同步，未命中抛 `NORA_PROMPT_PATCH_TARGET_NOT_FOUND`）、**`presetRegexPatch`**（`enable`/`disable`/`delete`/`clearAll` 按 `id`/`scriptName` 批量改预设正则，不触发角色卡重前端拦截）与 **`removeExtensionKeys`**；`st.regex.manage(preset_upsert)` 命中既有预设正则支持仅传局部字段（如 `disabled: true`）更新；
+   - `st.chat.read_recent`：保留 `chatMetadata` 与每条消息 `runtimeMeta`，并新增可选 **`includeReasoning?: boolean`**（默认 `false`，开启后在 `<= 12,000` 字符总预算内为最新 1~2 条含思考链消息透出有界脱敏 `runtimeMeta.reasoning`）。
+3. **按耗时动态异步路由、首跳无图标接话与 `nora-st-wiki` `tool_execution` 程序级安全铁闸**：
+   - 不篡改 ClawChat 受管的 `output_visibility: normal`（`hermes_context_hygiene.py` 保持零改动），直接利用 `interim_assistant_messages: true` 与 `nora-voice-echo` 协同保证每次动工具首跳必发 1 句无状态图标自然接话气泡；
+   - 撤除 `nora/AGENTS.md`（严守 `<= 30` 行 / `<= 2,200` 字 / 零 `st-kb` 文件名 / 零具体 `st.*` 工具名）与 `tavern` 技能中死板的 3 项异步白名单，改按预计耗时动态分流：`<= 15~20s` 轻快查改主会话直调快回；预计 `> 25~30s` 的多步重活（陌生百块大预设深度拆解手术、多卡体检、多条美化正则定制编写与 `dry_run` 试跑、整卡新建/大润色、外网装扩展或非标卡深查）经 `<= 400` 字单层 `delegate_task` 后台异步交办并主动回推；同时为约 10% 非标卡包开放 `<= 2` 步受控只读脚本兜底；
+   - 在已部署纯标准库受管插件 `nora/plugins/nora-st-wiki/__init__.py` 中注册 `ctx.register_middleware("tool_execution", _guard_tool_execution)`（参数严格匹配 Hermes `_hook_callback_kwargs`：`tool_name, args=None, next_call=None, **kwargs`，穿透检查 `tool_call` 包装调用；拦截时直接 `return` 错误 JSON 字符串且绝不 `raise Exception` 防 Hermes `_run_execution_chain` fail-open 吞异常放行）：硬拦 `secrets.json`/`vanilla-st-default-api.json`/`.env`/`.env.*`/`auth.json`/`.ssh/`/私钥及非受管脚本直改 `config.yaml`（精确豁免 `skills/system/{nora-model-config,nora-updater}/scripts/`、`skills/creative/{tavern-ops,nora-skill-library,nora-cardforge}/scripts/`、`ops/` 受管运维脚本），硬拦 `write_file`/`patch` 与带写动作 `terminal` 直改 `tavern-state`/`default-user`，硬拦 `terminal` `sleep >= 10`，并对 `terminal`/`read_file`/`search_files` 输出统一脱敏密钥为 `<REDACTED>`。
 
 ## 备选方案
 
-1. **在各工具手工 `delete originalData` 并硬编码识别 `SPreset` / `catgod_oracle`**：
-   - 未采用原因：属于被动点状补丁，社区卡或预设新增任意大体积扩展键仍会再次触发 `>50KB` 溢出或失明。
-2. **强改 ClawChat `config.yaml` 为 `output_visibility: full` 或 `tool_progress: "all"`**：
-   - 未采用原因：会被 ClawChat 插件升级覆盖，且向普通玩家裸露底层推理块与工具名破坏故事酒馆沉浸感；原生 `interim_assistant_messages: true` 已能以无图标自然气泡解决首响反馈。
-3. **将所有导玩与排障统一派发给 `delegate_task` 后台子任务**：
-   - 未采用原因：单步 `st.play.snapshot` 已将常规导玩与四层排障收敛至 `10 ~ 18s`，绕道子任务反而引入派单与唤醒双倍开销，违背玩家即时开局心流。
+1. **针对特定卡片硬编码 `subApi` 字段名或特定预设积木 ID**：
+   - 未采用原因：换一张未知社区卡或超大预设即失效，违背通用平台能力原则。
+2. **仅靠提示词约束安全而不加程序级 `tool_execution` 中间件，或在中间件中 `raise Exception` 拦截**：
+   - 未采用原因：放开 10% 只读脚本兜底后，纯提示词无法物理兜住密钥与 ST 状态文件；经核查 Hermes `middleware.py` `_run_execution_chain`，在调用 `next_call` 前抛异常会被视作中间件故障吞掉并 fail-open 放行原工具，因此必须直接返回结构化错误 JSON 字符串。
+3. **强改 ClawChat `config.yaml` 为 `output_visibility: full` 或将所有任务统一派发后台子任务**：
+   - 未采用原因：会被 ClawChat 升级覆盖并裸露内部工具细节；常规 `<= 15~20s` 轻活主会话直调更贴合玩家即时开局心流。
 
 ## 后果
 
-- **收益**：物理消除 `>50KB` 工具溢出临时文件与 `terminal` Python 扒盘；复杂社区卡导玩与重预设/无正文四层排障收敛为首轮 1 次 `st.play.snapshot`（最多补 1 次 L2 点读），实现准确零剧透导玩、穿透万字 CSS 提纯文字与重度多正则施工后台异步不阻塞。
-- **代价与风险**：`st.character.list` 需读取本地 PNG 元数据头（已通过有界并发 `<= 8` 与纯 chunk 扫描控制内存与 I/O）；`st.play.snapshot` 需在 `12,000` 字符预算内平衡四层信息密度（已通过分层优先级预算与递归折叠器兜底）。
+- **收益**：物理消除 `>50KB` 溢出文件与 `sleep 46` 死等；五类社区复杂卡（含 jsDelivr 403 外链单页 React 卡与纯内嵌正则卡）一步零剧透导玩、任意卡片副 API 免明文一键代填、高达 400 块大预设全目录透视与一步原子手术、按耗时快慢异步双轨与代码级宿主安全铁闸全部闭环。
+- **代价与风险**：服务端外链提取需严格防 SSRF 与慢源拖垮快照（已通过仅 `https:`、DNS/IP 校验、单应用 `<= 4s`/`<= 1.5MB`、5 分钟缓存与静默降级兜底）；`tool_execution` 中间件需在防绕过与豁免合法只读检查/受管脚本之间保持精确边界（已通过分段解析与专项单测固化）。
 - **验证方式**：
-  - `npm --prefix nora-mcp run build && npm --prefix nora-mcp test && npm --prefix nora-mcp run test:integration`（覆盖 `st-play-snapshot-and-fold.test.mjs` 与真实 ST `1.19.1` 空白基线 96 工具集成门禁）；
-  - `node --test tests/core/nora-vanilla-st-skill.test.mjs tests/core/docs.test.mjs && npm test && node --test .githooks/tests/staged.test.mjs` 与全仓门禁 `node tooling/checks/core-source-gate.mjs`；
-  - 独立分支合前须在授权实测机 `诺拉（RP实测-17）` 完成两张真实百万字节社区重卡回归对比与子画像 A 零引导真人盲测。
-- **重新决策触发条件**：若未来宿主平台放宽/收紧工具回包上限、ClawChat 变更 `interim_assistant_messages` 投递策略，或 SillyTavern 上游引入新的角色卡/预设二进制封装格式时，需同步调整默认折叠预算与元数据提取器。
+  - `npm --prefix nora-mcp run build && npm --prefix nora-mcp test && npm --prefix nora-mcp run test:integration`；
+  - `python3 -m unittest tests/deployment/test_nora_st_wiki.py tests/deployment/test_nora_voice_echo.py`；
+  - `node --test tests/core/nora-vanilla-st-skill.test.mjs tests/core/docs.test.mjs && npm test && node --test .githooks/tests/staged.test.mjs` 与合前全仓门禁 `node tooling/checks/core-source-gate.mjs`；
+  - 独立分支合前须在重新初始化的授权实测机 `诺拉（RP实测-17）` 完成类脑同款全场景与未知新卡《仙尊美母录》/ 265 块《双人成行 V13.0》突击盲测。
+- **重新决策触发条件**：若未来宿主平台调整工具回包上限、Hermes 变更 `tool_execution` 中间件签名，或 SillyTavern 上游变更角色卡/预设存储结构时，需同步更新本方案。

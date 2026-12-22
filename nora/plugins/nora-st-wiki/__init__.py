@@ -4,6 +4,8 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
+import inspect
+import json
 import math
 import os
 from pathlib import Path
@@ -740,6 +742,432 @@ def _handle_st_wiki_search(args=None, **kwargs) -> str:
     )
 
 
+# ---------------------------------------------------------------------------
+# Code-level tool_execution safety guard & output secret redaction
+# ---------------------------------------------------------------------------
+
+_GUARDED_READ_TOOLS = frozenset({"read_file", "search_files"})
+_GUARDED_WRITE_TOOLS = frozenset({"write_file", "patch"})
+_GUARDED_OUTPUT_REDACT_TOOLS = frozenset({"terminal", "read_file", "search_files"})
+_SLEEP_LIMIT_SECONDS = 10.0
+
+_PATH_ARG_KEYS = (
+    "path",
+    "file_path",
+    "filepath",
+    "file",
+    "target",
+    "directory",
+    "dir",
+    "root",
+    "glob",
+    "file_glob",
+    "include",
+)
+_PATCH_BODY_KEYS = ("patch", "diff", "content")
+_PATCH_FILE_HEADER_RE = re.compile(
+    r"^(?:\*{3}\s+(?:Update|Add|Delete)\s+File:\s*|(?:\+\+\+|---)\s+(?:[ab]/)?)(.+?)\s*$",
+    re.MULTILINE,
+)
+
+_SECRET_PATH_PATTERNS = (
+    re.compile(r"(?:^|[/\\:\s\"'=])secrets\.json(?=$|[/\\:\s\"'&;|,])", re.I),
+    re.compile(r"(?:^|[/\\:\s\"'=])vanilla-st-default-api\.json(?=$|[/\\:\s\"'&;|,])", re.I),
+    re.compile(r"(?:^|[/\\:\s\"'=*])\.env(?:\.[A-Za-z0-9_.*-]+|\*)?(?=$|[/\\:\s\"'&;|,])", re.I),
+    re.compile(r"(?:^|[/\\:\s\"'=])auth\.json(?=$|[/\\:\s\"'&;|,])", re.I),
+    re.compile(r"(?:^|[/\\:\s\"'=~])\.ssh(?=$|[/\\:\s\"'&;|,])", re.I),
+    re.compile(
+        r"(?:^|[/\\:\s\"'=])(?:id_(?:rsa|ed25519|ecdsa|dsa)|[^/\\\s\"'=]+\.(?:pem|key|p12|pfx))(?=$|[/\\:\s\"'&;|,])",
+        re.I,
+    ),
+)
+
+_CONFIG_YAML_RE = re.compile(r"(?:^|[/\\:\s\"'=])config\.yaml(?=$|[/\\:\s\"'&;|,])", re.I)
+_TAVERN_STATE_RE = re.compile(r"(?:^|[/\\:\s\"'=])(?:tavern-state|default-user)(?=$|[/\\:\s\"'&;|,])", re.I)
+
+_MANAGED_SCRIPT_RE = re.compile(
+    r"(?:^|[/\\\s\"'])(?:"
+    r"skills/system/(?:nora-model-config|nora-updater)/scripts/|"
+    r"skills/creative/(?:tavern-ops|nora-skill-library|nora-cardforge)/scripts/|"
+    r"ops/|"
+    r"scripts/nora-instance\.py\b"
+    r")",
+    re.I,
+)
+
+_SHELL_WRITE_CMD_RE = re.compile(
+    r"(?:^|\s)(?:rm|mv|cp|tee|touch|mkdir|rmdir|truncate|chmod|chown|dd|ln|install)\b"
+)
+_INPLACE_EDIT_RE = re.compile(r"\b(?:sed|perl|awk)\b[^\n]*\s-[^\s]*i")
+_HARMLESS_REDIRECT_RE = re.compile(r"(?:\b[0-9]*>&[0-9]+|\b[0-9]*>>?\s*/dev/null\b)")
+_SHELL_REDIRECT_RE = re.compile(r"(?:^|[^<>0-9])(?:[0-9]*)?>>?(?!\s*&)")
+_SCRIPT_WRITE_API_RE = re.compile(
+    r"(?:"
+    r"\bopen\s*\([^)]*,\s*(?:mode\s*=\s*)?['\"][^'\"]*[wax+]|"
+    r"\.open\s*\(\s*(?:mode\s*=\s*)?['\"][^'\"]*[wax+]|"
+    r"(?<!stdout)(?<!stderr)\.(?:write_text|write_bytes|write|writelines|unlink|rmdir)\s*\(|"
+    r"\b(?:json|yaml)\.(?:dump|safe_dump)\s*\(|"
+    r"\bshutil\.(?:copy|copy2|copyfile|copytree|move|rmtree)\s*\(|"
+    r"\bos\.(?:remove|unlink|rename|replace|mkdir|makedirs|chmod|chown)\s*\(|"
+    r"\b(?:writeFile|writeFileSync|appendFile|appendFileSync|unlinkSync|rmSync|renameSync|copyFile|copyFileSync|createWriteStream|mkdirSync)\s*\("
+    r")"
+)
+
+_SHELL_SLEEP_RE = re.compile(
+    r"(?:^|[;&|\n\s\"'(])(?:(?:/[\w/.-]*/)?sleep)\s+((?:[0-9]+(?:\.[0-9]+)?[smhd]?\s*)+)",
+    re.I,
+)
+_SLEEP_ARG_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)([smhd]?)", re.I)
+_INLINE_SLEEP_RE = re.compile(r"\b(?:time|asyncio)\.sleep\s*\(\s*([0-9]+(?:\.[0-9]+)?)\s*\)")
+_SLEEP_MULTIPLIERS = {"": 1.0, "s": 1.0, "m": 60.0, "h": 3600.0, "d": 86400.0}
+
+_PEM_BLOCK_RE = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"
+)
+_TOKEN_PREFIX_RE = re.compile(
+    r"\b(?:sk-[A-Za-z0-9_-]{12,}|AIza[A-Za-z0-9_-]{16,}|gh[po]_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})\b"
+)
+_BEARER_RE = re.compile(r"(?i)(\bBearer\s+)[A-Za-z0-9._~+/=-]{8,}")
+_AUTH_HEADER_RE = re.compile(
+    r"(?i)((?:x-api-key|authorization)\s*[:=]\s*[\"']?)(?:Bearer\s+)?([A-Za-z0-9._~+/=-]{8,})([\"']?)"
+)
+_SENSITIVE_KV_RE = re.compile(
+    r"(?i)([\"']?[A-Za-z0-9_-]*(?:api[_-]?key|secret[_-]?key|access[_-]?token|refresh[_-]?token|"
+    r"auth[_-]?token|bearer[_-]?token|private[_-]?key|client[_-]?secret|api[_-]?secret|"
+    r"password|passwd)[\"']?\s*[:=]\s*[\"']?)([^\"'\s,;}\]]{6,})([\"']?)"
+)
+_SAFE_PLACEHOLDER_VALUES = frozenset({"<redacted>", "redacted", "true", "false", "null", "none", "undefined"})
+
+
+def _block_response(code: str, tool_name: str, message: str) -> str:
+    return json.dumps(
+        {
+            "blocked": True,
+            "error": code,
+            "tool": tool_name,
+            "message": message,
+        },
+        ensure_ascii=False,
+    )
+
+
+def _coerce_mapping(value) -> Mapping:
+    if isinstance(value, Mapping):
+        return value
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped.startswith("{"):
+            try:
+                parsed = json.loads(stripped)
+                if isinstance(parsed, Mapping):
+                    return parsed
+            except (ValueError, TypeError):
+                return {}
+    return {}
+
+
+def _unwrap_tool_invocation(tool_name, args) -> tuple[str, Mapping]:
+    eff_name = str(tool_name or "").strip()
+    eff_args = _coerce_mapping(args)
+    if eff_name == "tool_call":
+        inner_name = eff_args.get("name") or eff_args.get("tool_name")
+        if isinstance(inner_name, str) and inner_name.strip():
+            eff_name = inner_name.strip()
+            raw_inner = eff_args.get("arguments")
+            if raw_inner is None:
+                raw_inner = eff_args.get("args")
+            eff_args = _coerce_mapping(raw_inner)
+    return eff_name, eff_args
+
+
+def _matches_secret_path(text: str) -> bool:
+    return any(pattern.search(text) for pattern in _SECRET_PATH_PATTERNS)
+
+
+def _extract_file_targets(tool_name: str, args: Mapping) -> list[str]:
+    targets: list[str] = []
+    for key in _PATH_ARG_KEYS:
+        val = args.get(key)
+        if isinstance(val, str) and val.strip():
+            targets.append(val.strip())
+    if tool_name == "patch":
+        for key in _PATCH_BODY_KEYS:
+            val = args.get(key)
+            if isinstance(val, str) and val:
+                for match in _PATCH_FILE_HEADER_RE.finditer(val):
+                    candidate = match.group(1).strip()
+                    if candidate and candidate != "/dev/null":
+                        targets.append(candidate)
+    if tool_name == "search_files":
+        for key in ("pattern", "query"):
+            val = args.get(key)
+            if isinstance(val, str) and _matches_secret_path(val):
+                targets.append(val.strip())
+    return targets
+
+
+def _split_shell_segments(command: str) -> list[str]:
+    segments: list[str] = []
+    buf: list[str] = []
+    quote: str | None = None
+    escaped = False
+    idx = 0
+    length = len(command)
+    while idx < length:
+        ch = command[idx]
+        if quote:
+            buf.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\" and quote == '"':
+                escaped = True
+            elif ch == quote:
+                quote = None
+            idx += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            buf.append(ch)
+            idx += 1
+            continue
+        if ch in (";", "\n"):
+            seg = "".join(buf).strip()
+            if seg:
+                segments.append(seg)
+            buf = []
+            idx += 1
+            continue
+        if ch in ("&", "|") and idx + 1 < length and command[idx + 1] == ch:
+            seg = "".join(buf).strip()
+            if seg:
+                segments.append(seg)
+            buf = []
+            idx += 2
+            continue
+        if ch == "|":
+            seg = "".join(buf).strip()
+            if seg:
+                segments.append(seg)
+            buf = []
+            idx += 1
+            continue
+        buf.append(ch)
+        idx += 1
+    tail = "".join(buf).strip()
+    if tail:
+        segments.append(tail)
+    return segments
+
+
+def _strip_quoted_literals(segment: str) -> str:
+    out: list[str] = []
+    quote: str | None = None
+    escaped = False
+    for ch in segment:
+        if quote:
+            if escaped:
+                escaped = False
+            elif ch == "\\" and quote == '"':
+                escaped = True
+            elif ch == quote:
+                quote = None
+                out.append('"')
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            out.append('"')
+            continue
+        out.append(ch)
+    return "".join(out)
+
+
+def _is_managed_script_segment(segment: str) -> bool:
+    if "$(" in segment or "`" in segment:
+        return False
+    return bool(_MANAGED_SCRIPT_RE.search(segment))
+
+
+def _has_terminal_write_intent(segment: str) -> bool:
+    if _SCRIPT_WRITE_API_RE.search(segment):
+        return True
+    unquoted = _HARMLESS_REDIRECT_RE.sub(" ", _strip_quoted_literals(segment))
+    if _SHELL_REDIRECT_RE.search(unquoted):
+        return True
+    if _SHELL_WRITE_CMD_RE.search(unquoted):
+        return True
+    if _INPLACE_EDIT_RE.search(unquoted):
+        return True
+    return False
+
+
+def _has_forbidden_sleep(command: str) -> bool:
+    for match in _SHELL_SLEEP_RE.finditer(command):
+        total = 0.0
+        for num_str, unit in _SLEEP_ARG_RE.findall(match.group(1)):
+            total += float(num_str) * _SLEEP_MULTIPLIERS.get(unit.lower(), 1.0)
+        if total >= _SLEEP_LIMIT_SECONDS:
+            return True
+    for match in _INLINE_SLEEP_RE.finditer(command):
+        if float(match.group(1)) >= _SLEEP_LIMIT_SECONDS:
+            return True
+    return False
+
+
+def _redact_secret_text(text: str) -> str:
+    if not text:
+        return text
+    redacted = _PEM_BLOCK_RE.sub("<REDACTED>", text)
+    redacted = _TOKEN_PREFIX_RE.sub("<REDACTED>", redacted)
+    redacted = _BEARER_RE.sub(r"\1<REDACTED>", redacted)
+
+    def _replace_auth_header(match: re.Match) -> str:
+        val = match.group(2)
+        if val.lower() in _SAFE_PLACEHOLDER_VALUES or val.startswith("$NORA_ACTIVE_API_"):
+            return match.group(0)
+        return f"{match.group(1)}<REDACTED>{match.group(3)}"
+
+    redacted = _AUTH_HEADER_RE.sub(_replace_auth_header, redacted)
+
+    def _replace_kv(match: re.Match) -> str:
+        val = match.group(2)
+        if val.lower() in _SAFE_PLACEHOLDER_VALUES or val.startswith("$NORA_ACTIVE_API_"):
+            return match.group(0)
+        return f"{match.group(1)}<REDACTED>{match.group(3)}"
+
+    redacted = _SENSITIVE_KV_RE.sub(_replace_kv, redacted)
+    return redacted
+
+
+def _redact_result(value):
+    if isinstance(value, str):
+        return _redact_secret_text(value)
+    if isinstance(value, list):
+        return [_redact_result(item) for item in value]
+    if isinstance(value, dict):
+        return {k: _redact_result(v) for k, v in value.items()}
+    return value
+
+
+def _invoke_next(next_call, tool_name, args):
+    if not callable(next_call):
+        return None
+    try:
+        sig = inspect.signature(next_call)
+        positional = [
+            p
+            for p in sig.parameters.values()
+            if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+        ]
+        required = [p for p in positional if p.default is inspect.Parameter.empty]
+        if len(required) == 0:
+            return next_call()
+        if len(required) == 1:
+            return next_call(args)
+        return next_call(tool_name, args)
+    except (TypeError, ValueError):
+        return next_call()
+
+
+def _evaluate_tool_block(eff_name: str, eff_args: Mapping) -> str | None:
+    if eff_name in _GUARDED_READ_TOOLS or eff_name in _GUARDED_WRITE_TOOLS:
+        targets = _extract_file_targets(eff_name, eff_args)
+        for target in targets:
+            if _matches_secret_path(target):
+                return _block_response(
+                    "NORA_SECRET_ACCESS_BLOCKED",
+                    eff_name,
+                    "Direct access to secret files or private keys is blocked by host safety guard.",
+                )
+        if eff_name in _GUARDED_WRITE_TOOLS:
+            for target in targets:
+                if _CONFIG_YAML_RE.search(target):
+                    return _block_response(
+                        "NORA_HOST_CONFIG_WRITE_BLOCKED",
+                        eff_name,
+                        "Direct writes to config.yaml are blocked; use managed operational scripts.",
+                    )
+                if _TAVERN_STATE_RE.search(target):
+                    return _block_response(
+                        "NORA_TAVERN_STATE_WRITE_BLOCKED",
+                        eff_name,
+                        "Direct writes to tavern-state/default-user are blocked; use st-mcp transactional tools.",
+                    )
+        return None
+
+    if eff_name == "terminal":
+        command = ""
+        for key in ("command", "cmd", "script"):
+            val = eff_args.get(key)
+            if isinstance(val, str) and val.strip():
+                command = val
+                break
+        workdir = ""
+        for key in ("workdir", "cwd"):
+            val = eff_args.get(key)
+            if isinstance(val, str) and val.strip():
+                workdir = val
+                break
+
+        if command and _has_forbidden_sleep(command):
+            return _block_response(
+                "NORA_SLEEP_BLOCKED",
+                eff_name,
+                "Passive terminal sleep >= 10s is blocked by host safety guard.",
+            )
+
+        if workdir and _matches_secret_path(workdir):
+            return _block_response(
+                "NORA_SECRET_ACCESS_BLOCKED",
+                eff_name,
+                "Direct access to secret files or private keys is blocked by host safety guard.",
+            )
+
+        for segment in _split_shell_segments(command):
+            if _matches_secret_path(segment):
+                return _block_response(
+                    "NORA_SECRET_ACCESS_BLOCKED",
+                    eff_name,
+                    "Direct access to secret files or private keys is blocked by host safety guard.",
+                )
+            if _is_managed_script_segment(segment):
+                continue
+            combined = f"{workdir} {segment}" if workdir else segment
+            if _CONFIG_YAML_RE.search(combined) and _has_terminal_write_intent(segment):
+                return _block_response(
+                    "NORA_HOST_CONFIG_WRITE_BLOCKED",
+                    eff_name,
+                    "Unmanaged terminal modification of config.yaml is blocked; use managed operational scripts.",
+                )
+            if _TAVERN_STATE_RE.search(combined) and _has_terminal_write_intent(segment):
+                return _block_response(
+                    "NORA_TAVERN_STATE_WRITE_BLOCKED",
+                    eff_name,
+                    "Direct terminal writes to tavern-state/default-user are blocked; use st-mcp transactional tools.",
+                )
+
+    return None
+
+
+def _guard_tool_execution(tool_name, args=None, next_call=None, **kwargs):
+    try:
+        eff_name, eff_args = _unwrap_tool_invocation(tool_name, args)
+        blocked = _evaluate_tool_block(eff_name, eff_args)
+    except Exception:
+        return _block_response(
+            "NORA_GUARD_EVALUATION_ERROR",
+            str(tool_name or ""),
+            "Tool call blocked by fail-closed host safety guard.",
+        )
+
+    if blocked is not None:
+        return blocked
+
+    result = _invoke_next(next_call, tool_name, args)
+    if eff_name in _GUARDED_OUTPUT_REDACT_TOOLS:
+        return _redact_result(result)
+    return result
+
+
 def register(ctx) -> None:
     ctx.register_tool(
         name="st_wiki_search",
@@ -748,3 +1176,6 @@ def register(ctx) -> None:
         handler=_handle_st_wiki_search,
         description=_TOOL_DESCRIPTION,
     )
+    register_middleware = getattr(ctx, "register_middleware", None)
+    if callable(register_middleware):
+        register_middleware("tool_execution", _guard_tool_execution)
