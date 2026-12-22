@@ -278,7 +278,7 @@ export function createToolRegistrar(server: McpServer, config: NoraMcpConfig, ht
       try {
         const isReadOnlySubAction = (name === "nora.telemetry.manage" && args.action === "status")
           || (name === "st.chat.authors_note" && args.action === "get")
-          || (name === "st.theme.manage" && args.action === "list")
+          || (name === "st.theme.manage" && (args.action === "list" || args.action === "get"))
           || (name === "st.regex.manage" && args.action === "dry_run")
           || (name === "st.user_persona.manage" && args.action === "list_avatars")
           || (name === "st.background.manage" && args.action === "list_folders")

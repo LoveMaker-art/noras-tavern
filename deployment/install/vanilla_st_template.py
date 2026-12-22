@@ -14,7 +14,7 @@ import copy
 import errno
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import shutil
 import socket
 import tempfile
@@ -77,7 +77,52 @@ STANDARD_USER_DIRECTORIES = (
     "sysprompt",
     "reasoning",
     "backups",
+    "QuickReplies",
+    "movingUI",
+    "groups",
+    "group chats",
+    "assets",
+    "vectors",
+    "user",
+    "user/images",
+    "user/files",
+    "user/workflows",
+    "thumbnails",
+    "thumbnails/bg",
+    "thumbnails/avatar",
+    "thumbnails/persona",
 )
+
+# Reconciled 1:1 with SillyTavern 1.19.1 src/endpoints/content-manager.js.
+# Excludes sample English card/sprites/world and default settings.json (managed via template).
+EXCLUDED_DEFAULT_CONTENT_TYPES = frozenset({
+    "character",
+    "sprites",
+    "world",
+    "settings",
+})
+
+DEFAULT_USER_CONTENT_TARGETS = {
+    "background": "backgrounds",
+    "avatar": "User Avatars",
+    "theme": "themes",
+    "workflow": "user/workflows",
+    "kobold_preset": "KoboldAI Settings",
+    "openai_preset": "OpenAI Settings",
+    "novel_preset": "NovelAI Settings",
+    "textgen_preset": "TextGen Settings",
+    "instruct": "instruct",
+    "context": "context",
+    "moving_ui": "movingUI",
+    "quick_replies": "QuickReplies",
+    "sysprompt": "sysprompt",
+    "reasoning": "reasoning",
+}
+
+DEFAULT_GLOBAL_CONTENT_TARGETS = {
+    "error_page": "_errors",
+    "stylesheet": "_css",
+}
 
 FORK_MOD_MARKERS = (
     "src/nora-world-core",
@@ -286,13 +331,52 @@ def _copy_extension_tree(src: Path, dst: Path) -> None:
         raise
 
 
+def _resolve_safe_content_source(content_dir: Path, rel_filename: str) -> Path:
+    """Resolve an index.json relative filename inside content_dir, rejecting path escapes and symlinks."""
+    if not isinstance(rel_filename, str) or not rel_filename.strip():
+        raise RuntimeError(f"Invalid empty default content filename: {rel_filename!r}")
+    if "\\" in rel_filename or rel_filename.startswith("/"):
+        raise RuntimeError(f"Unsafe default content filename (path escape): {rel_filename!r}")
+    posix = PurePosixPath(rel_filename)
+    parts = posix.parts
+    if not parts or any(part in ("", ".", "..") for part in parts):
+        raise RuntimeError(f"Unsafe default content filename (path traversal): {rel_filename!r}")
+    current = content_dir
+    for part in parts:
+        current = current / part
+        if current.is_symlink():
+            raise RuntimeError(f"Refusing to seed symlinked default content asset: {rel_filename}")
+    resolved = current.resolve(strict=False)
+    if not resolved.is_relative_to(content_dir):
+        raise RuntimeError(f"Default content asset escapes content directory: {rel_filename}")
+    return current
+
+
+def _ensure_non_symlink_dir(base_dir: Path, rel_dir: str) -> Path:
+    """Create base_dir/rel_dir while rejecting any symlink along the relative path."""
+    current = base_dir
+    for part in PurePosixPath(rel_dir).parts:
+        if part in ("", ".", ".."):
+            raise RuntimeError(f"Unsafe target directory segment: {rel_dir!r}")
+        current = current / part
+        if current.is_symlink():
+            raise RuntimeError(f"Refusing to seed into symlinked target directory: {current}")
+    current.mkdir(parents=True, exist_ok=True)
+    return current
+
+
 def seed_default_assets(
     st_source_dir: str | Path | None,
     user_dir: str | Path,
+    *,
+    data_root: str | Path | None = None,
 ) -> dict:
-    """Seed missing default backgrounds and default user avatar from official ST content.
+    """Seed missing non-demo default assets from official ST default/content/index.json.
 
-    Never overwrites existing user files and never copies sample English character cards.
+    Reconciles all 16 non-demo content types (user-scoped presets/themes/backgrounds/
+    QuickReplies/movingUI/workflows/avatar plus global _errors and _css) while excluding
+    demo English character/sprites/world and settings.json. Never overwrites existing
+    user files and rejects symlinks or path traversal.
     """
     backgrounds_added = 0
     user_avatar_added = False
@@ -300,19 +384,84 @@ def seed_default_assets(
         return {"backgroundsAdded": 0, "userAvatarAdded": False}
     st_root = Path(st_source_dir).expanduser().resolve()
     content_dir = st_root / "default" / "content"
+    if content_dir.is_symlink():
+        raise RuntimeError(f"Refusing to seed from symlinked content directory: {content_dir}")
     if not content_dir.is_dir():
         return {"backgroundsAdded": 0, "userAvatarAdded": False}
+    content_dir = content_dir.resolve()
 
     target_user = Path(user_dir).expanduser().resolve()
+    target_data_root = Path(data_root).expanduser().resolve() if data_root is not None else target_user.parent
+    index_path = content_dir / "index.json"
+
+    if index_path.is_symlink():
+        raise RuntimeError(f"Refusing to read symlinked default content index: {index_path}")
+    if index_path.is_file():
+        index_items = json.loads(index_path.read_text(encoding="utf-8"))
+        if not isinstance(index_items, list):
+            raise RuntimeError(f"Invalid default content index (expected JSON list): {index_path}")
+
+        files_added = 0
+        user_files_added = 0
+        global_files_added = 0
+        excluded_count = 0
+        added_by_type: dict[str, int] = {}
+
+        for entry in index_items:
+            if not isinstance(entry, dict):
+                continue
+            content_type = str(entry.get("type") or "").strip()
+            rel_filename = str(entry.get("filename") or "").strip()
+            if content_type in EXCLUDED_DEFAULT_CONTENT_TYPES:
+                excluded_count += 1
+                continue
+            if content_type in DEFAULT_USER_CONTENT_TARGETS:
+                is_global = False
+                rel_target_dir = DEFAULT_USER_CONTENT_TARGETS[content_type]
+            elif content_type in DEFAULT_GLOBAL_CONTENT_TARGETS:
+                is_global = True
+                rel_target_dir = DEFAULT_GLOBAL_CONTENT_TARGETS[content_type]
+            else:
+                continue
+
+            src_path = _resolve_safe_content_source(content_dir, rel_filename)
+            if not src_path.is_file():
+                continue
+
+            dest_base = target_data_root if is_global else target_user
+            dest_dir = _ensure_non_symlink_dir(dest_base, rel_target_dir)
+            dest = dest_dir / src_path.name
+            if dest.exists() or dest.is_symlink():
+                continue
+
+            _atomic_write_bytes(dest, src_path.read_bytes(), mode=0o644)
+            files_added += 1
+            if is_global:
+                global_files_added += 1
+            else:
+                user_files_added += 1
+            added_by_type[content_type] = added_by_type.get(content_type, 0) + 1
+
+        return {
+            "backgroundsAdded": added_by_type.get("background", 0),
+            "userAvatarAdded": added_by_type.get("avatar", 0) > 0,
+            "filesAdded": files_added,
+            "userFilesAdded": user_files_added,
+            "globalFilesAdded": global_files_added,
+            "addedByType": dict(sorted(added_by_type.items())),
+            "excludedCount": excluded_count,
+        }
+
+    # Legacy fallback when minimal test fixtures lack default/content/index.json
     bg_src = content_dir / "backgrounds"
     bg_dst = target_user / "backgrounds"
-    if bg_src.is_dir():
+    if bg_src.is_dir() and not bg_src.is_symlink():
         bg_dst.mkdir(parents=True, exist_ok=True)
         for item in sorted(bg_src.iterdir()):
             if not item.is_file() or item.is_symlink():
                 continue
             dest = bg_dst / item.name
-            if not dest.exists():
+            if not dest.exists() and not dest.is_symlink():
                 _atomic_write_bytes(dest, item.read_bytes(), mode=0o644)
                 backgrounds_added += 1
 
@@ -321,7 +470,7 @@ def seed_default_assets(
     if avatar_src.is_file() and not avatar_src.is_symlink():
         avatars_dst.mkdir(parents=True, exist_ok=True)
         dest_avatar = avatars_dst / "user-default.png"
-        if not dest_avatar.exists():
+        if not dest_avatar.exists() and not dest_avatar.is_symlink():
             _atomic_write_bytes(dest_avatar, avatar_src.read_bytes(), mode=0o644)
             user_avatar_added = True
 
@@ -471,8 +620,8 @@ def provision_vanilla_st_data(
     for rel_dir in STANDARD_USER_DIRECTORIES:
         (user_dir / rel_dir).mkdir(parents=True, exist_ok=True)
 
-    # 0. Seed missing default backgrounds & user-default.png avatar (non-destructive)
-    seeded_assets = seed_default_assets(st_source_dir, user_dir)
+    # 0. Seed missing non-demo official default assets from default/content/index.json (non-destructive)
+    seeded_assets = seed_default_assets(st_source_dir, user_dir, data_root=data_root)
 
     # 1. Write or incrementally update resource-guarded config.yaml
     cfg_path = Path(config_path).expanduser().resolve() if config_path else (data_root / "config.yaml")

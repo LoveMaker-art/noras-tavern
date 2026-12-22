@@ -49,7 +49,7 @@ export const NORA_SYSTEM_REQUIRED_FILES = [
     ...['hermes_model_config.py', 'hermes_model_probe.py', 'hermes_model_state.py'].map(name => `ops/installer/${name}`),
     ...['scripts/library.py', 'scripts/activate.py', 'references/sources.json']
         .map(name => `ops/skills/creative/nora-skill-library/${name}`),
-    ...['references/starter-stories.md', 'scripts/starter-story.py',
+    ...['scripts/starter-story.py',
         'resources/starter-stories/manifest.json', 'resources/starter-stories/suzhou-rain.json',
         'resources/starter-stories/xiamen-breeze.json'].map(name => `ops/skills/creative/nora-cardforge/${name}`),
     ...['creative/tavern', 'creative/tavern-ops', 'creative/nora-cardforge', 'system/nora-updater', 'system/nora-model-config', 'creative/nora-skill-library']

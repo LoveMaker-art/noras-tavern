@@ -171,8 +171,20 @@ server.tool(
 
 server.tool(
   "st.regex.registry",
-  "List global ST regex scripts with normalized placement metadata and targeted L2 drill-down via id/scriptName/full.",
+  "List global or preset-scoped ST regex scripts with characterAllowedRegex/presetAllowedRegex summaries, normalized placement metadata, and targeted L2 drill-down via id/scriptName/full.",
   {
+    scope: z.enum(["global", "preset"]).optional(),
+    presetName: z.string().min(1).max(200).optional(),
+    apiId: z.enum([
+      "openai",
+      "textgenerationwebui",
+      "novel",
+      "kobold",
+      "instruct",
+      "context",
+      "sysprompt",
+      "reasoning",
+    ]).optional(),
     id: z.string().min(1).max(160).optional(),
     scriptName: z.string().min(1).max(200).optional(),
     full: z.boolean().optional(),
@@ -277,7 +289,7 @@ const authoredWorldbookEntrySchema = z.object({
 
 server.tool(
   "st.card.create",
-  "Atomically validate, compile (optional zero-plugin <StatusData> status bar with floor-0 block, @D 0 depth_prompt, and 3-stage <1900-char regex), package a dual-metadata (chara+ccv3) PNG backup under uploadRoot/authored/, import via official ST /api/characters/import, extract and bind the primary worldbook, authorize character_allowed_regex, capture pre-write snapshot, and verify readback in one call. Requires confirm: true.",
+  "Atomically validate, compile (optional zero-plugin <StatusData> status bar with floor-0 block, @D 0 depth_prompt, and 3-stage <1900-char regex), package a dual-metadata (chara+ccv3) PNG backup under uploadRoot/authored/, import via official ST /api/characters/import, extract and bind the primary worldbook, optionally create/bind an exclusive character-scoped player userPersona (setDefault: false), authorize character_allowed_regex, capture pre-write snapshot, and verify readback in one call. Requires confirm: true.",
   {
     name: z.string().max(200),
     description: z.string().max(200000),
@@ -307,6 +319,10 @@ server.tool(
       })).max(20),
       theme: z.enum(["warm-tavern", "minimal-dark", "glass-light"]).optional(),
       hideHistoryFromDepth: z.number().int().min(1).max(50).optional(),
+    }).optional(),
+    userPersona: z.object({
+      name: z.string().trim().min(1).max(160),
+      description: z.string().max(100000).optional(),
     }).optional(),
     confirm: z.boolean().optional(),
   },
@@ -354,9 +370,9 @@ server.tool(
 
 server.tool(
   "st.theme.manage",
-  "List themes (action: 'list', read-only, includes ST 1.19.1 defaultTheme) or save/import via /api/themes/save, delete via /api/themes/delete, or apply a SillyTavern theme (requires confirm: true, enforces typed ST 1.19.1 theme keys, sensitive-key & CSS guards, and pre-edit snapshots).",
+  "List themes (action: 'list', read-only, includes ST 1.19.1 defaultTheme), read a hydrated 39-key theme (action: 'get', read-only), or save/import via /api/themes/save (hydrating full theme base), delete via /api/themes/delete, or apply a SillyTavern theme (requires confirm: true, enforces typed ST 1.19.1 theme keys, sensitive-key & CSS guards, and pre-edit snapshots).",
   {
-    action: z.enum(["list", "save", "delete", "apply"]),
+    action: z.enum(["list", "get", "save", "delete", "apply"]),
     name: z.string().min(1).max(160).optional(),
     theme: stThemeSchema.optional(),
     importFilePath: z.string().min(1).optional(),
@@ -916,7 +932,7 @@ server.tool(
 
 server.tool(
   "st.quick_reply.manage",
-  "Manage Quick Reply V2 character bindings (bind_character / unbind_character in extension_settings.quickReplyV2.charConfig) and incremental single-button edits (add_item / update_item / delete_item) without rewriting unrelated buttons. Requires confirm: true.",
+  "Manage Quick Reply V2 character bindings (bind_character / unbind_character in extension_settings.quickReplyV2.characterConfigs) and incremental single-button edits (add_item / update_item / delete_item) without rewriting unrelated buttons. Requires confirm: true.",
   {
     action: z.enum(["bind_character", "unbind_character", "add_item", "update_item", "delete_item"]),
     name: z.string().min(1).max(200),
@@ -1493,7 +1509,7 @@ server.tool("nora.status", "Check Nora Tavern product endpoints and embedded ST 
   return textResult(await nora.status(() => control.doctor(), () => verifyVanillaStInstance(config, http)));
 });
 
-server.tool("nora.control_map", "Explain the active MCP control surface for this instance (vanilla SillyTavern 2.0 st.* + nora.persona.*, or legacy 1.x nora.* + st.*).", {}, async () => {
+server.tool("nora.control_map", "Explain the active MCP control surface for this instance (vanilla SillyTavern 3.0 st.* + nora.persona.* + nora.telemetry.*, or legacy 1.x nora.* + st.*).", {}, async () => {
   return textResult({
     ...await nora.controlMap(),
     mode: config.mode,

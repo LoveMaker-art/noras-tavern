@@ -12,25 +12,26 @@ metadata:
 
 # Nora Updater
 
-Use for checks, owner-authorized updates of the unified 2.0 Nora core (including
-the managed official zero-modification SillyTavern runtime on cloud instances),
+Use for checks, owner-authorized updates of the unified 3.0 Nora core (including
+the managed official SillyTavern runtime on cloud instances),
 reading maintenance results, and running owner-confirmed legacy asset commands.
 
-## Unified 2.0 core scope and retirement policy
+## Unified 3.0 core scope and retirement policy
 
-- **Unified cloud core**: Cloud core updates now package and deliver the
-  official zero-modification SillyTavern (`1.19.1`, default port `8000`)
-  together with Nora's skills, MCP manager, and operations scripts in one
-  release. Do not refuse a cloud Nora 2.0 SillyTavern core update as a separate
-  product. Only completely external, unmanaged third-party SillyTavern
-  installations outside this Nora instance remain separate.
+- **Unified cloud core**: Cloud core updates package and deliver the
+  official SillyTavern (`1.19.1`, default port `8000`, single private
+  `SillyTavern` entry) together with Nora's skills, MCP manager, and
+  operations scripts in one release. Do not refuse a cloud Nora 3.0
+  SillyTavern core update as a separate product. Only completely external,
+  unmanaged third-party SillyTavern installations outside this Nora instance
+  remain separate.
 - **Legacy NoraTavern permanently retired**: The legacy 1.x forked NoraTavern
   backend (port `8799`) and legacy Story Profile web UI are permanently retired.
   They are **never** packaged or offered inside `nora-skill-library` (which
   hosts only lightweight pure skills ≤10 MB). If the owner asks to reinstall
   legacy NoraTavern via the skill library, explain this clearly.
 - **Desktop 1.x protection (`DESKTOP_SUNSET_UNSUPPORTED`)**: Managed 1.x
-  desktop installations have ended iteration for 2.0 sunset releases. When a
+  desktop installations have ended iteration for 3.0 sunset releases. When a
   release includes `vanillaSt`, the updater rejects a managed desktop instance
   before stopping services or writing files with `DESKTOP_SUNSET_UNSUPPORTED`,
   leaving the local 1.x installation untouched.
@@ -56,11 +57,11 @@ owner's explicit confirmation in this conversation. 面向玩家转述时，请�
    用户档案（`USER.md`）与开场设定（`greeting.md`）完整保留，不会被清空。
    同时提醒切换过程通常需要超过 10 秒，如健康核验失败会自动回滚回旧版。
 
-Never skip these 4 disclosures or auto-supply `--confirm` for a 1.x → 2.0
+Never skip these 4 disclosures or auto-supply `--confirm` for a 1.x → 3.0
 upgrade.
 
-For an instance already running 2.0 (`runtimeMode == "vanilla-st"`), explain
-that the update performs an in-place 2.0 upgrade preserving user themes,
+For an instance already running 3.0 (`runtimeMode == "vanilla-st"`), explain
+that the update performs an in-place 3.0 upgrade preserving user themes,
 presets, characters, chats, `SOUL.md`, `USER.md`, `greeting.md`, and the port
 `8000` binding, and still obtain explicit owner confirmation before running
 `--apply --confirm`.
@@ -96,7 +97,7 @@ After a cloud core update commits MCP, skill, or 1.x → v3.0 changes, the detac
 
 ## Post-upgrade legacy asset operations
 
-After a 1.x → 2.0 upgrade, legacy user data (`tavern-state/native`) remains
+After a 1.x → 3.0 upgrade, legacy user data (`tavern-state/native`) remains
 read-only in place and is never deleted automatically; the retired legacy
 program (`apps/tavern-runtime`) is kept temporarily so 60s rollback remains
 safe. Use the verified Hermes Python to run `$HERMES_HOME/scripts/nora-instance.py`
@@ -109,7 +110,7 @@ when the owner explicitly requests either follow-up action:
   never modifies or deletes the original directory.
 - **Explicit disk cleanup of retired legacy runtime**:
   `"$NORA_PYTHON" "$HERMES_HOME/scripts/nora-instance.py" cleanup-legacy-runtime --confirm`
-  Run only after 2.0 has been verified stable and the owner explicitly confirms
+  Run only after 3.0 has been verified stable and the owner explicitly confirms
   freeing disk space. It enforces four hard gates (`--confirm`,
   `nora-instance.json` `runtimeMode == "vanilla-st"`, port `8000` health check
   passing with no in-flight update/migration lock, and no live process bound to

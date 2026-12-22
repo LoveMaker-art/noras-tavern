@@ -1,0 +1,367 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fsSync from 'node:fs';
+import fs from 'node:fs/promises';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync, spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+
+const mcpRoot = fileURLToPath(new URL('../..', import.meta.url));
+const repoRoot = path.resolve(mcpRoot, '..');
+
+function resolveVanillaStArchive() {
+    const explicit = process.env.NORA_VANILLA_ST_ARCHIVE || '';
+    if (explicit) return path.resolve(explicit);
+    const cacheDir = process.env.NORA_VANILLA_ST_CACHE || path.join(repoRoot, '.cache', 'vanilla-st');
+    return path.join(cacheDir, 'nora-vanilla-st-1.19.1.tar.gz');
+}
+
+function resolveTemplateDir() {
+    const candidates = [
+        path.join(repoRoot, 'deployment', 'install'),
+        path.join(repoRoot, 'ops', 'installer'),
+    ];
+    for (const dir of candidates) {
+        if (fsSync.existsSync(path.join(dir, 'vanilla_st_template.py'))) {
+            return dir;
+        }
+    }
+    throw new Error(`Could not locate vanilla_st_template.py under ${candidates.join(' or ')}`);
+}
+
+function resolvePythonBin() {
+    const cacheDir = process.env.NORA_VANILLA_ST_CACHE || path.join(repoRoot, '.cache', 'vanilla-st');
+    const venvRel = process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python';
+    const candidates = [
+        process.env.NORA_TEST_PYTHON,
+        process.env.NORA_PYTHON,
+        path.resolve(cacheDir, '..', 'test-venv', venvRel),
+        path.join(repoRoot, '.cache', 'test-venv', venvRel),
+        process.platform === 'win32' ? 'python' : 'python3',
+    ].filter(Boolean);
+    for (const candidate of candidates) {
+        if (!path.isAbsolute(candidate) || fsSync.existsSync(candidate)) {
+            return candidate;
+        }
+    }
+    return process.platform === 'win32' ? 'python' : 'python3';
+}
+
+function allocateFreePort() {
+    return new Promise((resolve, reject) => {
+        const srv = net.createServer();
+        srv.once('error', reject);
+        srv.listen(0, '127.0.0.1', () => {
+            const addr = srv.address();
+            const port = typeof addr === 'object' && addr ? addr.port : 0;
+            srv.close(() => resolve(port));
+        });
+    });
+}
+
+async function waitForStReady(baseUrl, child, getLogs, timeoutMs = 30000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+        if (child.exitCode !== null) {
+            throw new Error(`Real SillyTavern exited prematurely (code=${child.exitCode}):\n${getLogs()}`);
+        }
+        try {
+            const res = await fetch(`${baseUrl}/version`);
+            if (res.ok) return await res.json();
+        } catch {
+            // keep waiting
+        }
+        await new Promise((r) => setTimeout(r, 200));
+    }
+    throw new Error(`Timed out waiting for real SillyTavern at ${baseUrl}:\n${getLogs()}`);
+}
+
+test('US-005 Real blank-instance ST 1.19.1 end-to-end gate (vanilla_st_template.py + live ST 1.19.1 + stdio st-mcp)', { timeout: 120000 }, async (t) => {
+    const archivePath = resolveVanillaStArchive();
+    assert.ok(fsSync.existsSync(archivePath), `Locked ST 1.19.1 archive must exist at ${archivePath}`);
+    const templateDir = resolveTemplateDir();
+    const pythonBin = resolvePythonBin();
+
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'st-mcp-real-blank-')));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+
+    // 1. Extract locked ST 1.19.1 archive & install production deps (zero modifications)
+    execFileSync('tar', ['-xzf', archivePath, '-C', root], { stdio: 'pipe' });
+    const stRoot = path.join(root, 'SillyTavern-1.19.1');
+    assert.ok(fsSync.existsSync(path.join(stRoot, 'server.js')), 'Extracted ST 1.19.1 must contain server.js');
+
+    const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+    execFileSync(
+        npmCmd,
+        ['ci', '--omit=dev', '--prefer-offline', '--ignore-scripts', '--no-audit', '--no-fund'],
+        { cwd: stRoot, stdio: 'pipe', timeout: 60000 },
+    );
+
+    // 2. Provision blank dataRoot via real deployment/install/vanilla_st_template.py
+    const port = await allocateFreePort();
+    const dataRoot = path.join(root, 'vanilla-st');
+    const userDataRoot = path.join(dataRoot, 'default-user');
+    const uploadRoot = path.join(root, 'imports');
+    const logsDir = path.join(root, 'logs');
+    const configPath = path.join(root, 'runtime', 'config.yaml');
+    await fs.mkdir(uploadRoot, { recursive: true });
+    await fs.mkdir(logsDir, { recursive: true });
+
+    execFileSync(
+        pythonBin,
+        [
+            '-c',
+            `
+import sys
+from pathlib import Path
+sys.path.insert(0, ${JSON.stringify(templateDir)})
+from vanilla_st_template import provision_vanilla_st_data
+provision_vanilla_st_data(
+    Path(${JSON.stringify(dataRoot)}),
+    source_root=Path(${JSON.stringify(repoRoot)}),
+    st_source_dir=Path(${JSON.stringify(stRoot)}),
+    config_path=Path(${JSON.stringify(configPath)}),
+    port=${port},
+)
+`,
+        ],
+        { stdio: 'pipe', timeout: 30000 },
+    );
+
+    // 3. Boot real SillyTavern 1.19.1 process
+    let stLogs = '';
+    const stProc = spawn(
+        process.execPath,
+        [path.join(stRoot, 'server.js'), '--configPath', configPath, '--dataRoot', dataRoot, '--port', String(port)],
+        { cwd: stRoot, stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+    stProc.stdout.on('data', (chunk) => { stLogs += chunk.toString('utf8'); });
+    stProc.stderr.on('data', (chunk) => { stLogs += chunk.toString('utf8'); });
+    t.after(async () => {
+        if (stProc.exitCode === null) {
+            stProc.kill('SIGTERM');
+            await new Promise((resolve) => {
+                const timer = setTimeout(() => {
+                    try { stProc.kill('SIGKILL'); } catch {}
+                    resolve();
+                }, 4000);
+                stProc.once('exit', () => { clearTimeout(timer); resolve(); });
+            });
+        }
+    });
+
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const version = await waitForStReady(baseUrl, stProc, () => stLogs);
+    assert.equal(version.pkgVersion, '1.19.1');
+
+    // 4. Connect real stdio st-mcp client in vanilla-st operator mode
+    const client = new Client({ name: 'real-blank-baseline-test', version: '1.0.0' });
+    await client.connect(new StdioClientTransport({
+        command: process.execPath,
+        args: [path.join(mcpRoot, 'dist', 'server.js')],
+        env: {
+            PATH: process.env.PATH || '',
+            ST_MCP_MODE: 'operator',
+            ST_MCP_RUNTIME_MODE: 'vanilla-st',
+            ST_MCP_STATE_ROOT: root,
+            ST_MCP_ST_ROOT: stRoot,
+            ST_MCP_NATIVE_DATA_ROOT: dataRoot,
+            ST_MCP_USER_DATA_ROOT: userDataRoot,
+            ST_MCP_UPLOAD_ROOT: uploadRoot,
+            ST_MCP_CONFIG_PATH: configPath,
+            ST_MCP_BASE_URL: baseUrl,
+            ST_MCP_LOG_DIRS: logsDir,
+        },
+        stderr: 'pipe',
+    }));
+    t.after(() => client.close().catch(() => {}));
+
+    const call = async (name, args = {}) => {
+        const res = await client.callTool({ name, arguments: args });
+        return { isError: res.isError === true, data: JSON.parse(res.content[0].text) };
+    };
+
+    // === A. Blank-instance read-only hydration (zero browser ever opened) ===
+    const presetList = await call('st.preset.list');
+    assert.equal(presetList.isError, false, JSON.stringify(presetList.data));
+    assert.equal(presetList.data.activeChatPreset, 'Default');
+    assert.equal(presetList.data.activeSettings?.openai_max_context, 32768);
+    assert.equal(presetList.data.activeSettings?.openai_max_tokens, 4096);
+    assert.ok(presetList.data.activeSettings?.promptCount >= 12);
+    assert.ok(presetList.data.presetsByApi.openai.includes('Default'));
+    assert.ok(presetList.data.presetsByApi.reasoning.includes('DeepSeek'));
+
+    const defaultInspect = await call('st.preset.inspect', { name: 'Default', apiId: 'openai' });
+    assert.equal(defaultInspect.isError, false, JSON.stringify(defaultInspect.data));
+    assert.ok(defaultInspect.data.promptCount >= 12);
+
+    const personaList = await call('st.user_persona.list');
+    assert.equal(personaList.isError, false, JSON.stringify(personaList.data));
+    assert.equal(personaList.data.activePersona?.name, 'User');
+    assert.equal(personaList.data.activePersona?.avatarId, 'user-default.png');
+
+    const bgList = await call('st.background.list');
+    assert.equal(bgList.isError, false, JSON.stringify(bgList.data));
+    assert.equal(bgList.data.activeBackground, '__transparent.png');
+    assert.equal(bgList.data.fitting, 'classic');
+
+    const advUi = await call('st.advanced_ui.manage', { action: 'get' });
+    assert.equal(advUi.isError, false, JSON.stringify(advUi.data));
+    assert.ok(advUi.data.availableMovingUiPresets?.includes('Default'));
+    assert.ok(Array.isArray(advUi.data.logitBias?.bias_presets?.['Anti-bond']));
+
+    // === B. Preset derive / save / apply / restore against real ST ===
+    const derived = await call('st.preset.save', {
+        name: 'WarmNight',
+        apiId: 'openai',
+        sampling: { temperature: 0.85 },
+        selectActive: true,
+        confirm: true,
+    });
+    assert.equal(derived.isError, false, JSON.stringify(derived.data));
+    assert.ok(derived.data.promptCount >= 12, 'derived preset must not be promptCount: 0 shell');
+    assert.equal(derived.data.activeSummary?.temperature, 0.85);
+    assert.equal(derived.data.activeSummary?.openai_max_context, 32768);
+
+    const appliedDefault = await call('st.preset.apply', { presetName: 'Default', confirm: true });
+    assert.equal(appliedDefault.isError, false, JSON.stringify(appliedDefault.data));
+
+    const restoredDefault = await call('st.preset.manage', { action: 'restore', name: 'Default', apiId: 'openai', confirm: true });
+    assert.equal(restoredDefault.isError, false, JSON.stringify(restoredDefault.data));
+
+    // === C. Official Dark Lite theme get & apply ===
+    const darkLiteGet = await call('st.theme.manage', { action: 'get', name: 'Dark Lite' });
+    assert.equal(darkLiteGet.isError, false, JSON.stringify(darkLiteGet.data));
+    assert.equal(darkLiteGet.data.theme.name, 'Dark Lite');
+
+    const darkLiteApply = await call('st.theme.manage', { action: 'apply', name: 'Dark Lite', confirm: true });
+    assert.equal(darkLiteApply.isError, false, JSON.stringify(darkLiteApply.data));
+
+    // === D. Card creation with worldbook + userPersona (exclusive binding, defaultPersona untouched) ===
+    const createdCard = await call('st.card.create', {
+        name: '沈明澜',
+        description: '旧港灯塔守望者，沉静寡言。',
+        firstMes: '海雾漫过石阶，她点亮了煤油灯。',
+        worldbook: {
+            name: '旧港灯塔档案',
+            entries: [
+                { title: '旧港灯塔', keys: ['灯塔', '旧港'], content: '建于百年前的石砌灯塔。' },
+            ],
+        },
+        userPersona: {
+            name: '周叙白',
+            description: '新来的港口测绘员',
+        },
+        confirm: true,
+    });
+    assert.equal(createdCard.isError, false, JSON.stringify(createdCard.data));
+    assert.equal(createdCard.data.avatar, '沈明澜.png');
+    assert.equal(createdCard.data.worldbook, '旧港灯塔档案');
+    assert.equal(createdCard.data.userPersonaBound?.name, '周叙白');
+    assert.equal(createdCard.data.userPersonaBound?.boundCharacter, '沈明澜.png');
+
+    // === E. Default Quick Reply edit + characterConfigs bind_character (omitted .png) ===
+    const qrAdd = await call('st.quick_reply.manage', {
+        action: 'add_item',
+        name: 'Default',
+        item: { label: '继续', message: '/continue' },
+        confirm: true,
+    });
+    assert.equal(qrAdd.isError, false, JSON.stringify(qrAdd.data));
+
+    const qrBind = await call('st.quick_reply.manage', {
+        action: 'bind_character',
+        name: 'Default',
+        avatar: '沈明澜',
+        confirm: true,
+    });
+    assert.equal(qrBind.isError, false, JSON.stringify(qrBind.data));
+    const qrReg = await call('st.quick_reply.registry');
+    assert.equal(qrReg.isError, false, JSON.stringify(qrReg.data));
+    assert.ok(qrReg.data.characterConfigs?.['沈明澜.png'], 'QR binding must persist in characterConfigs');
+
+    // === F. Omitted .png across group / character rename / worldbook rename cascades ===
+    const groupRes = await call('st.group.upsert', {
+        name: '灯塔夜谈',
+        members: ['沈明澜'],
+        confirm: true,
+    });
+    assert.equal(groupRes.isError, false, JSON.stringify(groupRes.data));
+    assert.deepEqual(groupRes.data.group.members, ['沈明澜.png']);
+
+    const renamedChar = await call('st.character.manage', {
+        action: 'rename',
+        avatar: '沈明澜',
+        newName: '沈明澜改',
+        confirm: true,
+    });
+    assert.equal(renamedChar.isError, false, JSON.stringify(renamedChar.data));
+    assert.equal(renamedChar.data.avatar, '沈明澜改.png');
+
+    const groupAfterRename = await call('st.group.list');
+    assert.deepEqual(groupAfterRename.data.groups[0].members, ['沈明澜改.png']);
+
+    const qrRegAfterRename = await call('st.quick_reply.registry');
+    assert.ok(qrRegAfterRename.data.characterConfigs?.['沈明澜改.png']);
+    assert.equal(qrRegAfterRename.data.characterConfigs?.['沈明澜.png'], undefined);
+
+    const personasAfterRename = await call('st.user_persona.list');
+    assert.equal(personasAfterRename.isError, false, JSON.stringify(personasAfterRename.data));
+    const boundPersonaAfter = personasAfterRename.data.personas.find((p) => p.name === '周叙白');
+    assert.ok(boundPersonaAfter, 'exclusive persona must exist in st.user_persona.list');
+    assert.deepEqual(boundPersonaAfter.connections, [{ type: 'character', id: '沈明澜改.png' }]);
+    assert.equal(personasAfterRename.data.defaultPersona, null, 'defaultPersona must remain untouched on blank instance');
+
+    const wbRenamed = await call('st.worldbook.manage', {
+        action: 'rename',
+        book: '旧港灯塔档案',
+        newName: '新港灯塔档案',
+        confirm: true,
+    });
+    assert.equal(wbRenamed.isError, false, JSON.stringify(wbRenamed.data));
+    const charInspected = await call('st.character.inspect', { avatar: '沈明澜改' });
+    assert.equal(charInspected.isError, false, JSON.stringify(charInspected.data));
+    assert.equal(charInspected.data.card.data.extensions.world, '新港灯塔档案');
+
+    // === G. Export to uploadRoot/exports/ -> preflight -> re-import round-trip (card & chat) ===
+    const exportedCard = await call('st.character.export', {
+        avatar: '沈明澜改',
+        format: 'png',
+        confirm: true,
+    });
+    assert.equal(exportedCard.isError, false, JSON.stringify(exportedCard.data));
+    assert.ok(exportedCard.data.exportPath.startsWith(path.join(uploadRoot, 'exports') + path.sep));
+
+    const preflighted = await call('st.card.preflight', { filePath: exportedCard.data.exportPath });
+    assert.equal(preflighted.isError, false, JSON.stringify(preflighted.data));
+
+    const reimported = await call('st.character.import', { filePath: exportedCard.data.exportPath, confirm: true });
+    assert.equal(reimported.isError, false, JSON.stringify(reimported.data));
+
+    // Seed a real chat under 沈明澜改, export to uploadRoot/exports/, then re-import with omitted .png
+    const chatDir = path.join(userDataRoot, 'chats', '沈明澜改');
+    await fs.mkdir(chatDir, { recursive: true });
+    await fs.writeFile(
+        path.join(chatDir, 'night-watch.jsonl'),
+        `${JSON.stringify({ user_name: 'User', character_name: '沈明澜改', chat_metadata: {} })}\n${JSON.stringify({ name: '沈明澜改', is_user: false, mes: '潮声渐近。' })}\n`,
+    );
+    const exportedChat = await call('st.chat.manage', {
+        action: 'export',
+        avatar: '沈明澜改',
+        chatFile: 'night-watch.jsonl',
+        format: 'jsonl',
+        confirm: true,
+    });
+    assert.equal(exportedChat.isError, false, JSON.stringify(exportedChat.data));
+    assert.ok(exportedChat.data.exportPath.startsWith(path.join(uploadRoot, 'exports') + path.sep));
+    const reimportedChat = await call('st.chat.import', {
+        filePath: exportedChat.data.exportPath,
+        avatar: '沈明澜改',
+        confirm: true,
+    });
+    assert.equal(reimportedChat.isError, false, JSON.stringify(reimportedChat.data));
+});

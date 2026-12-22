@@ -159,9 +159,9 @@ test('nora-updater skill and compatibility reference enforce 2.0 unified sunset 
     assert.match(skill, /^---\n[\s\S]*name:\s*nora-updater[\s\S]*category:\s*system[\s\S]*requires_tools:\s*\[terminal\][\s\S]*---/);
     assert.doesNotMatch(skill, /never run this core updater for ST/i);
 
-    // Unified 2.0 core update scope (official vanilla SillyTavern + Nora manager)
+    // Unified 3.0 core update scope (official vanilla SillyTavern + Nora manager)
     assert.match(skill, /SillyTavern/);
-    assert.match(skill, /2\.0/);
+    assert.match(skill, /3\.0/);
     assert.match(skill, /8000/);
 
     // Mandatory 4 plain-language sunset disclosures before --apply --confirm on 1.x instances
@@ -309,12 +309,10 @@ test('2.0 sunset surface cleanup: greeting, nora-cardforge, starter stories, tav
     assert.match(cardforgeSkill, /st\.character\.import/);
     assert.match(cardforgeSkill, /默认直接制作标准 ST/);
 
-    const starterStories = read('nora/skills/creative/nora-cardforge/references/starter-stories.md');
-    assert.match(starterStories, /st\.character\.import/);
-    assert.match(starterStories, /st\.character\.inspect/);
-    assert.ok(!starterStories.includes('**请先刷新 SillyTavern 页面再继续操作**'), 'starter-stories.md must not retain hard top-line refresh banner');
-    assert.match(starterStories, /reloadRequired:\s*true/);
-    assert.match(starterStories, /刷新.*酒馆页面/);
+    assert.ok(
+        !fs.existsSync(path.join(root, 'nora/skills/creative/nora-cardforge/references/starter-stories.md')),
+        'orphan nora-cardforge/references/starter-stories.md must be removed',
+    );
 
     const stAuthoring = read('nora/skills/creative/nora-cardforge/references/sillytavern-authoring.md');
     assert.match(stAuthoring, /st\.character\.import/);
@@ -758,14 +756,13 @@ test('UX polish: personaDescription preset fix, synced responsive ST defaults, w
         assert.ok(body.length <= maxChars, `${language} greeting too long (${body.length} > ${maxChars})`);
     }
 
-    // 4. Natural dialogue tone, API onboarding plain wording, Chinese card search fallback & natural companionship example
+    // 4. Natural dialogue tone, API model-separation fact & Chinese card search fallback (zero verbatim dialogue scripts)
     const agents = read('nora/AGENTS.md');
     const vanillaRef = readAllTavernModularRefs();
     assert.match(agents, /自然口吻|口语.*确认|像朋友一样|不.*审批表单/);
-    assert.match(vanillaRef, /自然口吻|口语化|不要写成.*审批表单|不要像客服/);
-    assert.match(vanillaRef, /陪你聊天的模型.*酒馆.*模型|聊天模型.*剧情模型/);
+    assert.match(vanillaRef, /自然口吻|口语化|不要写成.*审批表单|不要像客服|不发多字段审批表单/);
+    assert.match(vanillaRef, /诺拉.*模型.*酒馆.*模型|聊天模型.*剧情模型|独立.*模型/);
     assert.match(vanillaRef, /英文.*翻成中文|翻译成.*中文|英文简介.*中文/);
-    assert.match(vanillaRef, /我刚翻了最近|最近这十几轮|前面更早的还没看/);
 
     // 7. Standard Agent Skills hygiene: quoted YAML description, unique skill names (no collision with ClawNest model-provider-config),
     // lean SKILL.md, and explicit early-stop / anti-trigger rules for troubleshooting
@@ -864,19 +861,18 @@ test('onboarding-zero-friction (US-003 & US-004): anti-source-grep guardrails, d
     }
 
     // US-004 + immersive-tavern-greeting US-002: api-config.md enforces single upfront CSP disclosure in greeting only,
-    // Milo guidance for ClawNest platform questions, self-explanatory profile label, unified 2 ways to give key from turn 1, low-barrier CN external API options
+    // Milo guidance for ClawNest platform questions, self-explanatory profile label, factual API config routes, low-barrier CN external API options
     assert.doesNotMatch(apiConfig, /不预绑平台默认模型/);
     assert.doesNotMatch(apiConfig, /共\s*2\s*次/);
     assert.match(apiConfig, /platformDefault/);
     assert.match(apiConfig, /CSP|平台点数/);
     assert.match(apiConfig, /首次开场白[\s\S]{0,20}1\s*次/);
     assert.match(apiConfig, /绝不重复追念|不再反复/);
-    assert.match(apiConfig, /两种等价方式|自己去.*填[\s\S]{0,80}发给诺拉/);
+    assert.match(apiConfig, /st_wiki_search/);
     assert.match(apiConfig, /DeepSeek/);
     assert.match(apiConfig, /硅基流动/);
     assert.match(apiConfig, /阿里云百炼/);
     assert.match(apiConfig, /以.*官网为准|不宣称免费/);
-    assert.match(apiConfig, /四格图标|SillyTavern.*卡片/);
 
     // US-004: card-finder-and-import.md Option A + natural fusion for Chinese newcomers without cards, no translationese
     assert.match(cardFinder, /英文居多|英文为主/);
@@ -979,14 +975,14 @@ test('hermes-context-persona-overhaul (US-002 & US-003): SOUL 7-section voice, s
     assert.match(tavernSkill, /允许开头先自然接住.*情绪/);
     assert.match(coreSkillsBundle, /刷新前别在旧页面点保存/);
 
-    // 8. Issue 3.3: API Key trust guidance when player hesitates about sending key (plain player-facing wording, zero programmer jargon)
-    const trustGuidanceLine = apiConfig.split('\n').find((line) => line.includes('换 Key 信任引导')) ?? '';
-    assert.ok(trustGuidanceLine.length > 0, 'api-config.md must contain 换 Key 信任引导');
-    assert.match(trustGuidanceLine, /犹豫|担心.*安全/);
-    assert.match(trustGuidanceLine, /直接帮你填进酒馆后台，聊天里不会再把这串码发出来，也不会记进笔记或外传/);
-    assert.match(trustGuidanceLine, /不说.*只写通道.*不回显|不.*程序员词/);
+    // 8. Issue 3.3: API Key trust boundary (factual guarantees, zero programmer jargon, zero hand-copied UI icons)
+    const trustGuidanceLine = apiConfig.split('\n').find((line) => line.includes('换 Key 信任边界') || line.includes('换 Key 信任引导')) ?? '';
+    assert.ok(trustGuidanceLine.length > 0, 'api-config.md must contain 换 Key 信任边界/引导');
+    assert.match(trustGuidanceLine, /犹豫|担心.*安全|顾虑/);
+    assert.match(trustGuidanceLine, /不.*回显|不.*外传|不.*记进.*记忆|不.*写进.*笔记/);
+    assert.match(trustGuidanceLine, /不说.*只写通道|不.*程序员词|自然日常/);
     assert.doesNotMatch(trustGuidanceLine, /走只写通道直接写进本地酒馆/);
-    assert.match(trustGuidanceLine, /自己.*去.*酒馆.*填|顶栏插头图标/);
+    assert.match(trustGuidanceLine, /st_wiki_search|酒馆网页.*自填|自行在酒馆网页填写/);
 });
 
 test('zero-intrusion Milo feedback fallback: st-edge-proxy 502 body, troubleshoot/ops references, and untouched greeting/AGENTS/SOUL', async (t) => {
@@ -1032,12 +1028,13 @@ test('zero-intrusion Milo feedback fallback: st-edge-proxy 502 body, troubleshoo
         'SillyTavern upstream is starting or unavailable.\n反馈与交流：ClawChat 找 Milo 或 QQ 群 904830926',
     );
 
-    // 2. companionship-and-troubleshoot.md §3 includes non-intrusive Milo + QQ 904830926 guidance
+    // 2. companionship-and-troubleshoot.md §3 includes non-intrusive unified Milo + QQ 904830926 guidance
     const companionRef = read('nora/skills/creative/tavern/references/companionship-and-troubleshoot.md');
     const sec3 = companionRef.split('## 3.')[1].split('## 4.')[0];
     assert.match(sec3, /平时绝不主动提/);
     assert.match(sec3, /2\s*次/);
-    assert.ok(sec3.includes('直接跟 Milo 说就行，作者那边看得到；或者去 QQ 群 904830926'));
+    assert.ok(sec3.includes('退回当前 ClawChat 聊天列表，找到平台官方助手 Milo'));
+    assert.ok(sec3.includes('904830926'));
     assert.match(sec3, /不发复制模板/);
     assert.match(sec3, /不端工单腔/);
 
@@ -1253,75 +1250,46 @@ test('st-complete-ui-kb (Stage 2 / US-002~US-004): greeting UI hints, SKILL mini
     assert.doesNotMatch(zhTw, /最右名片|左二插頭|四格圖示/);
     assert.doesNotMatch(enUs, /top-right card icon|2nd-left plug icon|four-square/i);
 
-    // 2. US-002: tavern/SKILL.md embeds compact top-bar/bottom-bar mini-map & turn-1 newcomer rhythm
-    for (const token of [
-        '三条横滑块',
-        '插头',
-        '大写字母 A',
-        '地球纹',
-        '小人',
-        '风景画框',
-        '三个',
-        '圆笑脸',
-        '名片',
-        '三条横杠',
-        '魔法棒',
-        '多开场白',
-    ]) {
-        assert.ok(skill.includes(token), `tavern/SKILL.md missing compact UI map token: ${token}`);
-    }
+    // 2. US-002: tavern/SKILL.md routes all ST 1.19.1 UI coordinates to st_wiki_search (st-kb/) and preserves newcomer facts
     assert.match(skill, /2[~–-]3\s*短段/);
     assert.match(skill, /默认模型已接好|预接平台默认模型/);
     assert.match(skill, /不主动索要.*(?:API|Key)/);
     assert.match(skill, /不先承诺.*搜中文卡|公开卡站搜中文卡/);
     assert.match(skill, /严禁脑补|禁.*脑补.*按钮/);
+    assert.match(skill, /st_wiki_search/);
     assert.match(skill, /st-kb\//);
-    assert.match(skill, /再点.*原图标|再点一下顶栏/);
 
-    // 3. US-002: card-finder-and-import.md web/mobile 2-step import path, original-file anti-compression, complex card MVU/script checkup & no empty CN search promise
-    assert.ok(Buffer.byteLength(cardFinder, 'utf8') <= 8192, `card-finder-and-import.md > 8192 bytes`);
-    assert.match(cardFinder, /最右第\s*9\s*个.*名片|角色管理/);
-    assert.match(cardFinder, /从文件导入角色/);
-    assert.match(cardFinder, /带右箭头的文件/);
+    // 3. US-002: card-finder-and-import.md original-file anti-compression, complex card MVU/script checkup, no empty CN search promise & st_wiki_search delegation
+    assert.ok(Buffer.byteLength(cardFinder, 'utf8') <= 7892, `card-finder-and-import.md > 7892 bytes`);
     assert.match(cardFinder, /发送文件.*原图|原图.*发送文件|发送文件（File）/);
     assert.match(cardFinder, /MVU|属性数值自动更新/);
     assert.match(cardFinder, /脚本.*放行|补授权/);
     assert.match(cardFinder, /不先承诺.*搜中文卡|公开卡站搜中文卡/);
-    assert.match(cardFinder, /再点.*名片图标|收起.*抽屉/);
+    assert.match(cardFinder, /st_wiki_search/);
 
-    // 4. US-003: api-config.md consistent non-contradictory trust stance, no proactive "两边都用" newcomer trap, and 5-step green-light plug guide
+    // 4. US-003: api-config.md consistent non-contradictory trust stance, no proactive "两边都用" newcomer trap, and st_wiki_search delegation
     assert.ok(Buffer.byteLength(apiConfig, 'utf8') <= 8192, `api-config.md > 8192 bytes`);
     assert.match(apiConfig, /前后一致|不打脸|绝不上一轮让发/);
     assert.match(apiConfig, /不再.*抛.*两边都用|不主动.*两边都用/);
-    assert.match(apiConfig, /左起第\s*2\s*个.*插头|插头.*API 连接/);
-    assert.match(apiConfig, /聊天补全/);
-    assert.match(apiConfig, /聊天补全来源/);
-    assert.match(apiConfig, /deepseek-chat/);
-    assert.match(apiConfig, /连接[\s\S]{0,30}(?:变绿|绿点)/);
-    assert.match(apiConfig, /文件带加号/);
-    assert.match(apiConfig, /新建.*连接配置/);
     assert.match(apiConfig, /ClawNest 平台默认/);
-    assert.match(apiConfig, /别直接点软盘|不要直接点软盘/);
+    assert.match(apiConfig, /st_wiki_search/);
 
-    // 5. US-004: companionship-and-troubleshoot.md persona isolation, default character binding, and accurate swipe/regenerate guidance
+    // 5. US-004: companionship-and-troubleshoot.md persona isolation, default character binding, and st_wiki_search delegation
     assert.ok(Buffer.byteLength(companion, 'utf8') <= 8192, `companionship-and-troubleshoot.md > 8192 bytes`);
-    assert.match(companion, /圆笑脸/);
     assert.match(companion, /用户设定管理/);
     assert.match(companion, /严禁说.*在角色卡里改用户人设|区分.*玩家扮演马甲.*卡内/);
     assert.match(companion, /st\.user_persona\.upsert/);
     assert.match(companion, /setDefault:\s*false/);
     assert.match(companion, /防串戏|串戏/);
-    assert.match(companion, /右箭头\s*`?>`?/);
-    assert.match(companion, /三条横杠[\s\S]{0,30}重新生成/);
+    assert.match(companion, /st_wiki_search/);
 
-    // 6. US-004: appearance-and-presets.md aligns real ST 1.19.1 web coordinates
+    // 6. US-004: appearance-and-presets.md tool contracts & st_wiki_search delegation
     assert.ok(Buffer.byteLength(presetsRef, 'utf8') <= 8192, `appearance-and-presets.md > 8192 bytes`);
-    assert.match(presetsRef, /三条横滑块.*AI 响应配置|AI 响应配置/);
-    assert.match(presetsRef, /导入预设/);
-    assert.match(presetsRef, /AI 回复格式化/);
-    assert.match(presetsRef, /<think>/);
-    assert.match(presetsRef, /小人.*齿轮.*用户设置|用户设置/);
-    assert.match(presetsRef, /风景画框.*背景|背景/);
+    assert.match(presetsRef, /st\.appearance\.get/);
+    assert.match(presetsRef, /st\.theme\.manage/);
+    assert.match(presetsRef, /st\.preset\.save/);
+    assert.match(presetsRef, /st\.preset\.apply/);
+    assert.match(presetsRef, /st_wiki_search/);
 
     // 7. US-004: nora-cardforge two-step fast delivery (3-line draft first, 3~5 narrative lorebook entries, skip verify-import after verified: true, parallel tool calls)
     const cfBundle = `${cardforgeSkill}\n${stAuthoring}`;
@@ -2209,7 +2177,6 @@ test('atomic-card-authoring (Stage 2 / US-004): st.card.create Wiki/tool-map ali
     }
     assert.match(stAuthoring, /statusBar/);
     assert.match(stAuthoring, /StatusData/);
-    assert.match(stAuthoring, /顶栏最右第\s*9[\s\S]{0,12}名片|第\s*9\s*个.*名片/);
     assert.match(stAuthoring, /verified:\s*true[\s\S]{0,80}(?:禁止|免|不再).*(?:补绑|校验|verify-import)/);
 
     // 3. ADR 0019 exists following docs/adr/TEMPLATE.md and is indexed in docs/adr/README.md
@@ -2299,21 +2266,13 @@ test('beginner guidance polish: 11-memory.md Summarize pitfalls & zh-cn secondar
         assert.doesNotMatch(text, /最右第\s*9/, `${rel} must not contain ambiguous "最右第 9"`);
     }
 
-    const stAuthoring = read('nora/skills/creative/nora-cardforge/references/sillytavern-authoring.md');
     const kb05 = read('nora/skills/creative/tavern/references/st-kb/05-characters.md');
     const cardFinder = read('nora/skills/creative/tavern/references/card-finder-and-import.md');
     const kbReadme = read('nora/skills/creative/tavern/references/st-kb/README.md');
 
-    for (const [label, text] of [
-        ['sillytavern-authoring.md', stAuthoring],
-        ['st-kb/05-characters.md', kb05],
-    ]) {
-        assert.match(text, /最右侧（左起第\s*9\s*个|最右侧（左\s*9/, `${label} must use unambiguous 最右侧（左起第 9 个 / 左 9） wording`);
-        assert.match(text, /最右边那个图标/, `${label} must explicitly clarify it is the rightmost icon on the top bar`);
-        assert.match(text, /严禁说成[“「"]右边数第\s*9\s*个[”」"]/, `${label} must explicitly forbid saying "右边数第 9 个"`);
-    }
-
-    assert.match(cardFinder, /最右侧（左起第\s*9\s*个）/);
+    assert.match(kb05, /最右侧（左起第\s*9\s*个|最右侧（左\s*9/, 'st-kb/05-characters.md must use unambiguous 最右侧（左起第 9 个 / 左 9） wording');
+    assert.match(kb05, /最右边那个图标/, 'st-kb/05-characters.md must explicitly clarify it is the rightmost icon on the top bar');
+    assert.match(kb05, /严禁说成[“「"]右边数第\s*9\s*个[”」"]/, 'st-kb/05-characters.md must explicitly forbid saying "右边数第 9 个"');
     assert.ok(Buffer.byteLength(cardFinder, 'utf8') <= 7892, `card-finder-and-import.md must stay <= 7892 bytes, got ${Buffer.byteLength(cardFinder, 'utf8')}`);
 
     // 3. st-kb/README.md 05-characters.md row lists st.card.create and uses unambiguous position wording
@@ -2471,4 +2430,214 @@ test('async-authoring-and-typed-st-surface (Stage 2 / US-001 & US-003): controll
     assert.ok(productNora.includes('installer/'), 'docs/product/nora.md must list installer/ in .ignore exclusions');
     assert.match(productNora, /7\s*个.*内置|强类型/);
     assert.ok(productNora.includes('0021-background-heavy-delegation-and-typed-st-settings.md'), 'docs/product/nora.md must link ADR 0021');
+});
+
+test('st-baseline-parity-and-skill-purification (Stage 3 / US-003 & US-004): three-layer orthogonal skill purification, <=400-char delegate boundary, userPersona authoring, 1.x/2.0 cleanup, ADR 0022 & public docs sync', () => {
+    const agents = read('nora/AGENTS.md');
+    const tavernSkill = read('nora/skills/creative/tavern/SKILL.md');
+    const apiConfig = read('nora/skills/creative/tavern/references/api-config.md');
+    const cardFinder = read('nora/skills/creative/tavern/references/card-finder-and-import.md');
+    const presetsRef = read('nora/skills/creative/tavern/references/appearance-and-presets.md');
+    const companionRef = read('nora/skills/creative/tavern/references/companionship-and-troubleshoot.md');
+    const toolMap = read('nora/skills/creative/tavern/references/tool-map.md');
+    const cardforgeSkill = read('nora/skills/creative/nora-cardforge/SKILL.md');
+    const stAuthoring = read('nora/skills/creative/nora-cardforge/references/sillytavern-authoring.md');
+    const modelConfigSkill = read('nora/skills/system/nora-model-config/SKILL.md');
+    const updaterSkill = read('nora/skills/system/nora-updater/SKILL.md');
+    const updaterCompat = read('nora/skills/system/nora-updater/references/release-compatibility.md');
+    const opsSkill = read('nora/skills/creative/tavern-ops/SKILL.md');
+    const hookYaml = read('nora/hooks/tavern-liveware-register/HOOK.yaml');
+    const openaiYaml = read('nora/skills/creative/nora-cardforge/agents/openai.yaml');
+
+    // 1. Strict line/byte budgets & zero hardcoded st-kb filenames in AGENTS.md
+    const agentsLines = agents.replace(/\r\n/g, '\n').trimEnd().split('\n');
+    assert.ok(agentsLines.length <= 30, `nora/AGENTS.md exceeds 30 lines: ${agentsLines.length}`);
+    assert.ok(agents.length <= 2200, `nora/AGENTS.md exceeds 2200 chars: ${agents.length}`);
+    assert.ok(!agents.includes('references/st-kb/'), 'nora/AGENTS.md must not list st-kb filenames');
+    assert.ok(Buffer.byteLength(cardFinder, 'utf8') <= 7892, `card-finder-and-import.md exceeds 7892B: ${Buffer.byteLength(cardFinder, 'utf8')}`);
+    assert.ok(Buffer.byteLength(apiConfig, 'utf8') <= 8192, `api-config.md exceeds 8192B: ${Buffer.byteLength(apiConfig, 'utf8')}`);
+    assert.ok(Buffer.byteLength(presetsRef, 'utf8') <= 8192, `appearance-and-presets.md exceeds 8192B`);
+    assert.ok(Buffer.byteLength(companionRef, 'utf8') <= 8192, `companionship-and-troubleshoot.md exceeds 8192B`);
+    assert.ok(Buffer.byteLength(toolMap, 'utf8') <= 8192, `tool-map.md exceeds 8192B`);
+    const cfLines = cardforgeSkill.replace(/\r\n/g, '\n').trimEnd().split('\n').length;
+    assert.ok(cfLines <= 120, `nora-cardforge/SKILL.md exceeds 120 lines: ${cfLines}`);
+
+    // 2. Three-layer orthogonality: ZERO verbatim dialogue scripts and ZERO hand-copied web UI step-by-step tutorials in action skills
+    const actionLayerFiles = [
+        ['nora/AGENTS.md', agents],
+        ['tavern/SKILL.md', tavernSkill],
+        ['tavern/references/api-config.md', apiConfig],
+        ['tavern/references/card-finder-and-import.md', cardFinder],
+        ['tavern/references/appearance-and-presets.md', presetsRef],
+        ['tavern/references/companionship-and-troubleshoot.md', companionRef],
+        ['nora-cardforge/SKILL.md', cardforgeSkill],
+        ['nora-cardforge/references/sillytavern-authoring.md', stAuthoring],
+    ];
+    const forbiddenDialogueScriptPatterns = [
+        /示范[：:]\s*[“"「]/,
+        /例[：:]\s*[“"「]/,
+        /（如[“"「]/,
+        /第\s*1\s*轮起?统一给/,
+        /两种等价方式/,
+    ];
+    const forbiddenHandCopiedUiTokens = [
+        '微缩界面坐标',
+        '网页自填 5 步',
+        '网页 5 步亮绿灯',
+        '请求模型推理',
+        '三条横滑块',
+        '圆笑脸',
+        '风景画框',
+        '小人带齿轮',
+        '带地球纹的书本',
+        '文件带加号',
+        '别直接点软盘',
+        '不要直接点软盘',
+        '左起第 2 个',
+        '三条横杠',
+        '魔法棒',
+        '最右侧（左起第 9 个',
+    ];
+    for (const [label, text] of actionLayerFiles) {
+        for (const re of forbiddenDialogueScriptPatterns) {
+            assert.doesNotMatch(text, re, `${label} must not embed verbatim dialogue script matching ${re}`);
+        }
+        for (const uiToken of forbiddenHandCopiedUiTokens) {
+            assert.ok(!text.includes(uiToken), `${label} must not hand-copy ST web UI tutorial token "${uiToken}" (solely owned by st-kb/ via st_wiki_search)`);
+        }
+    }
+    for (const [label, text] of [
+        ['tavern/SKILL.md', tavernSkill],
+        ['tavern/references/api-config.md', apiConfig],
+        ['tavern/references/card-finder-and-import.md', cardFinder],
+        ['tavern/references/appearance-and-presets.md', presetsRef],
+        ['tavern/references/companionship-and-troubleshoot.md', companionRef],
+        ['nora-cardforge/references/sillytavern-authoring.md', stAuthoring],
+    ]) {
+        assert.match(text, /st_wiki_search/, `${label} must delegate web UI step-by-step lookup to st_wiki_search`);
+    }
+
+    // 3. Unified first-mention Milo entry wording across all files mentioning Milo (zero Milo in AGENTS/SOUL/greeting/st-kb)
+    const unifiedMiloEntry = '退回当前 ClawChat 聊天列表，找到平台官方助手 Milo';
+    for (const [label, text] of [
+        ['tavern/SKILL.md', tavernSkill],
+        ['tavern/references/api-config.md', apiConfig],
+        ['tavern/references/companionship-and-troubleshoot.md', companionRef],
+        ['tavern-ops/SKILL.md', opsSkill],
+    ]) {
+        assert.ok(text.includes(unifiedMiloEntry), `${label} must use unified first-mention Milo entry wording`);
+    }
+
+    // 4. Physical frontend/backend delegate_task split (<= 400 chars handoff boundary) + st.card.create userPersona support
+    for (const [label, text] of [
+        ['nora-cardforge/SKILL.md', cardforgeSkill],
+        ['nora-cardforge/references/sillytavern-authoring.md', stAuthoring],
+        ['tavern/references/card-finder-and-import.md', cardFinder],
+    ]) {
+        assert.match(text, /前台派单边界/, `${label} must explicitly declare 前台派单边界`);
+        assert.match(text, /后台子任务执行细则/, `${label} must explicitly declare 后台子任务执行细则`);
+        assert.match(text, /400\s*字|<=?\s*400/, `${label} must enforce <= 400-char frontend delegate brief limit`);
+        assert.match(text, /严禁.*预写.*大纲|不.*预写.*大纲|禁.*预写/, `${label} must forbid pre-writing outlines in frontend turn`);
+        assert.match(text, /严禁.*承诺.*未落盘|不.*承诺.*未落盘|严禁.*承诺.*未.*写|不.*提前承诺/, `${label} must forbid promising unwritten/unpersisted details in frontend reply`);
+    }
+    for (const [label, text] of [
+        ['nora-cardforge/SKILL.md', cardforgeSkill],
+        ['nora-cardforge/references/sillytavern-authoring.md', stAuthoring],
+        ['tavern/references/tool-map.md', toolMap],
+    ]) {
+        assert.match(text, /userPersona/, `${label} must document st.card.create optional userPersona parameter`);
+    }
+    assert.match(stAuthoring, /userPersonaBound/, 'sillytavern-authoring.md must document userPersonaBound receipt');
+    assert.match(stAuthoring, /setDefault:\s*false/, 'sillytavern-authoring.md must clarify userPersona sets setDefault: false');
+    assert.match(toolMap, /st\.theme\.manage[\s\S]{0,40}get/, 'tool-map.md must list read-only st.theme.manage(get)');
+
+    // 5. Orphan starter-stories.md deleted & 1.x/2.0 retirement cleanup across nora-cardforge, nora-model-config, nora-updater, tavern-ops, HOOK.yaml
+    assert.ok(
+        !fs.existsSync(path.join(root, 'nora/skills/creative/nora-cardforge/references/starter-stories.md')),
+        'nora-cardforge/references/starter-stories.md must be deleted',
+    );
+    assert.doesNotMatch(openaiYaml, /Ask whether I want ST or NT|ST and Nora Tavern cards/i, 'agents/openai.yaml must default solely to Vanilla ST V2/V3');
+    assert.match(openaiYaml, /SillyTavern|ST/i, 'agents/openai.yaml must target SillyTavern');
+
+    const cardforgeActiveRefs = [
+        'card-authoring.md',
+        'card-project-format.md',
+        'advanced-cards.md',
+        'complex-cards.md',
+        'frontend-design.md',
+        'quality-gates.md',
+        'variable-reference.md',
+    ];
+    for (const refName of cardforgeActiveRefs) {
+        const text = read(`nora/skills/creative/nora-cardforge/references/${refName}`);
+        assert.doesNotMatch(text, /Whole-card `Personality` and `Scenario` stay empty/i, `${refName} must not present 1.x NT empty Personality/Scenario as default`);
+        assert.doesNotMatch(text, /It is not injected into the model/i, `${refName} must not present 1.x NT non-injected Description as default`);
+        assert.doesNotMatch(text, /整卡\s*Personality\s*[\/／]\s*Scenario\s*必须留空/, `${refName} must not present 1.x NT empty Personality/Scenario as default`);
+    }
+    const cardAuthoring = read('nora/skills/creative/nora-cardforge/references/card-authoring.md');
+    assert.match(cardAuthoring, /SillyTavern|ST V2\/V3/, 'card-authoring.md must default to standard ST V2/V3');
+    assert.match(cardAuthoring, /legacy-nt-authoring\.md/, 'card-authoring.md must isolate 1.x NT reference to legacy-nt-authoring.md');
+    const projectFormat = read('nora/skills/creative/nora-cardforge/references/card-project-format.md');
+    assert.match(projectFormat, /"target":\s*"st"/, 'card-project-format.md example config must default to target: "st"');
+    assert.doesNotMatch(projectFormat, /"target":\s*"nt"/, 'card-project-format.md must not show target: "nt" as primary example');
+
+    assert.ok(modelConfigSkill.includes('deepseek-chat'), 'nora-model-config/SKILL.md must default DeepSeek model to deepseek-chat');
+    assert.ok(!modelConfigSkill.includes('deepseek-v4-flash'), 'nora-model-config/SKILL.md must remove stale deepseek-v4-flash');
+
+    assert.doesNotMatch(hookYaml, /two Liveware Apps/i, 'HOOK.yaml must not mention two Liveware Apps');
+    assert.match(hookYaml, /SillyTavern/i, 'HOOK.yaml must reference single SillyTavern entry');
+
+    assert.match(opsSkill, /^version:\s*3\.0\.0$/m, 'tavern-ops/SKILL.md must align version to 3.0.0');
+    assert.match(updaterSkill, /3\.0/, 'nora-updater/SKILL.md must unify wording on 3.0');
+    assert.doesNotMatch(updaterSkill, /unified 2\.0|Nora 2\.0|1\.x → 2\.0|already running 2\.0|in-place 2\.0|for 2\.0 sunset/i, 'nora-updater/SKILL.md must replace stale 2.0 core labels with 3.0');
+    assert.match(updaterCompat, /3\.0/, 'nora-updater/references/release-compatibility.md must unify wording on 3.0');
+    assert.doesNotMatch(updaterCompat, /A 2\.0 unified|2\.0 unified cloud|1\.x → 2\.0|2\.0 → 2\.0|Cloud 2\.0 fresh/i, 'release-compatibility.md must replace stale 2.0 core labels with 3.0');
+
+    // 6. ADR 0022 & public docs sync
+    const adr0022Path = 'docs/adr/0022-vanilla-st-baseline-parity-and-three-layer-skill-purification.md';
+    assert.ok(fs.existsSync(path.join(root, adr0022Path)), `Missing ADR 0022: ${adr0022Path}`);
+    const adr0022 = read(adr0022Path);
+    assert.match(adr0022, /^# ADR 0022:/m);
+    assert.match(adr0022, /状态：Accepted/);
+    for (const section of ['## 背景', '## 决策', '## 备选方案', '## 后果']) {
+        assert.ok(adr0022.includes(section), `ADR 0022 must contain section ${section}`);
+    }
+    for (const token of [
+        'default/content/index.json',
+        '165',
+        'vanilla-st-settings.template.json',
+        'quickReplyV2.characterConfigs',
+        'resolveCharacterAvatar',
+        'vertexai_auth_mode',
+        'userPersona',
+        'vanilla-st-blank-baseline.test.mjs',
+        'st_wiki_search',
+        '400',
+    ]) {
+        assert.ok(adr0022.includes(token), `ADR 0022 must document ${token}`);
+    }
+
+    const adrReadme = read('docs/adr/README.md');
+    assert.ok(
+        adrReadme.includes('0022-vanilla-st-baseline-parity-and-three-layer-skill-purification.md'),
+        'docs/adr/README.md must index ADR 0022',
+    );
+
+    const deployReadme = read('deployment/README.md');
+    assert.match(deployReadme, /index\.json|16\s*类|165/);
+    assert.ok(deployReadme.includes('0022-vanilla-st-baseline-parity-and-three-layer-skill-purification.md'), 'deployment/README.md must link ADR 0022');
+
+    const noraMcpReadme = read('nora-mcp/README.md');
+    assert.match(noraMcpReadme, /userPersona/);
+    assert.match(noraMcpReadme, /characterConfigs|resolveCharacterAvatar|1\.19\.1/);
+    assert.ok(noraMcpReadme.includes('0022-vanilla-st-baseline-parity-and-three-layer-skill-purification.md'), 'nora-mcp/README.md must link ADR 0022');
+
+    const noraReadme = read('nora/README.md');
+    assert.match(noraReadme, /三层|去剧本|400/);
+    assert.ok(noraReadme.includes('0022-vanilla-st-baseline-parity-and-three-layer-skill-purification.md'), 'nora/README.md must link ADR 0022');
+
+    const productNora = read('docs/product/nora.md');
+    assert.match(productNora, /userPersona/);
+    assert.match(productNora, /三层|400/);
+    assert.ok(productNora.includes('0022-vanilla-st-baseline-parity-and-three-layer-skill-purification.md'), 'docs/product/nora.md must link ADR 0022');
 });

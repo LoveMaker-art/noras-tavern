@@ -1,6 +1,6 @@
 # 复杂玩法制作与交付
 
-适用于作品本身需要阶段、资源、关联条件或程序结算的请求。沿用已确认的ST／NT目标、题材与自由度。
+适用于作品本身需要阶段、资源、关联条件或程序结算的重型 MVU 请求（默认目标为原版 SillyTavern `target: "st"`；存量 1.x NT 兼容见 [legacy-nt-authoring.md](legacy-nt-authoring.md)）。沿用已确认的题材与自由度。
 先记录每项机制的“玩家动作／条件 → 写入者 → 状态后果 → 下一轮人物或选择”，附相应验收场景。
 成功、失败和拒绝行动都应有可继续的故事，不按字段或按钮数量判断复杂程度。
 
@@ -92,8 +92,7 @@ node scripts/complex-example.js --target st --output /path/to/new-st-project
 node scripts/nora-cardforge.js build --project /path/to/new-st-project --profile release
 ```
 
-NT使用 `--target nt`。资源在 `resources/complex-examples/river-station`：common保存共同玩法、字段及阅读页，
-st和nt分别保存目标专属人物、开场及工程配置。命令展开为完整可编辑源工程，后续只修改该作品源文件。
+默认使用 `--target st`（存量 1.x NT 兼容见 [legacy-nt-authoring.md](legacy-nt-authoring.md)）。资源在 `resources/complex-examples/river-station`：common 保存共同玩法、字段及阅读页，st 保存原版 ST 标准人物、开场及工程配置。命令展开为完整可编辑源工程，后续只修改该作品源文件。
 示例选择青崖驿渡河：两人各自调查及信任影响是否能约定出发，灯油／绳索与铜钱联动，程序计算互信及物资，
 最后明确启航或拒绝留下。玩家可闲聊、拒绝或用自由文字行动；不是所有作品的固定玩法。
 

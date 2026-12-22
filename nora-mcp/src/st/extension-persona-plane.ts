@@ -376,11 +376,43 @@ export class StExtensionPersonaPlane {
       };
     });
 
+    const activeAvatarId = typeof settings.user_avatar === "string" && settings.user_avatar.trim()
+      ? settings.user_avatar.trim()
+      : "user-default.png";
+    const activeUsername = typeof settings.username === "string" && settings.username.trim()
+      ? settings.username.trim()
+      : (typeof personasMap[activeAvatarId] === "string" && String(personasMap[activeAvatarId]).trim()
+        ? String(personasMap[activeAvatarId]).trim()
+        : "User");
+    const activeDescFallback = isRecord(descriptionsMap[activeAvatarId])
+      ? descriptionsMap[activeAvatarId] as Record<string, unknown>
+      : {};
+    const activePersona = {
+      avatarId: activeAvatarId,
+      name: activeUsername,
+      description: typeof powerUser.persona_description === "string"
+        ? powerUser.persona_description
+        : (typeof activeDescFallback.description === "string" ? activeDescFallback.description : ""),
+      position: typeof powerUser.persona_description_position === "number"
+        ? powerUser.persona_description_position
+        : (typeof activeDescFallback.position === "number" ? activeDescFallback.position : 0),
+      depth: typeof powerUser.persona_description_depth === "number"
+        ? powerUser.persona_description_depth
+        : (typeof activeDescFallback.depth === "number" ? activeDescFallback.depth : 2),
+      role: typeof powerUser.persona_description_role === "number"
+        ? powerUser.persona_description_role
+        : (typeof activeDescFallback.role === "number" ? activeDescFallback.role : 0),
+      lorebook: typeof powerUser.persona_description_lorebook === "string"
+        ? powerUser.persona_description_lorebook
+        : (typeof activeDescFallback.lorebook === "string" ? activeDescFallback.lorebook : ""),
+    };
+
     return {
       ok: true,
       readOnly: true,
       isolatedFromNoraSoul: true,
       defaultPersona,
+      activePersona,
       count: personas.length,
       truncated,
       totalChars,

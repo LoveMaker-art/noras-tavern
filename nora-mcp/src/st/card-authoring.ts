@@ -101,6 +101,11 @@ export interface AuthoredRegexScriptInput {
   maxDepth?: number | null;
 }
 
+export interface AuthoredUserPersonaInput {
+  name: string;
+  description?: string;
+}
+
 export interface CreateAuthoredCardRequest {
   name: string;
   description: string;
@@ -124,6 +129,7 @@ export interface CreateAuthoredCardRequest {
   worldbook?: AuthoredWorldbookInput;
   statusBar?: StatusBarConfig;
   regexScripts?: AuthoredRegexScriptInput[];
+  userPersona?: AuthoredUserPersonaInput;
   confirm?: boolean;
 }
 
@@ -158,6 +164,7 @@ export interface PreparedAuthoredCard {
   worldbookEntryCount: number;
   regexScripts: NormalizedRegexScript[];
   statusBarEnabled: boolean;
+  userPersona: { name: string; description: string } | null;
   cardV2: Record<string, unknown>;
 }
 
@@ -1203,12 +1210,29 @@ export function validateAndPrepareAuthoredCard(request: CreateAuthoredCardReques
     data,
   };
 
+  let userPersona: { name: string; description: string } | null = null;
+  if (request.userPersona !== undefined) {
+    if (!isRecord(request.userPersona)) {
+      throw validationError("userPersona must be an object with a non-empty name.");
+    }
+    const personaName = typeof request.userPersona.name === "string" ? request.userPersona.name.trim() : "";
+    if (!personaName || personaName.length > 160) {
+      throw validationError("userPersona.name must be a non-empty string up to 160 characters.");
+    }
+    const personaDescription = typeof request.userPersona.description === "string" ? request.userPersona.description : "";
+    if (personaDescription.length > 100000) {
+      throw validationError("userPersona.description exceeds 100,000 characters.");
+    }
+    userPersona = { name: personaName, description: personaDescription };
+  }
+
   return {
     name,
     worldbookName: wb ? wb.bookName : null,
     worldbookEntryCount: wb ? wb.entryCount : 0,
     regexScripts: combinedRegexScripts,
     statusBarEnabled: Boolean(compiledStatus),
+    userPersona,
     cardV2,
   };
 }

@@ -235,6 +235,7 @@ test('Preset list, inspect, save (sampling + Prompt Manager), and delete enforce
     });
     assert.equal(savedInstruct.selectedActive, true);
     assert.equal(mock.getSettings().power_user.instruct.preset, 'ChatML');
+    assert.equal(mock.getSettings().power_user.instruct.enabled, true);
     assert.equal(mock.getSettings().power_user.instruct.output_sequence, '<|im_start|>assistant\n');
 
     const savedSysprompt = await plane.savePreset({
@@ -245,7 +246,8 @@ test('Preset list, inspect, save (sampling + Prompt Manager), and delete enforce
         confirm: true,
     });
     assert.equal(savedSysprompt.selectedActive, true);
-    assert.equal(mock.getSettings().power_user.sysprompt.preset, 'StrictRP');
+    assert.equal(mock.getSettings().power_user.sysprompt.name, 'StrictRP');
+    assert.equal('preset' in mock.getSettings().power_user.sysprompt, false);
     assert.equal(mock.getSettings().power_user.sysprompt.content, 'Stay in world.');
 
     const savedContext = await plane.savePreset({
@@ -266,7 +268,8 @@ test('Preset list, inspect, save (sampling + Prompt Manager), and delete enforce
         confirm: true,
     });
     assert.equal(savedReasoning.selectedActive, true);
-    assert.equal(mock.getSettings().power_user.reasoning.preset, 'ThinkTag');
+    assert.equal(mock.getSettings().power_user.reasoning.name, 'ThinkTag');
+    assert.equal('preset' in mock.getSettings().power_user.reasoning, false);
     assert.equal(mock.getSettings().power_user.reasoning.prefix, '<think>');
 
     const savedTextgen = await plane.savePreset({

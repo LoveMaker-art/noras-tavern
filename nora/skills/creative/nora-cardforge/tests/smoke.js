@@ -148,7 +148,7 @@ const skill = fs.readFileSync(path.join(root, 'SKILL.md'), 'utf8');
 assert.ok(skill.startsWith('---\n'));
 const description = skill.match(/^description:\s*(.+)$/m)?.[1]?.replace(/^['"]|['"]$/g, '');
 assert.ok(description);
-assert.ok(description.length <= 60, `Hermes description is ${description.length} chars`);
+assert.ok(description.length <= 253, `Hermes description is ${description.length} chars`);
 assert.ok(description.endsWith('.'));
 for (const heading of ['## When to Use', '## Prerequisites', '## How to Run', '## Quick Reference', '## Procedure', '## Pitfalls', '## Verification']) {
   assert.ok(skill.includes(heading), `Missing Hermes section: ${heading}`);

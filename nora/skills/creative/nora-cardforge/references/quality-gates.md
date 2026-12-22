@@ -8,9 +8,8 @@
 | 检查 | 必须满足 |
 | --- | --- |
 | 功能文件 | 配置明确引用的文件存在；不存在不能静默跳过 |
-| NT世界人物 | `world.persona` 和角色数组类型正确；ID 唯一、触发角色有关键词；只生成 World Core 人物，不复制世界书人物条目 |
-| NT概要与设定 | Description供用户阅读；整卡Personality/Scenario留空。人工核对：去掉概要后，背景、玩法与人物定义仍完整且按条件可达 |
-| ST标准字段 | 按V2字段存在与类型检查；描述、性格、情境和开场可按规范为空，但用户要求的内容仍须完成。不得套用NT整卡留空约束 |
+| ST标准字段（3.0 默认） | 按 V2/V3 字段存在与类型检查；`description`、`personality`、`scenario`、`first_mes` 按作品需求完整充实（绝不套用 1.x NT 留空约束） |
+| 存量 1.x NT 世界卡（仅 `--target nt` 兼容） | 仅显式构建 1.x NT 兼容卡时按 [legacy-nt-authoring.md](legacy-nt-authoring.md) 核验 `world.persona` 与 `world.characters[]` |
 | 字段契约 | 版本、属性、类型、路径合法；无重复或父子冲突 |
 | 初值 | 与字段类型、枚举、范围一致；容器逐项符合定义。另人工逐项对照开场已经展示的事实，核对知情、位置和关系等初值；隐藏背景不自动算玩家已知，格式检查不代替这项内容审阅 |
 | 生成一致性 | 初始状态、Zod 脚本、业务规则与同一字段契约一致 |
@@ -50,11 +49,10 @@ reports/build-manifest.json 与 reports/quality.json 是证据，不是手工修
 内容仍由诺拉审阅；默认 `release` 不运行写作评分。用户要求评分时加 `--score-writing`，只作参考，不因低写作分阻断，
 `release-strict` 才要求至少 75 分。不能为凑分增添无关文字。
 
-新世界卡评分读取编译后的角色数组与世界设定，不要求整卡 Personality/Scenario，
-空角色数组按不适用处理；生成的 MVU 技术条目不充当文案质量证据。其余长度、
+默认 ST 成品评分直接读取标准 V2/V3 字段；生成的 MVU 技术条目不充当文案质量证据。其余长度、
 文风等指标仍是启发式参考，不是通用文学等级或技术准入条件。
 单独评分成品用 `python3 scripts/score_card.py --compiled-card <card.json> --json`；
-项目用 `build --score-writing`，仅传该项目的 card.md 会因缺少角色数组而被拒绝。
+项目用 `build --score-writing`。
 
 已有卡使用只读诊断，结果不是新卡构建准入：没有 Zod、Nora 标记或某个传统
 人物字段，不自动证明运行失败，也不授权改卡。运行未知项单独报告。

@@ -4,13 +4,17 @@ import fs from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
 import { NoraRequestError } from "../errors.js";
+import { assertSafeRelativeSegment, resolveInsideRoot } from "./path-guard.js";
 import { deepRedact, redactSecrets } from "./redact.js";
 import {
+  asStringArray,
   assertConfirmed,
+  buildOpenAiPresetOaiPatch,
   type HttpSubset,
   isRecord,
   readStSettings,
   saveStSettings,
+  stripSensitiveFields,
 } from "./st-helpers.js";
 
 export const DEFAULT_PROBE_TIMEOUT_MS = 8000;
@@ -277,6 +281,73 @@ export interface ConnectionProbeOptions {
   probeTimeoutMs?: number;
   /** Nora state root holding vanilla-st-default-api.json for platformDefault tracking. */
   stateRoot?: string;
+  /** SillyTavern userDataRoot for loading bound presets during Connection Profile switch. */
+  userDataRoot?: string;
+}
+
+export async function resolveBoundOpenAiPresetPatch(
+  rawPresetName: unknown,
+  userDataRoot: string | undefined,
+  envelope: Record<string, unknown>,
+): Promise<{ presetName: string; patch: Record<string, unknown> } | null> {
+  if (typeof rawPresetName !== "string") return null;
+  const trimmed = rawPresetName.trim();
+  if (!trimmed || trimmed === "<None>") return null;
+
+  let safeName: string;
+  try {
+    safeName = assertSafeRelativeSegment(trimmed, "preset");
+  } catch {
+    return null;
+  }
+
+  let loadedPreset: Record<string, unknown> | null = null;
+  let exists = false;
+
+  if (userDataRoot) {
+    try {
+      const presetsDir = path.join(userDataRoot, "OpenAI Settings");
+      const filePath = await resolveInsideRoot(presetsDir, `${safeName}.json`, { rejectSymlinkLeaf: true });
+      const parsed = JSON.parse(await fs.readFile(filePath, "utf8"));
+      if (isRecord(parsed)) {
+        const { sanitized } = stripSensitiveFields(parsed);
+        loadedPreset = isRecord(sanitized) ? sanitized : null;
+        exists = true;
+      }
+    } catch {
+      // Fallback to envelope below
+    }
+  }
+
+  if (!exists) {
+    const names = Array.isArray(envelope.openai_setting_names)
+      ? asStringArray(envelope.openai_setting_names)
+      : (isRecord(envelope.openai_setting_names) ? Object.keys(envelope.openai_setting_names) : []);
+    if (names.includes(safeName)) {
+      exists = true;
+      if (isRecord(envelope.openai_setting_names) && Array.isArray(envelope.openai_settings)) {
+        const idx = envelope.openai_setting_names[safeName];
+        if (typeof idx === "number" && idx >= 0 && idx < envelope.openai_settings.length) {
+          const rawEntry = envelope.openai_settings[idx];
+          try {
+            const parsed = typeof rawEntry === "string" ? JSON.parse(rawEntry) : rawEntry;
+            if (isRecord(parsed)) {
+              const { sanitized } = stripSensitiveFields(parsed);
+              loadedPreset = isRecord(sanitized) ? sanitized : null;
+            }
+          } catch {
+            // Ignore malformed envelope preset
+          }
+        }
+      }
+    }
+  }
+
+  if (!exists) return null;
+  return {
+    presetName: safeName,
+    patch: buildOpenAiPresetOaiPatch(safeName, loadedPreset),
+  };
 }
 
 function normalizeHost(rawHostname: string): string {
@@ -1204,7 +1275,7 @@ export async function manageConnectionProfile(
 
   // Case A: Manage a Connection Profile (and synchronize its runtime settings + secret handle)
   if (hasProfileTarget) {
-    const { settings } = await readStSettings(http);
+    const { envelope, settings } = await readStSettings(http);
     const extSettings: Record<string, unknown> = isRecord(settings.extension_settings)
       ? { ...settings.extension_settings }
       : {};
@@ -1280,6 +1351,12 @@ export async function manageConnectionProfile(
           expectedReverseProxy = "";
         }
       }
+
+      const boundPreset = await resolveBoundOpenAiPresetPatch(target.preset, options?.userDataRoot, envelope);
+      if (boundPreset) {
+        Object.assign(nextOai, boundPreset.patch);
+      }
+
       nextSettings.oai_settings = nextOai;
 
       connMgr.selectedProfile = targetId;
@@ -1316,6 +1393,7 @@ export async function manageConnectionProfile(
         afterConnMgr.selectedProfile !== targetId
         || (expectedCustomUrl !== null && afterOai.custom_url !== expectedCustomUrl)
         || (expectedReverseProxy !== null && String(afterOai.reverse_proxy ?? "") !== expectedReverseProxy)
+        || (boundPreset && afterOai.preset_settings_openai !== boundPreset.presetName)
       ) {
         throw new NoraRequestError("Connection Profile switch failed readback verification.", "NORA_SETTINGS_VERIFY_FAILED");
       }
@@ -1331,11 +1409,13 @@ export async function manageConnectionProfile(
         action: "switch",
         wasActive,
         secretRotated,
+        ...(boundPreset ? { presetSynced: boundPreset.presetName } : {}),
         profile: {
           id: targetId,
           name: targetName,
           api: targetApi,
           model: targetModel,
+          preset: boundPreset ? boundPreset.presetName : (typeof target.preset === "string" ? target.preset : ""),
           apiUrl: targetApiUrl ? redactSecrets(targetApiUrl) : null,
         },
       };

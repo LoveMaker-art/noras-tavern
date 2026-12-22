@@ -27,11 +27,9 @@ The program rejects project paths that escape the project root. `init` and
 `format` must remain `nora-card-project/v1`. `slug` is lowercase ASCII letters,
 digits, and hyphens. Feature paths are relative to the project root.
 
-Top-level `target` selects the product: `st` or `nt`. Use `init --target` after
-the user's choice. Missing target retains old-project behavior: new World
-projects remain NT, imported projects preserve their original tooling path.
-ST projects omit `world`; they author Description/Personality/Scenario normally.
-NT projects retain the world structure and reader-summary rules below.
+Top-level `target` selects the product: default **`st`** (Vanilla SillyTavern 3.0 V2/V3 standard card). Use `init --target st` for new CLI projects.
+ST projects omit `world` and author `Description` / `Personality` / `Scenario` / `First Message` / `Lorebook` normally.
+Legacy 1.x NT (`nt`) projects are isolated in [legacy-nt-authoring.md](legacy-nt-authoring.md).
 Changing a target requires reviewing the content and rebuilding, not renaming
 an artifact. `build.target` is an output-container label, not this selection.
 
@@ -39,11 +37,7 @@ an artifact. `build.target` is an output-container label, not this selection.
 {
   "format": "nora-card-project/v1",
   "slug": "example-card",
-  "target": "nt",
-  "world": {
-    "persona": { "name": "", "description": "" },
-    "characters": []
-  },
+  "target": "st",
   "source": {
     "type": "new",
     "original": null,
@@ -108,8 +102,9 @@ manifests lack source hashes must rebuild. Original-file import does not use thi
 
 ## New World persona and cast
 
-New projects place this `world` object in `card.project.json`. It is the only
-authored copy of the player and actors; it is not MVU state:
+> **Legacy 1.x NT Only**: Standard SillyTavern 3.0 projects (`target: "st"`) do **not** use `world`—author standard V2/V3 fields directly per [sillytavern-authoring.md](sillytavern-authoring.md). The `world` schema below applies exclusively to retired 1.x NT compatibility projects ([legacy-nt-authoring.md](legacy-nt-authoring.md)).
+
+Legacy 1.x NT projects place this `world` object in `card.project.json` (not MVU state):
 
 ```json
 {
@@ -138,16 +133,8 @@ and the `story_context` snapshot carrying the same `card_format`. Nora imports
 persona into 我的角色 and actors into 角色设定. No player or actor lore copies are generated.
 The format identifies a Nora World card, not a portable single-character ST card.
 
-`card.md` Description is the reader-facing World summary: it remains in the file
-and UI but is excluded from model prompt fields. Whole-card Personality/Scenario
-must be empty; the compiler rejects nonempty values rather than silently discarding
-them. Author traits in `world.characters`, background/gameplay/initial circumstances
-in Lorebook, and the playable opening in First Message. The summary cannot be the
-only location of a necessary rule. Original-file import does not run this compiler.
-`{{char}}` inside an actor's description/personality refers to that actor; outside
-actor definitions it names the World. Use `{{char::guide}}` to reference the actor
-whose stable ID is `guide`, even after renaming or reordering; it does not activate
-that actor by itself. Do not use array indexes or treat bare `{{char}}` as every actor.
+In legacy 1.x NT projects only, `card.md` Description served as a reader-facing World summary while traits lived in `world.characters` (do **not** apply this legacy rule to standard ST V2/V3 cards).
+Inside legacy NT actor definitions, `{{char}}` refers to that actor and `{{char::guide}}` references stable ID `guide`.
 
 ## Lorebook Directives
 

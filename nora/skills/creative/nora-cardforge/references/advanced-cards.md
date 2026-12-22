@@ -7,17 +7,11 @@
 
 - `features/mvu.json`：字段、真实初值、类型约束与玩法说明的唯一来源。
 - 生成器：产生 Zod 注册脚本、初始化条目、当前状态宏、逐字段规则和显示过滤规则。
-- NT启用的主世界书规则声明 `[mvu_update][nora_mvu/1]`；ST编译为基线规则与JSONPatch格式，不声明NT增强协议。
+- 原版 SillyTavern（默认 `target: "st"`）编译为基线 `legacy` 规则与 JSONPatch 格式；存量 1.x NT 兼容模式（见 [legacy-nt-authoring.md](legacy-nt-authoring.md)）另声明 `[mvu_update][nora_mvu/1]`。
 - 生成器附带固定版本的原 MVU 加载器、Zod helper 和独立的基础格式条目。
-  `[nora_mvu_fallback/1]` 只标记这条格式说明，不标记玩法或人物设定。
-- 在 Nora 中，现有适配器停用卡内远程 MVU、使用本地 helper；请求组装移除明确标记
-  的基础格式，再提供增强格式。源 PNG 不变，不同时启动两套 MVU 或发送两套格式要求。
-  内联/额外模型由用户设置决定；这些底层 MVU 接入不改变世界卡的字段分工。
 - MVU 解析更新，Zod 校验状态，保存确认后才判定持久化成功。
 
-NT增强wire操作为 set、increment、append、insert、delete、move；路径为相对 stat_data
-的数组。move 当前只支持对象属性；卡中的必填字段不能被随意移除。
-这些由NT运行程序统一说明；ST按[ST制作参考](sillytavern-authoring.md)使用生成器的基线格式，制卡时不复制另一份格式提示。
+ST 按 [ST制作参考](sillytavern-authoring.md) 使用生成器的基线 JSONPatch 格式，制卡时不复制另一份格式提示。（仅存量 1.x NT 兼容卡涉及 `nora-mvu/1` 增强 wire 操作。）
 
 ## 状态模板：声明式显示与自定义交互
 
@@ -113,10 +107,7 @@ JSON 数据块不按 JavaScript 检查；生成器不执行脚本，也不验证
 
 ## 目标运行环境
 
-新世界卡的交付目标是支持 `nora-world-card/2` 的 Nora：概要只供用户阅读，
-模型设定来自玩家、角色数组和世界设定。验收包括概要不注入、人物不重复、
-常驻/触发设定可达，以及上述 MVU 和界面流程。不要用只能读取传统角色字段的
-运行时验收新世界卡，也不承诺新世界卡在原 ST 中完整可玩。
+默认交付目标是官方原版 SillyTavern `1.19.1`（标准 V2/V3 角色卡、`legacy` MVU 基线、JS-Slash-Runner 与 MagVarUpdate 扩展）；存量 1.x NT `nora-world-card/2` 兼容细节仅隔离于 [legacy-nt-authoring.md](legacy-nt-authoring.md)。
 
-底层 MVU 的原生/增强受控回归保留，用来检测更新协议退化，不代表整卡跨环境兼容。
+底层 MVU 的受控回归保留，用来检测更新协议退化，不代表整卡跨环境兼容。
 固定入口版本不锁定外部依赖的全部间接 CDN；运行条件仍需在实际目标中核实。

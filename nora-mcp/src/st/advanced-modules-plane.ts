@@ -17,12 +17,14 @@ import {
   isRecord,
   isSensitiveKeyName,
   readStSettings,
+  resolveCharacterAvatar,
   resolveSnapshotStateRoot,
   saveStSettings,
   stripSensitiveFields,
 } from "./st-helpers.js";
 import {
   hydrateCfgSettings,
+  hydrateLogitBiasSettings,
   hydrateSpritesSettings,
   hydrateSummarizeSettings,
   hydrateTranslateSettings,
@@ -199,7 +201,7 @@ export class StAdvancedModulesPlane {
     if (!options.avatar || !options.avatar.trim()) {
       throw new NoraRequestError("avatar is required for non-group chats.", "NORA_AVATAR_REQUIRED");
     }
-    const avatarUrl = assertSafeRelativeSegment(options.avatar.trim(), "avatar");
+    const avatarUrl = await resolveCharacterAvatar(this.http, options.avatar);
     const charDirName = assertSafeRelativeSegment(avatarUrl.replace(/\.png$/i, ""), "character folder");
     const chatsRoot = path.join(this.config.userDataRoot, "chats");
     const folder = await resolveInsideRoot(chatsRoot, charDirName, { rejectSymlinkLeaf: true });
@@ -327,7 +329,7 @@ export class StAdvancedModulesPlane {
       const charAttachments: Record<string, Record<string, unknown>[]> = {};
       let characterAttachmentCount = 0;
       if (scope !== "global") {
-        const filterAvatar = request.avatar ? assertSafeRelativeSegment(request.avatar.trim(), "avatar") : null;
+        const filterAvatar = request.avatar ? await resolveCharacterAvatar(this.http, request.avatar) : null;
         for (const [avatarKey, list] of Object.entries(rawCharMap)) {
           if (filterAvatar && avatarKey !== filterAvatar) continue;
           if (!Array.isArray(list)) continue;
@@ -366,7 +368,7 @@ export class StAdvancedModulesPlane {
     if (request.action === "upload") {
       const scope = request.scope === "character" ? "character" : "global";
       const safeAvatar = scope === "character"
-        ? assertSafeRelativeSegment(String(request.avatar || "").trim(), "avatar")
+        ? await resolveCharacterAvatar(this.http, String(request.avatar || ""))
         : null;
       const { bytes, baseName } = await this.validateUploadFile(String(request.filePath || ""), {
         imageOnly: false,
@@ -513,11 +515,11 @@ export class StAdvancedModulesPlane {
       removedCount += ext.attachments.length - filtered.length;
       ext.attachments = filtered;
     }
+    const resolvedFilterAvatar = request.avatar ? await resolveCharacterAvatar(this.http, request.avatar) : null;
     if (scope !== "global" && isRecord(ext.character_attachments)) {
-      const filterAvatar = request.avatar ? assertSafeRelativeSegment(request.avatar.trim(), "avatar") : null;
       const nextCharMap: Record<string, unknown> = { ...ext.character_attachments };
       for (const [avatarKey, list] of Object.entries(nextCharMap)) {
-        if (filterAvatar && avatarKey !== filterAvatar) continue;
+        if (resolvedFilterAvatar && avatarKey !== resolvedFilterAvatar) continue;
         if (!Array.isArray(list)) continue;
         const filtered = list.filter((item) => !(isRecord(item) && item.url === targetUrl));
         removedCount += list.length - filtered.length;
@@ -537,9 +539,8 @@ export class StAdvancedModulesPlane {
       && afterExt.attachments.some((item) => isRecord(item) && item.url === targetUrl);
     let stillInCharacter = false;
     if (scope !== "global" && isRecord(afterExt.character_attachments)) {
-      const filterAvatar = request.avatar ? assertSafeRelativeSegment(request.avatar.trim(), "avatar") : null;
       for (const [avatarKey, list] of Object.entries(afterExt.character_attachments)) {
-        if (filterAvatar && avatarKey !== filterAvatar) continue;
+        if (resolvedFilterAvatar && avatarKey !== resolvedFilterAvatar) continue;
         if (Array.isArray(list) && list.some((item) => isRecord(item) && item.url === targetUrl)) {
           stillInCharacter = true;
           break;
@@ -1406,16 +1407,20 @@ export class StAdvancedModulesPlane {
       const oai = isRecord(settings.oai_settings) ? settings.oai_settings : {};
       const ext = isRecord(settings.extension_settings) ? settings.extension_settings : {};
       const pu = isRecord(settings.power_user) ? settings.power_user : {};
+      const movingUiDir = path.join(this.config.userDataRoot, "movingUI");
+      const movingUiEntries = await fs.readdir(movingUiDir, { withFileTypes: true }).catch(() => []);
+      const availableMovingUiPresets = movingUiEntries
+        .filter((entry) => entry.isFile() && !entry.isSymbolicLink() && entry.name.toLowerCase().endsWith(".json"))
+        .map((entry) => path.parse(entry.name).name)
+        .sort();
       const rawSnapshot = {
-        logitBias: {
-          bias_preset_selected: oai.bias_preset_selected ?? "Default (none)",
-          bias_presets: isRecord(oai.bias_presets) ? oai.bias_presets : { "Default (none)": [] },
-        },
+        logitBias: hydrateLogitBiasSettings(oai),
         cfg: hydrateCfgSettings(ext.cfg),
         movingUi: {
           movingUI: Boolean(pu.movingUI),
           movingUIPreset: typeof pu.movingUIPreset === "string" ? pu.movingUIPreset : "",
           movingUIState: isRecord(pu.movingUIState) ? pu.movingUIState : {},
+          availableMovingUiPresets,
         },
       };
       const { sanitized, redactedKeys } = stripSensitiveFields(rawSnapshot);
@@ -1429,6 +1434,7 @@ export class StAdvancedModulesPlane {
         logitBias: boundedObj.logitBias,
         cfg: boundedObj.cfg,
         movingUi: boundedObj.movingUi,
+        availableMovingUiPresets,
         redactedKeysCount: redactedKeys.length,
         truncated: bounded.truncated,
       };

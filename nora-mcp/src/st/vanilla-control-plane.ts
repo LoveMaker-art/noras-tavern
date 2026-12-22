@@ -18,7 +18,8 @@ import {
   stampPlaceholderAvatarChunk,
   validateAndPrepareAuthoredCard,
 } from "./card-authoring.js";
-import { ST_THEME_DEFAULT_SETTINGS, validateThemePayload } from "./st-builtin-defaults.js";
+import { ST_THEME_ALLOWED_KEYS, ST_THEME_DEFAULT_SETTINGS, validateThemePayload } from "./st-builtin-defaults.js";
+import { StExtensionPersonaPlane } from "./extension-persona-plane.js";
 import { parseCardForPreflight, readCardPayload } from "./card-preflight.js";
 import { assertNotCredentialPath, assertSafeRelativeSegment, buildAllowedImportRoots, resolveInsideAllowedRoots, resolveInsideRoot } from "./path-guard.js";
 import { redactSecrets } from "./redact.js";
@@ -32,6 +33,7 @@ import {
   measureJsonChars,
   resolveSnapshotStateRoot,
   stripEmptySensitivePlaceholders,
+  stripSensitiveFields,
   truncateText,
 } from "./st-helpers.js";
 
@@ -67,37 +69,12 @@ const MAX_PRESET_BYTES = 10 * 1024 * 1024;
 const MAX_THEME_BYTES = 2 * 1024 * 1024;
 const MAX_CSS_LENGTH = 50000;
 
-// US-004 Guardrail #4 + Wave 2B-1: Strict whitelist of appearance & high-frequency UX keys under power_user
+// US-004 Guardrail #4 + US-002 Parity: Aligned with all 39 ST_THEME_ALLOWED_KEYS plus core UX switches under power_user
 const POWER_USER_APPEARANCE_WHITELIST = new Set([
+  ...ST_THEME_ALLOWED_KEYS.filter((k) => k !== "name"),
   "theme",
-  "font_scale",
-  "chat_width",
-  "fast_ui_mode",
-  "blur_strength",
-  "shadow_width",
-  "main_text_color",
-  "italics_text_color",
-  "underline_text_color",
-  "quote_text_color",
-  "chat_tint_color",
-  "blur_tint_color",
-  "user_mes_blur_tint_color",
-  "bot_mes_blur_tint_color",
-  "border_color",
-  "shadow_color",
-  "avatar_style",
-  "chat_display",
-  "noShadows",
-  "waifuMode",
   "auto_scroll_chat_to_bottom",
-  "timestamps_enabled",
-  "timer_enabled",
-  "message_token_count_enabled",
-  "reduced_motion",
-  "compact_input_area",
-  "hotswap_enabled",
   "send_on_enter",
-  "custom_css",
 ]);
 
 const FORBIDDEN_THEME_SMUGGLE_KEYS = new Set([
@@ -860,6 +837,69 @@ export class VanillaStControlPlane {
       }
     }
 
+    let userPersonaBound: { avatarId: string; name: string; boundCharacter: string } | undefined;
+    if (prepared.userPersona) {
+      const { settings: curSettings } = await this.readSettings();
+      const curPu = isRecord(curSettings.power_user) ? curSettings.power_user : {};
+      const curPersonas = isRecord(curPu.personas) ? curPu.personas : {};
+      const curDescriptions = isRecord(curPu.persona_descriptions) ? curPu.persona_descriptions : {};
+      const defaultPersonaId = typeof curPu.default_persona === "string" ? curPu.default_persona : null;
+      const activeUserAvatar = typeof curSettings.user_avatar === "string" ? curSettings.user_avatar : null;
+
+      const personaSlug = buildAuthoredSlug(prepared.userPersona.name);
+      let candidateAvatarId = assertSafeRelativeSegment(`${personaSlug}.png`, "persona avatarId");
+      const collidesProtectedOrOther = (id: string): boolean => {
+        if (id.toLowerCase() === "user-default.png") return true;
+        if (defaultPersonaId && id === defaultPersonaId) return true;
+        if (activeUserAvatar && id === activeUserAvatar) return true;
+        if (Object.prototype.hasOwnProperty.call(curPersonas, id) && String(curPersonas[id] || "").trim() !== prepared.userPersona!.name) {
+          return true;
+        }
+        return false;
+      };
+      if (collidesProtectedOrOther(candidateAvatarId)) {
+        candidateAvatarId = assertSafeRelativeSegment(`persona-${personaSlug}.png`, "persona avatarId");
+      }
+      if (collidesProtectedOrOther(candidateAvatarId)) {
+        candidateAvatarId = assertSafeRelativeSegment(
+          `persona-${personaSlug}-${crypto.randomBytes(2).toString("hex")}.png`,
+          "persona avatarId",
+        );
+      }
+
+      const existingDesc = isRecord(curDescriptions[candidateAvatarId])
+        ? curDescriptions[candidateAvatarId] as Record<string, unknown>
+        : {};
+      const existingConns = Array.isArray(existingDesc.connections)
+        ? existingDesc.connections.filter(
+          (c): c is { type: "character" | "group"; id: string } =>
+            isRecord(c) && (c.type === "character" || c.type === "group") && typeof c.id === "string",
+        )
+        : [];
+      const nextConns = existingConns.some((c) => c.type === "character" && c.id === importedAvatar)
+        ? existingConns
+        : [...existingConns, { type: "character" as const, id: importedAvatar }];
+
+      const personaPlane = new StExtensionPersonaPlane(
+        this.config,
+        this.http as unknown as Pick<NoraHttpClient, "get" | "post" | "download">,
+      );
+      await personaPlane.upsertUserPersona({
+        avatarId: candidateAvatarId,
+        name: prepared.userPersona.name,
+        description: prepared.userPersona.description,
+        connections: nextConns,
+        setDefault: false,
+        confirm: true,
+      });
+
+      userPersonaBound = {
+        avatarId: candidateAvatarId,
+        name: prepared.userPersona.name,
+        boundCharacter: importedAvatar,
+      };
+    }
+
     return {
       ok: true,
       saved: true,
@@ -877,6 +917,7 @@ export class VanillaStControlPlane {
       regexAllowed: importRes.regexAllowed === true,
       statusBarEnabled: prepared.statusBarEnabled,
       customAvatarApplied: Boolean(avatarImage),
+      ...(userPersonaBound ? { userPersonaBound } : {}),
       artifactPath,
       preEditSnapshot,
     };
@@ -1063,11 +1104,12 @@ export class VanillaStControlPlane {
   }
 
   /**
-   * Wave 2B-1: Manage SillyTavern themes (list, save/import via /api/themes/save,
-   * delete via /api/themes/delete, apply via whitelisted power_user merge).
+   * Wave 2B-1 + US-002 Parity: Manage SillyTavern themes (list, read-only get, save/import via
+   * /api/themes/save with full 39-key base hydration, delete via /api/themes/delete,
+   * apply via whitelisted power_user merge).
    */
   async manageTheme(request: {
-    action: "list" | "save" | "delete" | "apply";
+    action: "list" | "get" | "save" | "delete" | "apply";
     name?: string;
     theme?: Record<string, unknown>;
     importFilePath?: string;
@@ -1092,6 +1134,56 @@ export class VanillaStControlPlane {
         themeCount: themes.length,
         themes,
         defaultTheme: structuredClone(ST_THEME_DEFAULT_SETTINGS),
+      };
+    }
+
+    if (request.action === "get") {
+      const { settings } = await this.readSettings();
+      const powerUser = isRecord(settings.power_user) ? settings.power_user : {};
+      const activeThemeName = typeof powerUser.theme === "string" && powerUser.theme.trim()
+        ? powerUser.theme.trim()
+        : ST_THEME_DEFAULT_SETTINGS.name;
+      const targetName = request.name && request.name.trim()
+        ? assertSafeRelativeSegment(request.name.trim(), "theme name")
+        : assertSafeRelativeSegment(activeThemeName, "theme name");
+
+      let fileTheme: Record<string, unknown> | null = null;
+      try {
+        const themeFile = await resolveInsideRoot(themesDir, `${targetName}.json`, { rejectSymlinkLeaf: true });
+        const parsed = JSON.parse(await fs.readFile(themeFile, "utf8"));
+        if (isRecord(parsed)) {
+          const { sanitized } = stripSensitiveFields(parsed);
+          fileTheme = isRecord(sanitized) ? sanitized : null;
+        }
+      } catch {
+        if (request.name && request.name.trim()) {
+          throw new NoraRequestError(`Theme '${targetName}' not found.`, "NORA_THEME_NOT_FOUND");
+        }
+      }
+
+      const activeOverlay: Record<string, unknown> = {};
+      if (!request.name || targetName === activeThemeName) {
+        for (const key of ST_THEME_ALLOWED_KEYS) {
+          if (key !== "name" && key in powerUser) {
+            activeOverlay[key] = powerUser[key];
+          }
+        }
+      }
+
+      const hydratedTheme: Record<string, unknown> = {
+        ...structuredClone(ST_THEME_DEFAULT_SETTINGS),
+        ...(fileTheme ? structuredClone(fileTheme) : {}),
+        ...(!request.name ? activeOverlay : {}),
+        name: targetName,
+      };
+      return {
+        ok: true,
+        readOnly: true,
+        action: "get",
+        name: targetName,
+        isActive: targetName === activeThemeName,
+        fromDisk: fileTheme !== null,
+        theme: hydratedTheme,
       };
     }
 
@@ -1219,6 +1311,8 @@ export class VanillaStControlPlane {
     });
 
     const payload: Record<string, unknown> = {
+      ...structuredClone(ST_THEME_DEFAULT_SETTINGS),
+      ...(existed && isRecord(previousTheme) ? structuredClone(previousTheme) : {}),
       ...rawTheme,
       name: safeName,
     };

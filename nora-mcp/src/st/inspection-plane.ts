@@ -7,7 +7,8 @@ import { NoraRequestError } from "../errors.js";
 import { StMcpError } from "./errors.js";
 import { StHttpClient } from "./http.js";
 import { hasPlaceholderAvatarMarker } from "./card-authoring.js";
-import { resolveInsideRoot } from "./path-guard.js";
+import { assertSafeRelativeSegment, resolveInsideRoot } from "./path-guard.js";
+import type { PresetApiId } from "./presets-regex-qr-plane.js";
 import {
   boundJsonValue,
   extractTavernHelperScripts,
@@ -624,6 +625,9 @@ export class StInspectionPlane {
           "st.worldbook.delete_entry",
           "st.worldbook.delete",
           "st.worldbook.set_global",
+          "st.worldbook.settings_get",
+          "st.worldbook.settings_update",
+          "st.worldbook.manage",
         ],
         mutationActions: [
           "st.worldbook.create",
@@ -631,6 +635,9 @@ export class StInspectionPlane {
           "st.worldbook.delete_entry",
           "st.worldbook.delete",
           "st.worldbook.set_global",
+          "st.worldbook.settings_get",
+          "st.worldbook.settings_update",
+          "st.worldbook.manage",
         ],
         mutationScope: "vanilla-st-worldbooks",
         requiresLiveClient: false,
@@ -714,8 +721,24 @@ export class StInspectionPlane {
     const meta = this.isVanillaSt()
       ? {
         mutationTool: "st.worldbook.upsert_entry",
-        mutationTools: ["st.worldbook.upsert_entry", "st.worldbook.delete_entry", "st.worldbook.delete", "st.worldbook.set_global"],
-        mutationActions: ["st.worldbook.upsert_entry", "st.worldbook.delete_entry", "st.worldbook.delete", "st.worldbook.set_global"],
+        mutationTools: [
+          "st.worldbook.upsert_entry",
+          "st.worldbook.delete_entry",
+          "st.worldbook.delete",
+          "st.worldbook.set_global",
+          "st.worldbook.settings_get",
+          "st.worldbook.settings_update",
+          "st.worldbook.manage",
+        ],
+        mutationActions: [
+          "st.worldbook.upsert_entry",
+          "st.worldbook.delete_entry",
+          "st.worldbook.delete",
+          "st.worldbook.set_global",
+          "st.worldbook.settings_get",
+          "st.worldbook.settings_update",
+          "st.worldbook.manage",
+        ],
         mutationScope: "vanilla-st-worldbooks",
         requiresLiveClient: false,
       }
@@ -919,6 +942,7 @@ export class StInspectionPlane {
           "st.extension.uninstall",
           "st.extension.settings_get",
           "st.extension.settings_update",
+          "st.extension.git",
         ],
         controlActions: [
           "st.extension.install",
@@ -927,6 +951,7 @@ export class StInspectionPlane {
           "st.extension.uninstall",
           "st.extension.settings_get",
           "st.extension.settings_update",
+          "st.extension.git",
         ],
         inventoryKind: "discovered-modules",
         lifecyclePolicy: "Manage third-party extensions directly via st.extension.* tools (built-in/reserved extensions are protected from uninstall; requires confirm: true).",
@@ -966,6 +991,7 @@ export class StInspectionPlane {
           "st.extension.uninstall",
           "st.extension.settings_get",
           "st.extension.settings_update",
+          "st.extension.git",
         ],
         requiresLiveClient: false,
         reason: "Server plugins in config.yaml/plugins are inspection-only; manage frontend extensions via st.extension.install, st.extension.set_enabled, st.extension.update, st.extension.uninstall, and st.extension.settings_update.",
@@ -985,6 +1011,9 @@ export class StInspectionPlane {
   }
 
   async regexRegistry(options: {
+    scope?: "global" | "preset";
+    presetName?: string;
+    apiId?: PresetApiId;
     id?: string;
     scriptName?: string;
     full?: boolean;
@@ -992,9 +1021,61 @@ export class StInspectionPlane {
     maxScripts?: number;
     maxChars?: number;
   } = {}): Promise<unknown> {
+    const scope = options.scope || "global";
     const settings: Record<string, unknown> = await this.settings();
     const extensionSettings = asRecord(settings.extension_settings);
-    const allScripts = Array.isArray(extensionSettings.regex) ? extensionSettings.regex.filter(isRecord) : [];
+    const characterAllowedRegex = asStringArray(extensionSettings.character_allowed_regex);
+    const rawPresetAllowed = asRecord(extensionSettings.preset_allowed_regex);
+    const presetAllowedRegex: Record<string, string[]> = {};
+    for (const [k, v] of Object.entries(rawPresetAllowed)) {
+      presetAllowedRegex[k] = asStringArray(v);
+    }
+
+    let allScripts: Record<string, unknown>[];
+    let presetMeta: { apiId: PresetApiId; presetName: string; presetRegexAllowed: boolean } | null = null;
+    if (scope === "preset") {
+      if (!options.presetName || !options.presetName.trim()) {
+        throw new NoraRequestError("presetName is required when scope is 'preset'.", "NORA_PRESET_INVALID");
+      }
+      if (!this.config.userDataRoot) {
+        throw new NoraRequestError("userDataRoot is required to inspect preset regex scripts.", "NORA_PRESET_INVALID");
+      }
+      const apiId: PresetApiId = options.apiId || "openai";
+      const PRESET_DIRS: Record<PresetApiId, string> = {
+        openai: "OpenAI Settings",
+        textgenerationwebui: "TextGen Settings",
+        novel: "NovelAI Settings",
+        kobold: "KoboldAI Settings",
+        instruct: "instruct",
+        context: "context",
+        sysprompt: "sysprompt",
+        reasoning: "reasoning",
+      };
+      const folderName = PRESET_DIRS[apiId];
+      if (!folderName) {
+        throw new NoraRequestError(`Unsupported preset apiId '${String(apiId)}'.`, "NORA_PRESET_INVALID");
+      }
+      const safePresetName = assertSafeRelativeSegment(options.presetName.trim(), "presetName");
+      const presetFile = await resolveInsideRoot(
+        path.join(this.config.userDataRoot, folderName),
+        `${safePresetName}.json`,
+        { rejectSymlinkLeaf: true },
+      );
+      const parsedPreset = JSON.parse(await fs.readFile(presetFile, "utf8"));
+      if (!isRecord(parsedPreset)) {
+        throw new NoraRequestError("Preset file is not a valid JSON object.", "NORA_PRESET_INVALID");
+      }
+      const presetExt = asRecord(parsedPreset.extensions);
+      allScripts = Array.isArray(presetExt.regex_scripts) ? presetExt.regex_scripts.filter(isRecord) : [];
+      presetMeta = {
+        apiId,
+        presetName: safePresetName,
+        presetRegexAllowed: (presetAllowedRegex[apiId] || []).includes(safePresetName),
+      };
+    } else {
+      allScripts = Array.isArray(extensionSettings.regex) ? extensionSettings.regex.filter(isRecord) : [];
+    }
+
     const totalChars = measureJsonChars(allScripts);
 
     let matched = allScripts.map((script, index) => ({ script, index }));
@@ -1053,8 +1134,8 @@ export class StInspectionPlane {
     const meta = this.isVanillaSt()
       ? {
         controlTool: "st.regex.upsert",
-        controlTools: ["st.regex.upsert", "st.regex.set_enabled", "st.regex.delete"],
-        controlActions: ["st.regex.upsert", "st.regex.set_enabled", "st.regex.delete"],
+        controlTools: ["st.regex.upsert", "st.regex.set_enabled", "st.regex.delete", "st.regex.manage"],
+        controlActions: ["st.regex.upsert", "st.regex.set_enabled", "st.regex.delete", "st.regex.manage"],
         configurationAvailable: true,
         requiresLiveClient: false,
       }
@@ -1066,8 +1147,15 @@ export class StInspectionPlane {
 
     return {
       schema: "st-regex-registry/v1",
-      scope: "global",
-      settingsPath: "extension_settings.regex",
+      scope,
+      ...(presetMeta ? {
+        apiId: presetMeta.apiId,
+        presetName: presetMeta.presetName,
+        presetRegexAllowed: presetMeta.presetRegexAllowed,
+      } : {}),
+      settingsPath: scope === "preset" ? "preset.extensions.regex_scripts" : "extension_settings.regex",
+      characterAllowedRegex,
+      presetAllowedRegex,
       placements: {
         user_input: 1,
         ai_output: 2,
@@ -1161,9 +1249,9 @@ export class StInspectionPlane {
       ? {
         configurationAvailable: true,
         mutationTool: "st.quick_reply.upsert_set",
-        mutationTools: ["st.quick_reply.upsert_set", "st.quick_reply.delete_set"],
+        mutationTools: ["st.quick_reply.upsert_set", "st.quick_reply.delete_set", "st.quick_reply.manage"],
         requiresLiveClient: false,
-        reason: "Manage Quick Reply V2 sets directly via st.quick_reply.upsert_set and st.quick_reply.delete_set (requires confirm: true).",
+        reason: "Manage Quick Reply V2 sets directly via st.quick_reply.upsert_set, st.quick_reply.delete_set, and st.quick_reply.manage (requires confirm: true).",
       }
       : {
         configurationAvailable: false,
@@ -1177,6 +1265,7 @@ export class StInspectionPlane {
       deleteEndpoint: "/api/quick-replies/delete",
       enabled: Boolean(quickReplyV2.isEnabled),
       config: quickReplyV2.config,
+      characterConfigs: isRecord(quickReplyV2.characterConfigs) ? quickReplyV2.characterConfigs : {},
       setCount: allPresets.length,
       truncated,
       totalChars,

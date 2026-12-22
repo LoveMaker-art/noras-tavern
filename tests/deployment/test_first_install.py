@@ -282,7 +282,7 @@ class FirstInstallSnapshotTests(unittest.TestCase):
             self.assertIn("`" + name + "`", template)
         for name in disabled_clawchat:
             self.assertNotIn("`" + name + "`", template)
-        self.assertTrue((ROOT / "ops/skills/creative/nora-cardforge/references/starter-stories.md").is_file())
+        self.assertFalse((ROOT / "ops/skills/creative/nora-cardforge/references/starter-stories.md").exists())
 
     @unittest.skipUnless(os.environ.get("NORA_TEST_HERMES"), "requires NORA_TEST_HERMES source and NORA_TEST_PYTHON")
     def test_default_skill_library_is_installed_indexed_and_readable_without_network(self):

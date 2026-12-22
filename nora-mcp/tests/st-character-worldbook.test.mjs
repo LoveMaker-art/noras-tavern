@@ -178,7 +178,7 @@ test('Character update, export, and delete enforce confirm, safe paths, default 
     assert.equal(exported.ok, true);
     assert.equal(exported.saved, true);
     assert.equal(exported.reloadRequired, false);
-    assert.ok(exported.exportPath.startsWith(path.join(root, 'exports')));
+    assert.ok(exported.exportPath.startsWith(path.join(uploadRoot, 'exports')));
     assert.equal(exported.bytes, 8);
     assert.match(exported.sha256, /^[a-f0-9]{64}$/);
 

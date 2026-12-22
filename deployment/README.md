@@ -23,7 +23,7 @@
 | --- | --- | --- |
 | `bootstrap.py` | v3.0 在役 | 远端首装引导与清单／SHA-256 校验入口 |
 | `first_install.py` | v3.0 在役 | 核心首装事务（原版 ST、MCP、受管内容、Hermes 瘦身与插件） |
-| `vanilla_st_template.py` | v3.0 在役 | 原版 ST `1.19.1` 软装模板、基线扩展、主题与安全开关落盘 |
+| `vanilla_st_template.py` | v3.0 在役 | 原版 ST `1.19.1` 软装模板：按 `default/content/index.json` 幂等补种全部 16 类 165 个非演示官方资产与完整标准目录、补全 12 块 `oai_settings.prompts` 基线、基线扩展、主题与安全开关落盘（拒软链且既有用户文件零覆写，见 [ADR 0022](../docs/adr/0022-vanilla-st-baseline-parity-and-three-layer-skill-purification.md)） |
 | `install.sh` / `install.ps1` | v3.0 在役 | Linux/macOS 与 Windows PowerShell 首装入口脚本 |
 | `templates/*.json` | v3.0 在役 | `vanilla-st-manifest.json`、默认 `settings.json` 与 `Nora Mobile Comfort` 主题模板 |
 

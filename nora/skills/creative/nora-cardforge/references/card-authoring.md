@@ -1,14 +1,15 @@
-# Card Authoring
+# Card Authoring（原版 SillyTavern V2/V3 主规范）
 
-Read this reference for new cards and their draft refinement. It adapts
+Read this reference for new SillyTavern V2/V3 cards and their draft refinement. It adapts
 the `card.md` discipline from Foreverse's character-card-skills under CC BY 4.0.
+For retired 1.x NT World cards, see [legacy-nt-authoring.md](legacy-nt-authoring.md).
 
 ## Brief
 
 Resolve these before drafting:
 
-- The World's premise, core play loop and participating actors.
-- The player's role and what each participant can reasonably know at the opening.
+- The story premise, core play loop, character(s), and relationship dynamic.
+- The player's role (and optional exclusive `userPersona` when named) and what each participant can reasonably know at the opening.
 - The current event that starts play.
 - The intended relationship or play experience without promising a fixed ending.
 - Content boundaries, point of view, language, and target audience tags.
@@ -16,28 +17,19 @@ Resolve these before drafting:
 Ask only for choices that materially change the card. Keep undecided cosmetic
 details editable rather than blocking the build.
 
-## Field Ownership
+## Field Ownership (Standard ST V2/V3)
 
-- `card.project.json → world.persona`: the player's chosen identity, shown in 我的角色.
-- `world.characters[]`: other actors, each with ID, name, description, optional personality and activation.
-  Description holds identity/history/facts; personality holds tendencies, boundaries and voice.
-  Each actor is authored once; the compiler emits no duplicate lore biography.
-- `Description` in `card.md`: a reader-facing summary of the theme, play experience and controls.
-  It is not injected into the model. Every fact needed for play must also have its authoritative
-  definition in the cast, player identity or world lore; a teaser is not a rule definition.
-- Whole-card `Personality` and `Scenario` stay empty. Put actor traits in the cast and
-  the initial situation, world background and narration rules in appropriately activated lore.
-  See the [project schema](card-project-format.md#new-world-persona-and-cast).
-- `First Message`: an active scene that hands agency to the user.
-- `Example Dialogue`: repeatable voice and reaction patterns, not canon events.
-- `Lorebook`: world background, gameplay/narration rules and conditional places/events.
-  Rules needed every turn use constant entries. Characters belong in the cast array.
-- `Creator Notes`: user-facing premise, controls, attribution, and content notes.
+- `Description` in `card.md` (`data.description`): primary character identity, appearance, history, habits, knowledge boundaries, and essential play rules injected into the model prompt.
+- `Personality` (`data.personality`): character traits, temperament, speech tendencies, and reaction patterns consistent with `Description` (may be left empty when fully covered in `Description`, never artificially forced empty).
+- `Scenario` (`data.scenario`): ongoing setting, premise, and initial relationship context (not a one-shot transcript of the opening turn).
+- `First Message` (`data.first_mes`): an active opening scene that hands agency to the user; optional `Alternate Greeting N` (`data.alternate_greetings`) changes time, place, or relationship temperature.
+- `Example Dialogue` (`data.mes_example`): repeatable voice and reaction patterns using `<START>`, `{{user}}`, and `{{char}}`—not canon events.
+- `Lorebook` (`data.character_book`): world background, gameplay/narration rules, and conditional places, factions, or side characters. Keep rules needed every turn as constant entries and triggerable details as keyword entries.
+- `Creator Notes` (`data.creator_notes`): user-facing premise, controls, attribution, and content notes (not the sole home of rules the model must follow).
+- Player identity is an independent SillyTavern User Persona (can be bound exclusively via `st.card.create(..., userPersona)` with `setDefault: false` or `st.user_persona.upsert`); in-card background text does not overwrite global Persona.
 
 Keep the same fact in one owner. Put mutable story state in runtime variables or
-the active World, never in a reusable character biography.
-Review the play instructions without the reader summary: every required rule and character
-must still be defined, with activation conditions that make it available when needed.
+status blocks, never in a static biography. (Legacy 1.x NT World Core field layout is isolated in [legacy-nt-authoring.md](legacy-nt-authoring.md).)
 
 ## Opening Gate
 
@@ -51,10 +43,8 @@ not merely paraphrase the first message.
 
 ## Dialogue Gate
 
-When examples are needed, demonstrate the World's narration and named actors'
-voices, not a single personality for the whole World. In dialogue framing,
-`{{user}}` is the player and bare `{{char}}` names the World/narrator; refer to an
-individual actor in the body by name or `{{char::<stable-id>}}`.
+When examples are needed, demonstrate the character's or narrator's recognizable voice
+using `<START>`, `{{user}}` (the player), and `{{char}}` (the character/narrator).
 Demonstrate disagreement, uncertainty, and ordinary behavior as
 well as charm. A character should be able to refuse, misunderstand, change topic,
 or pursue a goal without becoming random.
@@ -96,8 +86,8 @@ entry. Use the existing MVU comment markers, not a new format or keyword guess:
 | Content | Authoring location | Extra-model mode |
 | --- | --- | --- |
 | Narrator role, prose style, viewpoint, dialogue/length requirements | `### [mvu_plot]叙事规则 ...` in `card.md` | Story model only |
-| Field meaning, update conditions, units and bounds | `features/mvu.json` | Compiler emits `[mvu_update][nora_mvu/1]`; variable model only |
-| World facts and gameplay conditions needed to understand actions | Unmarked lore entries; actors remain in `world.characters[]` | Available to both models, subject to activation and budget |
+| Field meaning, update conditions, units and bounds | `features/mvu.json` | Compiler emits standard ST JSONPatch update rules (`legacy` baseline; 1.x NT `[nora_mvu/1]` is legacy-only) |
+| World facts and gameplay conditions needed to understand actions | Unmarked lore entries; character details remain in ST standard fields | Available to both models, subject to activation and budget |
 
 The marker belongs to the entry **heading/comment**, not its body. For example:
 
