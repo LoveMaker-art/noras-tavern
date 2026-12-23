@@ -5,6 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { NoraMcpConfig } from "./config.js";
 import { NoraConfirmationRequiredError, NoraMcpError, NoraRequestError } from "./errors.js";
 import { NoraHttpClient } from "./http.js";
+import { resolveVerifiedLivewareUrl } from "./st/liveware-url.js";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -33,6 +34,7 @@ export class NoraControlPlane {
     checks.stRootExists = await exists(this.config.stRoot);
     checks.userDataRootExists = await exists(this.config.userDataRoot);
     checks.configExists = await exists(this.config.configPath);
+    checks.livewareUrl = await resolveVerifiedLivewareUrl(this.config);
 
     try {
       checks.csrf = Boolean(await this.http.csrf());

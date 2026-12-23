@@ -1,6 +1,6 @@
 ---
 name: tavern-ops
-description: "Diagnose and restore SillyTavern host outages: page completely unreachable, local port 8000 down, st-mcp disconnected, or Liveware entry card missing. Do NOT use for in-app chat errors, missing model APIs, status-bar/regex/extension glitches, or card/preset tasks (use tavern instead)."
+description: "Diagnose and restore SillyTavern host outages: page completely unreachable (502/503/timeout), local port 8000 down, st-mcp disconnected, or Liveware entry genuinely missing from both nora.status (livewareUrl null) and the top-right panel. Do NOT use for plain entry-card scroll-up inquiries, in-app chat errors, missing model APIs, status-bar/regex/extension glitches, or card/preset tasks (use tavern instead)."
 version: 3.0.0
 author: ClawChat Tavern
 license: AGPL-3.0-only
@@ -18,8 +18,9 @@ metadata:
 
 ## When to Use / When NOT to Use
 
-- **使用本技能**：SillyTavern 网页完全打不开（502/503/超时）、本地端口不通、`st-mcp` 工具连接失败、或 ClawChat 里的 `SillyTavern` Liveware 入口卡片丢失，以及用户明确授权的启停/恢复操作。
+- **使用本技能**：SillyTavern 网页完全打不开（502/503/超时）、本地端口不通、`st-mcp` 工具连接失败、或 `nora.status` 缺失 `livewareUrl` 且右上角面板里确无 `SillyTavern`（入口真丢失），以及用户明确授权的启停/恢复操作。
 - **不要使用本技能**：
+  - 玩家仅问酒馆在哪打开、怎么进或入口卡片被聊天记录刷上去了 → 留在 `tavern` 调 `nora.status` 指路右上角带星芒的图标并末行重递 `livewareUrl`，**不要加载本技能去翻进程和系统文件**；
   - 玩家在酒馆里发消息转圈报错、还没配模型、角色不回复、状态栏乱码、插件/正则异常 → 这些属于玩法层问题，留在 `tavern` 用轻量只读工具 10 秒定位，**不要加载本技能去翻进程和系统文件**；
   - 检查或升级诺拉/酒馆核心版本 → `nora-updater`；
   - 更改诺拉主对话模型 → `nora-model-config`。

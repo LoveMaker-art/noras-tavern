@@ -2079,7 +2079,7 @@ test('immersive-tavern-greeting (US-001 & US-002): verbatim CN tavern-host greet
     const expectedCnBody = [
         '灯刚替你点亮，快进来坐吧。我是诺拉，这间故事酒馆的主理人。',
         '',
-        '点开下面的「SillyTavern」就能进馆——现在你对面的座位还空着，正等第一位角色入座。不管你从外面带回来多精巧复杂的角色卡，带着状态栏也好、厚重的世界设定也好，请进这儿都能原原本本地活过来；配插件、调排版、修报错这些幕后机关也全归我打点，不用你自己去翻复杂的菜单。为了让你进门就能直接开场，馆里的故事线路我先替你接在平台点数（CSP）上了；等玩顺手了想敞开长聊，随时把你自己的 API 交给我换上会更划算。',
+        '点开下面的「SillyTavern」或右上角带星芒的图标就能进馆——现在你对面的座位还空着，正等第一位角色入座。不管你从外面带回来多精巧复杂的角色卡，带着状态栏也好、厚重的世界设定也好，请进这儿都能原原本本地活过来；配插件、调排版、修报错这些幕后机关也全归我打点，不用你自己去翻复杂的菜单。为了让你进门就能直接开场，馆里的故事线路我先替你接在平台点数（CSP）上了；等玩顺手了想敞开长聊，随时把你自己的 API 交给我换上会更划算。',
         '',
         '手头要是已经带着想见的角色卡，直接发给我替你请他入座；要是今晚空着手推门进来的，不妨跟我聊聊你想遇见什么样的人或故事，我现替你写一位请进来？',
     ].join('\n');
@@ -3319,5 +3319,64 @@ test('edge-boot-cache-and-progressive-hint: diagnostics.md and tavern/SKILL.md c
     ]) {
         assert.doesNotMatch(text, bannedRe, `${label} must not contain banned network terms`);
         assert.doesNotMatch(text, /海外网络加速|首次进馆正在缓存/, `${label} must remain untouched`);
+    }
+});
+
+test('clawchat-entry-card-redelivery: trilingual greeting sparkling-icon hint, minimal two-touchpoint livewareUrl delivery & anti-spam guardrails within budgets', () => {
+    const greeting = read('nora/greeting.md');
+    const tavernSkill = read('nora/skills/creative/tavern/SKILL.md');
+    const opsSkill = read('nora/skills/creative/tavern-ops/SKILL.md');
+    const cardFinder = read('nora/skills/creative/tavern/references/card-finder-and-import.md');
+    const cardforgeSkill = read('nora/skills/creative/nora-cardforge/SKILL.md');
+
+    // 1. Trilingual greeting: concise sparkling-icon hint in paragraph 2, strict char limits, zero banned icon words
+    const zhCn = greeting.split('### 简体中文')[1].split('### ')[0].trim();
+    const zhTw = greeting.split('### 繁體中文')[1].split('### ')[0].trim();
+    const enUs = greeting.split('### English')[1].split('### ')[0].trim();
+    assert.ok(zhCn.includes('点开下面的「SillyTavern」或右上角带星芒的图标就能进馆——'), '简体中文 greeting must include sparkling-icon entry hint');
+    assert.ok(zhTw.includes('點開下面的「SillyTavern」或右上角帶星芒的圖示就能進館——'), '繁體中文 greeting must include sparkling-icon entry hint');
+    assert.ok(enUs.includes('Tap "SillyTavern" below or the sparkling icon at the top right to step inside—'), 'English greeting must include sparkling-icon entry hint');
+    assert.ok(zhCn.length <= 330, `简体中文 greeting exceeds 330 chars: ${zhCn.length}`);
+    assert.ok(zhTw.length <= 330, `繁體中文 greeting exceeds 330 chars: ${zhTw.length}`);
+    assert.ok(enUs.length <= 920, `English greeting exceeds 920 chars: ${enUs.length}`);
+    assert.doesNotMatch(greeting, /四格图标|四格圖示|four-square/i, 'greeting.md must not use banned four-square wording');
+
+    // 2. Budgets strictly enforced
+    const cardFinderBytes = Buffer.byteLength(cardFinder, 'utf8');
+    assert.ok(cardFinderBytes <= 7892, `card-finder-and-import.md exceeds 7892 bytes: ${cardFinderBytes}`);
+    const cardforgeLines = cardforgeSkill.replace(/\r\n/g, '\n').trimEnd().split('\n').length;
+    assert.ok(cardforgeLines <= 120, `nora-cardforge/SKILL.md exceeds 120 lines: ${cardforgeLines}`);
+
+    // 3. Zero forbidden wording or verbatim dialogue scripts across all touched skills
+    const forbiddenRe = /白话|大白话|四格图标|四格圖示|four-square|示范[：:]\s*[“"「]|例[：:]\s*[“"「]/i;
+    for (const [label, text] of [
+        ['tavern/SKILL.md', tavernSkill],
+        ['tavern-ops/SKILL.md', opsSkill],
+        ['card-finder-and-import.md', cardFinder],
+        ['nora-cardforge/SKILL.md', cardforgeSkill],
+    ]) {
+        assert.doesNotMatch(text, forbiddenRe, `${label} must not contain banned wording or dialogue scripts`);
+    }
+
+    // 4. tavern/SKILL.md & tavern-ops/SKILL.md: inquiry handled in tavern (nora.status + sparkling icon + trailing livewareUrl), outage-only escalation, anti-spam on routine refresh turns
+    assert.match(tavernSkill, /nora\.status/);
+    assert.match(tavernSkill, /livewareUrl/);
+    assert.match(tavernSkill, /带星芒/);
+    assert.match(tavernSkill, /末行|另起一行/);
+    assert.match(tavernSkill, /不附\s*`?livewareUrl`?|防刷屏/);
+    assert.match(tavernSkill, /502[\s\S]{0,20}tavern-ops|livewareUrl[\s\S]{0,60}tavern-ops/);
+
+    assert.match(opsSkill, /livewareUrl/);
+    assert.match(opsSkill, /刷上去|在哪打开|怎么进/);
+    assert.match(opsSkill, /留在\s*`?tavern`?|交由\s*`?tavern`?/);
+
+    // 5. card-finder-and-import.md & nora-cardforge/SKILL.md: silent trailing livewareUrl card on import / authored card handoff (omitted when null)
+    for (const [label, text] of [
+        ['card-finder-and-import.md', cardFinder],
+        ['nora-cardforge/SKILL.md', cardforgeSkill],
+    ]) {
+        assert.match(text, /livewareUrl/, `${label} must document livewareUrl card handoff`);
+        assert.match(text, /另起一行|末行/, `${label} must place livewareUrl on its own final line`);
+        assert.match(text, /null[\s\S]{0,16}省略|省略/, `${label} must omit livewareUrl when null`);
     }
 });

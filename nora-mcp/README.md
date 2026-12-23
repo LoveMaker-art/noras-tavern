@@ -14,7 +14,7 @@
 | 正则、快捷回复与 MVU | `st.regex.*`、`st.quick_reply.*`、`st.mvu.*`、`st.variables.manage` |
 | 扩展与人设／群聊 | `st.extension.*`（安装默认关闭）、`st.user_persona.*`、`st.group.*` |
 | 连接配置与读聊／导玩快照 | `st.play.snapshot`（一步 `<= 12,000` 字五载体全景导玩与诊断快照，支持单卡及 `all: true`/`avatars` `multi-card` 最多 8 卡批量概览：卡面去 CSS 开局/纯封面壳自动透出第 2 页 `firstAlternatePreview`/20 页备用开场、世界书防剧透目录与 `authorGuides`、内嵌正则/`tavern_helper` 双形态指南与折叠 `jailbreakPrompt` 的 `characterVariablesSummary`、SSRF 安全外链前端 `externalAppDigest`，以及最新 2 条聊天 `runtimeMeta` 与当前连接预设摘要）、`st.connection.*`（`st.connection.get` 支持 `includeModels`/`probe`/`testGenerate` 服务端内存零明文拉取模型列表与生成测活；`st.connection.configure` 默认新档 `preset` 留空；`st.connection.profile_manage` 支持 `switch`/`delete`/`upsert` 免重输 Key 维护连接档）、`st.chat.*`（有界只读读聊含 `chatMetadata`、`runtimeMeta` 与可选 `includeReasoning` / 检索 / 管理） |
-| 辅助、日志与快照 | `st.logs.read`、`st.config.inspect`、`st.tokenizer.count`、`st.snapshot.manage`、`st.databank/summarize/vectors/translate/sprites/gallery/assets.manage`、`nora.persona.*`、`nora.telemetry.manage` |
+| 辅助、日志与快照 | `nora.status`（只读核验实例状态并安全透出已核验 `livewareUrl`，无 Liveware 时为 `null`；`st.character.import` 与 `st.card.create` 回执同步携带 `livewareUrl`）、`st.logs.read`、`st.config.inspect`、`st.tokenizer.count`、`st.snapshot.manage`、`st.databank/summarize/vectors/translate/sprites/gallery/assets.manage`、`nora.persona.*`、`nora.telemetry.manage` |
 
 **强制安全底线**：
 - 默认 `read-only` 模式仅暴露只读工具；需写入时显式设置 `ST_MCP_MODE=operator`（或 `NORA_MCP_MODE=operator`），写工具强制要求 `confirm: true`。

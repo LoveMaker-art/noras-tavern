@@ -61,3 +61,4 @@
 1. 获同意后调 `st.character.import({ filePath, preservedName?, confirm: true })`（外部拉取传 `stagedFilePath`），自动提取绑定卡内 `character_book` 并单次放行角色正则/酒馆助手脚本（不覆写手动关闭的全局总开关）。
 2. 回执返回 `verified: true` 即确认入库，无需翻源码或跑脚本复查磁盘（必要时只读调 `st.character.list`）；手动网页导入的重前端卡脚本未放行时，确认后用 `st.character.manage({ action: "enable_card_runtime", avatar, confirm: true })` 补授权。
 3. 返回 `reloadRequired: true` 时用自然熟人口吻在正文或结尾提醒刷新一下酒馆页面生效（如同时改了连接、美化或预设，顺带提醒刷新前别在旧页面点保存）。
+4. 若回执含非空 `livewareUrl`，在回复最后单独另起一行放该 `livewareUrl`（ClawChat 自动渲染可点卡片，正文无需多解释怎么点；`livewareUrl` 为 `null` 时省略）。
