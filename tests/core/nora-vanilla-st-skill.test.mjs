@@ -3323,11 +3323,40 @@ test('edge-boot-cache-and-progressive-hint: diagnostics.md and tavern/SKILL.md c
 });
 
 test('clawchat-entry-card-redelivery: trilingual greeting sparkling-icon hint, minimal two-touchpoint livewareUrl delivery & anti-spam guardrails within budgets', () => {
+    const agents = read('nora/AGENTS.md');
     const greeting = read('nora/greeting.md');
     const tavernSkill = read('nora/skills/creative/tavern/SKILL.md');
     const opsSkill = read('nora/skills/creative/tavern-ops/SKILL.md');
     const cardFinder = read('nora/skills/creative/tavern/references/card-finder-and-import.md');
     const cardforgeSkill = read('nora/skills/creative/nora-cardforge/SKILL.md');
+    const serverSrc = read('nora-mcp/src/server.ts');
+
+    // 0. Always-loaded routing guardrails: nora/AGENTS.md routes entry-card lookup to tavern (never clawchat-liveware) within strict budgets,
+    // tavern/SKILL.md YAML description advertises finding/re-sending entry card & touchpoint 1 forbids clawchat-liveware,
+    // and nora-mcp/src/server.ts nora.status description advertises verified livewareUrl.
+    const agentsLines = agents.replace(/\r\n/g, '\n').trimEnd().split('\n');
+    assert.ok(agentsLines.length <= 30, `nora/AGENTS.md exceeds 30 lines: ${agentsLines.length}`);
+    assert.ok(agents.length <= 2200, `nora/AGENTS.md exceeds 2200 chars: ${agents.length}`);
+    assert.ok(!agents.includes('references/st-kb/'), 'nora/AGENTS.md must not hardcode st-kb filenames');
+    assert.doesNotMatch(agents, /\b(?:st|nora)\.[a-z0-9_.]+\b/, 'nora/AGENTS.md must not hardcode concrete st.* or nora.* tool names');
+    assert.doesNotMatch(agents, /\bMilo\b|白话/i, 'nora/AGENTS.md must not contain Milo or literal 白话');
+    const tavernRouteLine = agentsLines.find((line) => line.startsWith('- `tavern`：'));
+    assert.ok(tavernRouteLine, 'nora/AGENTS.md must keep - `tavern`： route line');
+    assert.match(tavernRouteLine, /找酒馆入口\/重发入口卡片/, 'nora/AGENTS.md tavern route must list 找酒馆入口/重发入口卡片');
+    const clawchatRouteLine = agentsLines.find((line) => line.includes('clawchat-liveware'));
+    assert.ok(clawchatRouteLine, 'nora/AGENTS.md must keep ClawChat platform route line');
+    assert.match(clawchatRouteLine, /玩家找酒馆入口走\s*`?tavern`?.*不加载\s*`?clawchat-liveware`?/, 'nora/AGENTS.md must clarify entry lookup uses tavern and never loads clawchat-liveware');
+
+    const tavernFmMatch = tavernSkill.match(/^---\n([\s\S]*?)\n---/);
+    assert.ok(tavernFmMatch, 'tavern/SKILL.md must have YAML frontmatter');
+    const tavernDescLine = tavernFmMatch[1].split('\n').find((line) => line.startsWith('description:'));
+    assert.ok(tavernDescLine && /^description:\s*"[^"\n]+"$/.test(tavernDescLine), 'tavern/SKILL.md description must stay single-line quoted YAML');
+    assert.ok(tavernDescLine.includes('finding or re-sending the SillyTavern entry card,'), 'tavern/SKILL.md YAML description must advertise finding or re-sending the SillyTavern entry card');
+    assert.match(tavernSkill, /禁加载\s*`?clawchat-liveware`?|不加载\s*`?clawchat-liveware`?/, 'tavern/SKILL.md touchpoint 1 must explicitly forbid loading clawchat-liveware');
+
+    const statusToolLine = serverSrc.split('\n').find((line) => line.includes('server.tool("nora.status"'));
+    assert.ok(statusToolLine, 'nora-mcp/src/server.ts must register nora.status');
+    assert.match(statusToolLine, /verified[\s\S]{0,30}livewareUrl|livewareUrl/i, 'nora.status tool description must mention verified livewareUrl');
 
     // 1. Trilingual greeting: concise sparkling-icon hint in paragraph 2, strict char limits, zero banned icon words
     const zhCn = greeting.split('### 简体中文')[1].split('### ')[0].trim();

@@ -330,3 +330,11 @@ test("VanillaStControlPlane.importCharacter and createAuthoredCard include livew
   assert.equal(createdCloud.ok, true);
   assert.equal(createdCloud.livewareUrl, "https://cloud-tavern.apps.clawling.io/");
 });
+
+test("nora.status MCP tool registration description advertises verified livewareUrl", async () => {
+  const serverPath = new URL("../src/server.ts", import.meta.url);
+  const src = await fs.readFile(serverPath, "utf8");
+  const statusLine = src.split("\n").find((line) => line.includes('server.tool("nora.status"'));
+  assert.ok(statusLine, "Expected server.tool(\"nora.status\", ...) in src/server.ts");
+  assert.match(statusLine, /verified\s+livewareUrl/i);
+});

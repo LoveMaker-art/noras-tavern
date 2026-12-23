@@ -1575,7 +1575,7 @@ server.tool(
   async (request) => textResult(await manageTelemetry(config, request)),
 );
 
-server.tool("nora.status", "Check Nora Tavern product endpoints and embedded ST core controls.", {}, async () => {
+server.tool("nora.status", "Check Nora Tavern / vanilla SillyTavern instance health and return the registered verified livewareUrl (or null when Liveware is not configured).", {}, async () => {
   return textResult(await nora.status(() => control.doctor(), () => verifyVanillaStInstance(config, http)));
 });
 
