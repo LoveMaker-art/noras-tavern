@@ -29,6 +29,7 @@ import { createTelemetryCollector } from "./st-telemetry.mjs";
 import { ensureDefaultVanillaStApi } from "./vanilla-st-default-api.mjs";
 
 const MAX_RAM_CACHE_BYTES = 32 * 1024 * 1024;
+const MAX_EXT_RAM_CACHE_BYTES = 16 * 1024 * 1024;
 const MAX_SINGLE_CACHE_FILE_BYTES = 4 * 1024 * 1024;
 const MAX_BOOT_PACK_FILE_BYTES = 256 * 1024;
 const MAX_EXT_PRELOAD_FILE_BYTES = 250 * 1024;
@@ -45,6 +46,7 @@ const STREAM_SNIFF_PATHS = new Set([
 ]);
 const SSE_FRAME_START_RE = /^(?:data:|event:|id:|retry:|:)/;
 const SW_PATH = "/nora-edge-sw.js";
+const THIRD_PARTY_EXT_PREFIX = "/scripts/extensions/third-party/";
 
 const MIME_TYPES = {
   ".js": "application/javascript; charset=utf-8",
@@ -72,10 +74,14 @@ const COMPRESSIBLE_EXTS = new Set([".js", ".mjs", ".css", ".html", ".json", ".sv
 // so users never see two overlapping loading animations.
 const INSTANT_PRELOADER_STYLE = `<style id="nora-edge-preloader">
 @keyframes noraEdgeSpin{to{transform:rotate(360deg)}}
+@keyframes noraEdgeHintIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}
 body>#preloader{position:fixed;inset:0;z-index:999999;background-color:#242425;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px}
 body>#preloader::before{content:"";width:28px;height:28px;border-radius:50%;border:2.5px solid rgba(255,255,255,0.14);border-top-color:rgba(255,255,255,0.72);animation:noraEdgeSpin .85s linear infinite}
 body>#preloader::after{content:var(--nora-loading-label,"正在连接 SillyTavern…");color:rgba(255,255,255,0.68);font:400 13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;letter-spacing:0.02em}
 body:has(#loader)>#preloader::before,body>#preloader.nora-st-loader-active::before,body:has(#loader)>#preloader::after,body>#preloader.nora-st-loader-active::after{display:none!important;animation:none!important}
+#nora-edge-boot-hint{position:fixed;left:50%;transform:translateX(-50%);bottom:max(16vh,calc(48px + env(safe-area-inset-bottom,0px)));width:min(340px,calc(100vw - 40px));display:flex;flex-direction:column;align-items:center;gap:6px;text-align:center;pointer-events:none;z-index:1000000;box-sizing:border-box}
+#nora-edge-boot-hint .nora-edge-hint-line{color:rgba(255,255,255,0.62);font:400 12px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;letter-spacing:0.01em;animation:noraEdgeHintIn .4s ease-out both}
+#nora-edge-boot-hint .nora-edge-hint-line.nora-edge-hint-l2{color:rgba(255,255,255,0.5)}
 </style>`;
 
 // Lift SillyTavern mobile bottom safe-area support beyond upstream iOS-only (-webkit-touch-callout + body.PWA) rules
@@ -289,6 +295,7 @@ if(window.__noraEdgeTelemetryLoaded)return;window.__noraEdgeTelemetryLoaded=1;
 try{if(performance&&typeof performance.setResourceTimingBufferSize==="function")performance.setResourceTimingBufferSize(1000);}catch(e){}
 var sid=Math.random().toString(36).slice(2,10),t0=Date.now(),sent={},done=false,longTasks=[],apis=[],inflight={},errs=[];
 var bootCache={},bootExp=Date.now()+120000,bootActive=true;
+var bootHints=["首次进馆正在缓存界面组件，完成后下次打开即秒进…","酒馆位于海外云端，直连较慢时，建议开启海外网络加速后刷新"];
 var packPath=${packLiteral},cacheTag=${tagLiteral},packFiles=null,packMeta=null,packP=null,packHits=0,extPreloadsAdded=false,dclFired=false,preloadedSet={};
 var swInfo={supported:Boolean(navigator&&navigator.serviceWorker),controlled:Boolean(navigator&&navigator.serviceWorker&&navigator.serviceWorker.controller),registered:false,err:null};
 var READ_ONLY_POSTS={"/api/settings/get":1,"/api/secrets/read":1,"/api/characters/all":1,"/api/groups/all":1,"/api/backgrounds/all":1,"/api/backgrounds/folders":1,"/api/image-metadata/all":1,"/api/avatars/get":1,"/api/sd/comfy/workflows":1,"/api/speech/elevenlabs/voices":1,"/api/characters/get":1,"/api/chats/get":1,"/api/worldinfo/get":1,"/api/quick-replies/save":1,"/_liveware/usage":1,"/cdn-cgi/rum":1};
@@ -372,7 +379,10 @@ try{
         if(mappedLang){localStorage.setItem("language",mappedLang);}
       }
       var effLang=(localStorage.getItem("language")||qLang||navigator.language||"").toLowerCase().replace("_","-");
-      var loadLbl=effLang.indexOf("zh-tw")===0||effLang.indexOf("zh-hk")===0||effLang.indexOf("zh-mo")===0||effLang.indexOf("zh-hant")===0?'"正在連接 SillyTavern…"':(effLang.indexOf("zh")===0?'"正在连接 SillyTavern…"':'"Connecting to SillyTavern…"');
+      var isZhHant=effLang.indexOf("zh-tw")===0||effLang.indexOf("zh-hk")===0||effLang.indexOf("zh-mo")===0||effLang.indexOf("zh-hant")===0;
+      var isZhHans=!isZhHant&&effLang.indexOf("zh")===0;
+      var loadLbl=isZhHant?'"正在連接 SillyTavern…"':(isZhHans?'"正在连接 SillyTavern…"':'"Connecting to SillyTavern…"');
+      bootHints=isZhHant?["首次進館正在快取介面組件，完成後下次打開即秒進…","酒館位於海外雲端，直連較慢時，建議開啟海外網路加速後重新整理"]:(isZhHans?["首次进馆正在缓存界面组件，完成后下次打开即秒进…","酒馆位于海外云端，直连较慢时，建议开启海外网络加速后刷新"]:["Caching tavern assets on first visit — subsequent opens will load in seconds…","Hosted on overseas cloud; if direct connection is slow, try a network accelerator and refresh"]);
       document.documentElement.style.setProperty("--nora-loading-label",loadLbl);
       var rawLang=(localStorage.getItem("language")||navigator.language||"").toLowerCase().replace("_","-");
       if(rawLang&&rawLang!=="en"&&/^[a-z]{2}(?:-[a-z]{2,4})?$/.test(rawLang)){prefetchEntry("GET","/locales/"+rawLang+".json",null,{},true);}
@@ -533,8 +543,66 @@ function send(stage,readyMs){
   try{if(typeof ofetch==="function")ofetch("/__nora_edge/telemetry",{method:"POST",headers:{"Content-Type":"application/json"},body:body,keepalive:true});}catch(e){}
 }
 function isHidden(){var el=document.getElementById("preloader");if(!el)return true;if(el.style.display==="none"||el.hidden)return true;try{var cs=getComputedStyle(el);return cs.display==="none"||cs.visibility==="hidden"||parseFloat(cs.opacity)===0;}catch(e){return false;}}
-var seenPre=false,timer=null,obs=null;
+var seenPre=false,timer=null,obs=null,swRegisterStarted=false;
+var hintStage=0,hintDone=Boolean(window.__noraEdgeBootHintDone),hintEl=null,hintT1=null,hintT2=null;
+function getBootHintHost(){
+  var ldr=document.getElementById("loader");
+  if(ldr)return ldr;
+  var pre=document.getElementById("preloader");
+  if(pre&&!isHidden())return pre;
+  return null;
+}
+function syncBootHintHost(){
+  if(done||hintDone||window.__noraEdgeBootHintDone||hintStage<=0)return;
+  var host=getBootHintHost();
+  if(!host)return;
+  if(!hintEl){
+    hintEl=document.getElementById("nora-edge-boot-hint");
+    if(!hintEl){
+      hintEl=document.createElement("div");
+      hintEl.id="nora-edge-boot-hint";
+      if(typeof hintEl.setAttribute==="function"){
+        hintEl.setAttribute("role","status");
+        hintEl.setAttribute("aria-live","polite");
+      }
+    }
+  }
+  if(hintStage>=1&&!hintEl.__l1){
+    var l1=document.createElement("div");
+    l1.className="nora-edge-hint-line nora-edge-hint-l1";
+    l1.textContent=bootHints[0];
+    hintEl.appendChild(l1);
+    hintEl.__l1=l1;
+  }
+  if(hintStage>=2&&!hintEl.__l2){
+    var l2=document.createElement("div");
+    l2.className="nora-edge-hint-line nora-edge-hint-l2";
+    l2.textContent=bootHints[1];
+    hintEl.appendChild(l2);
+    hintEl.__l2=l2;
+  }
+  if(hintEl.parentNode!==host){
+    if(hintEl.parentNode&&typeof hintEl.parentNode.removeChild==="function"){
+      hintEl.parentNode.removeChild(hintEl);
+    }
+    host.appendChild(hintEl);
+  }
+}
+function destroyBootHint(){
+  hintDone=true;
+  try{window.__noraEdgeBootHintDone=true;}catch(e){}
+  if(hintT1){clearTimeout(hintT1);hintT1=null;}
+  if(hintT2){clearTimeout(hintT2);hintT2=null;}
+  var node=hintEl||document.getElementById("nora-edge-boot-hint");
+  hintEl=null;
+  if(node){
+    if(typeof node.remove==="function")node.remove();
+    else if(node.parentNode&&typeof node.parentNode.removeChild==="function")node.parentNode.removeChild(node);
+  }
+}
 function registerStaticSw(){
+  if(swRegisterStarted)return;
+  swRegisterStarted=true;
   try{
     if(!navigator||!navigator.serviceWorker||typeof navigator.serviceWorker.register!=="function")return;
     navigator.serviceWorker.register("${SW_PATH}",{scope:"/"}).then(function(reg){
@@ -545,9 +613,15 @@ function registerStaticSw(){
     },function(err){swInfo.err=String((err&&err.message)||err||"").slice(0,120);});
   }catch(e){swInfo.err=String((e&&e.message)||e||"").slice(0,120);}
 }
+function scheduleEarlySw(){setTimeout(registerStaticSw,300);}
 function syncLoaderClass(){var pre=document.getElementById("preloader");if(pre&&document.getElementById("loader")&&!pre.classList.contains("nora-st-loader-active"))pre.classList.add("nora-st-loader-active");}
-function check(){if(done)return;syncLoaderClass();var el=document.getElementById("preloader");if(el)seenPre=true;if(seenPre&&isHidden()){done=true;clearBootCache();var ms=r(performance.now());if(timer)clearInterval(timer);if(obs)try{obs.disconnect();}catch(e){}setTimeout(function(){send("ready",ms);},200);setTimeout(registerStaticSw,1200);}}
+function check(){if(done)return;syncLoaderClass();var el=document.getElementById("preloader");if(el)seenPre=true;if(seenPre&&isHidden()){done=true;destroyBootHint();clearBootCache();var ms=r(performance.now());if(timer)clearInterval(timer);if(obs)try{obs.disconnect();}catch(e){}setTimeout(function(){send("ready",ms);},200);setTimeout(registerStaticSw,300);return;}if(hintStage>0&&!hintDone)syncBootHintHost();}
 document.addEventListener("DOMContentLoaded",function(){dclFired=true;injectExtPreloads();check();try{var el=document.getElementById("preloader");if(el&&typeof MutationObserver==="function"){obs=new MutationObserver(check);obs.observe(el,{attributes:true,attributeFilter:["style","hidden"]});if(el.parentNode)obs.observe(el.parentNode,{childList:true});}}catch(e){}});
+if(document.readyState==="complete"){scheduleEarlySw();}else{window.addEventListener("load",scheduleEarlySw,{once:true});}
+if(!hintDone){
+  hintT1=setTimeout(function(){hintT1=null;check();if(done||hintDone||window.__noraEdgeBootHintDone)return;hintStage=1;syncBootHintHost();},5000);
+  hintT2=setTimeout(function(){hintT2=null;check();if(done||hintDone||window.__noraEdgeBootHintDone)return;hintStage=2;syncBootHintHost();},12000);
+}
 timer=setInterval(check,150);
 setTimeout(function(){if(!done)send("checkpoint_10s",null);},10000);
 setTimeout(function(){if(!done)send("checkpoint_25s",null);},25000);
@@ -965,8 +1039,10 @@ async function seedStaticCache(){
   }
   // Cache webpack-compiled /lib.js from upstream HTTP (never read raw source from disk)
   try{
-    const libRes=await fetch("/lib.js",{credentials:"same-origin"});
-    if(libRes&&libRes.ok&&libRes.status===200)await cache.put("/lib.js",libRes);
+    if(!(await cache.match("/lib.js"))){
+      const libRes=await fetch("/lib.js",{credentials:"same-origin"});
+      if(libRes&&libRes.ok&&libRes.status===200)await cache.put("/lib.js",libRes);
+    }
   }catch(e){}
   await cache.put(SEED_MARKER,new Response("1",{status:200}));
 }
@@ -1315,6 +1391,42 @@ function shouldLogServerReq(urlPath, totalMs) {
   );
 }
 
+function matchesIfNoneMatch(headerVal, etag) {
+  if (!headerVal || !etag) return false;
+  return String(headerVal)
+    .split(",")
+    .some((part) => {
+      const trimmed = part.trim();
+      return trimmed === etag || trimmed === `W/${etag}` || trimmed === "*";
+    });
+}
+
+function decodeUpstreamBuffer(wireBuf, contentEncoding, maxBytes) {
+  const ce = String(contentEncoding || "").toLowerCase().trim();
+  if (!ce || ce === "identity") {
+    return wireBuf.length <= maxBytes ? wireBuf : null;
+  }
+  try {
+    let out;
+    if (ce === "br") {
+      out = zlib.brotliDecompressSync(wireBuf, { maxOutputLength: maxBytes + 1 });
+    } else if (ce === "gzip" || ce === "x-gzip") {
+      out = zlib.gunzipSync(wireBuf, { maxOutputLength: maxBytes + 1 });
+    } else if (ce === "deflate") {
+      try {
+        out = zlib.inflateSync(wireBuf, { maxOutputLength: maxBytes + 1 });
+      } catch {
+        out = zlib.inflateRawSync(wireBuf, { maxOutputLength: maxBytes + 1 });
+      }
+    } else {
+      return null;
+    }
+    return out.length <= maxBytes ? out : null;
+  } catch {
+    return null;
+  }
+}
+
 export function createEdgeProxyServer({
   stRoot,
   upstreamHost = "127.0.0.1",
@@ -1351,6 +1463,10 @@ export function createEdgeProxyServer({
   }
   const staticCache = new Map();
   let staticCacheBytes = 0;
+  let libCacheEntry = null;
+  let libCacheInflight = null;
+  const extStaticCache = new Map();
+  let extStaticCacheBytes = 0;
   let swSeedCompressed = null;
 
   function getSwSeedVariants() {
@@ -1436,6 +1552,267 @@ export function createEdgeProxyServer({
       Vary: "Accept-Encoding",
       "X-Content-Type-Options": "nosniff",
       "X-Nora-Edge": "cache",
+    };
+    if (chosen.encoding) headers["Content-Encoding"] = chosen.encoding;
+
+    res.writeHead(200, headers);
+    if (req.method === "HEAD") res.end();
+    else res.end(chosen.body);
+    return true;
+  }
+
+  function fetchUpstreamLibJs() {
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (val) => {
+        if (settled) return;
+        settled = true;
+        resolve(val);
+      };
+      const upstreamReq = http.request(
+        {
+          hostname: upstreamHost,
+          port: upstreamPort,
+          method: "GET",
+          path: "/lib.js",
+          headers: { "accept-encoding": "gzip, deflate, br" },
+          timeout: 30000,
+        },
+        (upstreamRes) => {
+          if (upstreamRes.statusCode !== 200) {
+            upstreamRes.resume();
+            finish(null);
+            return;
+          }
+          const ce = upstreamRes.headers["content-encoding"];
+          const maxWireBytes = MAX_SINGLE_CACHE_FILE_BYTES * 2;
+          const chunks = [];
+          let wireSize = 0;
+          let exceeded = false;
+          upstreamRes.on("data", (chunk) => {
+            wireSize += chunk.length;
+            if (wireSize > maxWireBytes) {
+              exceeded = true;
+              upstreamRes.destroy();
+              finish(null);
+              return;
+            }
+            chunks.push(chunk);
+          });
+          upstreamRes.on("end", () => {
+            if (exceeded) return;
+            const wireBuf = Buffer.concat(chunks);
+            const rawBuf = decodeUpstreamBuffer(wireBuf, ce, MAX_SINGLE_CACHE_FILE_BYTES);
+            if (!rawBuf || rawBuf.length === 0 || rawBuf.length > MAX_SINGLE_CACHE_FILE_BYTES) {
+              finish(null);
+              return;
+            }
+            const hash = crypto.createHash("sha256").update(rawBuf).digest("hex").slice(0, 16);
+            const etag = `"${bundle.stVersion}-lib-${rawBuf.length}-${hash}"`;
+            const variants = precompress(rawBuf, true);
+            const entry = {
+              etag,
+              contentType: "application/javascript; charset=utf-8",
+              cacheControl: "public, max-age=604800, immutable",
+              variants,
+            };
+            libCacheEntry = entry;
+            finish(entry);
+          });
+          upstreamRes.on("error", () => finish(null));
+        },
+      );
+      upstreamReq.on("timeout", () => {
+        upstreamReq.destroy();
+        finish(null);
+      });
+      upstreamReq.on("error", () => finish(null));
+      upstreamReq.end();
+    });
+  }
+
+  async function tryServeLibJs(req, res, urlPath, hasQuery) {
+    if (bundle.authEnabled || hasQuery || urlPath !== "/lib.js") return false;
+    let entry = libCacheEntry;
+    if (!entry) {
+      if (!libCacheInflight) {
+        libCacheInflight = fetchUpstreamLibJs().finally(() => {
+          libCacheInflight = null;
+        });
+      }
+      entry = await libCacheInflight;
+    }
+    if (!entry) return false;
+
+    if (matchesIfNoneMatch(req.headers["if-none-match"], entry.etag)) {
+      res.writeHead(304, {
+        ETag: entry.etag,
+        "Cache-Control": entry.cacheControl,
+        Vary: "Accept-Encoding",
+        "X-Nora-Edge": "lib-cache",
+      });
+      res.end();
+      return true;
+    }
+
+    const chosen = selectEncoding(req.headers["accept-encoding"], entry.variants);
+    const headers = {
+      "Content-Type": entry.contentType,
+      "Content-Length": String(chosen.body.length),
+      "Cache-Control": entry.cacheControl,
+      ETag: entry.etag,
+      Vary: "Accept-Encoding",
+      "X-Content-Type-Options": "nosniff",
+      "X-Nora-Edge": "lib-cache",
+    };
+    if (chosen.encoding) headers["Content-Encoding"] = chosen.encoding;
+
+    res.writeHead(200, headers);
+    if (req.method === "HEAD") res.end();
+    else res.end(chosen.body);
+    return true;
+  }
+
+  async function resolveThirdPartyExtFile(extRel) {
+    const roots = [];
+    if (dataRoot) {
+      roots.push(path.join(path.resolve(dataRoot), "default-user", "extensions"));
+    }
+    roots.push(path.join(bundle.publicRoot, "scripts", "extensions", "third-party"));
+
+    for (const rootDir of roots) {
+      let realRoot;
+      try {
+        realRoot = await fsp.realpath(rootDir);
+      } catch {
+        continue;
+      }
+      const candidate = path.resolve(realRoot, extRel);
+      if (!candidate.startsWith(realRoot + path.sep)) {
+        return null;
+      }
+      try {
+        await fsp.lstat(candidate);
+      } catch {
+        continue;
+      }
+      let realFile;
+      try {
+        realFile = await fsp.realpath(candidate);
+      } catch {
+        return null;
+      }
+      if (!realFile.startsWith(realRoot + path.sep)) {
+        return null;
+      }
+      let stat;
+      try {
+        stat = await fsp.stat(realFile);
+      } catch {
+        return null;
+      }
+      if (!stat.isFile() || stat.size > MAX_SINGLE_CACHE_FILE_BYTES) {
+        return null;
+      }
+      return { realFile, stat };
+    }
+    return null;
+  }
+
+  async function tryServeThirdPartyExtStatic(req, res, urlPath) {
+    if (bundle.authEnabled || !urlPath.startsWith(THIRD_PARTY_EXT_PREFIX)) return false;
+    if (urlPath.toLowerCase().endsWith("/manifest.json")) return false;
+
+    let decoded;
+    try {
+      decoded = decodeURIComponent(urlPath);
+    } catch {
+      return false;
+    }
+    if (
+      !decoded.startsWith(THIRD_PARTY_EXT_PREFIX)
+      || decoded.includes("..")
+      || decoded.includes("\\")
+      || decoded.includes("\0")
+      || decoded.toLowerCase().endsWith("/manifest.json")
+    ) {
+      return false;
+    }
+
+    const extRel = decoded.slice(THIRD_PARTY_EXT_PREFIX.length);
+    const slashIdx = extRel.indexOf("/");
+    if (slashIdx <= 0 || slashIdx === extRel.length - 1) return false;
+    const segments = extRel.split("/");
+    if (segments.some((seg) => !seg || seg === "." || seg === "..")) return false;
+
+    const ext = path.extname(extRel).toLowerCase();
+    const contentType = MIME_TYPES[ext];
+    if (!contentType) return false;
+
+    const resolved = await resolveThirdPartyExtFile(extRel);
+    if (!resolved) return false;
+    const { realFile, stat } = resolved;
+
+    const cacheControl = "public, max-age=60, stale-while-revalidate=600";
+    let entry = extStaticCache.get(realFile);
+    if (!entry || entry.size !== stat.size || entry.mtimeMs !== stat.mtimeMs) {
+      let raw;
+      try {
+        raw = await fsp.readFile(realFile);
+      } catch {
+        return false;
+      }
+      if (raw.length > MAX_SINGLE_CACHE_FILE_BYTES) return false;
+      const variants = precompress(raw, COMPRESSIBLE_EXTS.has(ext));
+      const etag = `"${bundle.stVersion}-ext-${stat.size}-${Math.trunc(stat.mtimeMs)}"`;
+      const entryCost = raw.length + (variants.br?.length || 0) + (variants.gzip?.length || 0);
+      const nextEntry = {
+        etag,
+        contentType,
+        cacheControl,
+        size: stat.size,
+        mtimeMs: stat.mtimeMs,
+        variants,
+        cost: entryCost,
+      };
+
+      if (entry) {
+        extStaticCacheBytes = Math.max(0, extStaticCacheBytes - entry.cost);
+        extStaticCache.delete(realFile);
+      }
+      while (extStaticCache.size > 0 && extStaticCacheBytes + entryCost > MAX_EXT_RAM_CACHE_BYTES) {
+        const oldestKey = extStaticCache.keys().next().value;
+        const oldestVal = extStaticCache.get(oldestKey);
+        extStaticCache.delete(oldestKey);
+        if (oldestVal) extStaticCacheBytes = Math.max(0, extStaticCacheBytes - oldestVal.cost);
+      }
+      if (extStaticCacheBytes + entryCost <= MAX_EXT_RAM_CACHE_BYTES) {
+        extStaticCache.set(realFile, nextEntry);
+        extStaticCacheBytes += entryCost;
+      }
+      entry = nextEntry;
+    }
+
+    if (matchesIfNoneMatch(req.headers["if-none-match"], entry.etag)) {
+      res.writeHead(304, {
+        ETag: entry.etag,
+        "Cache-Control": entry.cacheControl,
+        Vary: "Accept-Encoding",
+        "X-Nora-Edge": "ext-cache",
+      });
+      res.end();
+      return true;
+    }
+
+    const chosen = selectEncoding(req.headers["accept-encoding"], entry.variants);
+    const headers = {
+      "Content-Type": entry.contentType,
+      "Content-Length": String(chosen.body.length),
+      "Cache-Control": entry.cacheControl,
+      ETag: entry.etag,
+      Vary: "Accept-Encoding",
+      "X-Content-Type-Options": "nosniff",
+      "X-Nora-Edge": "ext-cache",
     };
     if (chosen.encoding) headers["Content-Encoding"] = chosen.encoding;
 
@@ -1779,6 +2156,16 @@ export function createEdgeProxyServer({
 
         // 3. Serve immutable ST core static assets from RAM cache
         if (await tryServeCoreStatic(req, res, urlPath)) {
+          return;
+        }
+
+        // 3b. Serve webpack-compiled /lib.js from single-flight precompressed RAM cache
+        if (await tryServeLibJs(req, res, urlPath, Boolean(parsed.search))) {
+          return;
+        }
+
+        // 3c. Serve third-party extension non-manifest static assets with mtime-fingerprinted RAM cache
+        if (await tryServeThirdPartyExtStatic(req, res, urlPath)) {
           return;
         }
       }
