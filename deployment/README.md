@@ -10,7 +10,8 @@
 | --- | --- | --- |
 | `AGENTS.md` | `shared/managed_context.py::install_agents` | 拒绝空文档／旧片段；变化前原子写 `.bak` |
 | `SOUL.md` / `greeting.md` | `shared/managed_context.py::prepare_soul`、`prepare_greeting` | 规范化 SHA-256 精确命中已知官方稿或上游默认才备份升级；用户改 1 字即 100% 保留并落旁侧参考稿 |
-| `config.yaml` 上下文瘦身与 `.ignore` 隔离 | `shared/hermes_context_hygiene.py::apply_hermes_context_hygiene` | 幂等关编程纪律、6 工具集（禁用云端必崩 `browser`，放行受控单层 `delegation` 且缺省补齐 `max_spawn_depth: 1`/`inherit_mcp_toolsets: true`）与 57 技能，条件关 `holographic`（`facts==0`），注册 `nora-voice-echo` 与 `nora-st-wiki`（独立尊重 `plugins.disabled`），默认收敛 `web.backend: "exa"` 免密钥免费搜索环，并幂等维护受管 `HERMES_HOME/.ignore`（排除 `apps/`、`ops/`、`logs/`、`tavern-state/`、`backups/`、`tavern-backups/`、`tavern-updates/`、`installer/`、`sessions/`、`cache/`，拒软链逃逸且保留用户行） |
+| `config.yaml` 上下文瘦身与 `.ignore` 隔离 | `shared/hermes_context_hygiene.py::apply_hermes_context_hygiene` | 幂等关编程纪律、6 工具集（禁用云端必崩 `browser`，放行受控单层 `delegation` 且缺省补齐 `max_spawn_depth: 1`/`inherit_mcp_toolsets: true`）与 62 项无关/退役技能（含 `clawchat-liveware`、`clawchat-set-greeting` 与退役技能名，保留 4 个在役 Nora 技能与 `clawchat-core`），条件关 `holographic`（`facts==0`），注册 `nora-voice-echo` 与零中间件 `nora-st-wiki`（独立尊重 `plugins.disabled`），默认收敛 `web.backend: "exa"` 免密钥免费搜索环，并幂等维护受管 `HERMES_HOME/.ignore`（拒软链逃逸且保留用户行） |
+| 独立酒馆百科 `st-kb/` | `install/first_install.py::install_st_kb`、`update/update.py::prepare_st_kb_swap` | 从 `ops/st-kb/` 同步 19 篇百科至 `$HERMES_HOME/st-kb/`，并在 `update/recovery.py` 登记 `st-kb` 受管目标支持事务回滚 |
 | 云端空白 ST 默认 API | `runtime/vanilla-st-default-api.mjs::ensureDefaultVanillaStApi` | 启动 ST 前同步预接 `providers.clawling`；老用户 100% 跳过，改配即永久 `userOverridden: true` |
 
 ## 脚本状态清册（按源码核对）
@@ -31,11 +32,11 @@
 
 | 文件 | 状态 | 职责说明 |
 | --- | --- | --- |
-| `st-edge-proxy.mjs` | v3.0 在役 | 零改上游 ST 边车代理（`127.0.0.1:8000`、静态加速、502 反馈页、串联默认 API 与遥测） |
+| `st-edge-proxy.mjs` | v3.0 在役 | 零改上游 ST 边车代理（`127.0.0.1:8000`、静态加速、502 反馈页、切回被动刷新胶囊 `/__nora_edge/rev` + `#nora-edge-reload-pill`、串联默认 API 与遥测，见 [ADR 0024](../docs/adr/0024-nora-five-module-architecture-overhaul-and-edge-reload-pill.md)） |
 | `vanilla-st-default-api.mjs` | v3.0 在役 | ClawNest 云端空白 ST 默认 API 引导、克隆 Key 轮换与永久让权（[ADR 0016](../docs/adr/0016-cloud-default-st-api-seeding-and-user-override.md)） |
 | `st-telemetry.mjs` | v3.0 在役 | `tavern-telemetry/1` 零正文纯数字匿名留存遥测与主机指纹绑定 UUID |
 | `nora-instance.py` | v3.0 在役 | 实例统一生命周期 CLI（`status`/`start`/`stop`/`startup`/`recover-existing`） |
-| `install-hermes-skills.py` | v3.0 在役 | 受管技能与 `nora-voice-echo` 插件同步安装器（清理碰撞旧技能目录） |
+| `install-hermes-skills.py` | v3.0 在役 | 4 个在役受管技能同步准备器（安全退休 `tavern-ops` / `nora-skill-library` / `tavern-updater` 等旧技能目录） |
 | `nora-tavern-update-check.py` | v3.0 在役 | 核心更新版本检查与提示脚本 |
 | `nora-tavern-card-send.py` | v3.0 在役 | ClawChat 卡片通知与 Liveware 应用入口投递助手 |
 | `nora-tavern-update-check.sh` | 1.x 升级兼容 | 调用 `nora-tavern-update-check.py` 的旧 Shell 包装 |
@@ -51,7 +52,7 @@
 | `nora_system.py` | v3.0 在役 | 实例配置、MCP、插件与受管内容编排及健康核验 |
 | `liveware_integration.py` / `liveware_notice.py` | v3.0 在役 | 单一私有 `SillyTavern` Liveware 注册、核验与通知构造 |
 | `service_manager.py` / `runtime_process.py` | v3.0 在役 | `supervisord`/本机服务启停、进程身份与文件锁 |
-| `mcp_probe.mjs` | v3.0 在役 | `st-mcp` stdio 启动与健康探针 |
+| `mcp_probe.mjs` | v3.0 在役 | `st-mcp` 3.0 `nora.status` stdio 握手与原版 ST 绑定健康探针 |
 | `hermes_model_config.py` / `hermes_model_probe.py` / `hermes_model_state.py` / `model_config.py` | v3.0 在役 | 诺拉主模型交互配置、连通性探活与安全写盘 |
 | `clawchat_greeting_patch.py` / `clawchat-greeting-order.patch` | 1.x 升级兼容 | 存量旧版 ClawChat 问候排序补丁检测与上游恢复 |
 | `nora_profile.py` | 1.x 升级兼容 | 旧版 Nora Profile 读写与兼容配置迁移 |

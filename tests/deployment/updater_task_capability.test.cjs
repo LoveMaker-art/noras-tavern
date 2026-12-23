@@ -177,7 +177,7 @@ test('read-only queries survive a legitimate changed install and missing old Pyt
   }finally{process.execPath=executable;}
   const environment={...process.env,HERMES_HOME:f.hermes,TAVERN_NODE_EXECUTABLE:process.execPath};delete environment.NODE_PATH;
   const queried=JSON.parse(execFileSync(process.env.NORA_TEST_PYTHON,['-I','-S','-B',
-    path.join(projection,'ops/skills/system/tavern-updater/scripts/update.py'),'--status'],{env:environment,encoding:'utf8',timeout:15000}));
+    path.join(projection,'ops/skills/system/nora-updater/scripts/update.py'),'--status'],{env:environment,encoding:'utf8',timeout:15000}));
   assert.equal(queried.status,'succeeded');assert.equal(queried.settled,true);assert.equal(queried.busy,false);
   fs.appendFileSync(receipt.files['ops/installer/desktop/os-lock.js'].path,'\n// changed native-query module\n');
   await assert.rejects(capability.validate({receiptPath:f.receiptPath,currentExecutable:process.execPath,readOnly:true}),{code:'UPDATER_IDENTITY_INVALID'});
@@ -194,7 +194,7 @@ test('a newly installed verified reader queries the same old-protocol job and da
   fs.writeFileSync(path.join(f.install,'tavern-updates/installed-manifest.json'),JSON.stringify(current.manifest));
   fs.writeFileSync(path.join(f.install,'tavern-updates/installed.json'),JSON.stringify({version:'2.5.2',commit:current.manifest.commit}));
   const environment={...process.env,HERMES_HOME:f.hermes,TAVERN_NODE_EXECUTABLE:process.execPath};delete environment.NODE_PATH;delete environment.TAVERN_DATA_ROOT;
-  const args=['-I','-S','-B',path.join(projection,'ops/skills/system/tavern-updater/scripts/update.py'),'--status'];
+  const args=['-I','-S','-B',path.join(projection,'ops/skills/system/nora-updater/scripts/update.py'),'--status'];
   const reply=JSON.parse(execFileSync(process.env.NORA_TEST_PYTHON,args,{env:environment,encoding:'utf8',timeout:15000}));
   assert.equal(reply.status,'succeeded');assert.equal(reply.settled,true);assert.equal(reply.operation.operationId,operationId);
   assert.deepEqual(fs.readdirSync(path.join(f.home,'installer/update-jobs')),[path.basename(f.job)],'query cannot create a substitute job');

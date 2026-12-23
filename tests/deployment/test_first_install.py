@@ -251,38 +251,40 @@ class FirstInstallSnapshotTests(unittest.TestCase):
         template = (ROOT / "ops/skills/agents-tavern.md").read_text(encoding="utf-8")
         self.assertNotIn("<!--", template)
         self.assertNotIn("TAVERN SKILLS", template)
+        self.assertLessEqual(len(template.encode("utf-8")), 1500)
         installer = MODULE.module_at("nora_agents_skill_inventory", ROOT / "ops/scripts/install-hermes-skills.py")
-        routes = re.findall(r"^- `([^`]+)`\uff1a", template, re.MULTILINE)
         local_skills = installer.SKILLS + installer.LOCAL_SKILLS
-        self.assertCountEqual(routes, [Path(relative).name for relative in local_skills])
+        self.assertCountEqual(
+            local_skills,
+            ("creative/tavern", "creative/nora-cardforge", "system/nora-updater", "system/nora-model-config"),
+        )
+        self.assertEqual(installer.COMPATIBILITY_SKILLS, ())
         for relative in local_skills:
             self.assertTrue((ROOT / "ops/skills" / relative / "SKILL.md").is_file())
         with tempfile.TemporaryDirectory() as temporary:
             prepared = MODULE.prepare_skills(ROOT, Path(temporary))
-            self.assertCountEqual(prepared, local_skills + installer.COMPATIBILITY_SKILLS)
+            self.assertCountEqual(prepared, local_skills)
             for relative, folder in prepared.items():
-                if relative in installer.COMPATIBILITY_SKILLS:
-                    self.assertFalse((folder / "SKILL.md").exists())
-                    self.assertEqual((folder / "scripts/update.py").read_bytes(),
-                                     (ROOT / "ops/skills" / relative / "scripts/update.py").read_bytes())
-                    continue
                 self.assertEqual((folder / "SKILL.md").read_bytes(),
                                  (ROOT / "ops/skills" / relative / "SKILL.md").read_bytes())
         for retired in installer.RETIRED:
             self.assertNotIn("`" + retired + "`", template)
+            self.assertNotIn("`" + Path(retired).name + "`", template)
         self.assertNotIn("`model-api-manager`", template)
         from ops.installer import nora_system
         self.assertCountEqual(nora_system.SKILLS, local_skills)
         hygiene = MODULE.module_at("nora_agents_hygiene", ROOT / "ops/updater/hermes_context_hygiene.py")
         disabled_clawchat = set(nora_system.CLAWCHAT_SKILLS) & set(hygiene.MANAGED_DISABLED_SKILLS)
         active_clawchat = set(nora_system.CLAWCHAT_SKILLS) - disabled_clawchat
-        self.assertEqual(active_clawchat, {"clawchat-core", "clawchat-liveware", "clawchat-set-greeting"})
-        self.assertEqual(disabled_clawchat, {"clawchat-liveware-dev", "clawchat-liveware-sample"})
-        for name in active_clawchat:
-            self.assertIn("`" + name + "`", template)
+        self.assertEqual(active_clawchat, {"clawchat-core"})
+        self.assertEqual(
+            disabled_clawchat,
+            {"clawchat-liveware", "clawchat-set-greeting", "clawchat-liveware-dev", "clawchat-liveware-sample"},
+        )
         for name in disabled_clawchat:
             self.assertNotIn("`" + name + "`", template)
         self.assertFalse((ROOT / "ops/skills/creative/nora-cardforge/references/starter-stories.md").exists())
+        self.assertTrue((ROOT / "ops/st-kb/19-nora-cloud-and-play.md").is_file())
 
     @unittest.skipUnless(os.environ.get("NORA_TEST_HERMES"), "requires NORA_TEST_HERMES source and NORA_TEST_PYTHON")
     def test_default_skill_library_is_installed_indexed_and_readable_without_network(self):

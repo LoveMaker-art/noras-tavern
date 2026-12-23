@@ -431,6 +431,7 @@ class NoraStWikiDeploymentIntegrationTests(unittest.TestCase):
         if layout_path.is_file():
             layout = json.loads(layout_path.read_text(encoding="utf-8"))
             self.assertIn(["nora/plugins/", "ops/plugins/"], layout["rules"])
+            self.assertIn(["nora/st-kb/", "ops/st-kb/"], layout["rules"])
 
         release_src = _resolve_file(
             "tooling/release/release-source.mjs",
@@ -439,6 +440,7 @@ class NoraStWikiDeploymentIntegrationTests(unittest.TestCase):
         self.assertIn("ops/plugins/nora-st-wiki/plugin.yaml", release_src)
         self.assertIn("ops/plugins/nora-st-wiki/__init__.py", release_src)
         self.assertIn("ops/plugins/nora-st-wiki/", release_src)
+        self.assertIn("ops/st-kb/", release_src)
 
         recovery = _load_module(
             "test_st_wiki_recovery",
@@ -446,6 +448,8 @@ class NoraStWikiDeploymentIntegrationTests(unittest.TestCase):
             "ops/installer/update_recovery.py",
         )
         self.assertTrue(recovery.allowed_target("plugin-nora-st-wiki", "hermes", "plugins/nora-st-wiki"))
+        self.assertTrue(recovery.allowed_target("st-kb", "hermes", "st-kb"))
+        self.assertFalse(recovery.allowed_target("st-kb", "install", "st-kb"))
         self.assertFalse(recovery.allowed_target("plugin-nora-st-wiki", "hermes", "plugins/other"))
         self.assertFalse(recovery.allowed_target("plugin-nora-st-wiki", "install", "plugins/nora-st-wiki"))
 
