@@ -4,7 +4,7 @@ import path from "node:path";
 import type { NoraMcpConfig } from "../config.js";
 import { NoraRequestError } from "../errors.js";
 import { assertNotCredentialPath, assertSafeRelativeSegment, buildAllowedImportRoots, resolveInsideAllowedRoots, resolveInsideRoot } from "./path-guard.js";
-import { extractVisibleText } from "./bounded-fold.js";
+import { extractVisibleText, runWithConcurrency } from "./bounded-fold.js";
 import {
   asStringArray,
   assertConfirmed,
@@ -1795,6 +1795,16 @@ export class StCharacterWorldbookPlane {
         return false;
       };
 
+      const needsFullCardHydration = (entry: Record<string, unknown>): boolean => {
+        if (entry.shallow === true || !isRecord(entry.data)) return true;
+        const data = entry.data;
+        const hasGreetingField =
+          typeof data.first_mes === "string"
+          || typeof entry.first_mes === "string"
+          || Array.isArray(data.alternate_greetings);
+        return !hasGreetingField;
+      };
+
       const isBatchAll = request.all === true;
       const batchAvatars = Array.isArray(request.avatars)
         ? [...new Set(request.avatars.map((a) => String(a || "").trim()).filter(Boolean))]
@@ -1809,17 +1819,22 @@ export class StCharacterWorldbookPlane {
           const allList = Array.isArray(rawAll) ? rawAll.filter(isRecord) : [];
           scannedCount = allList.length;
           const seen = new Set<string>();
+          const uniqueEntries: Array<{ avatar: string; entry: Record<string, unknown> }> = [];
           for (const entry of allList) {
             const rawAv = typeof entry.avatar === "string" ? entry.avatar.trim() : "";
             if (!rawAv || seen.has(rawAv)) continue;
             seen.add(rawAv);
+            uniqueEntries.push({ avatar: rawAv, entry });
+          }
+          const hydratedCards = await runWithConcurrency(uniqueEntries, 4, async ({ avatar: rawAv, entry }) => {
             let cardObj = entry;
-            if (!isRecord(entry.data)) {
+            if (needsFullCardHydration(entry)) {
               const fetched = await fetchCharacterCard(this.http, rawAv).catch(() => null);
               if (fetched) cardObj = fetched.card;
             }
-            resolvedCards.push({ avatar: rawAv, card: cardObj });
-          }
+            return { avatar: rawAv, card: cardObj };
+          });
+          resolvedCards.push(...hydratedCards);
         } else {
           scannedCount = batchAvatars.length;
           const seen = new Set<string>();
