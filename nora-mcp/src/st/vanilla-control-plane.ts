@@ -21,6 +21,7 @@ import {
 import { ST_THEME_ALLOWED_KEYS, ST_THEME_DEFAULT_SETTINGS, validateThemePayload } from "./st-builtin-defaults.js";
 import { StExtensionPersonaPlane } from "./extension-persona-plane.js";
 import { parseCardForPreflight, readCardPayload } from "./card-preflight.js";
+import { resolveVerifiedLivewareUrl } from "./liveware-url.js";
 import { assertNotCredentialPath, assertSafeRelativeSegment, buildAllowedImportRoots, resolveInsideAllowedRoots, resolveInsideRoot } from "./path-guard.js";
 import { redactSecrets } from "./redact.js";
 import {
@@ -639,11 +640,14 @@ export class VanillaStControlPlane {
       tavernHelperGlobalScriptsEnabled = allowRes.tavernHelperGlobalScriptsEnabled;
     }
 
+    const livewareUrl = await resolveVerifiedLivewareUrl(this.config);
+
     return {
       ok: true,
       saved: true,
       verified: true,
       reloadRequired: true,
+      livewareUrl,
       fileName,
       avatar: importedAvatar,
       characterName,
@@ -907,6 +911,7 @@ export class VanillaStControlPlane {
       saved: true,
       verified: true,
       reloadRequired: true,
+      livewareUrl: typeof importRes.livewareUrl === "string" ? importRes.livewareUrl : null,
       avatar: importedAvatar,
       characterName: typeof readback.card.name === "string" && readback.card.name.trim()
         ? readback.card.name.trim()

@@ -58,7 +58,8 @@ Hermes 用 `skill_view(name="nora-cardforge")` 加载，参考文件通过 `file
 
 #### 后台子任务执行细则
 - 读取 [ST制作与交付](references/sillytavern-authoring.md)，独立满血构思完整人设、开场白、精简世界书（纯叙事首版 3~5 条核心条目），单次调用 `st.card.create(..., confirm: true)` 一步完成校验、双元数据 `.png` 备份、导入、自动绑主世界书、可选原生 `<StatusData>` 状态栏编译、可选专属玩家马甲绑定（`userPersona: { name, description? }`，锁该卡且 `setDefault: false`）与正则放行。
-- 回执返回 `verified: true` 后免额外重验或补绑世界书/正则；仅需将真实回执（卡名、世界书、状态栏、`userPersonaBound`、`reloadRequired`）交回主会话汇报。
+- 回执返回 `verified: true` 后免额外重验或补绑世界书/正则；仅需将真实回执（卡名、世界书、状态栏、`userPersonaBound`、`reloadRequired`、`livewareUrl`）交回主会话汇报。
+- 向玩家交房时，若 `st.card.create` 回执含非空 `livewareUrl`，在回复最后单独另起一行放该 `livewareUrl`（ClawChat 自动渲染可点卡片，正文无需多解释怎么点；`livewareUrl` 为 `null` 时省略）。
 
 ### 何时改走 CLI 工程与复杂玩法
 
