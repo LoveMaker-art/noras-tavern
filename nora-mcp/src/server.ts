@@ -972,11 +972,11 @@ server.tool(
 
 server.tool(
   "st.chat.manage",
-  "List recent chats, manage bookmarks, or import/rename/export/delete chats.",
+  "List recent chats, bookmarks, import/rename/export/delete or trim tail.",
   {
-    action: z.enum(["recent", "import", "bookmarks_list", "bookmarks_create", "rename", "export", "delete"]).describe("Operation: 'recent'/'bookmarks_list' (read-only), or 'import'/'bookmarks_create'/'rename'/'export'/'delete'."),
+    action: z.enum(["recent", "import", "bookmarks_list", "bookmarks_create", "rename", "export", "delete", "delete_tail"]).describe("Operation: 'recent'/'bookmarks_list' (read-only), or 'import'/'bookmarks_create'/'rename'/'export'/'delete'/'delete_tail'."),
     avatar: z.string().min(1).max(200).optional().describe("Character avatar filename."),
-    chatFile: z.string().min(1).max(260).optional().describe("Target .jsonl chat filename."),
+    chatFile: z.string().min(1).max(260).optional().describe("Target .jsonl chat filename (optional for single-character action='delete_tail', auto-resolves active or latest chat)."),
     newName: z.string().min(1).max(260).optional().describe("Target filename for action='rename'."),
     format: z.enum(["jsonl", "txt"]).optional().describe("Export format for action='export'."),
     isGroup: z.boolean().optional().describe("Target a group chat instead of single character chat."),
@@ -986,6 +986,7 @@ server.tool(
     userName: z.string().min(1).max(200).optional().describe("User display name for action='import'."),
     bookmarkName: z.string().min(1).max(260).optional().describe("Checkpoint name for action='bookmarks_create'."),
     messageIndex: z.number().int().min(0).optional().describe("Message index cutpoint for action='bookmarks_create'."),
+    count: z.number().int().min(1).max(50).optional().describe("Max trailing messages to remove for action='delete_tail' (default 2; preserves metadata header & opening greeting)."),
     limit: z.number().int().min(1).max(50).optional().describe("Max recent chats returned for action='recent'."),
     maxPreviewChars: z.number().int().min(40).max(400).optional().describe("Message preview cap for action='recent'."),
     confirm: z.boolean().optional(),
@@ -1015,6 +1016,16 @@ server.tool(
         chatFile: request.chatFile,
         bookmarkName: request.bookmarkName,
         messageIndex: request.messageIndex,
+        confirm: request.confirm,
+      }));
+    }
+    if (request.action === "delete_tail") {
+      return textResult(await chatGroupBgConn.manageChat({
+        action: "delete_tail",
+        avatar: request.avatar,
+        chatFile: request.chatFile,
+        isGroup: request.isGroup,
+        count: request.count,
         confirm: request.confirm,
       }));
     }
@@ -1478,7 +1489,7 @@ server.tool(
     avatar: z.string().min(1).max(200).optional().describe("Character avatar filename (required for scope='character' or single-chat scope='local')."),
     chatFile: z.string().min(1).max(260).optional().describe("Chat filename for scope='local'."),
     isGroup: z.boolean().optional().describe("Set true for group chat scope='local'."),
-    key: z.string().min(1).max(200).optional().describe("Variable key or dot-path (required for 'set'/'delete'; optional filter for 'get')."),
+    key: z.string().min(1).max(200).optional().describe("Variable key or dot-path for existing nested objects (e.g. 'subApi.apiurl'; required for 'set'/'delete', optional filter for 'get')."),
     value: z.unknown().optional().describe("Value for action='set'. For character sub-API fields (e.g. phone widget), pass server-side secret-free placeholders '$NORA_ACTIVE_API_URL', '$NORA_ACTIVE_API_KEY', or '$NORA_ACTIVE_API_MODEL' to inherit the active ST connection without exposing plaintext keys."),
     allowSecretWrite: z.boolean().optional().describe("Explicit opt-in required only when writing a raw secret literal directly instead of $NORA_ACTIVE_API_KEY."),
     maxChars: z.number().int().min(500).max(16000).optional().describe("Response character budget for action='get'."),

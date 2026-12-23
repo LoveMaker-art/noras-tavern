@@ -1430,6 +1430,17 @@ export class StPresetsRegexQrPlane {
       boundedPreset[k] = bounded.value;
     }
 
+    const rawExtensions = isRecord(sanitizedObj.extensions) ? sanitizedObj.extensions : {};
+    const rawRegexScripts = Array.isArray(rawExtensions.regex_scripts) ? rawExtensions.regex_scripts.filter(isRecord) : [];
+    const presetRegexDirectory: string[] = rawRegexScripts.map((r, idx) => {
+      const id = typeof r.id === "string" && r.id.trim() ? r.id.trim() : `preset-rx-${idx}`;
+      const scriptName = String(r.scriptName ?? "").trim().slice(0, 80);
+      return `${r.disabled !== true ? "+" : "-"} ${id}|${scriptName}`;
+    });
+    const presetScriptDirectory: string[] = extractTavernHelperScripts(rawExtensions).map((s) => (
+      `${s.enabled ? "+" : "-"} ${s.id}|${String(s.name ?? "").trim().slice(0, 80)}`
+    ));
+
     const l1Result: Record<string, unknown> = {
       ok: true,
       readOnly: true,
@@ -1442,6 +1453,8 @@ export class StPresetsRegexQrPlane {
       coreSettings: diagnostics.coreSettings,
       placeholderWarnings: diagnostics.placeholderWarnings,
       promptDirectory: diagnostics.promptDirectory,
+      presetRegexDirectory,
+      presetScriptDirectory,
       extensionsSummary: diagnostics.extensionsSummary,
       preset: boundedPreset,
     };
@@ -1514,6 +1527,8 @@ export class StPresetsRegexQrPlane {
       "placeholderWarnings",
       "promptDirectory",
       "promptDirectoryFormat",
+      "presetRegexDirectory",
+      "presetScriptDirectory",
     ]);
   }
 

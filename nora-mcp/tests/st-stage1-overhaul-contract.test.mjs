@@ -12,6 +12,7 @@ import { recordToolAudit } from '../dist/st/audit-log.js';
 import { buildAllowedImportRoots } from '../dist/st/path-guard.js';
 import { buildPlaySnapshot } from '../dist/st/play-snapshot.js';
 import { StPresetsRegexQrPlane } from '../dist/st/presets-regex-qr-plane.js';
+import { StChatGroupBgConnPlane } from '../dist/st/chat-group-bg-conn-plane.js';
 import { VanillaStControlPlane } from '../dist/st/vanilla-control-plane.js';
 import { StInspectionPlane } from '../dist/st/inspection-plane.js';
 import { StExtensionPersonaPlane } from '../dist/st/extension-persona-plane.js';
@@ -173,6 +174,13 @@ test('Stage 1.2 contract: tools/list exposes exactly 53 orthogonal 3.0 tools, 0 
   // Verify key parameter .describe() coverage
   const propDesc = (toolName, propName) => String(byName.get(toolName)?.inputSchema?.properties?.[propName]?.description || '');
   assert.match(propDesc('st.variables.manage', 'value'), /\$NORA_ACTIVE_API_URL/);
+  assert.match(propDesc('st.variables.manage', 'key'), /subApi\.apiurl/);
+  assert.match(propDesc('st.chat.manage', 'count'), /delete_tail/i);
+  assert.ok(
+    Array.isArray(byName.get('st.chat.manage')?.inputSchema?.properties?.action?.enum)
+    && byName.get('st.chat.manage').inputSchema.properties.action.enum.includes('delete_tail'),
+    'st.chat.manage action enum must include delete_tail',
+  );
   assert.match(propDesc('st.preset.save', 'basePresetName'), /Default/);
   assert.match(propDesc('st.connection.profile_manage', 'preset'), /""/);
   assert.match(propDesc('st.character.manage', 'all'), /enable_card_runtime|all/i);
@@ -588,4 +596,246 @@ test('Regression contract: zero isVanillaSt/1.x dead branches in nora-mcp/src an
   assertOnlyActive53ToolHints('fetchPublicCardToStaging.nextStep', fetched.nextStep);
   assert.match(fetched.nextStep, /st\.extension\.manage/);
   assert.match(fetched.nextStep, /st\.character\.import\(\{ filePath: stagedFilePath \}\)/);
+});
+
+test('RP-17 blind-test fixes: st.variables.manage dot-path & no-allowSecretWrite delete, st.preset.inspect L1 regex/script directories, and st.chat.manage delete_tail', async t => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'st-mcp-rp17-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const userDataRoot = path.join(root, 'default-user');
+  const uploadRoot = path.join(root, 'imports');
+  await fs.mkdir(path.join(userDataRoot, 'OpenAI Settings'), { recursive: true });
+  await fs.mkdir(path.join(userDataRoot, 'chats', 'Alice'), { recursive: true });
+  await fs.mkdir(uploadRoot, { recursive: true });
+  await fs.writeFile(
+    path.join(userDataRoot, 'secrets.json'),
+    JSON.stringify({ api_key_custom: 'sk-active-live-key-9999' }),
+  );
+
+  // Helper simulating ST 1.19.1 recursive merge-attributes with '__@@UNSET@@__' sentinel
+  function applyStMerge(target, patch) {
+    for (const [k, v] of Object.entries(patch)) {
+      if (v === '__@@UNSET@@__') {
+        delete target[k];
+      } else if (v && typeof v === 'object' && !Array.isArray(v) && target[k] && typeof target[k] === 'object' && !Array.isArray(target[k])) {
+        applyStMerge(target[k], v);
+      } else if (v && typeof v === 'object' && !Array.isArray(v)) {
+        target[k] = structuredClone(v);
+      } else {
+        target[k] = v;
+      }
+    }
+  }
+
+  const charCard = {
+    avatar: 'Alice.png',
+    name: 'Alice',
+    chat: 'ActiveChat.jsonl',
+    data: {
+      name: 'Alice',
+      first_mes: 'Hello!',
+      extensions: {
+        tavern_helper: {
+          scripts: [{ id: 'keep-s1', name: 'Phone', content: 'console.log(1)', enabled: true }],
+          variables: {
+            subApi: { apiurl: '', key: '', model: '' },
+            'subApi.key': 'accidental-flat-value',
+            secretToken: 'old-secret',
+          },
+        },
+      },
+    },
+  };
+
+  let settingsState = {
+    main_api: 'openai',
+    oai_settings: {
+      chat_completion_source: 'custom',
+      custom_url: 'https://api.example.com/v1',
+      custom_model: 'gpt-4.1',
+    },
+    extension_settings: {
+      variables: {
+        global: {
+          nestedCfg: { host: 'old.host', api_key: 'old-k' },
+          topApiKey: 'top-secret',
+        },
+      },
+    },
+  };
+
+  const mergePayloads = [];
+  const httpMock = {
+    get: async () => ({}),
+    post: async (route, body) => {
+      if (route === '/api/settings/get') return { settings: JSON.stringify(settingsState) };
+      if (route === '/api/settings/save') {
+        settingsState = JSON.parse(JSON.stringify(body));
+        return { result: 'ok' };
+      }
+      if (route === '/api/characters/all') return [charCard];
+      if (route === '/api/characters/get') return structuredClone(charCard);
+      if (route === '/api/characters/merge-attributes') {
+        mergePayloads.push(structuredClone(body));
+        applyStMerge(charCard.data, body.data);
+        return 'OK';
+      }
+      throw new Error(`unexpected POST ${route}`);
+    },
+  };
+
+  const chatPlane = new StChatGroupBgConnPlane({ stateRoot: root, userDataRoot, uploadRoot }, httpMock);
+
+  // 1a. Prototype pollution segments must be rejected
+  for (const badKey of ['__proto__.polluted', 'subApi.__proto__', 'constructor.x', 'subApi.prototype', 'subApi..key']) {
+    await assert.rejects(
+      () => chatPlane.manageVariables({ action: 'set', scope: 'character', avatar: 'Alice.png', key: badKey, value: 'x' }),
+      { code: 'NORA_VARIABLE_INVALID' },
+      `Must reject forbidden path segment: ${badKey}`,
+    );
+  }
+
+  // 1b. Flat top-level key 'subApi.key' takes priority on get & delete without allowSecretWrite
+  const flatGet = await chatPlane.manageVariables({ action: 'get', scope: 'character', avatar: 'Alice.png', key: 'subApi.key' });
+  assert.equal(flatGet.found, true);
+  assert.equal(flatGet.value, '<REDACTED>');
+
+  const flatDel = await chatPlane.manageVariables({ action: 'delete', scope: 'character', avatar: 'Alice.png', key: 'subApi.key' });
+  assert.equal(flatDel.ok, true);
+  assert.equal(flatDel.deleted, true);
+  assert.equal(Object.prototype.hasOwnProperty.call(charCard.data.extensions.tavern_helper.variables, 'subApi.key'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(charCard.data.extensions.tavern_helper.variables.subApi, 'key'), true);
+
+  // 1c. Now flat 'subApi.key' is gone -> dot-path set/get/delete targets nested charVars.subApi.*
+  const setUrl = await chatPlane.manageVariables({
+    action: 'set', scope: 'character', avatar: 'Alice.png', key: 'subApi.apiurl', value: '$NORA_ACTIVE_API_URL',
+  });
+  assert.equal(setUrl.ok, true);
+  assert.equal(setUrl.value, 'https://api.example.com/v1');
+  assert.equal(charCard.data.extensions.tavern_helper.variables.subApi.apiurl, 'https://api.example.com/v1');
+  assert.equal(Object.prototype.hasOwnProperty.call(charCard.data.extensions.tavern_helper.variables, 'subApi.apiurl'), false);
+
+  // Plaintext secret into nested leaf 'key' still blocked without allowSecretWrite
+  await assert.rejects(
+    () => chatPlane.manageVariables({
+      action: 'set', scope: 'character', avatar: 'Alice.png', key: 'subApi.key', value: 'sk-raw-secret-1234',
+    }),
+    { code: 'NORA_SENSITIVE_FIELD_DENIED' },
+  );
+
+  // Placeholder '$NORA_ACTIVE_API_KEY' allowed into nested 'subApi.key'
+  const setKey = await chatPlane.manageVariables({
+    action: 'set', scope: 'character', avatar: 'Alice.png', key: 'subApi.key', value: '$NORA_ACTIVE_API_KEY',
+  });
+  assert.equal(setKey.ok, true);
+  assert.equal(setKey.value, '<REDACTED>');
+  assert.equal(charCard.data.extensions.tavern_helper.variables.subApi.key, 'sk-active-live-key-9999');
+
+  const getNestedUrl = await chatPlane.manageVariables({ action: 'get', scope: 'character', avatar: 'Alice.png', key: 'subApi.apiurl' });
+  assert.equal(getNestedUrl.found, true);
+  assert.equal(getNestedUrl.value, 'https://api.example.com/v1');
+
+  const getNestedKey = await chatPlane.manageVariables({ action: 'get', scope: 'character', avatar: 'Alice.png', key: 'subApi.key' });
+  assert.equal(getNestedKey.found, true);
+  assert.equal(getNestedKey.value, '<REDACTED>');
+
+  // Delete nested 'subApi.key' without allowSecretWrite uses UNSET_SENTINEL and preserves sibling subApi.apiurl
+  mergePayloads.length = 0;
+  const delNestedKey = await chatPlane.manageVariables({ action: 'delete', scope: 'character', avatar: 'Alice.png', key: 'subApi.key' });
+  assert.equal(delNestedKey.ok, true);
+  assert.equal(delNestedKey.deleted, true);
+  assert.equal(mergePayloads[0].data.extensions.tavern_helper.variables.subApi.key, '__@@UNSET@@__');
+  assert.equal('key' in charCard.data.extensions.tavern_helper.variables.subApi, false);
+  assert.equal(charCard.data.extensions.tavern_helper.variables.subApi.apiurl, 'https://api.example.com/v1');
+
+  // 1d. Global & local scopes also support dot-path & sensitive key deletion without allowSecretWrite
+  const setGlobalNested = await chatPlane.manageVariables({ action: 'set', scope: 'global', key: 'nestedCfg.host', value: 'new.host' });
+  assert.equal(setGlobalNested.value, 'new.host');
+  assert.equal(settingsState.extension_settings.variables.global.nestedCfg.host, 'new.host');
+  const delGlobalNestedKey = await chatPlane.manageVariables({ action: 'delete', scope: 'global', key: 'nestedCfg.api_key' });
+  assert.equal(delGlobalNestedKey.deleted, true);
+  assert.equal('api_key' in settingsState.extension_settings.variables.global.nestedCfg, false);
+  const delGlobalTopSecret = await chatPlane.manageVariables({ action: 'delete', scope: 'global', key: 'topApiKey' });
+  assert.equal(delGlobalTopSecret.deleted, true);
+
+  // 2. st.preset.inspect L1 top-level presetRegexDirectory & presetScriptDirectory on a 120-block megapreset
+  const megaPrompts = Array.from({ length: 120 }, (_, i) => ({
+    identifier: `blk_${i}`,
+    name: `Block ${i}`,
+    role: 'system',
+    content: `Prompt body ${i} `.repeat(20),
+    enabled: i % 2 === 0,
+  }));
+  const megaPreset = {
+    temperature: 1.0,
+    prompts: megaPrompts,
+    prompt_order: [{ character_id: 100001, order: megaPrompts.map((p, i) => ({ identifier: p.identifier, enabled: i % 2 === 0 })) }],
+    extensions: {
+      hugeBlob: 'x'.repeat(8000),
+      regex_scripts: [
+        { id: 'rx-opt', scriptName: '底部选项框渲染', findRegex: '/<opt>/g', replaceString: '<div>opt</div>', disabled: false },
+        { id: 'rx-off', scriptName: '隐藏思考标签', findRegex: '/<think>/g', replaceString: '', disabled: true },
+      ],
+      tavern_helper: {
+        scripts: [
+          { id: 'sc-ui', name: '状态栏交互', content: 'console.log("ui")', enabled: true },
+          { id: 'sc-dbg', name: '调试面板', content: 'console.log("dbg")', enabled: false },
+        ],
+      },
+    },
+  };
+  await fs.writeFile(path.join(userDataRoot, 'OpenAI Settings', 'MegaRP.json'), JSON.stringify(megaPreset));
+  const presetPlane = new StPresetsRegexQrPlane({ stateRoot: root, userDataRoot, uploadRoot }, httpMock);
+  const inspL1 = await presetPlane.inspectPreset({ name: 'MegaRP' });
+  assert.equal(inspL1.ok, true);
+  assert.deepEqual(inspL1.presetRegexDirectory, ['+ rx-opt|底部选项框渲染', '- rx-off|隐藏思考标签']);
+  assert.deepEqual(inspL1.presetScriptDirectory, ['+ sc-ui|状态栏交互', '- sc-dbg|调试面板']);
+
+  // 3. st.chat.manage action: 'delete_tail' (auto-locate active chat, preserve header + greeting, pre-edit snapshot)
+  const chatPath = path.join(userDataRoot, 'chats', 'Alice', 'ActiveChat.jsonl');
+  const initialChatLines = [
+    JSON.stringify({ user_name: 'User', character_name: 'Alice', chat_metadata: { variables: { localNest: { token: 'abc', flag: 1 } } } }),
+    JSON.stringify({ name: 'Alice', is_user: false, mes: 'Welcome greeting line 1!' }),
+    JSON.stringify({ name: 'User', is_user: true, mes: 'User msg 1' }),
+    JSON.stringify({ name: 'Alice', is_user: false, mes: 'AI reply 1' }),
+    JSON.stringify({ name: 'User', is_user: true, mes: 'User bad msg 2' }),
+    JSON.stringify({ name: 'Alice', is_user: false, mes: 'AI broken reply 2' }),
+  ];
+  await fs.writeFile(chatPath, `${initialChatLines.join('\n')}\n`, 'utf8');
+
+  // Also test local variable dot-path & sensitive delete on this chat file
+  const delLocalNestedSecret = await chatPlane.manageVariables({
+    action: 'delete', scope: 'local', avatar: 'Alice.png', chatFile: 'ActiveChat.jsonl', key: 'localNest.token',
+  });
+  assert.equal(delLocalNestedSecret.deleted, true);
+  const getLocalNestedFlag = await chatPlane.manageVariables({
+    action: 'get', scope: 'local', avatar: 'Alice.png', chatFile: 'ActiveChat.jsonl', key: 'localNest.flag',
+  });
+  assert.equal(getLocalNestedFlag.found, true);
+  assert.equal(getLocalNestedFlag.value, 1);
+
+  // delete_tail with omitted chatFile and default count=2
+  const trim1 = await chatPlane.manageChat({ action: 'delete_tail', avatar: 'Alice.png' });
+  assert.equal(trim1.ok, true);
+  assert.equal(trim1.saved, true);
+  assert.equal(trim1.verified, true);
+  assert.equal(trim1.reloadRequired, true);
+  assert.equal(trim1.action, 'delete_tail');
+  assert.equal(trim1.chatFile, 'ActiveChat.jsonl');
+  assert.equal(trim1.removedCount, 2);
+  assert.equal(trim1.remainingMessageCount, 3);
+  assert.ok(trim1.preEditSnapshot, 'delete_tail must capture preEditSnapshot');
+
+  // delete_tail with count=10 must stop at line 1 (preserve header line 0 and greeting line 1)
+  const trim2 = await chatPlane.manageChat({ action: 'delete_tail', avatar: 'Alice.png', count: 10 });
+  assert.equal(trim2.removedCount, 2);
+  assert.equal(trim2.remainingMessageCount, 1);
+  const afterTrim2 = (await fs.readFile(chatPath, 'utf8')).trim().split('\n');
+  assert.equal(afterTrim2.length, 2);
+  assert.equal(JSON.parse(afterTrim2[1]).mes, 'Welcome greeting line 1!');
+
+  // delete_tail when only header + greeting remain safely returns removedCount: 0
+  const trim3 = await chatPlane.manageChat({ action: 'delete_tail', avatar: 'Alice.png', count: 2 });
+  assert.equal(trim3.ok, true);
+  assert.equal(trim3.removedCount, 0);
+  assert.equal(trim3.remainingMessageCount, 1);
 });

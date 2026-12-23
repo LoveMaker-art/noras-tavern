@@ -225,6 +225,14 @@ class NoraStWikiPluginTests(unittest.TestCase):
                     f"{md_path.name} must not contain stale patch phrase {forbidden!r}",
                 )
 
+        doc19 = (self.real_st_kb / "19-nora-cloud-and-play.md").read_text(encoding="utf-8")
+        self.assertIn("默认原生开启", doc19)
+        self.assertIn("无需", doc19)
+        for jargon in ("写入覆写变量", "伪流式", "工具占位"):
+            self.assertNotIn(jargon, doc19, f"19-nora-cloud-and-play.md must smooth engineering jargon {jargon!r}")
+        for keyword in ("function_calling", "dummy", "--nora-safe-bottom-override"):
+            self.assertIn(keyword, doc19, f"19-nora-cloud-and-play.md must keep BM25 retrieval keyword {keyword!r}")
+
     def test_field_weighting_title_3x_bold_code_2_5x_over_body_1x(self):
         _, tool, _ = self._register_handler("test_nora_st_wiki_weights")
         kb_dir = self.root / "weighted-kb"
