@@ -129,16 +129,15 @@ test('assertInstance in vanilla-st mode verifies config.yaml dataRoot realpath, 
         { code: 'NORA_NON_LOOPBACK_DENIED' },
     );
 
-    // auto mode falls back to vanilla ST when /api/nora-worlds-v2/status returns 404
-    const autoCalls = [];
-    await assertInstance({ ...config, runtimeMode: 'auto' }, {
+    // Pure 3.0 assertInstance always verifies Vanilla ST /version directly without touching legacy /api/nora-worlds-v2/status
+    const verifyCalls = [];
+    await assertInstance(config, {
         get: async route => {
-            autoCalls.push(route);
-            if (route === '/api/nora-worlds-v2/status') throw new NoraRequestError('Not found', 'NORA_HTTP_FAILED', 404);
+            verifyCalls.push(route);
             if (route === '/version') return { pkgVersion: '1.19.0' };
             throw new NoraRequestError('Not found', 'NORA_HTTP_FAILED', 404);
         },
         csrf: async () => 'csrf-ok',
     });
-    assert.deepEqual(autoCalls, ['/api/nora-worlds-v2/status', '/version']);
+    assert.deepEqual(verifyCalls, ['/version']);
 });

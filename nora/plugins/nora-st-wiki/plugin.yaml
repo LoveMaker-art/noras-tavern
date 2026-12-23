@@ -1,3 +1,3 @@
 name: nora-st-wiki
-version: "1.0.0"
-description: Section-level weighted BM25 search over SillyTavern 1.19.1 Wiki (st-kb)
+version: "2.0.0"
+description: Zero-middleware L1/L2 progressive BM25 search over standalone SillyTavern 1.19.1 & Nora cloud Wiki (st-kb)

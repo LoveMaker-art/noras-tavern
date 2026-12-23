@@ -708,8 +708,8 @@ test('Stage 1 (5): MCP server.ts passes through L2 parameters for all 11 read-on
     const cField = await callJson('st.character.inspect', { avatar: '时雨不终-太阁立志.png', fields: ['first_mes'] });
     assert.equal(cField.card.first_mes, heavyCard.first_mes);
 
-    // 2. st.character.chats (limit)
-    const cChats = await callJson('st.character.chats', { avatar: '时雨不终-太阁立志', limit: 3 });
+    // 2. st.character.manage (action: chats, limit)
+    const cChats = await callJson('st.character.manage', { action: 'chats', avatar: '时雨不终-太阁立志', limit: 3 });
     assert.equal(cChats.returnedCount, 3);
     assert.equal(cChats.truncated, true);
 
@@ -718,13 +718,13 @@ test('Stage 1 (5): MCP server.ts passes through L2 parameters for all 11 read-on
     assert.equal(wbInsp.returnedEntryCount, 1);
     assert.equal(wbInsp.data.entries['7'].content, wbEntries['7'].content);
 
-    // 4. st.worldbook.entries (uid)
-    const wbEnt = await callJson('st.worldbook.entries', { book: 'Lore', uid: 7 });
+    // 4. st.worldbook.inspect (entriesOnly + uid)
+    const wbEnt = await callJson('st.worldbook.inspect', { book: 'Lore', entriesOnly: true, uid: 7 });
     assert.equal(wbEnt.entries.length, 1);
     assert.equal(wbEnt.entries[0].content, wbEntries['7'].content);
 
-    // 5. st.mvu.entries (maxContentChars)
-    const mvuEnt = await callJson('st.mvu.entries', { book: 'Lore', includeContent: true, maxContentChars: 120 });
+    // 5. st.worldbook.settings (mvu_entries + maxContentChars)
+    const mvuEnt = await callJson('st.worldbook.settings', { action: 'mvu_entries', book: 'Lore', includeContent: true, maxContentChars: 120 });
     assert.equal(mvuEnt.entries.length, 1);
     assert.ok(mvuEnt.entries[0].content.length <= 140);
 
@@ -733,8 +733,8 @@ test('Stage 1 (5): MCP server.ts passes through L2 parameters for all 11 read-on
     assert.equal(rxReg.scripts.length, 1);
     assert.equal(rxReg.scripts[0].findRegex.length, 503);
 
-    // 7. st.quick_reply.registry (setName + full)
-    const qrReg = await callJson('st.quick_reply.registry', { setName: 'QR1', full: true });
+    // 7. st.quick_reply.manage (action: list, setName + full)
+    const qrReg = await callJson('st.quick_reply.manage', { action: 'list', setName: 'QR1', full: true });
     assert.equal(qrReg.sets.length, 1);
     assert.equal(qrReg.sets[0].quickReplies[0].message, qrPresets[0].qrList[0].message);
 
@@ -748,14 +748,14 @@ test('Stage 1 (5): MCP server.ts passes through L2 parameters for all 11 read-on
     assert.equal(preInsp.preset.prompts.length, 1);
     assert.equal(preInsp.preset.prompts[0].content, prompts[1].content);
 
-    // 10. st.extension.settings_get (maxChars + full)
-    const extSmall = await callJson('st.extension.settings_get', { extensionKey: 'big_ext', maxChars: 600 });
+    // 10. st.extension.manage (action: settings_get, maxChars + full)
+    const extSmall = await callJson('st.extension.manage', { action: 'settings_get', extensionKey: 'big_ext', maxChars: 600 });
     assert.equal(extSmall.truncated, true);
-    const extFull = await callJson('st.extension.settings_get', { extensionKey: 'big_ext', full: true });
+    const extFull = await callJson('st.extension.manage', { action: 'settings_get', extensionKey: 'big_ext', full: true });
     assert.equal(extFull.truncated, false);
 
-    // 11. st.user_persona.list (avatarId)
-    const pers = await callJson('st.user_persona.list', { avatarId: 'p1.png' });
+    // 11. st.user_persona.manage (action: list, avatarId)
+    const pers = await callJson('st.user_persona.manage', { action: 'list', avatarId: 'p1.png' });
     assert.equal(pers.personas.length, 1);
     assert.equal(pers.personas[0].description, longPersona);
 });
@@ -900,14 +900,8 @@ test('Stage 2 (7): US-003 st.character.manage(action: enable_card_runtime, confi
 
     const cw = new StCharacterWorldbookPlane({ stateRoot: root, userDataRoot: root, uploadRoot: root }, mockHttp);
 
-    // Requires confirm: true
-    await assert.rejects(
-        () => cw.manageCharacter({ action: 'enable_card_runtime', avatar: '时雨不终-太阁立志', confirm: false }),
-        (err) => err.code === 'CONFIRMATION_REQUIRED',
-    );
-
-    // Works with omitted .png and returns updated runtimeReadiness + reloadRequired: true
-    const enabled = await cw.manageCharacter({ action: 'enable_card_runtime', avatar: '时雨不终-太阁立志', confirm: true });
+    // Works without confirm in 3.0 operator mode, with omitted .png, and returns updated runtimeReadiness + reloadRequired: true
+    const enabled = await cw.manageCharacter({ action: 'enable_card_runtime', avatar: '时雨不终-太阁立志' });
     assert.equal(enabled.ok, true);
     assert.equal(enabled.action, 'enable_card_runtime');
     assert.equal(enabled.avatar, '时雨不终-太阁立志.png');
@@ -1150,24 +1144,24 @@ test('Stage 2 (9): MCP stdio server.ts wires enable_card_runtime and allowDisabl
     assert.equal(enableRes.data.reloadRequired, true);
     assert.equal(enableRes.data.runtimeReadiness.tavernHelperCharacterScriptAllowed, true);
 
-    // 2. st.regex.set_enabled blocked without allowDisableHeavyFrontend, allowed with it
-    const blocked = await callTool('st.regex.set_enabled', {
+    // 2. st.regex.manage(set_enabled) blocked without allowDisableHeavyFrontend, allowed with it
+    const blocked = await callTool('st.regex.manage', {
+        action: 'set_enabled',
         scope: 'character',
         avatar: '时雨不终-太阁立志.png',
         id: 'rx-frontend-main',
         enabled: false,
-        confirm: true,
     });
     assert.equal(blocked.isError, true);
     assert.equal(blocked.data.code, 'HEAVY_FRONTEND_REGEX_PROTECTED');
 
-    const allowed = await callTool('st.regex.set_enabled', {
+    const allowed = await callTool('st.regex.manage', {
+        action: 'set_enabled',
         scope: 'character',
         avatar: '时雨不终-太阁立志.png',
         id: 'rx-frontend-main',
         enabled: false,
         allowDisableHeavyFrontend: true,
-        confirm: true,
     });
     assert.equal(allowed.isError, false, JSON.stringify(allowed.data));
     assert.equal(allowed.data.enabled, false);

@@ -207,7 +207,7 @@ test('Stdio integration: st.card.create enforces read-only hiding, CONFIRMATION_
     const roTools = (await roClient.listTools()).tools.map((tool) => tool.name);
     assert.equal(roTools.includes('st.card.create'), false, 'read-only mode must hide write tool st.card.create');
 
-    // 2. Operator mode exposes st.card.create and enforces CONFIRMATION_REQUIRED
+    // 2. Operator mode exposes st.card.create and allows atomic creation without confirm (with pre-write snapshot)
     const opClient = await makeClient('operator');
     const opTools = (await opClient.listTools()).tools.map((tool) => tool.name);
     assert.equal(opTools.includes('st.card.create'), true, 'operator mode must expose st.card.create');
@@ -217,16 +217,7 @@ test('Stdio integration: st.card.create enforces read-only hiding, CONFIRMATION_
         return { isError: res.isError === true, data: JSON.parse(res.content[0].text) };
     };
 
-    const unconfirmed = await callJson('st.card.create', {
-        name: '顾清禾',
-        description: '古董钟表修复师',
-        firstMes: '钟摆停在三点一刻，她推了推眼镜。',
-    });
-    assert.equal(unconfirmed.isError, true);
-    assert.equal(unconfirmed.data.code, 'CONFIRMATION_REQUIRED');
-    assert.equal(characters.size, 0);
-
-    // 3. Full atomic creation with worldbook + statusBar
+    // 3. Full atomic creation with worldbook + statusBar (confirm optional in 3.0 operator mode)
     const created = await callJson('st.card.create', {
         name: '顾清禾',
         description: '古董钟表修复师，性格沉静。',
@@ -244,7 +235,6 @@ test('Stdio integration: st.card.create enforces read-only hiding, CONFIRMATION_
                 { label: '当前情绪', initialValue: '专注平静' },
             ],
         },
-        confirm: true,
     });
     assert.equal(created.isError, false, JSON.stringify(created.data));
     assert.equal(created.data.ok, true);

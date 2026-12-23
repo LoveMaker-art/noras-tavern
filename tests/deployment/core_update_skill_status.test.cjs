@@ -20,7 +20,7 @@ test('real Python skill refuses an unverified raw terminal record without a quer
   fs.mkdirSync(job,{recursive:true});fs.mkdirSync(operation,{recursive:true});
   fs.writeFileSync(path.join(job,'operation-ref.json'),JSON.stringify({operationId}));
   fs.writeFileSync(path.join(operation,'operation.json'),JSON.stringify({state:'succeeded',result:{version:'2.5.2'}}));
-  const script = path.join(__dirname, '../skills/system/tavern-updater/scripts/update.py');
+  const script = path.join(__dirname, '../skills/system/nora-updater/scripts/update.py');
   const python = process.env.NORA_TEST_PYTHON || process.env.NORA_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
   let failure;
   try{await promisify(execFile)(python,['-B',script,'--status'],{env:{...process.env,HERMES_HOME:hermes},timeout:15000});}

@@ -44,7 +44,7 @@ export interface ExtensionPersonaPlaneOptions {
 }
 
 type ConfigSubset = Pick<NoraMcpConfig, "userDataRoot" | "stRoot" | "gitTimeoutMs">
-  & Partial<Pick<NoraMcpConfig, "stateRoot" | "uploadRoot" | "inboundMediaRoots">>;
+  & Partial<Pick<NoraMcpConfig, "stateRoot" | "uploadRoot" | "inboundMediaRoots" | "hermesHome">>;
 
 function sanitizeRemoteUrl(raw: unknown): string {
   if (typeof raw !== "string" || !raw.trim()) return "";
@@ -257,7 +257,7 @@ export class StExtensionPersonaPlane {
     const safeKey = assertSafeRelativeSegment(request.extensionKey.trim(), "extensionKey");
     if (RESERVED_SETTINGS_KEYS.has(safeKey)) {
       throw new NoraRequestError(
-        `Use st.extension.set_enabled instead of writing '${safeKey}' directly.`,
+        `Use st.extension.manage (action: 'set_enabled') instead of writing '${safeKey}' directly.`,
         "NORA_EXTENSION_SETTINGS_RESERVED",
       );
     }

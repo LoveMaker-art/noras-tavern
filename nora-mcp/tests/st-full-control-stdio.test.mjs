@@ -140,39 +140,31 @@ test('Stdio st-mcp -> vanilla ST 1.19.1 end-to-end exercises new control planes,
         return { isError: res.isError === true, data: JSON.parse(res.content[0].text) };
     };
 
-    // 1. Worldbook create + upsert entry + set global
-    const wbMissingConfirm = await callJson('st.worldbook.create', { name: 'Lore' });
-    assert.equal(wbMissingConfirm.isError, true);
-    assert.equal(wbMissingConfirm.data.code, 'CONFIRMATION_REQUIRED');
-
-    const wbCreated = await callJson('st.worldbook.create', { name: 'Lore', confirm: true });
+    // 1. Worldbook manage(create) + entry(upsert) + settings(set_global) work directly without confirm in operator mode
+    const wbCreated = await callJson('st.worldbook.manage', { action: 'create', name: 'Lore' });
     assert.equal(wbCreated.isError, false);
     assert.equal(wbCreated.data.book, 'Lore');
 
-    const entryAdded = await callJson('st.worldbook.upsert_entry', {
+    const entryAdded = await callJson('st.worldbook.entry', {
+        action: 'upsert',
         book: 'Lore',
         key: ['citadel'],
         content: 'Ancient stone fortress.',
         sticky: 2,
-        confirm: true,
     });
     assert.equal(entryAdded.isError, false);
     assert.equal(entryAdded.data.uid, 0);
 
-    const glob = await callJson('st.worldbook.set_global', { books: ['Lore'], confirm: true });
+    const glob = await callJson('st.worldbook.settings', { action: 'set_global', books: ['Lore'] });
     assert.equal(glob.isError, false);
     assert.deepEqual(glob.data.globalSelect, ['Lore']);
 
-    // 2. Author's Note get works without confirm, update enforces confirm
+    // 2. Author's Note get & update work directly without confirm in operator mode
     const noteGet = await callJson('st.chat.authors_note', { action: 'get', avatar: 'Alice.png', chatFile: 'session.jsonl' });
     assert.equal(noteGet.isError, false);
     assert.equal(noteGet.data.note.prompt, 'Init note');
 
-    const noteNoConfirm = await callJson('st.chat.authors_note', { action: 'update', avatar: 'Alice.png', chatFile: 'session.jsonl', prompt: 'New' });
-    assert.equal(noteNoConfirm.isError, true);
-    assert.equal(noteNoConfirm.data.code, 'CONFIRMATION_REQUIRED');
-
-    const noteUpd = await callJson('st.chat.authors_note', { action: 'update', avatar: 'Alice.png', chatFile: 'session.jsonl', prompt: 'Updated note', depth: 3, confirm: true });
+    const noteUpd = await callJson('st.chat.authors_note', { action: 'update', avatar: 'Alice.png', chatFile: 'session.jsonl', prompt: 'Updated note', depth: 3 });
     assert.equal(noteUpd.isError, false);
     assert.equal(noteUpd.data.note.prompt, 'Updated note');
 
@@ -185,13 +177,13 @@ test('Stdio st-mcp -> vanilla ST 1.19.1 end-to-end exercises new control planes,
     assert.equal(connStr.includes('hidden-sec'), false);
 
     // 4. Uninstall built-in reserved extension rejected
-    const uninstallBuiltIn = await callJson('st.extension.uninstall', { extensionName: 'JS-Slash-Runner', confirm: true });
+    const uninstallBuiltIn = await callJson('st.extension.manage', { action: 'uninstall', extensionName: 'JS-Slash-Runner' });
     assert.equal(uninstallBuiltIn.isError, true);
     assert.equal(uninstallBuiltIn.data.code, 'NORA_EXTENSION_RESERVED_NAME');
 
     // 5. Audit log recorded structured receipts with zero secrets
     const auditLog = await fs.readFile(path.join(logsDir, 'nora-mcp-ops.jsonl'), 'utf8');
-    assert.match(auditLog, /st\.worldbook\.create/);
+    assert.match(auditLog, /st\.worldbook\.manage/);
     assert.match(auditLog, /st\.chat\.authors_note/);
     assert.match(auditLog, /st\.connection\.get/);
     assert.equal(auditLog.includes('sk-super-secret'), false);

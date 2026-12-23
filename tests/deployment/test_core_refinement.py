@@ -310,26 +310,6 @@ class RefinementTests(unittest.TestCase):
         self.assertEqual(system.read_json(self.args.hermes_home / 'clawchat/nora-greeting.json')['sha256'],
                          system.digest(greeting))
 
-    def test_story_staging_is_explicit_and_idempotent(self):
-        source = Path(__file__).resolve().parents[1] / 'skills/creative/nora-cardforge'
-        spec = importlib.util.spec_from_file_location('starter_story', source / 'scripts/starter-story.py')
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        system.save_json(self.args.hermes_home / 'nora-instance.json', {
-            'schema': 1, 'noraHome': str(self.root), 'hermesHome': str(self.args.hermes_home),
-            'installRoot': str(self.args.install_root), 'port': self.args.port})
-        import shutil
-        scripts = self.args.hermes_home / 'scripts'
-        scripts.mkdir(exist_ok=True)
-        shutil.copy2(source.parents[2] / 'scripts/nora-instance.py', scripts / 'nora-instance.py')
-        self.assertFalse(self.args.install_root.exists())
-        for story in ('suzhou-rain', 'xiamen-breeze'):
-            result = module.stage(self.args.hermes_home, source / 'resources/starter-stories', story, 'request-1')
-            self.assertFalse(result['imported'])
-            self.assertEqual(result, module.stage(self.args.hermes_home, source / 'resources/starter-stories', story, 'request-1'))
-            self.assertTrue(json.loads(Path(result['filePath']).read_text())['data']['scenario'])
-        self.assertFalse((self.args.install_root / 'tavern-state/world-core').exists())
-
     def test_gateway_hook_delegates_no_start_policy_to_shared_worker(self):
         source = Path(__file__).resolve().parents[1] / 'scripts/nora-instance.py'
         spec = importlib.util.spec_from_file_location('refinement_instance', source)

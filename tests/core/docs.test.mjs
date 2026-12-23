@@ -378,9 +378,9 @@ test('nora/AGENTS.md references only active skills and zero MANAGED_DISABLED_SKI
     // nora/AGENTS.md must never reference any disabled skill
     assert.deepEqual(findDisabledSkillReferences(agentsText, disabledSkills), []);
 
-    // Every routed skill bullet in nora/AGENTS.md must exist in active nora/skills/
+    // nora/AGENTS.md relies on Hermes <available_skills> rather than duplicating the roster;
+    // any explicitly routed skill bullet (if present) must exist in active nora/skills/.
     const routedSkills = [...agentsText.matchAll(/^- `([^`]+)`：/gm)].map(m => m[1]);
-    assert.ok(routedSkills.length > 0, 'Expected skill routes in nora/AGENTS.md');
     for (const routed of routedSkills) {
         assert.ok(activeSkills.has(routed), `nora/AGENTS.md routes to missing active skill: ${routed}`);
     }

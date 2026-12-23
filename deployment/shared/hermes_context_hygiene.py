@@ -51,9 +51,9 @@ MANAGED_IGNORE_ENTRIES = (
 
 MANAGED_SKILLS_CREATION_NUDGE_INTERVAL = 0
 
-# Exact 57 unrelated built-in skills disabled incrementally (prd.md §3.2):
-# 45 Hermes 0.22+ skills + 12 Hermes 0.21.0 legacy container built-in skills.
-# Explicitly preserves nora-model-config, Nora 6, ClawChat 3, blocked-page-recovery, pdf, and user skills.
+# Exact 62 unrelated / retired skills disabled incrementally:
+# 45 Hermes 0.22+ skills + 12 Hermes 0.21.0 legacy container built-in skills + 2 ClawChat host dev skills + 3 retired Nora skills.
+# Explicitly preserves nora-model-config, Nora 4 active skills, clawchat-core, blocked-page-recovery, pdf, and user skills.
 MANAGED_DISABLED_SKILLS = (
     # Apple (4)
     "apple-notes",
@@ -102,10 +102,16 @@ MANAGED_DISABLED_SKILLS = (
     "competitor-news-monitor",
     "grounded-citations",
     "xurl",
-    # ClawChat dev-oriented platform skills (3)
+    # ClawChat dev/host-managed platform skills (5; preserves clawchat-core)
+    "clawchat-liveware",
+    "clawchat-set-greeting",
     "clawchat-liveware-dev",
     "clawchat-liveware-sample",
     "clawchat-orchestration",
+    # Retired Nora 1.x / merged skills (3; prevents stale skill resurgence on upgrades)
+    "tavern-ops",
+    "nora-skill-library",
+    "tavern-updater",
     # Hermes 0.21.0 legacy container built-in skills (12; harmless on 0.22+)
     "model-provider-config",
     "coding-agents",

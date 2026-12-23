@@ -34,8 +34,8 @@ assert.equal(diagnosed.ok, true);
 assert.equal(diagnosed.report.summary.errors, 0);
 
 assert.deepEqual(fs.readFileSync(input), originalBytes);
-// Removed commands must fail without creating an output or touching the input.
-for (const command of ['apply', 'mvu-plan', 'statusbar-plan']) {
+// Removed legacy commands must fail without creating an output or touching the input.
+for (const command of ['apply', 'mvu-plan', 'statusbar-plan', 'prepare-import', 'verify-import', 'install']) {
   const output = path.join(tmp, `${command}.json`);
   const rejected = spawnSync(process.execPath, [cli, command, '--input', input,
     '--vars', vars, '--html', html, '--patch', vars, '--output', output], { encoding: 'utf8' });
@@ -57,6 +57,12 @@ character_version: "1.0"
 ## Description
 诺拉测试是旧书修复师，二十九岁，熟悉纸张、墨水和城市旧档案。她说话直接，观察细致，但不会把猜测伪装成事实。
 
+## Personality
+克制好奇，说话直接，先核实纸张和墨水的证据，再给出判断。
+
+## Scenario
+雨夜城南旧书店，{{user}}带着一封没有署名的旧信上门求助。
+
 ## First Message
 门铃在雨声里轻响了一下。诺拉从修复台后抬起头，把压在信纸上的玻璃镇纸挪到一旁。\n\n“先别告诉我是谁让你来的。”她看向你手里的信封，“让我看看纸和墨。它们通常比人诚实。”
 
@@ -77,25 +83,22 @@ character_version: "1.0"
 线索必须来自已出现的物件、证词或可观察行为；角色可以推断错误，但应区分事实与猜测。
 
 ## Creator Notes
-一张用于验证 Nora CardForge 制卡、世界书、备用开场和双格式导出的原创测试卡。
+一张用于验证 Nora CardForge 纯 SillyTavern 制卡、世界书、备用开场和双格式导出的原创测试卡。
 `;
 fs.writeFileSync(path.join(project, 'card.md'), cardMd, 'utf8');
-const worldConfigPath = path.join(project, 'card.project.json');
-const worldConfig = JSON.parse(fs.readFileSync(worldConfigPath));
-worldConfig.world.characters = [{ id: 'restorer', name: '诺拉测试', description: '二十九岁的旧书修复师，熟悉纸张和城市档案。', personality: '克制好奇；先确认事实，再表达判断。', activation: { mode: 'constant' } }];
-fs.writeFileSync(worldConfigPath, JSON.stringify(worldConfig));
 const onePixelPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
 fs.writeFileSync(path.join(project, 'assets/cover.png'), onePixelPng);
 fs.copyFileSync(vars, path.join(project, 'features/mvu.json'));
 fs.copyFileSync(html, path.join(project, 'features/statusbar.html'));
 const built = run(['build', '--project', project]);
 assert.equal(built.ok, true);
+assert.equal(built.manifest.target, 'st');
 assert.equal(built.manifest.quality.passed, true);
 assert.ok(built.manifest.artifacts.v2Json);
 assert.ok(built.manifest.artifacts.v3Png);
 const authoredCard = JSON.parse(fs.readFileSync(path.join(project, built.manifest.artifacts.v2Json), 'utf8'));
-assert.ok(authoredCard.data.character_book.entries.some(entry => entry.enabled && entry.comment.includes('[nora_mvu/1]')));
-assert.ok(!authoredCard.data.character_book.entries.some(entry => entry.comment.includes('输出格式强调')));
+assert.ok(authoredCard.data.character_book.entries.some(entry => entry.enabled && entry.comment === '[mvu_update]变量更新规则'));
+assert.equal(authoredCard.data.extensions.nora_world, undefined);
 const authoredPath = path.join(project, built.manifest.artifacts.v2Json);
 assert.equal(run(['inspect', '--input', authoredPath]).card.mvu.hasVarGroups, true);
 assert.equal(run(['inspect', '--input', authoredPath]).card.statusbar.present, true);
@@ -114,24 +117,6 @@ const rebuilt = run(['build', '--project', ingestedProject]);
 assert.equal(rebuilt.ok, true);
 assert.equal(rebuilt.manifest.card.name, '诺拉测试');
 
-const uploads = path.join(tmp, 'uploads');
-fs.mkdirSync(uploads);
-const prepareArgs = ['prepare-import', '--project', project, '--upload-root', uploads, '--idempotency-key', 'smoke:new-world'];
-const preview = run([...prepareArgs, '--dry-run']);
-assert.equal(preview.stage, 'preview');
-assert.equal(preview.mcpCall.ready, false);
-assert.deepEqual(fs.readdirSync(uploads), []);
-const prepared = run(prepareArgs);
-assert.equal(prepared.stage, 'prepared');
-assert.equal(prepared.worldChanged, false);
-assert.equal(prepared.mcpCall.tool, 'nora.world.import');
-assert.equal(prepared.mcpCall.arguments.confirm, undefined);
-assert.deepEqual(fs.readFileSync(prepared.stagedPath), fs.readFileSync(builtPng));
-assert.equal(run(prepareArgs).reused, true);
-const retired = spawnSync(process.execPath, [cli, 'install', '--project', project, '--confirm'], { encoding: 'utf8' });
-assert.notEqual(retired.status, 0);
-assert.equal(JSON.parse(retired.stderr).code, 'INSTALL_MOVED_TO_MCP');
-
 const unknownSource = path.join(tmp, 'unknown-source.json');
 const unknownRaw = JSON.parse(fs.readFileSync(input, 'utf8'));
 unknownRaw.vendor_root = { preserved: true };
@@ -146,13 +131,9 @@ assert.deepEqual(unknownOutput.data.extensions.vendor_extension, { nested: ['kep
 
 const skill = fs.readFileSync(path.join(root, 'SKILL.md'), 'utf8');
 assert.ok(skill.startsWith('---\n'));
-const description = skill.match(/^description:\s*(.+)$/m)?.[1]?.replace(/^['"]|['"]$/g, '');
-assert.ok(description);
-assert.ok(description.length <= 253, `Hermes description is ${description.length} chars`);
-assert.ok(description.endsWith('.'));
-for (const heading of ['## When to Use', '## Prerequisites', '## How to Run', '## Quick Reference', '## Procedure', '## Pitfalls', '## Verification']) {
-  assert.ok(skill.includes(heading), `Missing Hermes section: ${heading}`);
-}
+assert.ok(skill.includes('st.card.create'));
+assert.ok(skill.includes('references/mvu-and-frontend-cli.md'));
+assert.ok(skill.includes('references/prose-polishing.md'));
 assert.ok(!skill.includes('/Users/'));
 assert.ok(!skill.includes('/home/'));
 

@@ -37,10 +37,6 @@ export class StInspectionPlane {
     private readonly http: StHttpClient,
   ) {}
 
-  private isVanillaSt(): boolean {
-    return this.config.runtimeMode === "vanilla-st";
-  }
-
   private async readLocalCharacterPngMeta(
     avatar: string,
   ): Promise<{ isPlaceholder: boolean | null; card: Record<string, unknown> | null }> {
@@ -66,7 +62,7 @@ export class StInspectionPlane {
   }
 
   private async inspectAvatarStatus(avatar: string): Promise<{ isPlaceholder: boolean | null; replaceVia: string }> {
-    const replaceVia = "st.character.manage(action='edit_avatar', avatar, avatarFilePath, confirm=true)";
+    const replaceVia = "st.character.manage(action='edit_avatar', avatar, avatarFilePath)";
     const local = await this.readLocalCharacterPngMeta(avatar);
     return {
       isPlaceholder: local.isPlaceholder,
@@ -130,22 +126,15 @@ export class StInspectionPlane {
     const { avatar: canonicalAvatar, card } = await fetchCharacterCard(this.http, avatar);
     const totalChars = measureJsonChars(card);
     const avatarStatus = await this.inspectAvatarStatus(canonicalAvatar);
-    const runtimeReadiness = this.isVanillaSt()
-      ? await inspectCardRuntimeReadiness(this.http, canonicalAvatar, card)
-      : undefined;
+    const runtimeReadiness = await inspectCardRuntimeReadiness(this.http, canonicalAvatar, card);
 
-    const meta = this.isVanillaSt()
-      ? {
-        configurationAvailable: true,
-        mutationTool: "st.character.update",
-        mutationTools: ["st.character.update", "st.character.manage", "st.character.delete", "st.character.export"],
-        requiresLiveClient: false,
-        reason: "Edit character cards via st.character.update, replace avatar or manage lifecycle via st.character.manage (e.g. action='edit_avatar'), export via st.character.export, or delete via st.character.delete (requires confirm: true).",
-      }
-      : {
-        configurationAvailable: false,
-        reason: "Library source cards are read-only; edit the active World runtime card through nora.control.execute with cards.fields.",
-      };
+    const meta = {
+      configurationAvailable: true,
+      mutationTool: "st.character.update",
+      mutationTools: ["st.character.update", "st.character.manage"],
+      requiresLiveClient: false,
+      reason: "Edit character cards via st.character.update, or replace avatar, export, delete, or authorize runtime via st.character.manage.",
+    };
 
     // L2 drill-down: safe in-memory jsonPath lookup on sanitized card
     if (typeof options.jsonPath === "string" && options.jsonPath.trim()) {
@@ -461,6 +450,19 @@ export class StInspectionPlane {
       }
     }
 
+    const suggestedActions: Array<Record<string, unknown>> = [];
+    if (runtimeReadiness && (
+      runtimeReadiness.regexAllowed === false
+      || runtimeReadiness.tavernHelperCharacterScriptAllowed === false
+      || (Array.isArray(runtimeReadiness.blockingIssues) && runtimeReadiness.blockingIssues.some((i) => /REGEX|TAVERN_HELPER/i.test(i.code)))
+    )) {
+      suggestedActions.push({
+        tool: "st.character.manage",
+        action: "enable_card_runtime",
+        avatar: canonicalAvatar,
+      });
+    }
+
     const result: Record<string, unknown> = {
       schema: "st-character-core/v1",
       avatar: canonicalAvatar,
@@ -469,6 +471,7 @@ export class StInspectionPlane {
       externalUrls: visibleTextSummary.externalUrls,
       visibleTextSummary,
       ...(isDefaultL1 ? { playGuideHint: "For spoiler-free play guide, UI/FAQ/tag protocols, worldbook switches, and active preset/chat diagnostics in one call, prefer st.play.snapshot." } : {}),
+      ...(suggestedActions.length > 0 ? { suggestedAction: suggestedActions[0], suggestedActions } : {}),
       card: boundedCard,
       coreFields: characterCoreFields(),
       truncated,
@@ -496,7 +499,7 @@ export class StInspectionPlane {
     const characters = await this.http.post("/api/characters/all", {});
     if (!Array.isArray(characters)) throw new StMcpError("characters endpoint returned non-array response");
     const validChars = characters.filter(isRecord);
-    const replaceVia = "st.character.manage(action='edit_avatar', avatar, avatarFilePath, confirm=true)";
+    const replaceVia = "st.character.manage(action='edit_avatar', avatar, avatarFilePath)";
 
     const summaries = await runWithConcurrency(validChars, 8, async (char) => {
       const avatar = typeof char.avatar === "string" ? char.avatar : "";
@@ -602,7 +605,7 @@ export class StInspectionPlane {
       compact: true,
       characters: summaries,
       inspectTool: "st.character.inspect",
-      chatListTool: "st.character.chats",
+      chatListTool: "st.character.manage",
     };
   }
 
@@ -768,19 +771,13 @@ export class StInspectionPlane {
       usedChars += recordChars;
     }
 
-    const meta = this.isVanillaSt()
-      ? {
-        mutationTool: "st.worldbook.upsert_entry",
-        mutationTools: ["st.worldbook.upsert_entry", "st.worldbook.delete_entry"],
-        mutationActions: ["st.worldbook.upsert_entry", "st.worldbook.delete_entry"],
-        mutationScope: "vanilla-st-worldbook-entries",
-        requiresLiveClient: false,
-      }
-      : {
-        mutationTool: "nora.control.execute",
-        mutationActions: ["worldbook.update-entry", "worldbook.delete-entry"],
-        mutationScope: "active-world-owned-entries",
-      };
+    const meta = {
+      mutationTool: "st.worldbook.entry",
+      mutationTools: ["st.worldbook.entry"],
+      mutationActions: ["upsert", "delete"],
+      mutationScope: "vanilla-st-worldbook-entries",
+      requiresLiveClient: false,
+    };
 
     const result: Record<string, unknown> = {
       schema: "st-worldbook-entries/v1",
@@ -839,37 +836,27 @@ export class StInspectionPlane {
   async listWorldbooks(): Promise<unknown> {
     const books = await this.http.post("/api/worldinfo/list", {});
     if (!Array.isArray(books)) throw new StMcpError("worldbook list endpoint returned non-array response");
-    const meta = this.isVanillaSt()
-      ? {
-        mutationTool: "st.worldbook.create",
-        mutationTools: [
-          "st.worldbook.create",
-          "st.worldbook.upsert_entry",
-          "st.worldbook.delete_entry",
-          "st.worldbook.delete",
-          "st.worldbook.set_global",
-          "st.worldbook.settings_get",
-          "st.worldbook.settings_update",
-          "st.worldbook.manage",
-        ],
-        mutationActions: [
-          "st.worldbook.create",
-          "st.worldbook.upsert_entry",
-          "st.worldbook.delete_entry",
-          "st.worldbook.delete",
-          "st.worldbook.set_global",
-          "st.worldbook.settings_get",
-          "st.worldbook.settings_update",
-          "st.worldbook.manage",
-        ],
-        mutationScope: "vanilla-st-worldbooks",
-        requiresLiveClient: false,
-      }
-      : {
-        mutationTool: "nora.control.execute",
-        mutationActions: ["worldbook.update-entry", "worldbook.delete-entry"],
-        mutationScope: "active-world-owned-entries",
-      };
+    const meta = {
+      mutationTool: "st.worldbook.manage",
+      mutationTools: [
+        "st.worldbook.manage",
+        "st.worldbook.entry",
+        "st.worldbook.settings",
+      ],
+      mutationActions: [
+        "create",
+        "rename",
+        "duplicate",
+        "export",
+        "delete",
+        "set_global",
+        "upsert",
+        "get",
+        "update",
+      ],
+      mutationScope: "vanilla-st-worldbooks",
+      requiresLiveClient: false,
+    };
 
     return {
       schema: "st-worldbook-list/v1",
@@ -893,35 +880,26 @@ export class StInspectionPlane {
       ? Math.max(1000, Math.min(64000, Math.floor(options.maxChars ?? 12000)))
       : Math.max(1000, Math.min(MAX_BOUNDED_FOLD_CHARS, Math.floor(options.maxChars ?? 12000)));
 
-    const meta = this.isVanillaSt()
-      ? {
-        mutationTool: "st.worldbook.upsert_entry",
-        mutationTools: [
-          "st.worldbook.upsert_entry",
-          "st.worldbook.delete_entry",
-          "st.worldbook.delete",
-          "st.worldbook.set_global",
-          "st.worldbook.settings_get",
-          "st.worldbook.settings_update",
-          "st.worldbook.manage",
-        ],
-        mutationActions: [
-          "st.worldbook.upsert_entry",
-          "st.worldbook.delete_entry",
-          "st.worldbook.delete",
-          "st.worldbook.set_global",
-          "st.worldbook.settings_get",
-          "st.worldbook.settings_update",
-          "st.worldbook.manage",
-        ],
-        mutationScope: "vanilla-st-worldbooks",
-        requiresLiveClient: false,
-      }
-      : {
-        mutationTool: "nora.control.execute",
-        mutationActions: ["worldbook.update-entry", "worldbook.delete-entry"],
-        mutationScope: "active-world-owned-entries",
-      };
+    const meta = {
+      mutationTool: "st.worldbook.entry",
+      mutationTools: [
+        "st.worldbook.entry",
+        "st.worldbook.manage",
+        "st.worldbook.settings",
+      ],
+      mutationActions: [
+        "upsert",
+        "delete",
+        "rename",
+        "duplicate",
+        "export",
+        "set_global",
+        "get",
+        "update",
+      ],
+      mutationScope: "vanilla-st-worldbooks",
+      requiresLiveClient: false,
+    };
 
     if (typeof options.jsonPath === "string" && options.jsonPath.trim()) {
       const targetPath = options.jsonPath.trim();
@@ -1059,19 +1037,13 @@ export class StInspectionPlane {
     const settings = await this.settings();
     const mvuSettings = getPath(settings, "extension_settings.mvu_settings");
     const model = getPath(settings, "extension_settings.mvu_settings.额外模型解析配置");
-    const meta = this.isVanillaSt()
-      ? {
-        connectionTool: "st.extension.settings_update",
-        runtimeControlTool: "st.extension.settings_update",
-        runtimeActions: ["st.extension.settings_get", "st.extension.settings_update", "st.extension.set_enabled"],
-        configurationAvailable: true,
-        requiresLiveClient: false,
-      }
-      : {
-        connectionTool: "nora.mvu_model.configure",
-        runtimeControlTool: "nora.control.execute",
-        runtimeActions: ["mvu.configure", "mvu.enabled", "mvu.model", "mvu.runtime", "mvu.retry"],
-      };
+    const meta = {
+      connectionTool: "st.extension.manage",
+      runtimeControlTool: "st.extension.manage",
+      runtimeActions: ["settings_get", "settings_update", "set_enabled"],
+      configurationAvailable: true,
+      requiresLiveClient: false,
+    };
 
     return {
       schema: "st-mvu-settings/v1",
@@ -1172,19 +1144,13 @@ export class StInspectionPlane {
       usedChars += itemChars;
     }
 
-    const meta = this.isVanillaSt()
-      ? {
-        mutationTool: "st.worldbook.upsert_entry",
-        mutationTools: ["st.worldbook.upsert_entry", "st.worldbook.delete_entry"],
-        mutationActions: ["st.worldbook.upsert_entry", "st.worldbook.delete_entry"],
-        mutationScope: "vanilla-st-worldbook-entries",
-        requiresLiveClient: false,
-      }
-      : {
-        mutationTool: "nora.control.execute",
-        mutationActions: ["worldbook.update-entry", "worldbook.delete-entry"],
-        mutationScope: "active-world-owned-entries",
-      };
+    const meta = {
+      mutationTool: "st.worldbook.entry",
+      mutationTools: ["st.worldbook.entry"],
+      mutationActions: ["upsert", "delete"],
+      mutationScope: "vanilla-st-worldbook-entries",
+      requiresLiveClient: false,
+    };
 
     return {
       schema: "st-mvu-entries/v1",
@@ -1227,74 +1193,50 @@ export class StInspectionPlane {
       };
     }) : discovered;
 
-    const meta = this.isVanillaSt()
-      ? {
-        controlTool: "st.extension.set_enabled",
-        controlTools: [
-          "st.extension.install",
-          "st.extension.set_enabled",
-          "st.extension.update",
-          "st.extension.uninstall",
-          "st.extension.settings_get",
-          "st.extension.settings_update",
-          "st.extension.git",
-        ],
-        controlActions: [
-          "st.extension.install",
-          "st.extension.set_enabled",
-          "st.extension.update",
-          "st.extension.uninstall",
-          "st.extension.settings_get",
-          "st.extension.settings_update",
-          "st.extension.git",
-        ],
-        inventoryKind: "discovered-modules",
-        lifecyclePolicy: "Manage third-party extensions directly via st.extension.* tools (built-in/reserved extensions are protected from uninstall; requires confirm: true).",
-        configurationAvailable: true,
-        requiresLiveClient: false,
-        settingsRoot: "extension_settings",
-      }
-      : {
-        controlTool: "nora.control.execute",
-        controlActions: ["plugins.enabled", "plugins.configure", "plugins.install", "plugins.update", "plugins.uninstall"],
-        inventoryKind: "discovered-modules",
-        liveLibraryAction: "plugins.list",
-        lifecyclePolicy: "Read plugins.list for editable/protected policy and revision; discovered modules are not necessarily editable library items.",
-        requiresLiveClient: true,
-        settingsRoot: "extension_settings",
-      };
+    const meta = {
+      controlTool: "st.extension.manage",
+      controlTools: ["st.extension.manage"],
+      controlActions: [
+        "install",
+        "set_enabled",
+        "update",
+        "uninstall",
+        "settings_get",
+        "settings_update",
+        "git_version",
+        "git_branches",
+        "git_switch_branch",
+      ],
+      inventoryKind: "discovered-modules",
+      lifecyclePolicy: "Manage third-party extensions directly via st.extension.manage (built-in/reserved extensions are protected from uninstall).",
+      configurationAvailable: true,
+      requiresLiveClient: false,
+      settingsRoot: "extension_settings",
+    };
+
+    const serverPlugins = await this.pluginRegistry().catch(() => null);
 
     return {
       extensions,
       extensionSettingsKeys: Object.keys(extensionSettings).sort(),
       disabledExtensions: [...disabled].sort(),
+      ...(serverPlugins ? { serverPlugins } : {}),
       ...meta,
     };
   }
 
   async pluginRegistry(): Promise<unknown> {
     const config = await this.readYamlFile(this.config.configPath);
-    const meta = this.isVanillaSt()
-      ? {
-        serverPluginConfigurationAvailable: false,
-        frontendExtensionConfigurationAvailable: true,
-        frontendExtensionTools: [
-          "st.extension.registry",
-          "st.extension.install",
-          "st.extension.set_enabled",
-          "st.extension.update",
-          "st.extension.uninstall",
-          "st.extension.settings_get",
-          "st.extension.settings_update",
-          "st.extension.git",
-        ],
-        requiresLiveClient: false,
-        reason: "Server plugins in config.yaml/plugins are inspection-only; manage frontend extensions via st.extension.install, st.extension.set_enabled, st.extension.update, st.extension.uninstall, and st.extension.settings_update.",
-      }
-      : {
-        configurationAvailable: false,
-        reason: "Server plugins are inspection-only; frontend extension controls are exposed by st.extension.registry.",
-      };
+    const meta = {
+      serverPluginConfigurationAvailable: false,
+      frontendExtensionConfigurationAvailable: true,
+      frontendExtensionTools: [
+        "st.extension.registry",
+        "st.extension.manage",
+      ],
+      requiresLiveClient: false,
+      reason: "Server plugins in config.yaml/plugins are inspection-only; manage frontend extensions via st.extension.registry and st.extension.manage.",
+    };
 
     return {
       serverPluginsEnabled: getPath(config, "enableServerPlugins"),
@@ -1426,19 +1368,13 @@ export class StInspectionPlane {
       usedChars += entryChars;
     }
 
-    const meta = this.isVanillaSt()
-      ? {
-        controlTool: "st.regex.upsert",
-        controlTools: ["st.regex.upsert", "st.regex.set_enabled", "st.regex.delete", "st.regex.manage"],
-        controlActions: ["st.regex.upsert", "st.regex.set_enabled", "st.regex.delete", "st.regex.manage"],
-        configurationAvailable: true,
-        requiresLiveClient: false,
-      }
-      : {
-        controlTool: "nora.control.execute",
-        controlActions: ["regex.create", "regex.enabled", "regex.update", "regex.delete"],
-        requiresLiveClient: true,
-      };
+    const meta = {
+      controlTool: "st.regex.manage",
+      controlTools: ["st.regex.manage"],
+      controlActions: ["upsert", "set_enabled", "delete", "reorder", "preset_upsert", "preset_delete", "dry_run"],
+      configurationAvailable: true,
+      requiresLiveClient: false,
+    };
 
     return {
       schema: "st-regex-registry/v1",
@@ -1540,18 +1476,13 @@ export class StInspectionPlane {
       usedChars += setChars;
     }
 
-    const meta = this.isVanillaSt()
-      ? {
-        configurationAvailable: true,
-        mutationTool: "st.quick_reply.upsert_set",
-        mutationTools: ["st.quick_reply.upsert_set", "st.quick_reply.delete_set", "st.quick_reply.manage"],
-        requiresLiveClient: false,
-        reason: "Manage Quick Reply V2 sets directly via st.quick_reply.upsert_set, st.quick_reply.delete_set, and st.quick_reply.manage (requires confirm: true).",
-      }
-      : {
-        configurationAvailable: false,
-        reason: "Quick Reply mutation is not part of the Nora product control catalog.",
-      };
+    const meta = {
+      configurationAvailable: true,
+      mutationTool: "st.quick_reply.manage",
+      mutationTools: ["st.quick_reply.manage"],
+      requiresLiveClient: false,
+      reason: "Manage Quick Reply V2 sets directly via st.quick_reply.manage.",
+    };
 
     return {
       schema: "st-quick-reply-registry/v1",

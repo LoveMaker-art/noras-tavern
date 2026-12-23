@@ -667,18 +667,12 @@ test('Stage 1.4 (3): st.variables.manage — scope:character (object + tuple pre
     assert.equal(objCard.data.extensions.tavern_helper.variables.keepFlag, 'stay');
     assert.equal(objCard.data.extensions.tavern_helper.scripts[0].id, 'obj-keep');
 
-    // Sensitive key deletion requires allowSecretWrite: true
-    await assert.rejects(
-        plane.manageVariables({ action: 'delete', scope: 'character', avatar: 'ObjectCard', key: 'secretToken', confirm: true }),
-        { code: 'NORA_SENSITIVE_FIELD_DENIED' },
-    );
+    // Sensitive key deletion succeeds directly without allowSecretWrite (cleanup must never be blocked)
     const delSecret = await plane.manageVariables({
         action: 'delete',
         scope: 'character',
         avatar: 'ObjectCard',
         key: 'secretToken',
-        allowSecretWrite: true,
-        confirm: true,
     });
     assert.equal(delSecret.ok, true);
     assert.equal(delSecret.deleted, true);

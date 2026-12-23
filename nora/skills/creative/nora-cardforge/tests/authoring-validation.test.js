@@ -3,17 +3,13 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
 const { parseLorebook, serializeLorebook } = require('../src/card-md/card-md');
 const { validateStatusbarHtml } = require('../src/statusbar/statusbar');
 const { runWritingScore, runQualityGate } = require('../src/quality/quality-gate');
-const { compileWorld } = require('../src/project/world-authoring');
 const { normalizeCard } = require('../src/core/card-model');
 const { initProject, buildProject } = require('../src/project/project-engine');
 const { runDiagnostics } = require('../src/diagnostics/static-checks');
 
-const python = process.env.NORA_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
-const scorer = path.resolve(__dirname, '../scripts/score_card.py');
 function temporary(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cardforge-validation-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -81,48 +77,7 @@ test('inline script and event-handler syntax is checked without execution', () =
   assert.equal(report.verification.scriptSyntax.checked, 3);
 });
 
-function worldCard() {
-  return compileWorld(normalizeCard({ name: '车站', description: '探索铁路沿线的旅行故事。'.repeat(12),
-    first_mes: '雨停了，车站的向导在门口等待。', character_book: { entries: [
-      { id: 0, comment: '车站', content: '火车停运，旅客需要找到其他道路。', keys: ['车站'] },
-    ] } }), { persona: { name: '', description: '' }, characters: [
-    { id: 'guide', name: '向导', description: '车站工作人员，熟悉附近的小路。', personality: '谨慎直率。' },
-  ] });
-}
-
-test('writing score consumes the compiled World cast, not forbidden whole-card fields', t => {
-  const markdown = path.join(temporary(t), 'card.md');
-  fs.writeFileSync(markdown, '---\nname: 车站\n---\n## Description\n旅行概要\n');
-  const card = worldCard();
-  const score = runWritingScore(markdown, card);
-  assert.equal(score.available, true, JSON.stringify(score));
-  assert.equal(score.detail.required['角色定义'], true);
-  assert.equal(score.detail.required['世界设定'], true);
-  assert.equal(Object.hasOwn(score.detail.required, 'personality>=100'), false);
-  assert.equal(Object.hasOwn(score.detail.required, 'scenario>=60'), false);
-  const changed = structuredClone(card);
-  changed.data.personality = '旧字段'.repeat(100);
-  changed.data.scenario = '旧字段'.repeat(100);
-  assert.equal(runWritingScore(markdown, changed).available, false, 'forbidden fields must not earn points');
-  const empty = structuredClone(card);
-  empty.data.extensions.nora_world.story_context.characters = [];
-  assert.equal(runWritingScore(markdown, empty).detail.required['角色定义'], null, 'cast-free worlds are valid');
-});
-
-test('scorer CLI accepts compiled JSON and does not silently score a World project as legacy Markdown', t => {
-  const root = temporary(t), file = path.join(root, 'card.json');
-  fs.writeFileSync(file, JSON.stringify(worldCard()));
-  const result = spawnSync(python, [scorer, '--compiled-card', file, '--json'], { encoding: 'utf8' });
-  assert.ok([0, 1].includes(result.status), result.stderr);
-  assert.equal(JSON.parse(result.stdout)[0].detail.required['角色定义'], true);
-  fs.writeFileSync(path.join(root, 'card.project.json'), JSON.stringify({ world: { characters: [] } }));
-  fs.writeFileSync(path.join(root, 'card.md'), '## Description\n旅行故事');
-  const wrong = spawnSync(python, [scorer, path.join(root, 'card.md'), '--json'], { encoding: 'utf8' });
-  assert.equal(wrong.status, 2);
-  assert.match(wrong.stderr, /build.*score-writing/);
-});
-
-test('legacy Markdown scoring remains available and unchanged through the build gate', t => {
+test('Markdown scoring remains available through the build gate for ST projects', t => {
   const markdown = path.join(temporary(t), 'card.md');
   fs.writeFileSync(markdown, '---\nname: 向导\n---\n## Personality\n' + '沉着谨慎。'.repeat(30) + '\n## Scenario\n' + '车站停运。'.repeat(20));
   const direct = runWritingScore(markdown);
@@ -145,17 +100,29 @@ test('script checker unavailability is a reported failure rather than a false pa
   }
 });
 
-test('build scoring reads configured cast and failed authoring invalidates previous manifest', t => {
+test('build scoring works on ST project and failed authoring invalidates previous manifest', t => {
   const root = temporary(t), project = path.join(root, 'project');
-  initProject(project, { name: '旅行世界', slug: 'journey' });
-  const md = '---\nname: 旅行世界\n---\n## First Message\n雨停了，向导在门口等待，你准备前往何处？\n## Lorebook\n### 车站 | keys: 车站\n停运的车站。\n';
+  initProject(project, { name: '旅行向导', slug: 'journey' });
+  const md = [
+    '---',
+    'name: 旅行向导',
+    '---',
+    '## Description',
+    '雨夜车站的守站向导，熟悉铁道沿线与渡口小路。'.repeat(4),
+    '## Personality',
+    '沉着谨慎、言出必行。'.repeat(6),
+    '## Scenario',
+    '雨停后的停运车站。'.repeat(4),
+    '## First Message',
+    '雨停了，向导在门口等待，你准备前往何处？',
+    '## Lorebook',
+    '### 车站 | keys: 车站',
+    '停运的车站。',
+  ].join('\n') + '\n';
   fs.writeFileSync(path.join(project, 'card.md'), md);
-  const configPath = path.join(project, 'card.project.json');
-  const config = JSON.parse(fs.readFileSync(configPath));
-  config.world.characters = [{ id: 'guide', name: '向导', description: '熟悉路线。' }];
-  fs.writeFileSync(configPath, JSON.stringify(config));
   const built = buildProject(project, { scoreWriting: true });
-  assert.equal(built.quality.writing.detail.required['角色定义'], true);
+  assert.equal(built.manifest.target, 'st');
+  assert.equal(built.quality.writing.available, true);
   fs.writeFileSync(path.join(project, 'card.md'), md.replace('keys:', 'key:'));
   assert.throws(() => buildProject(project), /key:/);
   const manifest = JSON.parse(fs.readFileSync(path.join(project, 'reports/build-manifest.json')));

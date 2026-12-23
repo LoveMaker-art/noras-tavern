@@ -10,7 +10,7 @@ function runQualityGate({ card, writingCard = card, cardMdPath, statusbarHtml = 
   const statusbar = statusbarHtml ? validateStatusbarHtml(card, statusbarHtml) : null;
   const strictWriting = profile === 'release-strict';
   const writing = cardMdPath && (scoreWriting || strictWriting)
-    ? runWritingScore(cardMdPath, writingCard?.data?.extensions?.nora_world ? writingCard : undefined) : null;
+    ? runWritingScore(cardMdPath) : null;
   const hardFailures = [];
   if (!structure.passed) hardFailures.push('structure');
   if (!mvu.passed) hardFailures.push('mvu-contract');

@@ -1,17 +1,15 @@
 {
   "name": "nora-cardforge",
-  "version": "0.3.1",
-  "noraAdapterRevision": "complex-card-delivery-20261126",
-  "description": "Hermes-native no-UI character card forge for Nora.",
+  "version": "3.2.0",
+  "noraAdapterRevision": "vanilla-st-pure-3.0",
+  "description": "Official SillyTavern 1.19.1 (V2/V3) character card forge for Nora.",
   "license": "GPL-3.0-or-later",
   "type": "commonjs",
   "bin": {
     "nora-cardforge": "scripts/nora-cardforge.js"
   },
   "scripts": {
-    "test": "node tests/smoke.js && node --test tests/prepare-import.test.js tests/field-contract.test.js tests/prose-edit.test.js tests/world-authoring.test.js tests/authoring-validation.test.js tests/basic-statusbar.test.js tests/frontend-design.test.js tests/dual-target.test.js tests/complex-contract.test.js tests/settlement.test.js",
-    "test:runtime": "node --test tests/mvu-runtime.integration.js",
-    "test:portable": "node --test tests/portable-card.integration.js"
+    "test": "node tests/smoke.js && node --test tests/field-contract.test.js tests/prose-edit.test.js tests/authoring-validation.test.js tests/basic-statusbar.test.js tests/frontend-design.test.js tests/complex-contract.test.js tests/settlement.test.js"
   },
   "devDependencies": {
     "zod": "4.1.11",

@@ -193,7 +193,7 @@ function formatJsonlAsPlainText(raw: string): string {
 }
 
 type ConfigSubset = Pick<NoraMcpConfig, "stateRoot" | "userDataRoot" | "uploadRoot">
-  & Partial<Pick<NoraMcpConfig, "inboundMediaRoots">>;
+  & Partial<Pick<NoraMcpConfig, "inboundMediaRoots" | "hermesHome">>;
 
 function ensureJsonlName(raw: string, label: string): string {
   const safe = assertSafeRelativeSegment(raw.trim(), label);
@@ -237,23 +237,128 @@ export class StChatGroupBgConnPlane {
     return { folder, fileName, fullPath, avatarUrl };
   }
 
+  private async resolveLatestSingleChatFile(folder: string, avatarUrl: string): Promise<string> {
+    try {
+      const card = await this.http.post("/api/characters/get", { avatar_url: avatarUrl });
+      if (isRecord(card) && typeof card.chat === "string" && card.chat.trim()) {
+        const candidateName = ensureJsonlName(card.chat, "chatFile");
+        const candidatePath = await resolveInsideRoot(folder, candidateName, { mustExist: true, rejectSymlinkLeaf: true }).catch(() => null);
+        if (candidatePath) return candidateName;
+      }
+    } catch {
+      // Fallback to newest .jsonl file on disk
+    }
+    let entries: string[];
+    try {
+      entries = await fs.readdir(folder);
+    } catch {
+      throw new NoraRequestError(`No chat files found for '${avatarUrl}'.`, "NORA_CHAT_NOT_FOUND");
+    }
+    let bestName: string | null = null;
+    let bestMtime = -1;
+    for (const entry of entries) {
+      if (!entry.toLowerCase().endsWith(".jsonl")) continue;
+      const full = path.join(folder, entry);
+      const stat = await fs.lstat(full).catch(() => null);
+      if (!stat || stat.isSymbolicLink() || !stat.isFile()) continue;
+      if (stat.mtimeMs > bestMtime) {
+        bestMtime = stat.mtimeMs;
+        bestName = entry;
+      }
+    }
+    if (!bestName) {
+      throw new NoraRequestError(`No chat files found for '${avatarUrl}'.`, "NORA_CHAT_NOT_FOUND");
+    }
+    return bestName;
+  }
+
   async manageChat(request: {
-    action: "rename" | "export" | "delete";
+    action: "rename" | "export" | "delete" | "delete_tail";
     avatar?: string;
-    chatFile: string;
+    chatFile?: string;
     newName?: string;
     format?: "jsonl" | "txt";
     isGroup?: boolean;
+    count?: number;
     confirm?: boolean;
   }): Promise<Record<string, unknown>> {
     assertConfirmed(request.confirm);
     const isGroup = request.isGroup === true;
+    let resolvedChatFile = typeof request.chatFile === "string" && request.chatFile.trim() ? request.chatFile.trim() : "";
+    if (!resolvedChatFile) {
+      if (request.action !== "delete_tail" || isGroup) {
+        throw new NoraRequestError("chatFile is required for this chat action.", "NORA_CHAT_INVALID");
+      }
+      if (!request.avatar || !request.avatar.trim()) {
+        throw new NoraRequestError("avatar is required for non-group chats.", "NORA_AVATAR_REQUIRED");
+      }
+      const avatarUrl = await resolveCharacterAvatar(this.http, request.avatar);
+      const charDirName = assertSafeRelativeSegment(avatarUrl.replace(/\.png$/i, ""), "character folder");
+      const folder = await resolveInsideRoot(path.join(this.config.userDataRoot, "chats"), charDirName, { rejectSymlinkLeaf: true });
+      resolvedChatFile = await this.resolveLatestSingleChatFile(folder, avatarUrl);
+    }
     const loc = await this.resolveChatLocation({
       avatar: request.avatar,
-      chatFile: request.chatFile,
+      chatFile: resolvedChatFile,
       isGroup,
       mustExist: true,
     });
+
+    if (request.action === "delete_tail") {
+      const { lines, hasTrailingNewline } = await this.readChatHeader(loc.fullPath);
+      const nonEmptyLines = lines.filter((line) => line.trim().length > 0);
+      const wantRemove = Math.max(1, Math.min(50, Math.floor(request.count ?? 2)));
+      // Always preserve line 0 (chat metadata header) and line 1 (opening greeting message)
+      const removableCount = Math.max(0, nonEmptyLines.length - 2);
+      const removedCount = Math.min(wantRemove, removableCount);
+      if (removedCount === 0) {
+        return {
+          ok: true,
+          saved: false,
+          verified: true,
+          reloadRequired: false,
+          action: "delete_tail",
+          ...(isGroup ? { isGroup: true } : { avatar: loc.avatarUrl }),
+          chatFile: loc.fileName,
+          removedCount: 0,
+          remainingMessageCount: Math.max(0, nonEmptyLines.length - 1),
+        };
+      }
+      const removedTail = nonEmptyLines.slice(nonEmptyLines.length - removedCount);
+      const preEditSnapshot = await capturePreEditSnapshot({
+        stateRoot: resolveSnapshotStateRoot(this.config),
+        domain: "character",
+        targetKey: isGroup ? `chat_group__${loc.fileName}` : `chat__${loc.avatarUrl}__${loc.fileName}`,
+        operation: "st.chat.manage:delete_tail",
+        state: {
+          chatFile: loc.fileName,
+          isGroup,
+          lineCountBefore: nonEmptyLines.length,
+          removedCount,
+          removedTail,
+        },
+      });
+      const nextLines = nonEmptyLines.slice(0, nonEmptyLines.length - removedCount);
+      const nextContent = `${nextLines.join("\n")}${hasTrailingNewline ? "\n" : ""}`;
+      await atomicWriteTextFile(loc.fullPath, nextContent, 0o644);
+      const reread = await fs.readFile(loc.fullPath, "utf8");
+      const rereadLines = reread.split(/\r?\n/).filter((line) => line.trim().length > 0);
+      if (rereadLines.length !== nextLines.length) {
+        throw new NoraRequestError("Chat tail deletion failed readback line-count verification.", "NORA_CHAT_VERIFY_FAILED");
+      }
+      return {
+        ok: true,
+        saved: true,
+        verified: true,
+        reloadRequired: true,
+        action: "delete_tail",
+        ...(isGroup ? { isGroup: true } : { avatar: loc.avatarUrl }),
+        chatFile: loc.fileName,
+        removedCount,
+        remainingMessageCount: Math.max(0, rereadLines.length - 1),
+        preEditSnapshot,
+      };
+    }
 
     if (request.action === "rename") {
       if (!request.newName || !request.newName.trim()) {
@@ -1113,6 +1218,7 @@ export class StChatGroupBgConnPlane {
       model: typeof p.model === "string" ? p.model : "",
       preset: typeof p.preset === "string" ? p.preset : "",
       apiUrl: typeof p["api-url"] === "string" ? redactSecrets(p["api-url"]) : null,
+      isActive: Boolean(activeConnectionProfile && typeof p.id === "string" && p.id === activeConnectionProfile),
     }));
 
     const platformDefault = await readPlatformDefaultStatus(this.config.stateRoot, {
@@ -1137,6 +1243,14 @@ export class StChatGroupBgConnPlane {
       connectionProfiles,
       platformDefault,
     };
+
+    const secretHandlesSummary = await listStConnectionSecrets(this.http).catch(() => null);
+    if (secretHandlesSummary && isRecord(secretHandlesSummary)) {
+      baseResult.secretHandles = secretHandlesSummary.secrets ?? [];
+      if (typeof secretHandlesSummary.secretCount === "number") {
+        baseResult.secretCount = secretHandlesSummary.secretCount;
+      }
+    }
 
     const wantsModelsOrProbe = request.probe === true || request.includeModels === true;
     const wantsGenerate = request.testGenerate === true;
@@ -2099,22 +2213,120 @@ export class StChatGroupBgConnPlane {
     };
 
     const maskValueForKey = (keyName: string, val: unknown): unknown => {
-      if (isSensitiveKeyName(keyName)) {
+      const leaf = keyName.includes(".") ? keyName.split(".").pop() || keyName : keyName;
+      if (isSensitiveKeyName(leaf)) {
         return val === "" || val === null || val === undefined ? val : "<REDACTED>";
       }
       return maskSensitiveNode(val, keyName, [], false, 1);
     };
 
+    const FORBIDDEN_PATH_SEGMENTS = new Set(["__proto__", "constructor", "prototype"]);
+    const parseVarPath = (rawKey: string): string[] | null => {
+      const trimmed = rawKey.trim();
+      if (!trimmed || FORBIDDEN_PATH_SEGMENTS.has(trimmed)) {
+        throw new NoraRequestError(`Invalid or forbidden variable key '${rawKey}'.`, "NORA_VARIABLE_INVALID");
+      }
+      if (!trimmed.includes(".")) return null;
+      const parts = trimmed.split(".");
+      if (parts.some((seg) => !seg || FORBIDDEN_PATH_SEGMENTS.has(seg))) {
+        throw new NoraRequestError(`Invalid or forbidden variable path segment in '${rawKey}'.`, "NORA_VARIABLE_INVALID");
+      }
+      return parts;
+    };
+
+    const resolveVarTarget = (
+      vars: Record<string, unknown>,
+      key: string,
+      parts: string[] | null,
+    ): { hasFlat: boolean; useNested: boolean } => {
+      const hasFlat = Object.prototype.hasOwnProperty.call(vars, key);
+      const useNested = Boolean(parts && !hasFlat && isRecord(vars[parts[0]]));
+      return { hasFlat, useNested };
+    };
+
+    const readVarValue = (
+      vars: Record<string, unknown>,
+      key: string,
+      parts: string[] | null,
+      forceNested?: boolean,
+    ): { found: boolean; value: unknown; leafKey: string } => {
+      if (forceNested === false || !parts) {
+        const found = Object.prototype.hasOwnProperty.call(vars, key);
+        return { found, value: found ? vars[key] : undefined, leafKey: key };
+      }
+      if (forceNested !== true && Object.prototype.hasOwnProperty.call(vars, key)) {
+        return { found: true, value: vars[key], leafKey: key };
+      }
+      if (!isRecord(vars[parts[0]])) {
+        return { found: false, value: undefined, leafKey: parts[parts.length - 1] };
+      }
+      let cur: unknown = vars;
+      for (const seg of parts) {
+        if (!isRecord(cur) || !Object.prototype.hasOwnProperty.call(cur, seg)) {
+          return { found: false, value: undefined, leafKey: parts[parts.length - 1] };
+        }
+        cur = cur[seg];
+      }
+      return { found: true, value: cur, leafKey: parts[parts.length - 1] };
+    };
+
+    const setNestedVar = (vars: Record<string, unknown>, parts: string[], value: unknown): void => {
+      let cur: Record<string, unknown> = vars;
+      for (let i = 0; i < parts.length - 1; i += 1) {
+        const seg = parts[i];
+        const next = cur[seg];
+        if (next === undefined) {
+          const created: Record<string, unknown> = {};
+          cur[seg] = created;
+          cur = created;
+        } else if (isRecord(next)) {
+          cur = next;
+        } else {
+          throw new NoraRequestError(
+            `Cannot set nested variable '${parts.join(".")}': '${seg}' is not a plain object.`,
+            "NORA_VARIABLE_INVALID",
+          );
+        }
+      }
+      cur[parts[parts.length - 1]] = value;
+    };
+
+    const deleteNestedVar = (vars: Record<string, unknown>, parts: string[]): boolean => {
+      let cur: unknown = vars;
+      for (let i = 0; i < parts.length - 1; i += 1) {
+        const seg = parts[i];
+        if (!isRecord(cur) || !Object.prototype.hasOwnProperty.call(cur, seg)) return false;
+        cur = cur[seg];
+      }
+      const leaf = parts[parts.length - 1];
+      if (!isRecord(cur) || !Object.prototype.hasOwnProperty.call(cur, leaf)) return false;
+      delete cur[leaf];
+      return true;
+    };
+
+    const buildNestedPatch = (parts: string[], leafValue: unknown): Record<string, unknown> => {
+      let acc: unknown = leafValue;
+      for (let i = parts.length - 1; i >= 0; i -= 1) {
+        acc = { [parts[i]]: acc };
+      }
+      return acc as Record<string, unknown>;
+    };
+
+    const parsedRequestKey = request.key !== undefined && request.key.trim()
+      ? { key: request.key.trim(), parts: parseVarPath(request.key) }
+      : null;
+
     let resolvedValue: unknown = request.value;
 
     if (request.action !== "get") {
       assertConfirmed(request.confirm);
-      if (!request.key || !request.key.trim()) {
+      if (!parsedRequestKey) {
         throw new NoraRequestError("key is required for variable set/delete.", "NORA_VARIABLE_INVALID");
       }
-      const key = request.key.trim();
+      const { key, parts } = parsedRequestKey;
+      const leafKey = parts ? parts[parts.length - 1] : key;
       if (request.action === "set") {
-        if (isSensitiveKeyName(key) && !allowSecretWrite && request.value !== "$NORA_ACTIVE_API_KEY") {
+        if (isSensitiveKeyName(leafKey) && !allowSecretWrite && request.value !== "$NORA_ACTIVE_API_KEY") {
           throw new NoraRequestError(`Sensitive variable key '${key}' is strictly forbidden.`, "NORA_SENSITIVE_FIELD_DENIED");
         }
         validateMutationValue(request.value, `variables.${key}`);
@@ -2167,9 +2379,7 @@ export class StChatGroupBgConnPlane {
           resolvedValue = substitute(request.value);
         }
 
-        collectCandidateSecrets(resolvedValue, key);
-      } else if (isSensitiveKeyName(key) && !allowSecretWrite) {
-        throw new NoraRequestError(`Sensitive variable key '${key}' is strictly forbidden.`, "NORA_SENSITIVE_FIELD_DENIED");
+        collectCandidateSecrets(resolvedValue, leafKey);
       }
     }
 
@@ -2188,9 +2398,9 @@ export class StChatGroupBgConnPlane {
         const redactedKeys: string[] = [];
         const maskedMap = maskSensitiveNode(charVars, "", redactedKeys, false, 0);
         const safeMap = isRecord(maskedMap) ? maskedMap : {};
-        if (request.key !== undefined && request.key.trim()) {
-          const wantKey = request.key.trim();
-          const found = Object.prototype.hasOwnProperty.call(charVars, wantKey);
+        if (parsedRequestKey) {
+          const { key: wantKey, parts } = parsedRequestKey;
+          const readRes = readVarValue(charVars, wantKey, parts);
           return {
             ok: true,
             readOnly: true,
@@ -2198,8 +2408,8 @@ export class StChatGroupBgConnPlane {
             avatar: canonicalAvatar,
             format,
             key: wantKey,
-            found,
-            value: found ? safeMap[wantKey] : null,
+            found: readRes.found,
+            value: readRes.found ? maskValueForKey(readRes.leafKey, readRes.value) : null,
           };
         }
         const bounded = boundJsonValue(safeMap, { maxTotalChars: Math.max(500, Math.min(16000, Math.floor(request.maxChars ?? 8000))) });
@@ -2216,9 +2426,13 @@ export class StChatGroupBgConnPlane {
         };
       }
 
-      const key = request.key!.trim();
-      if (request.action === "delete" && !Object.prototype.hasOwnProperty.call(charVars, key)) {
-        throw new NoraRequestError(`Character variable '${key}' not found on '${canonicalAvatar}'.`, "NORA_VARIABLE_NOT_FOUND");
+      const { key, parts } = parsedRequestKey!;
+      const { useNested } = resolveVarTarget(charVars, key, parts);
+      if (request.action === "delete") {
+        const existing = readVarValue(charVars, key, parts, useNested);
+        if (!existing.found) {
+          throw new NoraRequestError(`Character variable '${key}' not found on '${canonicalAvatar}'.`, "NORA_VARIABLE_NOT_FOUND");
+        }
       }
 
       const safeBeforeVars = maskSensitiveNode(charVars, "", [], false, 0);
@@ -2234,7 +2448,13 @@ export class StChatGroupBgConnPlane {
       if (format === "tuple" && Array.isArray(cardExts.tavern_helper)) {
         const nextVars = structuredClone(charVars);
         if (request.action === "set") {
-          nextVars[key] = resolvedValue;
+          if (useNested && parts) {
+            setNestedVar(nextVars, parts, resolvedValue);
+          } else {
+            nextVars[key] = resolvedValue;
+          }
+        } else if (useNested && parts) {
+          deleteNestedVar(nextVars, parts);
         } else {
           delete nextVars[key];
         }
@@ -2254,11 +2474,20 @@ export class StChatGroupBgConnPlane {
         tavernHelperPatch = nextTuple;
       } else {
         // Object format (or absent): use ST 1.19.1 '__@@UNSET@@__' sentinel on delete so sibling scripts & vars stay intact
-        tavernHelperPatch = {
-          variables: {
-            [key]: request.action === "set" ? resolvedValue : UNSET_SENTINEL,
-          },
-        };
+        if (useNested && parts) {
+          if (request.action === "set") {
+            setNestedVar(structuredClone(charVars), parts, resolvedValue);
+          }
+          tavernHelperPatch = {
+            variables: buildNestedPatch(parts, request.action === "set" ? resolvedValue : UNSET_SENTINEL),
+          };
+        } else {
+          tavernHelperPatch = {
+            variables: {
+              [key]: request.action === "set" ? resolvedValue : UNSET_SENTINEL,
+            },
+          };
+        }
       }
 
       await this.http.post(
@@ -2283,8 +2512,8 @@ export class StChatGroupBgConnPlane {
         ? afterData.extensions
         : (isRecord(afterResp.extensions) ? afterResp.extensions : {});
       const afterExtracted = extractTavernHelperVariables(afterExts);
-      const existsAfter = Object.prototype.hasOwnProperty.call(afterExtracted.variables, key);
-      if ((request.action === "set" && !existsAfter) || (request.action === "delete" && existsAfter)) {
+      const afterRead = readVarValue(afterExtracted.variables, key, parts, useNested);
+      if ((request.action === "set" && !afterRead.found) || (request.action === "delete" && afterRead.found)) {
         throw new NoraRequestError("Character variable update failed readback verification.", "NORA_CHARACTER_VERIFY_FAILED");
       }
 
@@ -2298,7 +2527,7 @@ export class StChatGroupBgConnPlane {
         format: afterExtracted.format,
         action: request.action,
         key,
-        ...(request.action === "set" ? { value: maskValueForKey(key, afterExtracted.variables[key]) } : { deleted: true }),
+        ...(request.action === "set" ? { value: maskValueForKey(afterRead.leafKey, afterRead.value) } : { deleted: true }),
         preEditSnapshot,
       };
     }
@@ -2307,19 +2536,19 @@ export class StChatGroupBgConnPlane {
       const { settings } = await readStSettings(this.http);
       const extSettings = isRecord(settings.extension_settings) ? { ...settings.extension_settings } : {};
       const varContainer: Record<string, unknown> = isRecord(extSettings.variables) ? structuredClone(extSettings.variables) : {};
-      const globalVars: Record<string, unknown> = isRecord(varContainer.global) ? { ...varContainer.global } : {};
+      const globalVars: Record<string, unknown> = isRecord(varContainer.global) ? structuredClone(varContainer.global) : {};
 
       if (request.action === "get") {
-        if (request.key !== undefined && request.key.trim()) {
-          const wantKey = request.key.trim();
-          const found = Object.prototype.hasOwnProperty.call(globalVars, wantKey);
+        if (parsedRequestKey) {
+          const { key: wantKey, parts } = parsedRequestKey;
+          const readRes = readVarValue(globalVars, wantKey, parts);
           return {
             ok: true,
             readOnly: true,
             scope: "global",
             key: wantKey,
-            found,
-            value: found ? maskValueForKey(wantKey, globalVars[wantKey]) : null,
+            found: readRes.found,
+            value: readRes.found ? maskValueForKey(readRes.leafKey, readRes.value) : null,
           };
         }
         const redactedKeys: string[] = [];
@@ -2337,7 +2566,12 @@ export class StChatGroupBgConnPlane {
         };
       }
 
-      const key = request.key!.trim();
+      const { key, parts } = parsedRequestKey!;
+      const { useNested } = resolveVarTarget(globalVars, key, parts);
+      if (request.action === "delete" && !readVarValue(globalVars, key, parts, useNested).found) {
+        throw new NoraRequestError(`Global variable '${key}' not found.`, "NORA_VARIABLE_NOT_FOUND");
+      }
+
       const safeBeforeGlobal = maskSensitiveNode(globalVars, "", [], false, 0);
       const preEditSnapshot = await capturePreEditSnapshot({
         stateRoot: resolveSnapshotStateRoot(this.config),
@@ -2348,11 +2582,14 @@ export class StChatGroupBgConnPlane {
       });
 
       if (request.action === "set") {
-        globalVars[key] = resolvedValue;
-      } else {
-        if (!Object.prototype.hasOwnProperty.call(globalVars, key)) {
-          throw new NoraRequestError(`Global variable '${key}' not found.`, "NORA_VARIABLE_NOT_FOUND");
+        if (useNested && parts) {
+          setNestedVar(globalVars, parts, resolvedValue);
+        } else {
+          globalVars[key] = resolvedValue;
         }
+      } else if (useNested && parts) {
+        deleteNestedVar(globalVars, parts);
+      } else {
         delete globalVars[key];
       }
 
@@ -2367,8 +2604,8 @@ export class StChatGroupBgConnPlane {
       const afterExt = isRecord(after.settings.extension_settings) ? after.settings.extension_settings : {};
       const afterVar = isRecord(afterExt.variables) ? afterExt.variables : {};
       const afterGlobal = isRecord(afterVar.global) ? afterVar.global : {};
-      const existsAfter = Object.prototype.hasOwnProperty.call(afterGlobal, key);
-      if ((request.action === "set" && !existsAfter) || (request.action === "delete" && existsAfter)) {
+      const afterRead = readVarValue(afterGlobal, key, parts, useNested);
+      if ((request.action === "set" && !afterRead.found) || (request.action === "delete" && afterRead.found)) {
         throw new NoraRequestError("Global variable update failed readback verification.", "NORA_SETTINGS_VERIFY_FAILED");
       }
 
@@ -2380,7 +2617,7 @@ export class StChatGroupBgConnPlane {
         scope: "global",
         action: request.action,
         key,
-        ...(request.action === "set" ? { value: maskValueForKey(key, afterGlobal[key]) } : { deleted: true }),
+        ...(request.action === "set" ? { value: maskValueForKey(afterRead.leafKey, afterRead.value) } : { deleted: true }),
         preEditSnapshot,
       };
     }
@@ -2398,12 +2635,12 @@ export class StChatGroupBgConnPlane {
     });
     const { header, lines, hasTrailingNewline } = await this.readChatHeader(loc.fullPath);
     const meta: Record<string, unknown> = isRecord(header.chat_metadata) ? { ...header.chat_metadata } : {};
-    const localVars: Record<string, unknown> = isRecord(meta.variables) ? { ...meta.variables } : {};
+    const localVars: Record<string, unknown> = isRecord(meta.variables) ? structuredClone(meta.variables) : {};
 
     if (request.action === "get") {
-      if (request.key !== undefined && request.key.trim()) {
-        const wantKey = request.key.trim();
-        const found = Object.prototype.hasOwnProperty.call(localVars, wantKey);
+      if (parsedRequestKey) {
+        const { key: wantKey, parts } = parsedRequestKey;
+        const readRes = readVarValue(localVars, wantKey, parts);
         return {
           ok: true,
           readOnly: true,
@@ -2411,8 +2648,8 @@ export class StChatGroupBgConnPlane {
           ...(isGroup ? { isGroup: true } : { avatar: loc.avatarUrl }),
           chatFile: loc.fileName,
           key: wantKey,
-          found,
-          value: found ? maskValueForKey(wantKey, localVars[wantKey]) : null,
+          found: readRes.found,
+          value: readRes.found ? maskValueForKey(readRes.leafKey, readRes.value) : null,
         };
       }
       const redactedKeys: string[] = [];
@@ -2432,7 +2669,12 @@ export class StChatGroupBgConnPlane {
       };
     }
 
-    const key = request.key!.trim();
+    const { key, parts } = parsedRequestKey!;
+    const { useNested } = resolveVarTarget(localVars, key, parts);
+    if (request.action === "delete" && !readVarValue(localVars, key, parts, useNested).found) {
+      throw new NoraRequestError(`Local variable '${key}' not found in '${loc.fileName}'.`, "NORA_VARIABLE_NOT_FOUND");
+    }
+
     const safeBeforeLocal = maskSensitiveNode(localVars, "", [], false, 0);
     const preEditSnapshot = await capturePreEditSnapshot({
       stateRoot: resolveSnapshotStateRoot(this.config),
@@ -2443,11 +2685,14 @@ export class StChatGroupBgConnPlane {
     });
 
     if (request.action === "set") {
-      localVars[key] = resolvedValue;
-    } else {
-      if (!Object.prototype.hasOwnProperty.call(localVars, key)) {
-        throw new NoraRequestError(`Local variable '${key}' not found in '${loc.fileName}'.`, "NORA_VARIABLE_NOT_FOUND");
+      if (useNested && parts) {
+        setNestedVar(localVars, parts, resolvedValue);
+      } else {
+        localVars[key] = resolvedValue;
       }
+    } else if (useNested && parts) {
+      deleteNestedVar(localVars, parts);
+    } else {
       delete localVars[key];
     }
 
@@ -2460,8 +2705,8 @@ export class StChatGroupBgConnPlane {
     );
     const verifiedMeta = isRecord(verifiedHeader.chat_metadata) ? verifiedHeader.chat_metadata : {};
     const verifiedVars = isRecord(verifiedMeta.variables) ? verifiedMeta.variables : {};
-    const existsAfter = Object.prototype.hasOwnProperty.call(verifiedVars, key);
-    if ((request.action === "set" && !existsAfter) || (request.action === "delete" && existsAfter)) {
+    const afterRead = readVarValue(verifiedVars, key, parts, useNested);
+    if ((request.action === "set" && !afterRead.found) || (request.action === "delete" && afterRead.found)) {
       throw new NoraRequestError("Local variable update failed readback verification.", "NORA_CHAT_VERIFY_FAILED");
     }
 
@@ -2475,7 +2720,7 @@ export class StChatGroupBgConnPlane {
       chatFile: loc.fileName,
       action: request.action,
       key,
-      ...(request.action === "set" ? { value: maskValueForKey(key, verifiedVars[key]) } : { deleted: true }),
+      ...(request.action === "set" ? { value: maskValueForKey(afterRead.leafKey, afterRead.value) } : { deleted: true }),
       preEditSnapshot,
     };
   }

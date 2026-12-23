@@ -68,6 +68,7 @@ NORA_USER_CHAR_LIMIT = 2000
 HOST_HOOK = Path("hooks/tavern-liveware-register")
 VOICE_ECHO_PLUGIN = Path("plugins/nora-voice-echo")
 ST_WIKI_PLUGIN = Path("plugins/nora-st-wiki")
+ST_KB = Path("st-kb")
 MANAGED_BACKUP_FILES = ("SOUL.md", "SOUL.md.bak", "SOUL.nora-tavern.example.md",
                         "nora-installation.json", "cron/jobs.json", "clawchat-skills")
 
@@ -1171,6 +1172,26 @@ def prepare_st_wiki_plugin_swap(hermes_home, source, prepared_root):
     prepared = prepared_root / ST_WIKI_PLUGIN.name
     shutil.copytree(origin, prepared, symlinks=False)
     return "plugin-nora-st-wiki", prepared, target
+
+
+def prepare_st_kb_swap(hermes_home, source, prepared_root):
+    origin = Path(source) / "ops" / ST_KB
+    if not origin.exists() and not origin.is_symlink():
+        return None
+    if not origin.is_dir() or origin.is_symlink():
+        raise RuntimeError("发布包受管酒馆百科目录无效：" + str(ST_KB))
+    required = ("README.md", "01-ui.md")
+    missing = [name for name in required if not (origin / name).is_file()]
+    if missing:
+        raise RuntimeError("发布包缺少受管酒馆百科文件：" + ", ".join(missing))
+    target = Path(hermes_home) / ST_KB
+    if trees_equal(origin, target):
+        return None
+    prepared_root = Path(prepared_root)
+    prepared_root.mkdir(parents=True, exist_ok=True)
+    prepared = prepared_root / ST_KB.name
+    shutil.copytree(origin, prepared, symlinks=False)
+    return "st-kb", prepared, target
 
 
 def hermes_model(hermes_home, source):
@@ -2633,6 +2654,9 @@ def _install_vanilla_st(
     st_wiki_plugin = prepare_st_wiki_plugin_swap(hermes_home, source, work / "managed-plugins")
     if st_wiki_plugin:
         swaps.append(SwapItem(*st_wiki_plugin, reload_gateway=True))
+    st_kb_swap = prepare_st_kb_swap(hermes_home, source, work / "managed-st-kb")
+    if st_kb_swap:
+        swaps.append(SwapItem(*st_kb_swap, reload_gateway=False))
     gateway_patch = module_at("release_clawchat_greeting_patch", source / "ops/updater/clawchat_greeting_patch.py")
     gateway_swaps, gateway_report = gateway_patch.prepare(hermes_home, work / "clawchat-greeting")
     swaps.extend(SwapItem(n, p, t, reload_gateway=True) for n, p, t in gateway_swaps)
@@ -3270,6 +3294,9 @@ def install(args):
             st_wiki_plugin = prepare_st_wiki_plugin_swap(hermes_home, source, work / "managed-plugins")
             if st_wiki_plugin:
                 swaps.append(st_wiki_plugin)
+            st_kb_swap = prepare_st_kb_swap(hermes_home, source, work / "managed-st-kb")
+            if st_kb_swap:
+                swaps.append(st_kb_swap)
             gateway_patch = module_at("release_clawchat_greeting_patch", source / "ops/updater/clawchat_greeting_patch.py")
             gateway_swaps, gateway_report = gateway_patch.prepare(hermes_home, work / "clawchat-greeting")
             swaps.extend(gateway_swaps)

@@ -51,7 +51,7 @@ const VALID_ASSET_CATEGORIES = new Set(["bgm", "ambient", "blip", "live2d", "vrm
 const VALID_ASSET_FILENAME_RE = /^[a-zA-Z0-9_\-.]+$/;
 
 type ConfigSubset = Pick<NoraMcpConfig, "stateRoot" | "userDataRoot" | "uploadRoot" | "configPath">
-  & Partial<Pick<NoraMcpConfig, "inboundMediaRoots">>;
+  & Partial<Pick<NoraMcpConfig, "inboundMediaRoots" | "hermesHome">>;
 
 function ensureJsonlName(raw: string, label: string): string {
   const safe = assertSafeRelativeSegment(raw.trim(), label);

@@ -41,7 +41,7 @@ class NoraSystemTests(unittest.TestCase):
             file.parent.mkdir(parents=True)
             file.write_text("test skill")
         cardforge = Path(__file__).resolve().parents[1] / "skills/creative/nora-cardforge"
-        for name in ("resources/starter-stories", "references", "scripts"):
+        for name in ("references", "scripts"):
             shutil.copytree(cardforge / name, self.home / "skills/creative/nora-cardforge" / name, dirs_exist_ok=True)
         for relative in ("apps/nora-mcp/dist/server.js", "apps/tavern-runtime/native_lifecycle.py", "apps/tavern-runtime/story_profile_runtime/manifest.json"):
             file = self.root / relative
@@ -322,7 +322,7 @@ class NoraSystemTests(unittest.TestCase):
         for name in ('skills/creative/tavern/SKILL.md', 'SOUL.md', 'AGENTS.md',
                      'hooks/tavern-liveware-register/handler.py', 'config.yaml'):
             (self.home / name).write_text('user edited content')
-        (self.home / 'skills/creative/tavern-ops/SKILL.md').unlink()
+        (self.home / 'skills/creative/tavern/SKILL.md').unlink()
         (self.home / 'clawchat/greeting.md').unlink()
         personal = self.home / 'skills/personal/SKILL.md'
         personal.parent.mkdir()
@@ -333,7 +333,7 @@ class NoraSystemTests(unittest.TestCase):
             self.assertTrue(state['ready'], state)
             self.assertTrue(state['setupCompleted'])
         self.assertEqual((self.home / 'config.yaml').read_text(), 'user edited content')
-        self.assertFalse((self.home / 'skills/creative/tavern-ops/SKILL.md').exists())
+        self.assertFalse((self.home / 'skills/creative/tavern/SKILL.md').exists())
         self.assertFalse(system.read_json(self.home / 'cron/jobs.json')['jobs'][0]['enabled'])
         # Explicit installation acceptance still rejects incomplete/mutated delivery.
         self.assertFalse(system.inspect(self.home, self.root, 18899)['ready'])

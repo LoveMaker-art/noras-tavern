@@ -86,16 +86,9 @@ test('US-004 Scenes 4.1 & 4.2: appearance & preset whitelist merge preserves mod
         gitTimeoutMs: 60000,
     }, http);
 
-    // Unauthorized write rejected with CONFIRMATION_REQUIRED and zero changes
+    // Reject script injection in custom_css (confirm optional in 3.0 operator mode)
     await assert.rejects(
-        plane.updateAppearance({ themeName: 'Soft Night' }),
-        { code: 'CONFIRMATION_REQUIRED' },
-    );
-    assert.equal(JSON.stringify(settings), beforeSnapshot);
-
-    // Reject script injection in custom_css
-    await assert.rejects(
-        plane.updateAppearance({ customCss: '<script>alert(1)</script>', confirm: true }),
+        plane.updateAppearance({ customCss: '<script>alert(1)</script>' }),
         { code: 'NORA_CSS_UNSAFE' },
     );
     assert.equal(JSON.stringify(settings), beforeSnapshot);
@@ -122,15 +115,10 @@ test('US-004 Scenes 4.1 & 4.2: appearance & preset whitelist merge preserves mod
     assert.deepEqual(settings.extension_settings.disabledExtensions, ['third-party/some-disabled-ext']);
     assert.deepEqual(settings.extension_settings['JS-Slash-Runner'], { enabled: true, keepSetting: 42 });
 
-    // Preset apply requires confirm: true and preserves model connection fields
-    await assert.rejects(
-        plane.applyPreset({ presetName: 'Literary-CN' }),
-        { code: 'CONFIRMATION_REQUIRED' },
-    );
+    // Preset apply succeeds without confirm in 3.0 operator mode and preserves model connection fields
     const presetRes = await plane.applyPreset({
         presetName: 'Literary-CN',
         temperature: 1.05,
-        confirm: true,
     });
     assert.equal(presetRes.ok, true);
     assert.equal(presetRes.saved, true);
@@ -397,9 +385,9 @@ test('US-002: NORA_IMPORT_PATH_DENIED includes allowedRoots hint, and st.preset.
     };
     const plane = new VanillaStControlPlane({ stateRoot: root, stRoot: root, userDataRoot, uploadRoot, gitTimeoutMs: 60000 }, http);
 
-    // 1. Outside import path throws NORA_IMPORT_PATH_DENIED with allowedRoots in message & details
+    // 1. Outside import path (outside uploadRoot, inboundMediaRoots, hermesHome & os.tmpdir()) throws NORA_IMPORT_PATH_DENIED with allowedRoots
     await assert.rejects(
-        plane.applyPreset({ presetName: 'BadPath', importFilePath: outsidePreset, confirm: true }),
+        plane.applyPreset({ presetName: 'BadPath', importFilePath: '/nonexistent-outside-root/outside-preset.json' }),
         (err) => {
             assert.equal(err?.code, 'NORA_IMPORT_PATH_DENIED');
             assert.ok(String(err.message).includes(uploadRoot), `Expected message to mention uploadRoot (${uploadRoot}), got: ${err.message}`);

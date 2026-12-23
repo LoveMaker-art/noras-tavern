@@ -291,7 +291,7 @@ test('server.ts static gate: no bare z.record(z.unknown()) on built-in st.* sett
     // Split server.ts by server.tool( registrations
     const blocks = serverSrc.split(/server\.tool\(\s*\n?\s*"/);
     const ALLOWED_ST_UNKNOWN_RECORD_TOOLS = new Set([
-        'st.extension.settings_update', // third-party unknown extensions
+        'st.extension.manage',          // third-party unknown extensions (action: settings_update)
         'st.character.update',          // third-party character extension bag
     ]);
     const violations = [];

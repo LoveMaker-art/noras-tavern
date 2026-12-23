@@ -7,11 +7,9 @@ const packageRoot = path.basename(moduleDir) === "src" || path.basename(moduleDi
   ? path.resolve(moduleDir, "..")
   : moduleDir;
 const workspaceRoot = path.resolve(packageRoot, "..");
-// MCP source is shipped in the same repository as app/. Installed instances
-// supply explicit runtime paths; no sibling checkout is required.
 const defaultProjectRoot = workspaceRoot;
 
-export type NoraMcpRuntimeMode = "auto" | "legacy" | "vanilla-st";
+export type NoraMcpRuntimeMode = "vanilla-st";
 
 export interface NoraMcpConfig {
   mcpRoot: string;
@@ -36,8 +34,8 @@ export interface NoraMcpConfig {
 function readMcpEnv(suffix: string): string | undefined {
   const primary = process.env[`ST_MCP_${suffix}`];
   if (primary !== undefined && primary !== "") return primary;
-  const legacy = process.env[`NORA_MCP_${suffix}`];
-  if (legacy !== undefined && legacy !== "") return legacy;
+  const compat = process.env[`NORA_MCP_${suffix}`];
+  if (compat !== undefined && compat !== "") return compat;
   return undefined;
 }
 
@@ -50,25 +48,26 @@ function envNumber(suffix: string, fallback: number): number {
 
 export function loadConfig(): NoraMcpConfig {
   const mode = readMcpEnv("MODE") || "read-only";
-  if (mode !== "read-only" && mode !== "operator") throw new Error("ST_MCP_MODE (or NORA_MCP_MODE) must be read-only or operator.");
-  const runtimeMode = readMcpEnv("RUNTIME_MODE") || "auto";
-  if (runtimeMode !== "auto" && runtimeMode !== "legacy" && runtimeMode !== "vanilla-st") {
-    throw new Error("ST_MCP_RUNTIME_MODE (or NORA_MCP_RUNTIME_MODE) must be auto, legacy, or vanilla-st.");
+  if (mode !== "read-only" && mode !== "operator") {
+    throw new Error("ST_MCP_MODE (or NORA_MCP_MODE) must be read-only or operator.");
   }
+  const rawRuntimeMode = readMcpEnv("RUNTIME_MODE");
+  if (rawRuntimeMode !== undefined && rawRuntimeMode !== "vanilla-st" && rawRuntimeMode !== "auto") {
+    throw new Error("ST_MCP_RUNTIME_MODE (or NORA_MCP_RUNTIME_MODE) must be vanilla-st.");
+  }
+  const runtimeMode: NoraMcpRuntimeMode = "vanilla-st";
+
   const rawStateRoot = readMcpEnv("STATE_ROOT");
-  if (!rawStateRoot) throw new Error("ST_MCP_STATE_ROOT (or NORA_MCP_STATE_ROOT) is required; refusing to guess a test or production directory.");
+  if (!rawStateRoot) {
+    throw new Error("ST_MCP_STATE_ROOT (or NORA_MCP_STATE_ROOT) is required; refusing to guess a test or production directory.");
+  }
   const projectRoot = path.resolve(readMcpEnv("PROJECT_ROOT") || defaultProjectRoot);
-  const stRoot = path.resolve(readMcpEnv("ST_ROOT") || path.join(projectRoot, "app", "engine", "sillytavern"));
+  const stRoot = path.resolve(readMcpEnv("ST_ROOT") || path.join(projectRoot, "apps", "sillytavern-vanilla"));
   const stateRoot = path.resolve(rawStateRoot);
-  const defaultNativeDir = runtimeMode === "vanilla-st" ? path.join(stateRoot, "vanilla-st") : path.join(stateRoot, "native");
-  const nativeDataRoot = path.resolve(readMcpEnv("NATIVE_DATA_ROOT") || defaultNativeDir);
+  const nativeDataRoot = path.resolve(readMcpEnv("NATIVE_DATA_ROOT") || path.join(stateRoot, "vanilla-st"));
   const userDataRoot = path.resolve(readMcpEnv("USER_DATA_ROOT") || path.join(nativeDataRoot, "default-user"));
-  const defaultConfigPath = runtimeMode === "vanilla-st"
-    ? path.join(stateRoot, "vanilla-st-runtime", "config.yaml")
-    : path.join(stateRoot, "native-runtime", "config.yaml");
-  const configPath = path.resolve(readMcpEnv("CONFIG_PATH") || defaultConfigPath);
-  const defaultBaseUrl = runtimeMode === "vanilla-st" ? "http://127.0.0.1:8000" : "http://127.0.0.1:8799";
-  const baseUrl = String(readMcpEnv("BASE_URL") || defaultBaseUrl).replace(/\/+$/, "");
+  const configPath = path.resolve(readMcpEnv("CONFIG_PATH") || path.join(stateRoot, "vanilla-st-runtime", "config.yaml"));
+  const baseUrl = String(readMcpEnv("BASE_URL") || "http://127.0.0.1:8000").replace(/\/+$/, "");
   assertLoopbackUrl(baseUrl);
   const rawHermesHome = readMcpEnv("HERMES_HOME") || process.env.HERMES_HOME || "";
   const hermesHome = rawHermesHome.trim() ? path.resolve(rawHermesHome.trim()) : null;
@@ -78,7 +77,6 @@ export function loadConfig(): NoraMcpConfig {
     : [
       path.join(stateRoot, "logs"),
       path.join(stateRoot, "vanilla-st-runtime", "logs"),
-      path.join(stateRoot, "native-runtime", "logs"),
       path.join(userDataRoot, "logs"),
     ];
 

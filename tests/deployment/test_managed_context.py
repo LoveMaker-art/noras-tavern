@@ -26,7 +26,6 @@ def load(name, relative):
 
 INSTALLER = load("context_first_install", "ops/installer/first_install.py")
 UPDATER = load("context_update", "ops/updater/update.py")
-STORIES = load("context_stories", "ops/skills/creative/nora-cardforge/scripts/starter-story.py")
 DOCUMENT = (ROOT / "ops/skills/agents-tavern.md").read_bytes()
 
 
@@ -347,17 +346,6 @@ class ManagedContextTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.apply_greeting()
         self.assertEqual(list(outside.iterdir()), [])
-
-    def test_optional_stories_stage_in_standalone_instance_without_importing(self):
-        self.apply_greeting()
-        (self.home / "config.yaml").write_bytes(INSTALLER.render_mcp(self.home, self.home, 18765))
-        resources = ROOT / "ops/skills/creative/nora-cardforge/resources/starter-stories"
-        for story in ("suzhou-rain", "xiamen-breeze"):
-            result = STORIES.stage(self.home, resources, story, "request-1")
-            self.assertFalse(result["imported"])
-            self.assertTrue(Path(result["filePath"]).is_relative_to(self.home / "tavern-state/imports"))
-            self.assertEqual(result, STORIES.stage(self.home, resources, story, "request-1"))
-        self.assertFalse((self.home / "tavern-state/native/default-user/characters").exists())
 
     def installation_fixture(self):
         source = self.root / "source"

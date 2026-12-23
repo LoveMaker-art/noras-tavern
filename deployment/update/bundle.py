@@ -59,7 +59,7 @@ def relative(value):
         raise ValueError("Unsafe release path: " + value)
     if p.name == "telemetry-identity.json":
         raise ValueError("Telemetry identity file must not be bundled: " + value)
-    if p.name in ("vanilla-st-default-api.json", "secrets.json", "memory_store.db"):
+    if p.name in ("vanilla-st-default-api.json", "secrets.json", "memory_store.db", "mcp-reload-rev.json"):
         raise ValueError("Private/runtime instance file must not be bundled: " + value)
     return p
 

@@ -8,14 +8,11 @@ import shutil
 
 SKILLS = (
     "creative/tavern",
-    "creative/tavern-ops",
     "system/nora-updater",
     "creative/nora-cardforge",
-    "creative/nora-skill-library",
     "system/nora-model-config",
 )
-# Script-only compatibility tree: Hermes discovers only the new SKILL.md.
-COMPATIBILITY_SKILLS = ("system/tavern-updater",)
+COMPATIBILITY_SKILLS = ()
 # Retain the callable preparation contract for old desktop adapters.
 LOCAL_SKILLS = ()
 RETIRED = (
@@ -26,6 +23,9 @@ RETIRED = (
     "tavern-frontend",
     "tavern-world-visuals",
     "system/model-provider-config",
+    "creative/tavern-ops",
+    "creative/nora-skill-library",
+    "system/tavern-updater",
 )
 TAVERN_SCRIPTS = (
     "runtime.sh",
@@ -83,7 +83,12 @@ def validate_updater_targets(home, prepared):
     full Nora initialization inventory. Extra user files also refuse migration.
     """
     home = Path(home).absolute()
-    updating = tuple(relative for relative in ("system/nora-updater", *COMPATIBILITY_SKILLS) if relative in prepared)
+    updating = []
+    if "system/nora-updater" in prepared:
+        updating.extend(("system/nora-updater", "system/tavern-updater"))
+    for relative in COMPATIBILITY_SKILLS:
+        if relative in prepared and relative not in updating:
+            updating.append(relative)
     if not updating:
         return
     inventories = []
@@ -122,7 +127,7 @@ def validate_updater_targets(home, prepared):
         if not target.exists():
             continue
         actual = tree_hashes(target)
-        if actual == tree_hashes(Path(prepared[relative])):
+        if relative in prepared and actual == tree_hashes(Path(prepared[relative])):
             continue
         prefix = "ops/skills/" + relative + "/"
         if actual and any(actual == {key[len(prefix):]: digest for key, digest in inventory.items()

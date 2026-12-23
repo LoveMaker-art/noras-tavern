@@ -1,16 +1,13 @@
 const { normalizeVarSpec, buildFieldContract, toZod, toModelSchema } = require('./var-paths');
 const { settlementSource } = require('./settlement-contract');
 
-// The card has an upstream baseline; Nora projects these imports onto its
-// managed runtime without modifying the delivered PNG.
 const MVU_IMPORT = "import 'https://testingcf.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate@7fe9ae7cfe01f13d606f7a2e533a458431fe318c/artifact/bundle.js';";
 const ZOD_HELPER = 'https://testingcf.jsdelivr.net/gh/StageDog/tavern_resource@b0ee9f4a371e0ec61dbd361443de5539d557a871/dist/util/mvu_zod.js';
-const FALLBACK_COMMENT = '[mvu_update][nora_mvu_fallback/1]原MVU输出格式';
 
 function createMvuPatch(card, varSpecInput, options = {}) {
   for (const key of Object.keys(options)) if (!['protocol', 'keepFloors'].includes(key)) throw new Error(`Unsupported MVU build option: ${key}`);
   const protocol = options.protocol || 'legacy';
-  if (!['legacy', 'nora-mvu/1'].includes(protocol)) throw new Error(`Unsupported MVU protocol: ${protocol}`);
+  if (protocol !== 'legacy') throw new Error(`Unsupported MVU protocol: ${protocol}`);
   const groups = normalizeVarSpec(varSpecInput);
   if (groups.length === 0) throw new Error('MVU variable spec is empty');
   const keepFloors = options.keepFloors ?? 3;
@@ -62,12 +59,12 @@ function createMvuPatch(card, varSpecInput, options = {}) {
     },
     {
       type: 'upsertWorldEntry',
-      comment: protocol === 'legacy' ? '[mvu_update]变量更新规则' : '[mvu_update][nora_mvu/1]变量更新规则',
-      entry: configuredEntry({ content: buildRulesFromGroups(groups, contract, protocol) })
+      comment: '[mvu_update]变量更新规则',
+      entry: configuredEntry({ content: buildRulesFromGroups(groups, contract) })
     },
     {
       type: 'upsertWorldEntry',
-      comment: protocol === 'legacy' ? '[mvu_update]变量输出格式' : FALLBACK_COMMENT,
+      comment: '[mvu_update]变量输出格式',
       entry: configuredEntry({ content: OUTPUT_FORMAT })
     },
     {
@@ -113,13 +110,6 @@ function createMvuPatch(card, varSpecInput, options = {}) {
     },
     { type: 'appendPlaceholder', placeholder: '<StatusPlaceHolderImpl/>' }
   ];
-  if (protocol === 'nora-mvu/1') {
-    // Model output is data, never executable HTML. Status UI is a separate
-    // fixed template reading the committed snapshot.
-    operations.filter(operation => operation.scriptName?.startsWith('[美化]')).forEach(operation => {
-      operation.script.replaceString = '';
-    });
-  }
   return {
     format: 'nora-cardforge-patch/v1',
     intent: 'mvu_apply',
@@ -156,7 +146,7 @@ function buildZodFromContract(contract) {
   return `import { registerMvuSchema } from '${ZOD_HELPER}';\n\nexport const Schema = ${toZod(contract.schema)};\n\n$(() => {\n  registerMvuSchema(Schema);\n});\n`;
 }
 
-function buildRulesFromGroups(groups, contract, protocol) {
+function buildRulesFromGroups(groups, contract) {
   const fields = groups.flatMap(group => group.fields.map(field => {
     const path = [group.name, ...field.name.split('.')], schema = toModelSchema(field.schema);
     let access = {};
@@ -178,9 +168,9 @@ function buildRulesFromGroups(groups, contract, protocol) {
     '明确行动时只设置 command={seq:上次已提交序号+1,action:合法行动名}；一次更新仅一个行动。无变化输出空操作。',
     '前提依据上次已提交状态检查；效果和派生值由程序计算，非法请求拒绝。重复同一序号和行动无副作用。初值不是当前状态。',
     JSON.stringify({ mechanics: contract.mechanics }),
-    '行动更新的原子形状示例（seq使用当前序号加一，action使用本轮真实合法行动）：' + JSON.stringify(protocol === 'nora-mvu/1'
-      ? { op: 'set', path: contract.mechanics.command, value: { seq: 1, action: contract.mechanics.actions[0].name } }
-      : { op: 'replace', path: '/' + contract.mechanics.command.join('/'), value: { seq: 1, action: contract.mechanics.actions[0].name } }),
+    '行动更新的原子形状示例（seq使用当前序号加一，action使用本轮真实合法行动）：' + JSON.stringify({
+      op: 'replace', path: '/' + contract.mechanics.command.join('/'), value: { seq: 1, action: contract.mechanics.actions[0].name },
+    }),
   );
   return fields.join('\n');
 }
@@ -197,12 +187,11 @@ function validateCompiledMvu(card) {
     const entries = card.data.character_book.entries;
     const init = entries.filter(e => e.comment === '[initvar]变量初始化勿开');
     if (init.length !== 1 || JSON.stringify(JSON.parse(init[0].content)) !== JSON.stringify(contract.initial)) throw new Error('Initial state differs from field contract');
-    const nora = entries.some(e => e.enabled && e.comment?.includes('[nora_mvu/1]'));
     const scripts = ext.tavern_helper.scripts.filter(s => s.name === 'Zod Schema' && s.enabled);
     if (scripts.length !== 1 || scripts[0].content !== buildZodFromContract(contract)) throw new Error('Generated Zod does not match field contract');
-    const rules = entries.filter(e => e.enabled && e.comment === (nora ? '[mvu_update][nora_mvu/1]变量更新规则' : '[mvu_update]变量更新规则'));
-    if (rules.length !== 1 || rules[0].content !== buildRulesFromGroups(groups, contract, nora ? 'nora-mvu/1' : 'legacy')) throw new Error('Update rules do not match field contract');
-    const formats = entries.filter(e => e.enabled && e.comment === (nora ? FALLBACK_COMMENT : '[mvu_update]变量输出格式'));
+    const rules = entries.filter(e => e.enabled && e.comment === '[mvu_update]变量更新规则');
+    if (rules.length !== 1 || rules[0].content !== buildRulesFromGroups(groups, contract)) throw new Error('Update rules do not match field contract');
+    const formats = entries.filter(e => e.enabled && e.comment === '[mvu_update]变量输出格式');
     if (formats.length !== 1 || !formats[0].constant || formats[0].content !== OUTPUT_FORMAT) throw new Error('Upstream fallback format is missing or changed');
     const loaders = ext.tavern_helper.scripts.filter(s => s.name === 'MVU 变量系统' && s.enabled);
     if (loaders.length !== 1 || loaders[0].content !== MVU_IMPORT) throw new Error('Upstream MVU loader is missing or changed');

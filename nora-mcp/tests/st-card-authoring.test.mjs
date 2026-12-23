@@ -482,15 +482,9 @@ test('US-001: st.card.create enforces confirm:true, sensitive-field blocking, an
         confirm: true,
     };
 
-    // 1. Missing confirm: true -> CONFIRMATION_REQUIRED
+    // 1. Sensitive value or key -> NORA_SENSITIVE_FIELD_DENIED (confirm is optional in 3.0 operator mode)
     await assert.rejects(
-        plane.createAuthoredCard({ ...validBase, confirm: false }),
-        { code: 'CONFIRMATION_REQUIRED' },
-    );
-
-    // 2. Sensitive value or key -> NORA_SENSITIVE_FIELD_DENIED
-    await assert.rejects(
-        plane.createAuthoredCard({ ...validBase, description: 'Secret token sk-live-999999999' }),
+        plane.createAuthoredCard({ ...validBase, confirm: undefined, description: 'Secret token sk-live-999999999' }),
         { code: 'NORA_SENSITIVE_FIELD_DENIED' },
     );
     await assert.rejects(

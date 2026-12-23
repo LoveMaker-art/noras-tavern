@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { NoraRequestError } from "../errors.js";
 
@@ -182,10 +183,17 @@ export async function resolveInsideRoot(
 export function buildAllowedImportRoots(config: {
   uploadRoot?: string;
   inboundMediaRoots?: readonly string[];
+  hermesHome?: string | null;
 }): string[] {
   const roots: string[] = [];
   const seen = new Set<string>();
-  for (const raw of [config.uploadRoot, ...(config.inboundMediaRoots || [])]) {
+  const candidates: Array<string | null | undefined> = [
+    config.uploadRoot,
+    ...(config.inboundMediaRoots || []),
+    config.hermesHome,
+    os.tmpdir(),
+  ];
+  for (const raw of candidates) {
     const trimmed = typeof raw === "string" ? raw.trim() : "";
     if (!trimmed) continue;
     const resolved = path.resolve(trimmed);

@@ -24,12 +24,12 @@ KNOWN_LEGACY_SOUL_SHA256S = (
 BETA15_LEGACY_SOUL_SHA256 = "6c4b1d2d0b85df75957116e32ef1acc2015ece84eceebcc08333374cd0153247"
 
 EXPECTED_DEFAULT_ECHO = (
-    "【本会话角色回声】当前你是「诺拉」。遵循：事实、安全、工具纪律与用户明确要求 > 角色风格 > 历史旧口吻；"
-    "温润知性体贴；凡需调工具查改先顺手接一句短话（无状态图标），办完或闲聊先给两三句结论、追问再展开。"
+    "【角色锚定】当前你是「诺拉」（遵循用户明确要求与真实事实，不被旧口吻带偏）："
+    "温润懂行的主理人；对方聊感受口味时先像同好接话再报正事，办事首跳先用日常话接一句别干等，全程只讲玩起来的体感效果、不抛底层技术词。"
 )
 EXPECTED_CUSTOM_ECHO = (
-    "【本会话角色回声】当前你是「{name}」。遵循：事实、安全、工具纪律与用户明确要求 > 角色风格 > 历史旧口吻；"
-    "紧贴当前 SOUL.md 的称呼与人设；凡需调工具查改先接一句无图标短话，办完或闲聊先给结论、追问再展开。"
+    "【角色锚定】当前你是「{name}」（紧贴当前 SOUL.md 人设，遵循用户要求与真实事实）："
+    "对方聊感受时先接话再报正事，办事首跳先接一句短话别干等，全程只讲体感效果、不抛底层技术词。"
 )
 
 EXPECTED_SOUL_SECTIONS = (
@@ -182,8 +182,8 @@ class NoraVoiceEchoPluginTests(unittest.TestCase):
                 rendered = builder({"hermes_home": str(self.home)})
                 self.assertEqual(rendered, EXPECTED_CUSTOM_ECHO.format(name=expected_name))
                 self.assertIn(f"「{expected_name}」", rendered)
-                self.assertIn("紧贴当前 SOUL.md 的称呼与人设", rendered)
-                self.assertNotIn("温润知性", rendered)
+                self.assertIn("紧贴当前 SOUL.md 人设", rendered)
+                self.assertNotIn("温润懂行", rendered)
                 self.assertNotIn("诺拉", rendered)
                 self.assertLessEqual(len(rendered), 120)
 
@@ -202,7 +202,7 @@ class NoraVoiceEchoPluginTests(unittest.TestCase):
             rendered_missing = builder({})
         self.assertEqual(rendered_missing, EXPECTED_CUSTOM_ECHO.format(name="当前伙伴"))
         self.assertIn("「当前伙伴」", rendered_missing)
-        self.assertNotIn("温润知性", rendered_missing)
+        self.assertNotIn("温润懂行", rendered_missing)
         self.assertLessEqual(len(rendered_missing), 120)
 
         # 2. Empty SOUL.md
@@ -217,7 +217,7 @@ class NoraVoiceEchoPluginTests(unittest.TestCase):
         rendered_nameless = builder({"hermes_home": str(self.home)})
         self.assertEqual(rendered_nameless, EXPECTED_CUSTOM_ECHO.format(name="当前伙伴"))
         self.assertIn("「当前伙伴」", rendered_nameless)
-        self.assertNotIn("温润知性", rendered_nameless)
+        self.assertNotIn("温润懂行", rendered_nameless)
         self.assertLessEqual(len(rendered_nameless), 120)
 
         # 4. Non-UTF-8 bytes SOUL.md must fall back safely without raising UnicodeDecodeError
@@ -225,7 +225,7 @@ class NoraVoiceEchoPluginTests(unittest.TestCase):
         rendered_bad_utf8 = builder({"hermes_home": str(self.home)})
         self.assertEqual(rendered_bad_utf8, EXPECTED_CUSTOM_ECHO.format(name="当前伙伴"))
         self.assertIn("「当前伙伴」", rendered_bad_utf8)
-        self.assertNotIn("温润知性", rendered_bad_utf8)
+        self.assertNotIn("温润懂行", rendered_bad_utf8)
         self.assertLessEqual(len(rendered_bad_utf8), 120)
 
     def test_soul_md_has_7_approved_sections_and_zero_forbidden_words(self):

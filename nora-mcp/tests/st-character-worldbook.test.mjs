@@ -129,15 +129,9 @@ test('Character update, export, and delete enforce confirm, safe paths, default 
         mock.http,
     );
 
-    // Missing confirm blocked
+    // Traversal avatar blocked (confirm is optional in 3.0 operator mode)
     await assert.rejects(
-        plane.updateCharacter({ avatar: 'Alice.png', description: 'New desc' }),
-        { code: 'CONFIRMATION_REQUIRED' },
-    );
-
-    // Traversal avatar blocked
-    await assert.rejects(
-        plane.updateCharacter({ avatar: '../secrets.json', description: 'Hack', confirm: true }),
+        plane.updateCharacter({ avatar: '../secrets.json', description: 'Hack' }),
         { code: 'NORA_PATH_TRAVERSAL_DENIED' },
     );
 
@@ -182,9 +176,8 @@ test('Character update, export, and delete enforce confirm, safe paths, default 
     assert.equal(exported.bytes, 8);
     assert.match(exported.sha256, /^[a-f0-9]{64}$/);
 
-    // Delete defaults deleteChats=false
-    await assert.rejects(plane.deleteCharacter({ avatar: 'Alice.png' }), { code: 'CONFIRMATION_REQUIRED' });
-    const deleted = await plane.deleteCharacter({ avatar: 'Alice.png', confirm: true });
+    // Delete defaults deleteChats=false (works without confirm in 3.0 operator mode)
+    const deleted = await plane.deleteCharacter({ avatar: 'Alice.png' });
     assert.equal(deleted.ok, true);
     assert.equal(deleted.deleted, true);
     assert.equal(deleted.deleteChats, false);
@@ -345,17 +338,16 @@ test('st.worldbook.create accepts book alias, matching name+book, and rejects co
         { code: 'NORA_WORLDBOOK_INVALID' },
     );
 
-    // 5. server.ts schema exposes optional name & book for st.worldbook.create and documents auto-placeholder avatar on st.user_persona.upsert
+    // 5. server.ts schema exposes optional name & book on st.worldbook.manage and documents auto-placeholder avatar on st.user_persona.manage
     const serverSrc = await fs.readFile(new URL('../src/server.ts', import.meta.url), 'utf8');
-    const createBlock = serverSrc.match(/server\.tool\(\s*"st\.worldbook\.create"[\s\S]*?\n\);/);
-    assert.ok(createBlock, 'st.worldbook.create registration block must exist in server.ts');
-    assert.match(createBlock[0], /name:\s*z\.string\(\)\.min\(1\)\.max\(200\)\.optional\(\)/);
-    assert.match(createBlock[0], /book:\s*z\.string\(\)\.min\(1\)\.max\(200\)\.optional\(\)/);
+    const manageWbBlock = serverSrc.match(/server\.tool\(\s*"st\.worldbook\.manage"[\s\S]*?\n\);/);
+    assert.ok(manageWbBlock, 'st.worldbook.manage registration block must exist in server.ts');
+    assert.match(manageWbBlock[0], /name:\s*z\.string\(\)\.min\(1\)\.max\(200\)\.optional\(\)/);
+    assert.match(manageWbBlock[0], /book:\s*z\.string\(\)\.min\(1\)\.max\(200\)\.optional\(\)/);
 
-    const personaBlock = serverSrc.match(/server\.tool\(\s*"st\.user_persona\.upsert"[\s\S]*?\n\);/);
-    assert.ok(personaBlock, 'st.user_persona.upsert registration block must exist in server.ts');
+    const personaBlock = serverSrc.match(/server\.tool\(\s*"st\.user_persona\.manage"[\s\S]*?\n\);/);
+    assert.ok(personaBlock, 'st.user_persona.manage registration block must exist in server.ts');
     assert.match(personaBlock[0], /placeholder.*PNG|PNG.*placeholder/i);
-    assert.match(personaBlock[0], /unless the user explicitly/i);
 });
 
 test('character update syncs V1 creatorcomment + V2 creator_notes; listCharacters is compact; listCharacterChats handles missing chat dir', async () => {

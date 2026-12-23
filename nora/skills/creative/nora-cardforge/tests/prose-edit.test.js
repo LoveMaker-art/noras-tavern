@@ -112,7 +112,6 @@ test('known MVU blocks stay intact while surrounding prose can change in JSON an
   for (const block of [
     '<UpdateVariable>\n_.set("体力",\n42);\n</UpdateVariable>',
     '<JSONPatch>[{"op":"replace","path":"/hp","value":42}]</JSONPatch>',
-    '<NoraMvu>{"protocol":"nora-mvu/1","operations":[{"op":"set","path":["hp"],"value":42}]}</NoraMvu>',
     '<UpdateVariable><JSONPatch>[{"op":"replace","path":"/hp","value":42}]',
   ]) {
     for (const ext of ['.json', '.png']) {

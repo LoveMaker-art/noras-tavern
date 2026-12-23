@@ -1430,6 +1430,17 @@ export class StPresetsRegexQrPlane {
       boundedPreset[k] = bounded.value;
     }
 
+    const rawExtensions = isRecord(sanitizedObj.extensions) ? sanitizedObj.extensions : {};
+    const rawRegexScripts = Array.isArray(rawExtensions.regex_scripts) ? rawExtensions.regex_scripts.filter(isRecord) : [];
+    const presetRegexDirectory: string[] = rawRegexScripts.map((r, idx) => {
+      const id = typeof r.id === "string" && r.id.trim() ? r.id.trim() : `preset-rx-${idx}`;
+      const scriptName = String(r.scriptName ?? "").trim().slice(0, 80);
+      return `${r.disabled !== true ? "+" : "-"} ${id}|${scriptName}`;
+    });
+    const presetScriptDirectory: string[] = extractTavernHelperScripts(rawExtensions).map((s) => (
+      `${s.enabled ? "+" : "-"} ${s.id}|${String(s.name ?? "").trim().slice(0, 80)}`
+    ));
+
     const l1Result: Record<string, unknown> = {
       ok: true,
       readOnly: true,
@@ -1442,6 +1453,8 @@ export class StPresetsRegexQrPlane {
       coreSettings: diagnostics.coreSettings,
       placeholderWarnings: diagnostics.placeholderWarnings,
       promptDirectory: diagnostics.promptDirectory,
+      presetRegexDirectory,
+      presetScriptDirectory,
       extensionsSummary: diagnostics.extensionsSummary,
       preset: boundedPreset,
     };
@@ -1514,6 +1527,8 @@ export class StPresetsRegexQrPlane {
       "placeholderWarnings",
       "promptDirectory",
       "promptDirectoryFormat",
+      "presetRegexDirectory",
+      "presetScriptDirectory",
     ]);
   }
 
@@ -2189,6 +2204,22 @@ export class StPresetsRegexQrPlane {
       } : {}),
     };
 
+    const changes: Record<string, { before: unknown; after: unknown }> = {};
+    const beforeBaseline = existingFound ? current : basePreset;
+    const trackedKeys = new Set<string>([
+      ...CORE_PRESET_SETTING_KEYS,
+      ...Object.keys(request.sampling || {}),
+      ...Object.keys(request.preset || {}),
+    ]);
+    for (const key of trackedKeys) {
+      if (key === "prompts" || key === "prompt_order" || key === "extensions") continue;
+      const beforeVal = key in beforeBaseline ? beforeBaseline[key] : null;
+      const afterVal = key in verifyParsed ? verifyParsed[key] : null;
+      if (JSON.stringify(beforeVal) !== JSON.stringify(afterVal)) {
+        changes[key] = { before: beforeVal, after: afterVal };
+      }
+    }
+
     return {
       ok: true,
       saved: true,
@@ -2205,6 +2236,7 @@ export class StPresetsRegexQrPlane {
       ...(removedExtensionKeys.length > 0 ? { removedExtensionKeys } : {}),
       promptCount: verifiedPrompts.length,
       selectedActive,
+      changes,
       activeSummary,
       preEditSnapshot,
     };
@@ -2447,8 +2479,9 @@ export class StPresetsRegexQrPlane {
   }
 
   async managePreset(request: {
-    action: "restore" | "export";
+    action: "restore" | "export" | "rename";
     name: string;
+    newName?: string;
     apiId?: PresetApiId;
     selectActive?: boolean;
     fileName?: string;
@@ -2458,6 +2491,72 @@ export class StPresetsRegexQrPlane {
     const apiId = request.apiId || "openai";
     const safeName = assertSafeRelativeSegment(request.name.trim(), "preset name");
     const folder = this.presetFolder(apiId);
+
+    if (request.action === "rename") {
+      if (!request.newName || !request.newName.trim()) {
+        throw new NoraRequestError("newName is required to rename a preset.", "NORA_PRESET_INVALID");
+      }
+      const safeNewName = assertSafeRelativeSegment(request.newName.trim(), "newName");
+      if (safeNewName === safeName) {
+        throw new NoraRequestError("newName must differ from name.", "NORA_PRESET_INVALID");
+      }
+      const sourcePath = await resolveInsideRoot(folder, `${safeName}.json`, { rejectSymlinkLeaf: true });
+      const targetPath = path.join(folder, `${safeNewName}.json`);
+      if (await fs.access(targetPath).then(() => true, () => false)) {
+        throw new NoraRequestError(`Target preset '${safeNewName}' already exists.`, "NORA_PRESET_ALREADY_EXISTS");
+      }
+      const parsed = JSON.parse(await fs.readFile(sourcePath, "utf8"));
+      if (!isRecord(parsed)) {
+        throw new NoraRequestError("Preset file is not a valid JSON object.", "NORA_PRESET_INVALID");
+      }
+      const { sanitized } = stripSensitiveFields(parsed);
+      const nextPreset = isRecord(sanitized) ? structuredClone(sanitized) : {};
+      if (apiId === "instruct" || apiId === "context" || apiId === "sysprompt" || apiId === "reasoning") {
+        nextPreset.name = safeNewName;
+      }
+      const preEditSnapshot = await capturePreEditSnapshot({
+        stateRoot: resolveSnapshotStateRoot(this.config),
+        domain: "preset",
+        targetKey: `${apiId}__${safeName}`,
+        operation: "st.preset.manage:rename",
+        state: { apiId, name: safeName, newName: safeNewName, preset: nextPreset },
+      });
+
+      await this.http.post("/api/presets/save", {
+        apiId,
+        name: safeNewName,
+        preset: nextPreset,
+      });
+      const savedFile = await resolveInsideRoot(folder, `${safeNewName}.json`, { rejectSymlinkLeaf: true });
+      const verifyParsed = JSON.parse(await fs.readFile(savedFile, "utf8"));
+      if (!isRecord(verifyParsed)) {
+        throw new NoraRequestError("Renamed preset failed readback verification.", "NORA_PRESET_VERIFY_FAILED");
+      }
+
+      const { settings } = await readStSettings(this.http);
+      const curOai = isRecord(settings.oai_settings) ? settings.oai_settings : {};
+      const wasActiveOpenAi = apiId === "openai" && curOai.preset_settings_openai === safeName;
+      const shouldSelect = request.selectActive === true || wasActiveOpenAi;
+      await this.syncSavedPresetSettings(apiId, safeNewName, verifyParsed, {
+        selectActive: shouldSelect,
+        inheritWhitelistFrom: apiId === "openai" ? safeName : null,
+        allowPresetRuntime: true,
+      });
+
+      await this.http.post("/api/presets/delete", { apiId, name: safeName }, { acceptTextOk: true });
+      return {
+        ok: true,
+        saved: true,
+        verified: true,
+        reloadRequired: true,
+        action: "rename",
+        apiId,
+        oldName: safeName,
+        newName: safeNewName,
+        selectedActive: shouldSelect,
+        preEditSnapshot,
+      };
+    }
 
     if (request.action === "export") {
       const filePath = await resolveInsideRoot(folder, `${safeName}.json`, { rejectSymlinkLeaf: true });

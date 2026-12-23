@@ -251,38 +251,40 @@ class FirstInstallSnapshotTests(unittest.TestCase):
         template = (ROOT / "ops/skills/agents-tavern.md").read_text(encoding="utf-8")
         self.assertNotIn("<!--", template)
         self.assertNotIn("TAVERN SKILLS", template)
+        self.assertLessEqual(len(template.encode("utf-8")), 1500)
         installer = MODULE.module_at("nora_agents_skill_inventory", ROOT / "ops/scripts/install-hermes-skills.py")
-        routes = re.findall(r"^- `([^`]+)`\uff1a", template, re.MULTILINE)
         local_skills = installer.SKILLS + installer.LOCAL_SKILLS
-        self.assertCountEqual(routes, [Path(relative).name for relative in local_skills])
+        self.assertCountEqual(
+            local_skills,
+            ("creative/tavern", "creative/nora-cardforge", "system/nora-updater", "system/nora-model-config"),
+        )
+        self.assertEqual(installer.COMPATIBILITY_SKILLS, ())
         for relative in local_skills:
             self.assertTrue((ROOT / "ops/skills" / relative / "SKILL.md").is_file())
         with tempfile.TemporaryDirectory() as temporary:
             prepared = MODULE.prepare_skills(ROOT, Path(temporary))
-            self.assertCountEqual(prepared, local_skills + installer.COMPATIBILITY_SKILLS)
+            self.assertCountEqual(prepared, local_skills)
             for relative, folder in prepared.items():
-                if relative in installer.COMPATIBILITY_SKILLS:
-                    self.assertFalse((folder / "SKILL.md").exists())
-                    self.assertEqual((folder / "scripts/update.py").read_bytes(),
-                                     (ROOT / "ops/skills" / relative / "scripts/update.py").read_bytes())
-                    continue
                 self.assertEqual((folder / "SKILL.md").read_bytes(),
                                  (ROOT / "ops/skills" / relative / "SKILL.md").read_bytes())
         for retired in installer.RETIRED:
             self.assertNotIn("`" + retired + "`", template)
+            self.assertNotIn("`" + Path(retired).name + "`", template)
         self.assertNotIn("`model-api-manager`", template)
         from ops.installer import nora_system
         self.assertCountEqual(nora_system.SKILLS, local_skills)
         hygiene = MODULE.module_at("nora_agents_hygiene", ROOT / "ops/updater/hermes_context_hygiene.py")
         disabled_clawchat = set(nora_system.CLAWCHAT_SKILLS) & set(hygiene.MANAGED_DISABLED_SKILLS)
         active_clawchat = set(nora_system.CLAWCHAT_SKILLS) - disabled_clawchat
-        self.assertEqual(active_clawchat, {"clawchat-core", "clawchat-liveware", "clawchat-set-greeting"})
-        self.assertEqual(disabled_clawchat, {"clawchat-liveware-dev", "clawchat-liveware-sample"})
-        for name in active_clawchat:
-            self.assertIn("`" + name + "`", template)
+        self.assertEqual(active_clawchat, {"clawchat-core"})
+        self.assertEqual(
+            disabled_clawchat,
+            {"clawchat-liveware", "clawchat-set-greeting", "clawchat-liveware-dev", "clawchat-liveware-sample"},
+        )
         for name in disabled_clawchat:
             self.assertNotIn("`" + name + "`", template)
         self.assertFalse((ROOT / "ops/skills/creative/nora-cardforge/references/starter-stories.md").exists())
+        self.assertTrue((ROOT / "ops/st-kb/19-nora-cloud-and-play.md").is_file())
 
     @unittest.skipUnless(os.environ.get("NORA_TEST_HERMES"), "requires NORA_TEST_HERMES source and NORA_TEST_PYTHON")
     def test_default_skill_library_is_installed_indexed_and_readable_without_network(self):
@@ -297,9 +299,9 @@ class FirstInstallSnapshotTests(unittest.TestCase):
             prepared = MODULE.prepare_skills(ROOT, base / "work")
             installed = MODULE.install_skills(home, prepared)
             MODULE.install_agents(home, (ROOT / "ops/skills/agents-tavern.md").read_text())
-            self.assertIn("creative/nora-skill-library", installed)
-            target = home / "skills/creative/nora-skill-library"
-            original = ROOT / "ops/skills/creative/nora-skill-library"
+            self.assertIn("creative/nora-cardforge", installed)
+            target = home / "skills/creative/nora-cardforge"
+            original = ROOT / "ops/skills/creative/nora-cardforge"
             self.assertEqual({p.relative_to(target).as_posix(): p.read_bytes() for p in target.rglob("*") if p.is_file()},
                              {p.relative_to(original).as_posix(): p.read_bytes() for p in original.rglob("*") if p.is_file()})
             probe = '''
@@ -310,17 +312,17 @@ sys.path.insert(0,sys.argv[1])
 from agent.prompt_builder import build_skills_system_prompt
 from tools.skills_tool import skill_view
 from tools.skill_manager_tool import _validate_frontmatter
-text=Path("skills/creative/nora-skill-library/SKILL.md").read_text()
+text=Path("skills/creative/nora-cardforge/SKILL.md").read_text()
 assert _validate_frontmatter(text,new_skill=True) is None
-assert "nora-skill-library" in build_skills_system_prompt(skills_dir_override=Path.cwd()/"skills")
+assert "nora-cardforge" in build_skills_system_prompt(skills_dir_override=Path.cwd()/"skills")
 with patch("subprocess.run",side_effect=AssertionError("loading cannot execute commands")):
- view=json.loads(skill_view("nora-skill-library",preprocess=False))
+ view=json.loads(skill_view("nora-cardforge",preprocess=False))
  assert view["success"], view.get("error")
- for linked in (view["linked_files"]["scripts"], [str(PureWindowsPath(p)) for p in view["linked_files"]["scripts"]]):
-  assert "scripts/library.py" in [PureWindowsPath(p).as_posix() for p in linked], linked
- resource=json.loads(skill_view("nora-skill-library",file_path="scripts/library.py",preprocess=False))
+ for linked in (view["linked_files"]["references"], [str(PureWindowsPath(p)) for p in view["linked_files"]["references"]]):
+  assert "references/mvu-and-frontend-cli.md" in [PureWindowsPath(p).as_posix() for p in linked], linked
+ resource=json.loads(skill_view("nora-cardforge",file_path="references/mvu-and-frontend-cli.md",preprocess=False))
  assert resource["success"], resource.get("error")
-assert "nora-skill-library" in Path("AGENTS.md").read_text()
+assert "nora-cardforge" in Path("AGENTS.md").read_text()
 '''
             result = subprocess.run([str(python), "-B", "-c", probe, str(hermes)], cwd=home,
                 env={**os.environ, "HERMES_HOME": str(home), "PYTHONDONTWRITEBYTECODE": "1"},

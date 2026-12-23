@@ -179,13 +179,7 @@ test('Domain 1: worldbook settings_get/settings_update (engine params, charLore,
     assert.deepEqual(before.characterExtraBooks, ['Realm']);
     assert.equal(before.chatWorldbook, '');
 
-    // 2. settings_update requires confirm: true
-    await assert.rejects(
-        plane.updateWorldbookSettings({ world_info_depth: 5 }),
-        { code: 'CONFIRMATION_REQUIRED' },
-    );
-
-    // 3. settings_update updates engine fields, charLore, and chat_metadata.world_info with pre-edit snapshot & readback
+    // 2. settings_update updates engine fields, charLore, and chat_metadata.world_info with pre-edit snapshot & readback (confirm optional)
     const updated = await plane.updateWorldbookSettings({
         world_info_depth: 6,
         world_info_budget: 35,
@@ -225,12 +219,7 @@ test('Domain 1: worldbook settings_get/settings_update (engine params, charLore,
     assert.equal(JSON.parse(chatAfter[1]).mes, 'Welcome to the castle.');
 
     // 4. st.worldbook.manage: duplicate, export (to uploadRoot/exports/), rename (updates references)
-    await assert.rejects(
-        plane.manageWorldbook({ action: 'duplicate', book: 'Realm', newName: 'Realm Copy' }),
-        { code: 'CONFIRMATION_REQUIRED' },
-    );
-
-    const dup = await plane.manageWorldbook({ action: 'duplicate', book: 'Realm', newName: 'Realm Copy', confirm: true });
+    const dup = await plane.manageWorldbook({ action: 'duplicate', book: 'Realm', newName: 'Realm Copy' });
     assert.equal(dup.ok, true);
     assert.equal(dup.book, 'Realm Copy');
     assert.equal(worldbooks.has('Realm Copy'), true);
@@ -297,13 +286,7 @@ test('Domain 2: st.tag.list & st.tag.manage (create/update/folder_type/assign/un
 
     const plane = new StCharacterWorldbookPlane({ stateRoot: root, userDataRoot, uploadRoot }, http);
 
-    // Requires confirm
-    await assert.rejects(
-        plane.manageTag({ action: 'create', name: 'Fantasy' }),
-        { code: 'CONFIRMATION_REQUIRED' },
-    );
-
-    // Create tag with color & folder_type
+    // Create tag with color & folder_type (confirm optional in 3.0 operator mode)
     const created = await plane.manageTag({
         action: 'create',
         name: 'Fantasy',
@@ -450,13 +433,7 @@ test('Domain 3a: st.character.manage (create, rename, duplicate, edit_avatar, fa
 
     const plane = new StCharacterWorldbookPlane({ stateRoot: root, userDataRoot, uploadRoot }, http);
 
-    // Requires confirm
-    await assert.rejects(
-        plane.manageCharacter({ action: 'create', name: 'Lyra' }),
-        { code: 'CONFIRMATION_REQUIRED' },
-    );
-
-    // Create minimal character
+    // Create minimal character (confirm optional in 3.0 operator mode)
     const created = await plane.manageCharacter({
         action: 'create',
         name: 'Lyra',
@@ -718,10 +695,6 @@ test('Domain 4: st.preset.manage (restore/export) & reasoning_effort / show_thou
     assert.ok(!exportText.includes('sk-should-be-stripped-on-export'));
 
     // 2. Restore via /api/presets/restore -> snapshot -> /api/presets/save + optional selectActive
-    await assert.rejects(
-        presetsPlane.managePreset({ action: 'restore', apiId: 'openai', name: 'Default' }),
-        { code: 'CONFIRMATION_REQUIRED' },
-    );
     const restored = await presetsPlane.managePreset({
         action: 'restore',
         apiId: 'openai',
@@ -835,13 +808,9 @@ test('Domain 5: st.theme.manage (list/save/delete/apply with sensitive-key & CSS
     assert.equal(listed.activeTheme, 'Nora Mobile Comfort');
     assert.deepEqual(listed.themes, ['Nora Mobile Comfort']);
 
-    // 2. save theme rejects missing confirm, sensitive keys, and unsafe CSS
+    // 2. save theme rejects sensitive keys and unsafe CSS (confirm optional in 3.0 operator mode)
     await assert.rejects(
-        plane.manageTheme({ action: 'save', name: 'Midnight', theme: { font_scale: 1.2 } }),
-        { code: 'CONFIRMATION_REQUIRED' },
-    );
-    await assert.rejects(
-        plane.manageTheme({ action: 'save', name: 'LeakTheme', theme: { api_key: 'sk-123456' }, confirm: true }),
+        plane.manageTheme({ action: 'save', name: 'LeakTheme', theme: { api_key: 'sk-123456' } }),
         { code: 'NORA_SENSITIVE_FIELD_DENIED' },
     );
     await assert.rejects(
@@ -950,6 +919,17 @@ test('Stdio MCP policy gate: read-only allows st.theme.manage(list) & blocks mut
             res.end(JSON.stringify({ settings: JSON.stringify({ power_user: { theme: 'Default' } }) }));
             return;
         }
+        if (req.url === '/api/themes/save') {
+            const chunks = [];
+            req.on('data', (c) => chunks.push(c));
+            req.on('end', async () => {
+                const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+                await fs.writeFile(path.join(userDataRoot, 'themes', `${payload.name}.json`), JSON.stringify(payload));
+                res.writeHead(200, { 'Content-Type': 'text/plain' });
+                res.end('ok');
+            });
+            return;
+        }
         res.writeHead(404, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: 'not found' }));
     });
@@ -996,17 +976,11 @@ test('Stdio MCP policy gate: read-only allows st.theme.manage(list) & blocks mut
     assert.equal(roSaveBody.code, 'NORA_READ_ONLY_DENIED');
 
     const opClient = await startClient('operator');
-    for (const [toolName, args] of [
-        ['st.worldbook.settings_update', { world_info_depth: 4 }],
-        ['st.worldbook.manage', { action: 'duplicate', book: 'Realm', newName: 'Copy' }],
-        ['st.tag.manage', { action: 'create', name: 'Test' }],
-        ['st.character.manage', { action: 'create', name: 'Hero' }],
-        ['st.preset.manage', { action: 'export', name: 'Default' }],
-        ['st.theme.manage', { action: 'save', name: 'Theme1', theme: { font_scale: 1.1 } }],
-    ]) {
-        const res = await opClient.callTool({ name: toolName, arguments: args });
-        const body = JSON.parse(res.content[0].text);
-        assert.equal(body.ok, false, `${toolName} must fail without confirm: true`);
-        assert.equal(body.code, 'CONFIRMATION_REQUIRED', `${toolName} must return CONFIRMATION_REQUIRED`);
-    }
+    const opSaveRes = await opClient.callTool({
+        name: 'st.theme.manage',
+        arguments: { action: 'save', name: 'Theme1', theme: { font_scale: 1.1 } },
+    });
+    const opSaveBody = JSON.parse(opSaveRes.content[0].text);
+    assert.equal(opSaveBody.ok, true, `operator write must succeed without confirm: ${JSON.stringify(opSaveBody)}`);
+    assert.ok(opSaveBody.preEditSnapshot?.path, 'operator write must capture pre-edit rolling snapshot');
 });

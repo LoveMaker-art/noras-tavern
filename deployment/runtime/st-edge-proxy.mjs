@@ -287,6 +287,156 @@ if(document.readyState==="loading"){
 // links as remote AJAX tabs, fetches GET /, and injects a duplicate index.html (#preloader + scripts) into #bg_tabs.
 const JQUERY_UI_TABS_LOCAL_ANCHOR_FIX = `;(function(){try{if(window.jQuery&&jQuery.ui&&jQuery.ui.tabs&&jQuery.ui.tabs.prototype&&!jQuery.ui.tabs.prototype.__noraLocalFix){var orig=jQuery.ui.tabs.prototype._isLocal;if(typeof orig==="function"){jQuery.ui.tabs.prototype._isLocal=function(anchor){try{var raw=anchor&&anchor.getAttribute&&anchor.getAttribute("href");if(raw&&raw.charAt(0)==="#")return true;}catch(e){}return orig.apply(this,arguments);};jQuery.ui.tabs.prototype.__noraLocalFix=true;}}}catch(e){}})();`;
 
+// Non-blocking passive reload pill shown below #top-bar ONLY when the user returns to an already-open tab
+// after Nora completed a reloadRequired:true st-mcp write in the background.
+// Hard invariants: zero polling, zero SSE, zero /api/settings/save interception, zero auto location.reload().
+const RELOAD_NOTICE_STYLE = `<style id="nora-edge-reload-notice-style">
+#nora-edge-reload-pill{position:fixed;left:50%;transform:translateX(-50%);top:calc(var(--topBarBlockSize,40px) + 8px);z-index:99990;display:inline-flex;align-items:center;gap:10px;max-width:calc(100vw - 24px);padding:6px 10px 6px 14px;border-radius:999px;background:rgba(30,30,34,0.92);color:#f4f4f6;border:1px solid rgba(255,255,255,0.16);box-shadow:0 6px 20px rgba(0,0,0,0.32);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);font:400 13px/1.35 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;box-sizing:border-box}
+#nora-edge-reload-pill .nora-edge-reload-text{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#nora-edge-reload-pill .nora-edge-reload-btn{flex-shrink:0;border:0;border-radius:999px;padding:4px 11px;background:#e2a856;color:#1b1610;font:600 12px/1.3 inherit;cursor:pointer}
+#nora-edge-reload-pill .nora-edge-reload-btn:hover{filter:brightness(1.06)}
+#nora-edge-reload-pill .nora-edge-reload-close{flex-shrink:0;border:0;background:transparent;color:rgba(255,255,255,0.72);font:400 16px/1 inherit;padding:2px 4px;cursor:pointer}
+#nora-edge-reload-pill .nora-edge-reload-close:hover{color:#fff}
+</style>`;
+
+const RELOAD_NOTICE_SCRIPT = `<script id="nora-edge-reload-notice">(function(){try{
+if(window.__noraEdgeReloadNoticeLoaded)return;window.__noraEdgeReloadNoticeLoaded=1;
+var THROTTLE_MS=1500;
+function readRevCookie(){
+  try{
+    var raw=String((document&&document.cookie)||"");
+    if(!raw)return null;
+    var parts=raw.split(";");
+    for(var i=0;i<parts.length;i++){
+      var idx=parts[i].indexOf("=");
+      if(idx<=0)continue;
+      if(parts[i].slice(0,idx).trim()==="nora_mcp_rev"){
+        var val=parts[i].slice(idx+1).trim();
+        if(/^\\d+$/.test(val)){
+          var n=Number(val);
+          if(isFinite(n)&&n>=0)return Math.floor(n);
+        }
+      }
+    }
+  }catch(e){}
+  return null;
+}
+function getLocaleCopy(){
+  var qLang="",savedLang="";
+  try{qLang=String(new URLSearchParams((location&&location.search)||"").get("lang")||"");}catch(e){}
+  try{savedLang=String((typeof localStorage!=="undefined"&&localStorage&&localStorage.getItem("language"))||"");}catch(e){}
+  var eff=(savedLang||qLang||(navigator&&navigator.language)||"").toLowerCase().replace("_","-");
+  if(eff.indexOf("zh-tw")===0||eff.indexOf("zh-hk")===0||eff.indexOf("zh-mo")===0||eff.indexOf("zh-hant")===0){
+    return {text:"諾拉已更新酒館設定",btn:"立即重新整理",close:"關閉"};
+  }
+  if(eff.indexOf("zh")===0){
+    return {text:"诺拉已更新酒馆配置",btn:"立即刷新",close:"关闭"};
+  }
+  return {text:"Nora updated tavern settings",btn:"Reload now",close:"Dismiss"};
+}
+var baselineRev=readRevCookie();
+var dismissedRev=0;
+var latestRev=baselineRev!==null?baselineRev:0;
+var lastCheckAt=0;
+var inFlight=false;
+function removePill(){
+  try{
+    var el=document.getElementById("nora-edge-reload-pill");
+    if(el){
+      if(typeof el.remove==="function")el.remove();
+      else if(el.parentNode&&typeof el.parentNode.removeChild==="function")el.parentNode.removeChild(el);
+    }
+  }catch(e){}
+}
+function showPill(rev){
+  try{
+    var host=document.body||document.documentElement;
+    if(!host||!document.createElement)return;
+    var existing=document.getElementById("nora-edge-reload-pill");
+    if(existing)return;
+    var copy=getLocaleCopy();
+    var pill=document.createElement("div");
+    pill.id="nora-edge-reload-pill";
+    if(typeof pill.setAttribute==="function"){
+      pill.setAttribute("id","nora-edge-reload-pill");
+      pill.setAttribute("role","status");
+      pill.setAttribute("aria-live","polite");
+    }
+    try{
+      var topBar=document.getElementById("top-bar");
+      if(topBar&&typeof topBar.getBoundingClientRect==="function"){
+        var rect=topBar.getBoundingClientRect();
+        if(rect&&isFinite(rect.bottom)&&rect.bottom>0){
+          pill.style.top=Math.round(rect.bottom+8)+"px";
+        }
+      }
+    }catch(e){}
+    var span=document.createElement("span");
+    span.className="nora-edge-reload-text";
+    span.textContent=copy.text;
+    var btn=document.createElement("button");
+    btn.className="nora-edge-reload-btn";
+    if(typeof btn.setAttribute==="function")btn.setAttribute("type","button");
+    btn.textContent=copy.btn;
+    btn.addEventListener("click",function(){
+      try{if(window.location&&typeof window.location.reload==="function")window.location.reload();else if(location&&typeof location.reload==="function")location.reload();}catch(e){}
+    });
+    var closeBtn=document.createElement("button");
+    closeBtn.className="nora-edge-reload-close";
+    if(typeof closeBtn.setAttribute==="function"){
+      closeBtn.setAttribute("type","button");
+      closeBtn.setAttribute("aria-label",copy.close);
+    }
+    closeBtn.textContent="\\u00d7";
+    closeBtn.addEventListener("click",function(){
+      dismissedRev=Math.max(dismissedRev,latestRev,rev);
+      removePill();
+    });
+    pill.appendChild(span);
+    pill.appendChild(btn);
+    pill.appendChild(closeBtn);
+    host.appendChild(pill);
+  }catch(e){}
+}
+function checkRev(silent){
+  try{
+    if(inFlight)return;
+    var now=Date.now();
+    if(!silent&&lastCheckAt>0&&(now-lastCheckAt)<THROTTLE_MS)return;
+    var fn=(typeof window.fetch==="function"?window.fetch:(typeof fetch==="function"?fetch:null));
+    if(!fn)return;
+    lastCheckAt=now;
+    inFlight=true;
+    Promise.resolve(fn("/__nora_edge/rev",{cache:"no-store",credentials:"same-origin"})).then(function(res){
+      if(!res||!res.ok)return null;
+      return res.json();
+    }).then(function(data){
+      inFlight=false;
+      if(!data||typeof data!=="object")return;
+      var rev=Number(data.rev);
+      if(!isFinite(rev)||rev<0)return;
+      rev=Math.floor(rev);
+      if(rev>latestRev)latestRev=rev;
+      if(baselineRev===null){
+        baselineRev=rev;
+        return;
+      }
+      if(!silent&&rev>Math.max(baselineRev,dismissedRev)){
+        showPill(rev);
+      }
+    },function(){inFlight=false;});
+  }catch(e){inFlight=false;}
+}
+document.addEventListener("visibilitychange",function(){
+  if(document.visibilityState==="visible")checkRev(false);
+});
+window.addEventListener("focus",function(){checkRev(false);});
+window.addEventListener("pageshow",function(){checkRev(false);});
+if(baselineRev===null){
+  checkRev(true);
+}
+}catch(e){}})();</script>`;
+
 function buildBootTelemetryScript(bootPackPath, cacheTag) {
   const packLiteral = JSON.stringify(bootPackPath || "");
   const tagLiteral = JSON.stringify(cacheTag || "");
@@ -412,7 +562,7 @@ try{
 }catch(e){}
 try{if(typeof ofetch==="function"){window.fetch=function(inp,init){
   var u=typeof inp==="string"?inp:(inp&&inp.url)||"";var cp=cleanPath(u);
-  if(cp==="/__nora_edge/telemetry")return ofetch.apply(this,arguments);
+  if(cp==="/__nora_edge/telemetry"||cp==="/__nora_edge/rev")return ofetch.apply(this,arguments);
   var m=String((init&&init.method)||(inp&&inp.method)||"GET").toUpperCase();
   if(bootActive&&m!=="GET"&&cp.indexOf("/api/")===0&&!READ_ONLY_POSTS[cp]){if(cp==="/api/settings/save"){delete bootCache[cacheKey("POST","/api/settings/get","")];}else{clearBootCache();}}
   if(m==="GET"&&!hasQueryStr(u)&&isPackEligible(cp)){
@@ -1004,6 +1154,7 @@ const SEED_URL=${seedUrlLiteral};
 const SEED_MARKER="/__nora_edge/sw-seeded";
 function isCacheable(p){
   if(p==="/css/user.css")return false;
+  if(p==="/__nora_edge/rev")return false;
   if(p.startsWith("/scripts/extensions/third-party/"))return false;
   if(p.startsWith("/__nora_edge/boot.")||p.startsWith("/__nora_edge/libs.")||p.startsWith("/__nora_edge/boot-pack."))return true;
   if(p==="/script.js"||p==="/lib.js"||p==="/style.css")return true;
@@ -1317,7 +1468,7 @@ export function buildEdgeBundle(stRoot, { configPath = null } = {}) {
   const swVariants = precompress(swScript, true);
 
   const telemetryScript = buildBootTelemetryScript(bootPackPath, cacheTag);
-  transformedHead = `${transformedHead}\n    ${INSTANT_PRELOADER_STYLE}\n    ${MOBILE_SAFE_AREA_STYLE}\n    ${MOBILE_SAFE_AREA_SCRIPT}\n    ${telemetryScript}\n    ${preloadTags}\n`;
+  transformedHead = `${transformedHead}\n    ${INSTANT_PRELOADER_STYLE}\n    ${MOBILE_SAFE_AREA_STYLE}\n    ${MOBILE_SAFE_AREA_SCRIPT}\n    ${RELOAD_NOTICE_STYLE}\n    ${RELOAD_NOTICE_SCRIPT}\n    ${telemetryScript}\n    ${preloadTags}\n`;
   const finalHtml = `${transformedHead}${transformedBody}`;
   const htmlVariants = precompress(finalHtml, true);
 
@@ -1427,6 +1578,41 @@ function decodeUpstreamBuffer(wireBuf, contentEncoding, maxBytes) {
   }
 }
 
+function inferReloadRevPath({ reloadRevPath, configPath, dataRoot }) {
+  if (reloadRevPath) return path.resolve(reloadRevPath);
+  if (configPath) {
+    const cfgDir = path.dirname(path.resolve(configPath));
+    const stateRoot = (path.basename(cfgDir) === "vanilla-st-runtime" || path.basename(cfgDir) === "native-runtime")
+      ? path.dirname(cfgDir)
+      : cfgDir;
+    return path.join(stateRoot, "logs", "mcp-reload-rev.json");
+  }
+  if (dataRoot) {
+    const resolvedData = path.resolve(dataRoot);
+    const stateRoot = (path.basename(resolvedData) === "vanilla-st" || path.basename(resolvedData) === "native")
+      ? path.dirname(resolvedData)
+      : resolvedData;
+    return path.join(stateRoot, "logs", "mcp-reload-rev.json");
+  }
+  return null;
+}
+
+function readMcpReloadRev(revFilePath) {
+  if (!revFilePath) return 0;
+  try {
+    const stat = fs.lstatSync(revFilePath);
+    if (!stat.isFile() || stat.isSymbolicLink()) return 0;
+    const parsed = JSON.parse(fs.readFileSync(revFilePath, "utf8"));
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const rev = Number(parsed.rev);
+      if (Number.isFinite(rev) && rev > 0) return Math.floor(rev);
+    }
+    return 0;
+  } catch {
+    return 0;
+  }
+}
+
 export function createEdgeProxyServer({
   stRoot,
   upstreamHost = "127.0.0.1",
@@ -1434,10 +1620,12 @@ export function createEdgeProxyServer({
   configPath = null,
   dataRoot = null,
   telemetryLogPath = null,
+  reloadRevPath = null,
   telemetry = null,
   telemetryOptions = null,
 }) {
   const bundle = buildEdgeBundle(stRoot, { configPath });
+  const resolvedReloadRevPath = inferReloadRevPath({ reloadRevPath, configPath, dataRoot });
   const resolvedTelemetryPath = telemetryLogPath
     || (configPath ? path.join(path.dirname(path.resolve(configPath)), "logs", "edge-telemetry.jsonl") : null);
   const resolvedInstallRoot = stRoot && path.basename(path.dirname(path.resolve(stRoot))) === "apps"
@@ -2010,6 +2198,22 @@ export function createEdgeProxyServer({
       }
 
       if (method === "GET" || method === "HEAD") {
+        // 0. Passive reload revision endpoint (only when auth is disabled; strictly no-store)
+        if (!bundle.authEnabled && urlPath === "/__nora_edge/rev") {
+          const rev = readMcpReloadRev(resolvedReloadRevPath);
+          const body = Buffer.from(JSON.stringify({ rev }), "utf8");
+          res.writeHead(200, {
+            "Content-Type": "application/json; charset=utf-8",
+            "Content-Length": String(body.length),
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+            "X-Nora-Edge": "reload-rev",
+          });
+          if (method === "HEAD") res.end();
+          else res.end(body);
+          return;
+        }
+
         // 1. Serve bundled boot CSS from memory
         if (bundle.bootCssPath && urlPath === bundle.bootCssPath && bundle.bootCssVariants) {
           const chosen = selectEncoding(req.headers["accept-encoding"], bundle.bootCssVariants);
@@ -2129,12 +2333,16 @@ export function createEdgeProxyServer({
             "X-Nora-Edge": `html;css=${bundle.bundledCssCount};preload=${bundle.modulePreloadCount}`,
           };
           if (chosen.encoding) headers["Content-Encoding"] = chosen.encoding;
+          const setCookies = [];
           if (prevVer !== bundle.stVersion) {
-            headers["Set-Cookie"] = `nora_st_ver=${encodeURIComponent(bundle.stVersion)}; Path=/; SameSite=Lax`;
+            setCookies.push(`nora_st_ver=${encodeURIComponent(bundle.stVersion)}; Path=/; SameSite=Lax`);
             if (prevVer) {
               headers["Clear-Site-Data"] = '"cache"';
             }
           }
+          const currentRev = readMcpReloadRev(resolvedReloadRevPath);
+          setCookies.push(`nora_mcp_rev=${currentRev}; Path=/; SameSite=Lax`);
+          headers["Set-Cookie"] = setCookies;
           res.writeHead(200, headers);
           if (method === "HEAD") res.end();
           else res.end(chosen.body);

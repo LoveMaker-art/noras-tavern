@@ -42,19 +42,18 @@ class UpdaterSkillMigrationTests(unittest.TestCase):
         return {p.relative_to(self.home).as_posix(): p.read_bytes()
                 for p in self.home.rglob("*") if p.is_file() and not p.is_symlink()}
 
-    def test_fresh_install_has_one_default_identity_and_callable_old_path(self):
+    def test_fresh_install_has_one_default_identity_and_no_legacy_updater_shell(self):
         first_install.install_skills(self.home, self.prepared)
         skills = self.home / "skills"
         self.assertTrue((skills / NEW / "SKILL.md").is_file())
-        self.assertFalse((skills / OLD / "SKILL.md").exists())
+        self.assertFalse((skills / OLD).exists())
         self.assertEqual((skills / NEW / "scripts/update.py").read_bytes(),
                          (ROOT / "ops/skills" / NEW / "scripts/update.py").read_bytes())
         original = self.snapshot()
-        for name in (NEW, OLD):
-            result = subprocess.run([sys.executable, "-B", str(skills / name / "scripts/update.py"), "--apply"],
-                                    capture_output=True, text=True, env={**os.environ, "HERMES_HOME": str(self.home)})
-            self.assertEqual(result.returncode, 1)
-            self.assertIn("授权", json.loads(result.stdout)["error"])
+        result = subprocess.run([sys.executable, "-B", str(skills / NEW / "scripts/update.py"), "--apply"],
+                                capture_output=True, text=True, env={**os.environ, "HERMES_HOME": str(self.home)})
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("授权", json.loads(result.stdout)["error"])
         self.assertEqual(self.snapshot(), original)
 
     def test_official_legacy_migrates_without_touching_task_history_or_models(self):
@@ -64,10 +63,10 @@ class UpdaterSkillMigrationTests(unittest.TestCase):
         task.write_text('{"requestId":"original-task","status":"recovering"}')
         config = (self.home / "config.yaml").read_bytes()
         first_install.install_skills(self.home, self.prepared)
-        self.assertFalse((self.home / "skills" / OLD / "SKILL.md").exists())
+        self.assertFalse((self.home / "skills" / OLD).exists())
+        self.assertTrue((self.home / "skills" / NEW / "SKILL.md").is_file())
         self.assertEqual(task.read_text(), '{"requestId":"original-task","status":"recovering"}')
         self.assertEqual((self.home / "config.yaml").read_bytes(), config)
-        self.assertEqual(INSTALLER.tree_hashes(self.home / "skills" / OLD), INSTALLER.tree_hashes(self.prepared[OLD]))
 
     def test_new_custom_old_custom_and_extra_files_refuse_before_any_skill_write(self):
         for relative in (OLD, NEW):
@@ -140,14 +139,15 @@ class UpdaterSkillMigrationTests(unittest.TestCase):
     def test_interrupted_migration_restores_both_names_with_existing_transaction(self):
         self.legacy()
         original = self.snapshot()
-        prepared = {name: self.prepared[name] for name in (NEW, OLD)}
+        prepared = {NEW: self.prepared[NEW]}
         tavern = self.base / 'tavern'
         with patch.dict(os.environ, {'NORA_INSTALLER_DIRECTORY': str(self.base / 'installer')}):
             journal = first_install.FirstInstallJournal.create(self.base, self.home, tavern)
-            journal.prepare({'hermes': [self.home / 'skills' / name for name in prepared], 'tavern': []}, manifest={})
+            journal.prepare({'hermes': [self.home / 'skills' / NEW, self.home / 'skills' / OLD], 'tavern': []}, manifest={})
             journal.checkpoint('apply', 'intent')
             first_install.install_skills(self.home, prepared, journal)
-            self.assertFalse((self.home / 'skills' / OLD / 'SKILL.md').exists())
+            self.assertFalse((self.home / 'skills' / OLD).exists())
+            self.assertTrue((self.home / 'skills' / NEW / 'SKILL.md').is_file())
             result = first_install.resume_first_install(journal.file, stop=lambda: {'offline': True})
         self.assertEqual(result['status'], 'restored')
         self.assertEqual(self.snapshot(), original)

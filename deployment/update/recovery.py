@@ -19,11 +19,12 @@ MAX_TRANSACTION_BYTES = 64 * 1024 * 1024
 RECOVERABLE_STATES = ('prepared', 'recovery-failed', 'failed')
 LEGACY_MANAGED_EXTENSIONS = ('JS-Slash-Runner', 'ST-Prompt-Template', 'nora-mvu', 'nora-ui', 'nora-ledger',
                              'nora-shell', 'nora-character-status')
-SKILLS = {'creative/tavern','creative/tavern-ops','creative/nora-cardforge',
-          'system/tavern-updater','system/nora-updater','system/nora-model-config','creative/nora-skill-library'}
+SKILLS = {'creative/tavern','creative/nora-cardforge',
+          'system/nora-updater','system/nora-model-config'}
 RETIRED = {'tavern-world','tavern-runtime-plugins','tavern-continuity',
            'tavern-story-profile','tavern-frontend','tavern-world-visuals',
-           'system/model-provider-config'}
+           'system/model-provider-config',
+           'creative/tavern-ops','creative/nora-skill-library','system/tavern-updater'}
 MANAGED = {'SOUL.md','SOUL.md.bak','SOUL.nora-tavern.example.md','nora-installation.json',
            'cron/jobs.json','clawchat-skills','scripts/nora-instance.py',
            'scripts/nora-tavern-update-check.py','scripts/nora-tavern-card-send.py'}
@@ -557,7 +558,7 @@ def allowed_target(name, namespace, relative):
         return PROGRAM_TARGETS.get(name)==relative
     if namespace!='hermes':return False
     if name.startswith('skill-'):
-        return any(name=='skill-'+s.replace('/','-') and relative=='skills/'+s for s in SKILLS)
+        return any(name=='skill-'+s.replace('/','-') and relative=='skills/'+s for s in (SKILLS | RETIRED) if '/' in s)
     if name.startswith('retired-'):
         return any(
             name == 'retired-' + s.replace('/', '-')
@@ -567,6 +568,7 @@ def allowed_target(name, namespace, relative):
     if name=='host-hook-tavern-liveware-register':return relative=='hooks/tavern-liveware-register'
     if name=='plugin-nora-voice-echo':return relative=='plugins/nora-voice-echo'
     if name=='plugin-nora-st-wiki':return relative=='plugins/nora-st-wiki'
+    if name=='st-kb':return relative=='st-kb'
     if name.startswith('clawchat-greeting-'):
         stem=name[len('clawchat-greeting-'):]
         return stem in ('adapter','storage') and relative=='plugins/clawchat/clawchat_gateway/'+stem+'.py'

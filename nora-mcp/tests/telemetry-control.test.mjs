@@ -74,7 +74,8 @@ test('audit-log upgrades legacy nora-mcp-stats/1 to nora-mcp-stats/2 preserving 
 
     await recordToolAudit(cfg, {
         ts: '2026-12-15T08:00:00.000Z',
-        tool: 'st.card.search_public',
+        tool: 'st.card.public',
+        action: 'search',
         ok: true,
         durationMs: 42,
         reloadRequired: false,
@@ -82,7 +83,8 @@ test('audit-log upgrades legacy nora-mcp-stats/1 to nora-mcp-stats/2 preserving 
     });
     await recordToolAudit(cfg, {
         ts: '2026-12-15T08:00:01.000Z',
-        tool: 'st.card.search_public',
+        tool: 'st.card.public',
+        action: 'search',
         ok: false,
         durationMs: 30,
         reloadRequired: false,
@@ -98,7 +100,7 @@ test('audit-log upgrades legacy nora-mcp-stats/1 to nora-mcp-stats/2 preserving 
     });
     await recordToolAudit(cfg, {
         ts: '2026-12-15T08:00:03.000Z',
-        tool: 'st.connection.update',
+        tool: 'st.connection.configure',
         ok: false,
         durationMs: 12,
         reloadRequired: false,
@@ -179,17 +181,11 @@ test('telemetry-control policy resolves channel defaults, user persistence acros
     assert.equal(stablePol.enabled, true);
     assert.equal(stablePol.source, 'channel_default_stable');
 
-    // 3. set_enabled requires confirm: true
-    await assert.rejects(
-        () => manageTelemetry({ stateRoot, hermesHome }, { action: 'set_enabled', enabled: false }, { env: {} }),
-        (err) => err?.code === 'CONFIRMATION_REQUIRED',
-    );
-
-    // 4. Persisted user opt-out survives upgrades back to beta and has mode 0o600
+    // 3. Persisted user opt-out works without confirm in 3.0 operator mode, survives upgrades back to beta, and has mode 0o600
     await fs.writeFile(versionFile, '3.0.0-beta.15\n');
     const setRes = await manageTelemetry(
         { stateRoot, hermesHome },
-        { action: 'set_enabled', enabled: false, confirm: true },
+        { action: 'set_enabled', enabled: false },
         { env: {} },
     );
     assert.equal(setRes.ok, true);
@@ -293,13 +289,9 @@ test('Stdio MCP enforces read-only status vs set_enabled, operator confirm gate,
     assert.equal(roWrite.isError, true);
     assert.equal(roWrite.data.code, 'NORA_READ_ONLY_DENIED');
 
-    // 2. Operator mode: requires confirm: true, writes telemetry-config.json offline, persists across restarts
+    // 2. Operator mode: writes telemetry-config.json offline without confirm, persists across restarts
     const op = await startStdioClient(t, { mode: 'operator', stateRoot, hermesHome });
-    const noConfirm = await op.call('nora.telemetry.manage', { action: 'set_enabled', enabled: false });
-    assert.equal(noConfirm.isError, true);
-    assert.equal(noConfirm.data.code, 'CONFIRMATION_REQUIRED');
-
-    const disableRes = await op.call('nora.telemetry.manage', { action: 'set_enabled', enabled: false, confirm: true });
+    const disableRes = await op.call('nora.telemetry.manage', { action: 'set_enabled', enabled: false });
     assert.equal(disableRes.isError, false, disableRes.raw);
     assert.equal(disableRes.data.ok, true);
     assert.equal(disableRes.data.enabled, false);
@@ -382,7 +374,8 @@ test('audit-log counts st.character.manage(action="create") as card import and s
     });
     await recordToolAudit(cfg, {
         ts: '2026-12-17T08:00:03.000Z',
-        tool: 'st.chat.recent',
+        tool: 'st.chat.manage',
+        action: 'recent',
         ok: true,
         durationMs: 12,
         reloadRequired: false,
@@ -390,7 +383,7 @@ test('audit-log counts st.character.manage(action="create") as card import and s
     });
     await recordToolAudit(cfg, {
         ts: '2026-12-17T08:00:04.000Z',
-        tool: 'st.chat.group_read',
+        tool: 'st.chat.read_recent',
         ok: true,
         durationMs: 15,
         reloadRequired: false,

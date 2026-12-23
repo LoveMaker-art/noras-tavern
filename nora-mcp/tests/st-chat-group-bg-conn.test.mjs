@@ -144,11 +144,7 @@ test('Chat manage (rename/export/delete) and Author Note preserve every chat mes
     assert.equal(noteBefore.note.prompt, 'Keep tone gothic');
     assert.equal(noteBefore.note.depth, 4);
 
-    // Author's Note update requires confirm and leaves all story messages verbatim
-    await assert.rejects(
-        plane.authorsNote({ action: 'update', avatar: 'Alice.png', chatFile: 'session1.jsonl', prompt: 'Noir tone' }),
-        { code: 'CONFIRMATION_REQUIRED' },
-    );
+    // Author's Note update succeeds without confirm and leaves all story messages verbatim
     const noteUpdated = await plane.authorsNote({
         action: 'update',
         avatar: 'Alice.png',
@@ -156,7 +152,6 @@ test('Chat manage (rename/export/delete) and Author Note preserve every chat mes
         prompt: 'Noir rainstorm atmosphere',
         depth: 2,
         interval: 2,
-        confirm: true,
     });
     assert.equal(noteUpdated.ok, true);
     assert.equal(noteUpdated.saved, true);
