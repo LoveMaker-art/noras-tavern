@@ -195,8 +195,28 @@ test('Stdio MCP hides all 51 retired 1.x legacy tools in vanilla-st operator mod
     };
 
     const vanillaClient = await startClient('vanilla-st');
-    const vanillaTools = (await vanillaClient.listTools()).tools.map((item) => item.name);
+    const vanillaToolDefs = (await vanillaClient.listTools()).tools;
+    const vanillaTools = vanillaToolDefs.map((item) => item.name);
     assert.equal(vanillaTools.length, 97, 'vanilla-st operator must expose exactly 97 active tools (90 st.* + 7 nora.*)');
+
+    const appearanceUpdateTool = vanillaToolDefs.find((item) => item.name === 'st.appearance.update');
+    assert.ok(appearanceUpdateTool, 'st.appearance.update must be registered in vanilla-st operator mode');
+    assert.match(
+        appearanceUpdateTool.description || '',
+        /:root\s*\{\s*--nora-safe-bottom-override:\s*52px;\s*\}/,
+        'st.appearance.update tool description must expose :root { --nora-safe-bottom-override: 52px; }',
+    );
+    assert.match(appearanceUpdateTool.description || '', /0px/);
+    assert.match(appearanceUpdateTool.description || '', /#chat \.mes_text/);
+    const customCssSchema = appearanceUpdateTool.inputSchema?.properties?.customCss;
+    assert.ok(customCssSchema && typeof customCssSchema.description === 'string', 'customCss schema must carry a description');
+    assert.match(
+        customCssSchema.description,
+        /:root\s*\{\s*--nora-safe-bottom-override:\s*52px;\s*\}/,
+        'customCss parameter description must expose :root { --nora-safe-bottom-override: 52px; }',
+    );
+    assert.match(customCssSchema.description, /0px/);
+    assert.match(customCssSchema.description, /#chat \.mes_text/);
     for (const retired of [
         'nora.world.list', 'nora.world.import', 'nora.story.progress', 'nora.story.card',
         'nora.ledger.status', 'nora.backup.list', 'nora.library.list', 'nora.control.execute',

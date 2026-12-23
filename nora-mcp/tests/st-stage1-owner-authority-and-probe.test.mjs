@@ -314,6 +314,171 @@ test('Stage 1.6 (2): st.character.manage(action: enable_card_runtime) supports a
     assert.ok(settings.extension_settings.tavern_helper.script.popuped.characters.includes('TupleScriptCard.png'));
 });
 
+test('Regression: st.character.manage(action: enable_card_runtime, all: true) hydrates ST 1.19.1 shallow:true /api/characters/all entries with bounded concurrency', async (t) => {
+    const { StCharacterWorldbookPlane } = await import('../dist/st/character-worldbook-plane.js');
+
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'st-shallow-card-runtime-')));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+
+    const fullCards = [
+        {
+            avatar: 'HeavyRegex.png',
+            name: 'Heavy Regex',
+            first_mes: 'Opening',
+            data: {
+                name: 'Heavy Regex',
+                first_mes: 'Opening',
+                extensions: {
+                    fav: false,
+                    world: '',
+                    regex_scripts: [{ id: 'r1', scriptName: 'StatusUI', findRegex: '/<s>/', replaceString: '<div>UI</div>', disabled: false }],
+                },
+            },
+        },
+        {
+            avatar: 'HelperCard.png',
+            name: 'Helper Card',
+            first_mes: 'Welcome',
+            data: {
+                name: 'Helper Card',
+                first_mes: 'Welcome',
+                extensions: {
+                    fav: false,
+                    world: '',
+                    tavern_helper: {
+                        scripts: [{ type: 'script', value: { id: 's1', name: 'HUD', enabled: true, content: 'console.log(1)' } }],
+                    },
+                },
+            },
+        },
+        {
+            avatar: 'ExternalWebapp.png',
+            name: 'External Webapp',
+            first_mes: '<iframe src="https://raw.githubusercontent.com/example/card-app/main/index.html"></iframe>',
+            data: {
+                name: 'External Webapp',
+                first_mes: '<iframe src="https://raw.githubusercontent.com/example/card-app/main/index.html"></iframe>',
+                extensions: { fav: false, world: '' },
+            },
+        },
+        {
+            avatar: 'PlainDialog.png',
+            name: 'Plain Dialog',
+            first_mes: 'Just a regular text opening with no scripts or regex.',
+            data: {
+                name: 'Plain Dialog',
+                first_mes: 'Just a regular text opening with no scripts or regex.',
+                extensions: { fav: false, world: '' },
+            },
+        },
+        {
+            avatar: 'StrippedNoFlag.png',
+            name: 'Stripped No Flag',
+            first_mes: 'Hello',
+            data: {
+                name: 'Stripped No Flag',
+                first_mes: 'Hello',
+                extensions: {
+                    fav: false,
+                    world: '',
+                    regex_scripts: [{ id: 'r2', scriptName: 'Compact', findRegex: '/a/', replaceString: '<b>a</b>', disabled: false }],
+                },
+            },
+        },
+    ];
+
+    // Mirrors real ST 1.19.1 toShallow(character): shallow:true + non-empty shallow data object stripped of regex_scripts/tavern_helper/first_mes/alternate_greetings
+    const shallowAll = fullCards.map((c) => ({
+        ...(c.avatar === 'StrippedNoFlag.png' ? {} : { shallow: true }),
+        name: c.name,
+        avatar: c.avatar,
+        tags: [],
+        data: {
+            name: c.name,
+            character_version: '',
+            creator: '',
+            creator_notes: '',
+            tags: [],
+            extensions: {
+                fav: false,
+                world: '',
+            },
+        },
+    }));
+
+    let settingsSaveCount = 0;
+    let getCallCount = 0;
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let settings = {
+        extension_settings: {
+            character_allowed_regex: [],
+            tavern_helper: {
+                script: {
+                    enabled: { global: true, characters: [] },
+                    popuped: { characters: [] },
+                },
+            },
+        },
+    };
+
+    const fakeHttp = {
+        async get(route) {
+            if (route === '/api/extensions/discover') return [{ name: 'third-party/JS-Slash-Runner' }];
+            return [];
+        },
+        async post(route, body) {
+            if (route === '/api/characters/all') return structuredClone(shallowAll);
+            if (route === '/api/characters/get') {
+                getCallCount += 1;
+                inFlight += 1;
+                maxInFlight = Math.max(maxInFlight, inFlight);
+                await new Promise((resolve) => setTimeout(resolve, 15));
+                inFlight -= 1;
+                const found = fullCards.find((c) => c.avatar === body.avatar_url);
+                if (!found) throw new Error('Not found');
+                return structuredClone(found);
+            }
+            if (route === '/api/settings/get') return { settings: JSON.stringify(settings) };
+            if (route === '/api/settings/save') {
+                settingsSaveCount += 1;
+                settings = structuredClone(body);
+                return { ok: true };
+            }
+            if (route === '/api/groups/all') return [];
+            throw new Error(`Unexpected POST ${route}`);
+        },
+    };
+
+    const plane = new StCharacterWorldbookPlane({ userDataRoot: root, stateRoot: root, uploadRoot: root }, fakeHttp);
+    const allRes = await plane.manageCharacter({
+        action: 'enable_card_runtime',
+        all: true,
+        confirm: true,
+    });
+
+    assert.equal(allRes.ok, true);
+    assert.equal(allRes.mode, 'all');
+    assert.equal(allRes.scannedCount, 5);
+    assert.equal(allRes.changed, true);
+    assert.equal(allRes.authorizedCount, 4);
+    assert.equal(getCallCount, 5, 'All shallow/stripped entries must hydrate full card via /api/characters/get');
+    assert.ok(maxInFlight <= 4, `Hydration concurrency must be bounded to <= 4, saw ${maxInFlight}`);
+    assert.equal(settingsSaveCount, 1, 'all:true must perform a single atomic settings save');
+    assert.deepEqual(
+        allRes.authorizedCharacters.map((c) => c.avatar).sort(),
+        ['ExternalWebapp.png', 'HeavyRegex.png', 'HelperCard.png', 'StrippedNoFlag.png'],
+    );
+    assert.ok(settings.extension_settings.character_allowed_regex.includes('HeavyRegex.png'));
+    assert.ok(settings.extension_settings.character_allowed_regex.includes('ExternalWebapp.png'));
+    assert.ok(settings.extension_settings.character_allowed_regex.includes('StrippedNoFlag.png'));
+    assert.ok(settings.extension_settings.tavern_helper.script.enabled.characters.includes('HelperCard.png'));
+    assert.ok(settings.extension_settings.tavern_helper.script.popuped.characters.includes('HelperCard.png'));
+    assert.ok(settings.extension_settings.tavern_helper.script.enabled.characters.includes('ExternalWebapp.png'));
+    assert.equal(settings.extension_settings.character_allowed_regex.includes('PlainDialog.png'), false);
+    assert.equal(settings.extension_settings.tavern_helper.script.enabled.characters.includes('PlainDialog.png'), false);
+});
+
 test('Stage 1.6 (3): st.connection.get supports includeModels/probe/testGenerate & profileName/profileId with zero plaintext leakage, CF detection, and generateProbe classification', async (t) => {
     const { StChatGroupBgConnPlane } = await import('../dist/st/chat-group-bg-conn-plane.js');
 

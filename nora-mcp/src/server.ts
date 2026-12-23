@@ -344,7 +344,7 @@ server.tool(
 
 server.tool(
   "st.appearance.update",
-  "Whitelist-merge SillyTavern mobile appearance/theme/font/CSS and high-frequency UX switches into power_user without touching model endpoints or extension switches. Requires confirm: true.",
+  "Whitelist-merge SillyTavern mobile appearance/theme/font/CSS and high-frequency UX switches into power_user without touching model endpoints or extension switches. When lifting/adjusting the mobile bottom input bar above system virtual navigation buttons, write ':root { --nora-safe-bottom-override: 52px; }' in customCss (auto-resets to 0px when soft keyboard opens; set 0px to restore) and do not modify #chat .mes_text. Requires confirm: true.",
   {
     themeName: z.string().min(1).max(160).optional(),
     fontScale: z.number().min(0.5).max(2.5).optional(),
@@ -364,7 +364,9 @@ server.tool(
     compactInputArea: z.boolean().optional(),
     hotswapEnabled: z.boolean().optional(),
     sendOnEnter: z.union([z.literal(-1), z.literal(0), z.literal(1)]).optional(),
-    customCss: z.string().max(50000).optional(),
+    customCss: z.string().max(50000).optional().describe(
+      "Safe custom CSS merged into power_user.custom_css. When lifting/adjusting the mobile bottom input bar above system virtual navigation buttons, write ':root { --nora-safe-bottom-override: 52px; }' (auto-resets to 0px when soft keyboard opens; set 0px to restore) and do not modify #chat .mes_text.",
+    ),
     colors: z.record(z.string()).optional(),
     confirm: z.boolean().optional(),
   },

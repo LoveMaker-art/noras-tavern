@@ -467,4 +467,95 @@ provision_vanilla_st_data(
     });
     assert.equal(surgicalPreset.isError, false, JSON.stringify(surgicalPreset.data));
     assert.deepEqual(surgicalPreset.data.promptPatchesApplied, ['main']);
+
+    // === J. Real ST 1.19.1 shallow:true /api/characters/all + st.character.manage(enable_card_runtime, all: true) ===
+    const statusBarCard = await call('st.card.create', {
+        name: '雾港观察员',
+        description: '携带原生状态栏正则的测试角色。',
+        firstMes: '雨点敲在舷窗上。',
+        statusBar: {
+            title: '港务状态',
+            fields: [
+                { label: '体力', initialValue: '100/100' },
+                { label: '雾度', initialValue: '浓雾' },
+            ],
+        },
+        confirm: true,
+    });
+    assert.equal(statusBarCard.isError, false, JSON.stringify(statusBarCard.data));
+    const regexCardAvatar = statusBarCard.data.avatar;
+    assert.equal(regexCardAvatar, '雾港观察员.png');
+
+    // Verify real ST 1.19.1 /api/characters/all returns shallow:true stripped entries
+    const csrfRes = await fetch(`${baseUrl}/csrf-token`);
+    assert.equal(csrfRes.ok, true);
+    const { token: csrfToken } = await csrfRes.json();
+    const cookieHeader = csrfRes.headers.getSetCookie().map((c) => c.split(';', 1)[0]).join('; ');
+    const stHeaders = {
+        'content-type': 'application/json',
+        'x-csrf-token': csrfToken,
+        ...(cookieHeader ? { cookie: cookieHeader } : {}),
+    };
+
+    const allCharsRes = await fetch(`${baseUrl}/api/characters/all`, {
+        method: 'POST',
+        headers: stHeaders,
+        body: JSON.stringify({}),
+    });
+    assert.equal(allCharsRes.ok, true);
+    const allCharsPayload = await allCharsRes.json();
+    const shallowRegexCard = allCharsPayload.find((c) => c.avatar === regexCardAvatar);
+    assert.ok(shallowRegexCard, 'Newly created regex card must appear in /api/characters/all');
+    assert.equal(shallowRegexCard.shallow, true, 'Real ST 1.19.1 /api/characters/all must return shallow:true');
+    assert.equal(shallowRegexCard.data?.extensions?.regex_scripts, undefined, 'Real ST shallow entry strips regex_scripts');
+
+    // Clear character_allowed_regex in real ST so enable_card_runtime(all: true) must re-authorize from scratch
+    const settingsGetRes = await fetch(`${baseUrl}/api/settings/get`, {
+        method: 'POST',
+        headers: stHeaders,
+        body: JSON.stringify({}),
+    });
+    assert.equal(settingsGetRes.ok, true);
+    const settingsEnvelope = await settingsGetRes.json();
+    const rawSettings = typeof settingsEnvelope.settings === 'string'
+        ? JSON.parse(settingsEnvelope.settings)
+        : settingsEnvelope.settings;
+    rawSettings.extension_settings = rawSettings.extension_settings || {};
+    rawSettings.extension_settings.character_allowed_regex = [];
+    const settingsSaveRes = await fetch(`${baseUrl}/api/settings/save`, {
+        method: 'POST',
+        headers: stHeaders,
+        body: JSON.stringify(rawSettings),
+    });
+    assert.equal(settingsSaveRes.ok, true);
+
+    const enableAllRes = await call('st.character.manage', {
+        action: 'enable_card_runtime',
+        all: true,
+        confirm: true,
+    });
+    assert.equal(enableAllRes.isError, false, JSON.stringify(enableAllRes.data));
+    assert.equal(enableAllRes.data.changed, true, `Expected changed:true on real ST shallow all:true: ${JSON.stringify(enableAllRes.data)}`);
+    assert.ok(enableAllRes.data.authorizedCount >= 1, `Expected authorizedCount >= 1: ${JSON.stringify(enableAllRes.data)}`);
+    assert.ok(
+        enableAllRes.data.authorizedCharacters.some((c) => c.avatar === regexCardAvatar && c.regexAllowed === true),
+        `Expected ${regexCardAvatar} in authorizedCharacters: ${JSON.stringify(enableAllRes.data)}`,
+    );
+    assert.equal(
+        enableAllRes.data.authorizedCharacters.some((c) => c.avatar === '沈明澜改.png'),
+        false,
+        'Plain text card without regex/scripts/external frontend must not be allowlisted',
+    );
+
+    const persistedSettings = JSON.parse(await fs.readFile(path.join(userDataRoot, 'settings.json'), 'utf8'));
+    assert.ok(
+        Array.isArray(persistedSettings.extension_settings?.character_allowed_regex)
+        && persistedSettings.extension_settings.character_allowed_regex.includes(regexCardAvatar),
+        `Expected ${regexCardAvatar} persisted in settings.json character_allowed_regex`,
+    );
+    assert.equal(
+        persistedSettings.extension_settings.character_allowed_regex.includes('沈明澜改.png'),
+        false,
+        'Plain text card must not be persisted in character_allowed_regex',
+    );
 });
