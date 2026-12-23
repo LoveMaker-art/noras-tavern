@@ -242,9 +242,18 @@ test("createEdgeProxyServer bundles CSS, accelerates core static assets, invalid
     assert.equal(userCss.body.toString("utf8"), "/* live user css */");
     assert.equal(userCss.headers["x-nora-edge"], undefined);
 
+    const extManifest = await httpRequest({ port: edgePort, reqPath: "/scripts/extensions/third-party/demo-ext/manifest.json" });
+    assert.equal(extManifest.body.toString("utf8"), "/* live third-party */");
+    assert.equal(extManifest.headers["x-nora-edge"], undefined);
+    assert.equal(extManifest.headers["cache-control"], "private, no-cache, must-revalidate");
+
+    const extMissing = await httpRequest({ port: edgePort, reqPath: "/scripts/extensions/third-party/demo-ext/missing.js" });
+    assert.equal(extMissing.body.toString("utf8"), "/* live third-party */");
+    assert.equal(extMissing.headers["x-nora-edge"], undefined);
+
     const extRes = await httpRequest({ port: edgePort, reqPath: "/scripts/extensions/third-party/demo-ext/index.js" });
-    assert.equal(extRes.body.toString("utf8"), "/* live third-party */");
-    assert.equal(extRes.headers["x-nora-edge"], undefined);
+    assert.equal(extRes.body.toString("utf8"), "export const ext = 1;\n");
+    assert.equal(extRes.headers["x-nora-edge"], "ext-cache");
 
     const csrfRes = await httpRequest({ port: edgePort, reqPath: "/csrf-token" });
     assert.equal(csrfRes.status, 200);
@@ -1097,4 +1106,708 @@ test("mobile safe-area script supports ?safeBottom=<0..120>, localStorage.nora_s
     innerHeight: 915,
   });
   assert.equal(defaultUnset.getProp("--nora-safe-bottom-override"), "");
+});
+
+function extractBootTelemetryAssets() {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "st-edge-boot-hint-"));
+  try {
+    const { stRoot } = createFakeStTree(tmp);
+    const bundle = buildEdgeBundle(stRoot);
+    const html = bundle.htmlVariants.raw.toString("utf8");
+    const preStyleMatch = html.match(/<style id="nora-edge-preloader">([\s\S]*?)<\/style>/);
+    const telScriptMatch = html.match(/<script id="nora-edge-telemetry">([\s\S]*?)<\/script>/);
+    return {
+      html,
+      bundle,
+      preStyleCss: preStyleMatch ? preStyleMatch[1] : null,
+      telemetryJs: telScriptMatch ? telScriptMatch[1] : null,
+      swJs: bundle.swVariants ? bundle.swVariants.raw.toString("utf8") : null,
+    };
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+function runBootTelemetrySandbox(scriptJs, opts = {}) {
+  const {
+    search = "?lang=zh",
+    navigatorLanguage = "zh-CN",
+    storage = {},
+    readyState = "loading",
+    swSupported = true,
+  } = opts;
+
+  let nowMs = 0;
+  let nextTimerId = 1;
+  const timers = new Map();
+  const winListeners = new Map();
+  const docListeners = new Map();
+  const observers = [];
+  const store = new Map(Object.entries(storage));
+  const swRegisterCalls = [];
+  const swPostMessages = [];
+
+  function addListener(map, type, fn, opt) {
+    if (!map.has(type)) map.set(type, []);
+    map.get(type).push({ fn, once: Boolean(opt && opt.once) });
+  }
+  function emit(map, type, ev = {}) {
+    const list = (map.get(type) || []).slice();
+    for (const item of list) {
+      if (item.once) {
+        const arr = map.get(type) || [];
+        const idx = arr.indexOf(item);
+        if (idx >= 0) arr.splice(idx, 1);
+      }
+      item.fn(ev);
+    }
+  }
+
+  function makeNode(tagName, id = "") {
+    const classes = new Set();
+    const attrs = {};
+    const node = {
+      tagName: String(tagName).toUpperCase(),
+      id,
+      className: "",
+      textContent: "",
+      hidden: false,
+      style: {
+        display: "",
+        visibility: "",
+        opacity: "1",
+        props: new Map(),
+        setProperty(k, v) { this.props.set(String(k), String(v)); },
+        getPropertyValue(k) { return this.props.get(String(k)) || ""; },
+      },
+      classList: {
+        add(c) { classes.add(c); },
+        remove(c) { classes.delete(c); },
+        contains(c) { return classes.has(c); },
+      },
+      parentNode: null,
+      children: [],
+      setAttribute(k, v) { attrs[k] = String(v); },
+      getAttribute(k) { return attrs[k]; },
+      appendChild(child) {
+        if (child.parentNode && child.parentNode !== node) {
+          child.parentNode.removeChild(child);
+        }
+        if (!node.children.includes(child)) {
+          node.children.push(child);
+        }
+        child.parentNode = node;
+        return child;
+      },
+      removeChild(child) {
+        const idx = node.children.indexOf(child);
+        if (idx >= 0) node.children.splice(idx, 1);
+        if (child.parentNode === node) child.parentNode = null;
+        return child;
+      },
+      remove() {
+        if (node.parentNode) node.parentNode.removeChild(node);
+      },
+    };
+    return node;
+  }
+
+  const head = makeNode("head");
+  const body = makeNode("body");
+  const preloader = makeNode("div", "preloader");
+  body.appendChild(preloader);
+  const documentElement = makeNode("html");
+  documentElement.appendChild(head);
+  documentElement.appendChild(body);
+
+  function findById(root, id) {
+    if (!root) return null;
+    if (root.id === id) return root;
+    for (const child of root.children || []) {
+      const hit = findById(child, id);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  const documentObj = {
+    readyState,
+    head,
+    body,
+    documentElement,
+    getElementById(id) {
+      return findById(documentElement, id);
+    },
+    createElement(tag) {
+      return makeNode(tag);
+    },
+    addEventListener(type, fn, opt) {
+      addListener(docListeners, type, fn, opt);
+    },
+  };
+
+  class FakeMutationObserver {
+    constructor(cb) {
+      this.cb = cb;
+      this.active = false;
+      this.targets = [];
+      observers.push(this);
+    }
+    observe(target) {
+      this.active = true;
+      this.targets.push(target);
+    }
+    disconnect() {
+      this.active = false;
+    }
+  }
+
+  function notifyObservers() {
+    for (const o of observers) {
+      if (o.active) o.cb([]);
+    }
+  }
+
+  function scheduleTimer(fn, delay, interval = false) {
+    const id = nextTimerId++;
+    const d = Math.max(0, Number(delay) || 0);
+    timers.set(id, { id, fn, delay: d, interval, due: nowMs + d });
+    return id;
+  }
+  function cancelTimer(id) {
+    timers.delete(id);
+  }
+  function advance(ms) {
+    const target = nowMs + ms;
+    while (true) {
+      let earliest = null;
+      for (const t of timers.values()) {
+        if (t.due <= target && (!earliest || t.due < earliest.due || (t.due === earliest.due && t.id < earliest.id))) {
+          earliest = t;
+        }
+      }
+      if (!earliest) break;
+      nowMs = earliest.due;
+      if (earliest.interval) {
+        earliest.due = nowMs + Math.max(1, earliest.delay);
+      } else {
+        timers.delete(earliest.id);
+      }
+      earliest.fn();
+    }
+    nowMs = target;
+  }
+
+  const swReadyPromise = Promise.resolve({
+    active: {
+      postMessage(msg) { swPostMessages.push(msg); },
+    },
+  });
+  const serviceWorker = swSupported ? {
+    controller: null,
+    ready: swReadyPromise,
+    register(swPath, regOpts) {
+      swRegisterCalls.push({ swPath, regOpts });
+      return Promise.resolve({ scope: regOpts?.scope || "/" });
+    },
+  } : undefined;
+
+  const sandbox = {
+    URL,
+    URLSearchParams,
+    Math,
+    Number,
+    String,
+    Boolean,
+    Object,
+    Array,
+    RegExp,
+    Promise,
+    JSON,
+    Date: { now: () => 1700000000000 + nowMs },
+    parseFloat,
+    isFinite,
+    encodeURIComponent,
+    Blob: class FakeBlob { constructor(parts, o) { this.parts = parts; this.type = o?.type; } },
+    Response: class FakeResponse { constructor(body, o) { this.body = body; this.status = o?.status || 200; this.ok = this.status >= 200 && this.status < 300; } },
+    Event: class FakeEvent { constructor(type) { this.type = type; } },
+    XMLHttpRequest: class FakeXhr { open() {} send() {} },
+    MutationObserver: FakeMutationObserver,
+    performance: {
+      now: () => nowMs,
+      setResourceTimingBufferSize() {},
+      getEntriesByType: () => [],
+    },
+    setTimeout: (fn, d) => scheduleTimer(fn, d, false),
+    clearTimeout: cancelTimer,
+    setInterval: (fn, d) => scheduleTimer(fn, d, true),
+    clearInterval: cancelTimer,
+    navigator: {
+      language: navigatorLanguage,
+      serviceWorker,
+      sendBeacon: () => true,
+    },
+    location: {
+      origin: "https://demo.apps.clawling.io",
+      hostname: "demo.apps.clawling.io",
+      pathname: "/",
+      search,
+      href: `https://demo.apps.clawling.io/${search}`,
+    },
+    localStorage: {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => { store.set(String(k), String(v)); },
+    },
+    document: documentObj,
+    innerWidth: 390,
+    innerHeight: 844,
+    devicePixelRatio: 3,
+    fetch: () => Promise.resolve({ ok: false, status: 404, headers: { get: () => "" }, text: () => Promise.resolve(""), json: () => Promise.resolve({}) }),
+    getComputedStyle(el) {
+      return {
+        display: el?.style?.display || "flex",
+        visibility: el?.style?.visibility || "visible",
+        opacity: el?.style?.opacity || "1",
+      };
+    },
+    addEventListener(type, fn, opt) {
+      addListener(winListeners, type, fn, opt);
+    },
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+
+  vm.runInNewContext(scriptJs, sandbox, { timeout: 2000 });
+  documentObj.readyState = "interactive";
+  emit(docListeners, "DOMContentLoaded", {});
+
+  return {
+    sandbox,
+    document: documentObj,
+    body,
+    preloader,
+    swRegisterCalls,
+    swPostMessages,
+    advance,
+    dispatchWindowLoad() {
+      documentObj.readyState = "complete";
+      emit(winListeners, "load", {});
+    },
+    mountLoader() {
+      const existing = documentObj.getElementById("loader");
+      if (existing) existing.remove();
+      const loader = makeNode("dialog", "loader");
+      loader.className = "splash-screen";
+      body.appendChild(loader);
+      notifyObservers();
+      return loader;
+    },
+    hidePreloader() {
+      preloader.style.display = "none";
+      notifyObservers();
+    },
+  };
+}
+
+test("two-stage progressive boot hint: 0~4.9s silent, 5s line 1, 12s line 2, migrates into late #loader, destroys permanently on ready, trilingual & zero banned words", () => {
+  const { html, preStyleCss, telemetryJs } = extractBootTelemetryAssets();
+  assert.ok(preStyleCss, "preloader style must exist");
+  assert.ok(telemetryJs, "boot telemetry script must exist");
+  assert.match(preStyleCss, /#nora-edge-boot-hint/);
+  assert.match(preStyleCss, /pointer-events:\s*none/);
+  assert.ok(!preStyleCss.includes(".mes_text"), "preloader style must never touch .mes_text");
+  assert.ok(!telemetryJs.includes(".mes_text"), "boot script must never touch .mes_text");
+  assert.doesNotMatch(html, /全局|梯子|VPN|翻墙|科学上网/i, "accelerated HTML must never contain banned network wording");
+
+  const cases = [
+    {
+      label: "zh-CN",
+      search: "?lang=zh",
+      navigatorLanguage: "zh-CN",
+      line1: "首次进馆正在缓存界面组件，完成后下次打开即秒进…",
+      line2: "酒馆位于海外云端，直连较慢时，建议开启海外网络加速后刷新",
+    },
+    {
+      label: "zh-TW",
+      search: "?lang=zh-tw",
+      navigatorLanguage: "zh-TW",
+      line1: "首次進館正在快取介面組件，完成後下次打開即秒進…",
+      line2: "酒館位於海外雲端，直連較慢時，建議開啟海外網路加速後重新整理",
+    },
+    {
+      label: "en",
+      search: "?lang=en",
+      navigatorLanguage: "en-US",
+      line1: "Caching tavern assets on first visit — subsequent opens will load in seconds…",
+      line2: "Hosted on overseas cloud; if direct connection is slow, try a network accelerator and refresh",
+    },
+  ];
+
+  for (const tc of cases) {
+    const env = runBootTelemetrySandbox(telemetryJs, {
+      search: tc.search,
+      navigatorLanguage: tc.navigatorLanguage,
+    });
+
+    // 0~4.9s: zero intrusion
+    env.advance(4900);
+    assert.equal(env.document.getElementById("nora-edge-boot-hint"), null, `${tc.label}: no hint before 5s`);
+
+    // >=5s: line 1 appears inside #preloader
+    env.advance(100);
+    const hint5 = env.document.getElementById("nora-edge-boot-hint");
+    assert.ok(hint5, `${tc.label}: #nora-edge-boot-hint must mount at 5s`);
+    assert.equal(hint5.parentNode, env.preloader, `${tc.label}: hint initially mounts inside #preloader`);
+    assert.equal(hint5.children.length, 1);
+    assert.equal(hint5.children[0].textContent, tc.line1);
+
+    // Late <dialog id="loader"> mount: single hint node migrates seamlessly into #loader
+    env.advance(2000);
+    const loader = env.mountLoader();
+    const hintAfterLoader = env.document.getElementById("nora-edge-boot-hint");
+    assert.equal(hintAfterLoader, hint5, `${tc.label}: must reuse single #nora-edge-boot-hint node`);
+    assert.equal(hintAfterLoader.parentNode, loader, `${tc.label}: hint must migrate into late #loader`);
+    assert.ok(!env.preloader.children.includes(hint5), `${tc.label}: hint must no longer stay under #preloader`);
+
+    // >=12s: line 2 appends to the same hint node inside #loader
+    env.advance(5000);
+    assert.equal(hintAfterLoader.children.length, 2);
+    assert.equal(hintAfterLoader.children[0].textContent, tc.line1);
+    assert.equal(hintAfterLoader.children[1].textContent, tc.line2);
+
+    // Ready: hint completely removed from DOM and permanent flag prevents re-trigger on later #loader
+    env.hidePreloader();
+    assert.equal(env.document.getElementById("nora-edge-boot-hint"), null, `${tc.label}: hint must be destroyed on ready`);
+    assert.equal(loader.children.length, 0);
+
+    env.advance(20000);
+    const gameplayLoader = env.mountLoader();
+    env.advance(20000);
+    assert.equal(env.document.getElementById("nora-edge-boot-hint"), null, `${tc.label}: later gameplay #loader must never re-show boot hint`);
+    assert.equal(gameplayLoader.children.length, 0);
+  }
+
+  // Fast boot (<5s): ready cancels 5s/12s timers so hint never appears
+  const fastEnv = runBootTelemetrySandbox(telemetryJs, { search: "?lang=zh" });
+  fastEnv.advance(2000);
+  fastEnv.hidePreloader();
+  fastEnv.advance(20000);
+  assert.equal(fastEnv.document.getElementById("nora-edge-boot-hint"), null, "fast boot must cancel boot hint timers permanently");
+
+  // Early #loader (<5s): still silent at 4.9s, then mounts directly inside #loader at 5s
+  const earlyLoaderEnv = runBootTelemetrySandbox(telemetryJs, { search: "?lang=zh" });
+  earlyLoaderEnv.advance(2500);
+  const earlyLoader = earlyLoaderEnv.mountLoader();
+  earlyLoaderEnv.advance(2400);
+  assert.equal(earlyLoaderEnv.document.getElementById("nora-edge-boot-hint"), null, "no hint at 4.9s even with #loader mounted");
+  earlyLoaderEnv.advance(100);
+  const hintDirect = earlyLoaderEnv.document.getElementById("nora-edge-boot-hint");
+  assert.ok(hintDirect);
+  assert.equal(hintDirect.parentNode, earlyLoader, "hint mounts directly inside existing #loader at 5s");
+});
+
+test("/lib.js edge precompressed cache: single-flight upstream gzip decode, immutable strong ETag, 304, and passthrough on query/auth/error", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "st-edge-libcache-"));
+  let libHits = 0;
+  let libMode = "gzip200";
+  const libSource = `/* webpack compiled lib.js */\nexport const libOk = true;\n${"// pad-lib\n".repeat(120)}`;
+  const libGzip = zlib.gzipSync(Buffer.from(libSource, "utf8"));
+
+  const upstream = http.createServer((req, res) => {
+    if (req.url === "/lib.js" || req.url.startsWith("/lib.js?")) {
+      libHits += 1;
+      if (libMode === "error500") {
+        res.writeHead(500, { "Content-Type": "text/plain" });
+        res.end("upstream error");
+        return;
+      }
+      if (libMode === "gzip200") {
+        setTimeout(() => {
+          res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8", "Content-Encoding": "gzip" });
+          res.end(libGzip);
+        }, 25);
+        return;
+      }
+    }
+    res.writeHead(200, { "Content-Type": "text/plain" });
+    res.end(`upstream:${req.url}`);
+  });
+  await new Promise((r) => upstream.listen(0, "127.0.0.1", r));
+  const upstreamPort = upstream.address().port;
+
+  let edgeServer;
+  let authServer;
+  try {
+    const { stRoot } = createFakeStTree(tmp, { version: "1.19.1" });
+    const edge = createEdgeProxyServer({ stRoot, upstreamPort });
+    edgeServer = edge.server;
+    await new Promise((r) => edgeServer.listen(0, "127.0.0.1", r));
+    const port = edgeServer.address().port;
+
+    // 1. Non-200 passes through without poisoning cache
+    libMode = "error500";
+    const errRes = await httpRequest({ port, reqPath: "/lib.js" });
+    assert.equal(errRes.status, 500);
+    assert.equal(errRes.headers["x-nora-edge"], undefined);
+    const hitsBeforeCache = libHits;
+
+    // 2. Two concurrent GET /lib.js requests single-flight into 1 upstream fetch, decode gzip, and serve br + immutable strong ETag
+    libMode = "gzip200";
+    const [r1, r2] = await Promise.all([
+      httpRequest({ port, reqPath: "/lib.js", headers: { "Accept-Encoding": "br, gzip" } }),
+      httpRequest({ port, reqPath: "/lib.js", headers: { "Accept-Encoding": "gzip" } }),
+    ]);
+    assert.equal(libHits, hitsBeforeCache + 1, "concurrent /lib.js misses must single-flight to 1 upstream fetch");
+    assert.equal(r1.status, 200);
+    assert.equal(r1.headers["x-nora-edge"], "lib-cache");
+    assert.equal(r1.headers["cache-control"], "public, max-age=604800, immutable");
+    assert.equal(r1.headers.vary, "Accept-Encoding");
+    assert.equal(r1.headers["content-encoding"], "br");
+    assert.ok(r1.headers.etag && !r1.headers.etag.startsWith("W/"), "must emit strong ETag");
+    assert.equal(zlib.brotliDecompressSync(r1.body).toString("utf8"), libSource);
+
+    assert.equal(r2.status, 200);
+    assert.equal(r2.headers["x-nora-edge"], "lib-cache");
+    assert.equal(r2.headers["content-encoding"], "gzip");
+    assert.equal(r2.headers.etag, r1.headers.etag);
+    assert.equal(zlib.gunzipSync(r2.body).toString("utf8"), libSource);
+
+    // 3. HEAD & If-None-Match 304 hit memory cache without calling upstream
+    const headRes = await httpRequest({ port, method: "HEAD", reqPath: "/lib.js", headers: { "Accept-Encoding": "br" } });
+    assert.equal(headRes.status, 200);
+    assert.equal(headRes.headers["x-nora-edge"], "lib-cache");
+    assert.equal(headRes.body.length, 0);
+
+    const res304 = await httpRequest({ port, reqPath: "/lib.js", headers: { "If-None-Match": r1.headers.etag } });
+    assert.equal(res304.status, 304);
+    assert.equal(res304.headers.etag, r1.headers.etag);
+    assert.equal(res304.headers["cache-control"], "public, max-age=604800, immutable");
+    assert.equal(libHits, hitsBeforeCache + 1, "cached /lib.js and 304 must never re-hit upstream");
+
+    // 4. Query string bypasses lib-cache and proxies to upstream
+    const qRes = await httpRequest({ port, reqPath: "/lib.js?v=2" });
+    assert.equal(qRes.status, 200);
+    assert.equal(qRes.headers["x-nora-edge"], undefined);
+    assert.equal(libHits, hitsBeforeCache + 2);
+
+    // 5. Auth-enabled config bypasses lib-cache
+    const authCfg = path.join(tmp, "auth.yaml");
+    fs.writeFileSync(authCfg, "basicAuthMode: true\n");
+    const authEdge = createEdgeProxyServer({ stRoot, upstreamPort, configPath: authCfg });
+    authServer = authEdge.server;
+    await new Promise((r) => authServer.listen(0, "127.0.0.1", r));
+    const authRes = await httpRequest({ port: authServer.address().port, reqPath: "/lib.js" });
+    assert.equal(authRes.status, 200);
+    assert.equal(authRes.headers["x-nora-edge"], undefined);
+    assert.equal(libHits, hitsBeforeCache + 3);
+  } finally {
+    if (authServer) await new Promise((r) => authServer.close(r));
+    if (edgeServer) await new Promise((r) => edgeServer.close(r));
+    await new Promise((r) => upstream.close(r));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("third-party extension non-manifest assets hit mtime-fingerprinted ext-cache + 304 + live refresh while manifest.json stays private, no-cache, must-revalidate", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "st-edge-extcache-"));
+  const upstreamHits = [];
+  const upstream = http.createServer((req, res) => {
+    upstreamHits.push(req.url);
+    if (req.url.endsWith("/manifest.json")) {
+      res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "public, max-age=999" });
+      res.end(JSON.stringify({ display_name: "Foo", js: "index.js" }));
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "text/plain" });
+    res.end(`upstream:${req.url}`);
+  });
+  await new Promise((r) => upstream.listen(0, "127.0.0.1", r));
+  const upstreamPort = upstream.address().port;
+
+  let edgeServer;
+  try {
+    const { stRoot, publicRoot } = createFakeStTree(tmp, { version: "1.19.1" });
+    const dataRoot = path.join(tmp, "data");
+    const fooDir = path.join(dataRoot, "default-user", "extensions", "Foo");
+    fs.mkdirSync(fooDir, { recursive: true });
+    const fooJsPath = path.join(fooDir, "index.js");
+    const v1Content = `export const version = "v1";\n${"// foo-ext-v1\n".repeat(80)}`;
+    fs.writeFileSync(fooJsPath, v1Content);
+    fs.writeFileSync(path.join(fooDir, "manifest.json"), JSON.stringify({ display_name: "Foo", js: "index.js" }));
+
+    // Symlink escaping dataRoot must be rejected
+    const outsideSecret = path.join(tmp, "outside-secret.js");
+    fs.writeFileSync(outsideSecret, "export const secret = 'TOP-SECRET';\n");
+    fs.symlinkSync(outsideSecret, path.join(fooDir, "escape.js"));
+
+    // Guard edfef028: MAX_MODULE_PRELOADS stays 16
+    const imports = [];
+    for (let i = 0; i < 24; i += 1) {
+      fs.writeFileSync(path.join(publicRoot, "scripts", `m${i}.js`), `export const m${i} = ${i};\n`);
+      imports.push(`import './scripts/m${i}.js';`);
+    }
+    fs.writeFileSync(path.join(publicRoot, "script.js"), imports.join("\n"));
+    assert.equal(scanModulePreloads(publicRoot, "script.js").length, 16, "MAX_MODULE_PRELOADS must remain 16");
+
+    const edge = createEdgeProxyServer({ stRoot, upstreamPort, dataRoot });
+    edgeServer = edge.server;
+    await new Promise((r) => edgeServer.listen(0, "127.0.0.1", r));
+    const port = edgeServer.address().port;
+
+    // 1. First request to Foo/index.js hits ext-cache with br, strong ETag, and SWR Cache-Control
+    const stat1 = fs.statSync(fooJsPath);
+    const res1 = await httpRequest({
+      port,
+      reqPath: "/scripts/extensions/third-party/Foo/index.js",
+      headers: { "Accept-Encoding": "br, gzip" },
+    });
+    assert.equal(res1.status, 200);
+    assert.equal(res1.headers["x-nora-edge"], "ext-cache");
+    assert.equal(res1.headers["cache-control"], "public, max-age=60, stale-while-revalidate=600");
+    assert.equal(res1.headers.vary, "Accept-Encoding");
+    assert.equal(res1.headers["content-encoding"], "br");
+    assert.ok(res1.headers.etag && !res1.headers.etag.startsWith("W/"), "ext-cache must emit strong ETag");
+    assert.ok(res1.headers.etag.includes("1.19.1"));
+    assert.ok(res1.headers.etag.includes(String(stat1.size)));
+    assert.ok(res1.headers.etag.includes(String(Math.trunc(stat1.mtimeMs))));
+    assert.equal(zlib.brotliDecompressSync(res1.body).toString("utf8"), v1Content);
+    assert.ok(!upstreamHits.includes("/scripts/extensions/third-party/Foo/index.js"));
+
+    // 2. If-None-Match 304 when unchanged
+    const res304 = await httpRequest({
+      port,
+      reqPath: "/scripts/extensions/third-party/Foo/index.js",
+      headers: { "If-None-Match": res1.headers.etag },
+    });
+    assert.equal(res304.status, 304);
+    assert.equal(res304.headers.etag, res1.headers.etag);
+
+    // 3. Modifying file content & mtime immediately serves fresh body and new ETag
+    const v2Content = `export const version = "v2-updated";\n${"// foo-ext-v2-changed\n".repeat(90)}`;
+    fs.writeFileSync(fooJsPath, v2Content);
+    const futureSec = Math.floor(Date.now() / 1000) + 10;
+    fs.utimesSync(fooJsPath, futureSec, futureSec);
+
+    const res2 = await httpRequest({
+      port,
+      reqPath: "/scripts/extensions/third-party/Foo/index.js",
+      headers: { "Accept-Encoding": "gzip", "If-None-Match": res1.headers.etag },
+    });
+    assert.equal(res2.status, 200, "changed file must not return stale 304");
+    assert.equal(res2.headers["x-nora-edge"], "ext-cache");
+    assert.notEqual(res2.headers.etag, res1.headers.etag);
+    assert.equal(zlib.gunzipSync(res2.body).toString("utf8"), v2Content);
+
+    // 4. manifest.json MUST bypass ext-cache and strictly preserve private, no-cache, must-revalidate
+    const mfRes = await httpRequest({ port, reqPath: "/scripts/extensions/third-party/Foo/manifest.json" });
+    assert.equal(mfRes.status, 200);
+    assert.equal(mfRes.headers["x-nora-edge"], undefined);
+    assert.equal(mfRes.headers["cache-control"], "private, no-cache, must-revalidate");
+    assert.ok(upstreamHits.includes("/scripts/extensions/third-party/Foo/manifest.json"));
+
+    // 5. Symlink escape and path traversal must never leak outside files
+    const escRes = await httpRequest({ port, reqPath: "/scripts/extensions/third-party/Foo/escape.js" });
+    assert.ok(!escRes.body.toString("utf8").includes("TOP-SECRET"));
+    assert.equal(escRes.headers["x-nora-edge"], undefined);
+
+    const travRes = await httpRequest({ port, reqPath: "/scripts/extensions/third-party/Foo/../../../outside-secret.js" });
+    assert.ok(!travRes.body.toString("utf8").includes("TOP-SECRET"));
+
+    // 6. Missing file falls back cleanly to proxyHttp
+    const missRes = await httpRequest({ port, reqPath: "/scripts/extensions/third-party/Foo/does-not-exist.js" });
+    assert.equal(missRes.status, 200);
+    assert.equal(missRes.headers["x-nora-edge"], undefined);
+    assert.equal(missRes.body.toString("utf8"), "upstream:/scripts/extensions/third-party/Foo/does-not-exist.js");
+  } finally {
+    if (edgeServer) await new Promise((r) => edgeServer.close(r));
+    await new Promise((r) => upstream.close(r));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("early idempotent SW registration triggers 300ms after window load (and stays once if ready fires too), and seedStaticCache skips duplicate /lib.js fetch when cached", async () => {
+  const { telemetryJs, swJs, bundle } = extractBootTelemetryAssets();
+  assert.ok(telemetryJs && swJs);
+
+  // Case A: window load fires while #preloader is still visible -> registers after 300ms, then ready fires -> still only 1 register call
+  const envA = runBootTelemetrySandbox(telemetryJs, { search: "?lang=zh" });
+  envA.dispatchWindowLoad();
+  envA.advance(299);
+  assert.equal(envA.swRegisterCalls.length, 0, "SW should wait 300ms after window load");
+  envA.advance(1);
+  assert.equal(envA.swRegisterCalls.length, 1, "SW must register 300ms after window load even before preloader hides");
+  assert.equal(envA.swRegisterCalls[0].swPath, "/nora-edge-sw.js");
+  envA.hidePreloader();
+  envA.advance(5000);
+  assert.equal(envA.swRegisterCalls.length, 1, "registerStaticSw must be strictly idempotent across load + ready");
+
+  // Case B: ready fires BEFORE window load -> registers once and subsequent window load is a no-op
+  const envB = runBootTelemetrySandbox(telemetryJs, { search: "?lang=zh" });
+  envB.hidePreloader();
+  envB.advance(1500);
+  assert.equal(envB.swRegisterCalls.length, 1, "ready path must still register SW if load has not fired");
+  envB.dispatchWindowLoad();
+  envB.advance(1000);
+  assert.equal(envB.swRegisterCalls.length, 1, "subsequent window load must not re-register SW");
+
+  // Case C: SW seedStaticCache skips fetch('/lib.js') when cache already contains '/lib.js'
+  async function runSwSeed({ preCachedLib }) {
+    const store = new Map();
+    if (preCachedLib) {
+      store.set("/lib.js", { ok: true, status: 200, cached: true });
+    }
+    const fetchedUrls = [];
+    const listeners = new Map();
+    const waitPromises = [];
+    const mockCache = {
+      async match(key) { return store.has(key) ? store.get(key) : undefined; },
+      async put(key, val) { store.set(key, val); },
+    };
+    const swSandbox = {
+      URL,
+      Object,
+      Promise,
+      Response: class FakeSwResponse { constructor(body, o) { this.body = body; this.status = o?.status || 200; this.ok = this.status >= 200 && this.status < 300; } },
+      caches: {
+        open: async () => mockCache,
+        keys: async () => [],
+        delete: async () => true,
+      },
+      fetch: async (url) => {
+        fetchedUrls.push(String(url));
+        if (String(url) === bundle.swSeedPath) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ entries: { "/script.js": { ct: "application/javascript", body: "console.log(1);" } } }),
+          };
+        }
+        return { ok: true, status: 200 };
+      },
+      self: {
+        location: { origin: "https://demo.apps.clawling.io" },
+        skipWaiting() {},
+        clients: { claim: async () => {} },
+        addEventListener(type, fn) { listeners.set(type, fn); },
+      },
+    };
+    vm.runInNewContext(swJs, swSandbox, { timeout: 2000 });
+    const onMessage = listeners.get("message");
+    assert.equal(typeof onMessage, "function");
+    onMessage({
+      data: { type: "SEED_STATIC" },
+      waitUntil(p) { waitPromises.push(p); },
+    });
+    await Promise.all(waitPromises);
+    return { fetchedUrls, store };
+  }
+
+  const preHit = await runSwSeed({ preCachedLib: true });
+  assert.ok(preHit.fetchedUrls.includes(bundle.swSeedPath));
+  assert.ok(!preHit.fetchedUrls.includes("/lib.js"), "seedStaticCache must skip duplicate fetch('/lib.js') when already cached");
+  assert.ok(preHit.store.has("/__nora_edge/sw-seeded"));
+
+  const coldMiss = await runSwSeed({ preCachedLib: false });
+  assert.ok(coldMiss.fetchedUrls.includes("/lib.js"), "seedStaticCache must fetch '/lib.js' when not yet cached");
+  assert.ok(coldMiss.store.has("/lib.js"));
 });

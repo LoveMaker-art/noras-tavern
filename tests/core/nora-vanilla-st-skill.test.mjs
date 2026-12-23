@@ -3278,3 +3278,46 @@ test('liveware-mobile-bottom-safe-area: appearance-and-presets.md documents --no
         assert.ok(registeredTools.has(toolName), `Unknown MCP tool cited in appearance-and-presets.md: ${toolName}`);
     }
 });
+
+test('edge-boot-cache-and-progressive-hint: diagnostics.md and tavern/SKILL.md cover healthy-service slow-first-load guidance with zero banned words and untouched greeting/SOUL', () => {
+    const opsDiag = read('nora/skills/creative/tavern-ops/references/diagnostics.md');
+    const tavernSkill = read('nora/skills/creative/tavern/SKILL.md');
+    const greeting = read('nora/greeting.md');
+    const soul = read('nora/SOUL.md');
+
+    const bannedRe = /全局|梯子|VPN|翻墙|科学上网/i;
+
+    // 1. diagnostics.md: healthy local service + spinning/slow first open => early stop + overseas cloud caching + network accelerator
+    assert.match(opsDiag, /nora-instance\.py status/);
+    assert.match(opsDiag, /127\.0\.0\.1:<port>/);
+    assert.match(opsDiag, /一直转圈|首次打开.*慢/);
+    assert.match(opsDiag, /立即早停|早停/);
+    assert.match(opsDiag, /服务正常在线|健康在线/);
+    assert.match(opsDiag, /海外云端/);
+    assert.match(opsDiag, /缓存界面组件/);
+    assert.match(opsDiag, /秒进/);
+    assert.match(opsDiag, /海外网络加速/);
+    assert.match(opsDiag, /刷新/);
+    assert.doesNotMatch(opsDiag, bannedRe, 'diagnostics.md must not contain banned network terms');
+
+    // 2. tavern/SKILL.md: concise on-demand guidance near UI section (only when asked, never nagging)
+    const uiGuideLine = tavernSkill.split('\n').find((line) => line.includes('界面语言'));
+    assert.ok(uiGuideLine, 'tavern/SKILL.md must retain the UI language/loading guidance bullet');
+    assert.match(uiGuideLine, /首次打开.*转圈|转圈.*慢/);
+    assert.match(uiGuideLine, /海外云端/);
+    assert.match(uiGuideLine, /缓存界面组件/);
+    assert.match(uiGuideLine, /秒进/);
+    assert.match(uiGuideLine, /海外网络加速/);
+    assert.match(uiGuideLine, /仅.*询问|平时不|按需/);
+    assert.doesNotMatch(uiGuideLine, bannedRe, 'tavern/SKILL.md UI loading guidance must not contain banned network terms');
+    assert.doesNotMatch(tavernSkill, /梯子|VPN|翻墙|科学上网|全局代理|开全局|全局模式/i, 'tavern/SKILL.md must not contain banned network terms');
+
+    // 3. greeting.md and SOUL.md remain strictly untouched and free of banned terms
+    for (const [label, text] of [
+        ['nora/greeting.md', greeting],
+        ['nora/SOUL.md', soul],
+    ]) {
+        assert.doesNotMatch(text, bannedRe, `${label} must not contain banned network terms`);
+        assert.doesNotMatch(text, /海外网络加速|首次进馆正在缓存/, `${label} must remain untouched`);
+    }
+});
