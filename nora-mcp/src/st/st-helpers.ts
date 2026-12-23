@@ -1028,7 +1028,7 @@ export async function inspectCardRuntimeReadiness(
     blockingIssues.push({
       code: "CHARACTER_REGEX_NOT_ALLOWED",
       message: "Character-scoped regex scripts are not yet enabled in extension_settings.character_allowed_regex.",
-      fixAction: "st.character.manage(action: 'enable_card_runtime', confirm: true)",
+      fixAction: "st.character.manage(action: 'enable_card_runtime')",
     });
   }
   if (profile.hasTavernHelperScripts) {
@@ -1041,7 +1041,7 @@ export async function inspectCardRuntimeReadiness(
       blockingIssues.push({
         code: "TAVERN_HELPER_DISABLED",
         message: "JS-Slash-Runner (Tavern Helper) is installed but currently disabled.",
-        fixAction: "st.extension.set_enabled",
+        fixAction: "st.extension.manage(action: 'set_enabled')",
       });
     }
     if (tavernHelperGlobalScriptsEnabled === false) {
@@ -1055,13 +1055,13 @@ export async function inspectCardRuntimeReadiness(
         blockingIssues.push({
           code: "TAVERN_HELPER_CHARACTER_SCRIPT_POPUP_DISMISSED",
           message: "Character tavern_helper scripts are blocked and the prompt popup was previously dismissed (in popuped.characters without enabled.characters).",
-          fixAction: "st.character.manage(action: 'enable_card_runtime', confirm: true)",
+          fixAction: "st.character.manage(action: 'enable_card_runtime')",
         });
       } else {
         blockingIssues.push({
           code: "TAVERN_HELPER_CHARACTER_SCRIPT_NOT_ALLOWED",
           message: "Character tavern_helper scripts are not yet enabled in tavern_helper.script.enabled.characters.",
-          fixAction: "st.character.manage(action: 'enable_card_runtime', confirm: true)",
+          fixAction: "st.character.manage(action: 'enable_card_runtime')",
         });
       }
     }

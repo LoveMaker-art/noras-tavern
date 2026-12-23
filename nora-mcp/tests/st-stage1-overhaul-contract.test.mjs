@@ -14,6 +14,9 @@ import { buildPlaySnapshot } from '../dist/st/play-snapshot.js';
 import { StPresetsRegexQrPlane } from '../dist/st/presets-regex-qr-plane.js';
 import { VanillaStControlPlane } from '../dist/st/vanilla-control-plane.js';
 import { StInspectionPlane } from '../dist/st/inspection-plane.js';
+import { StExtensionPersonaPlane } from '../dist/st/extension-persona-plane.js';
+import { inspectCardRuntimeReadiness } from '../dist/st/st-helpers.js';
+import { fetchPublicCardToStaging } from '../dist/st/external-cards.js';
 
 const mcpRoot = fileURLToPath(new URL('..', import.meta.url));
 
@@ -426,4 +429,163 @@ test('Stage 1.1 & 1.2 contract: st.appearance.update and st.preset.save work wit
   assert.ok(preflight.missing.length > 0);
   assert.deepEqual(preflight.suggestedAction?.tool, 'st.extension.manage');
   assert.deepEqual(preflight.suggestedAction?.action, 'install');
+});
+
+test('Regression contract: zero isVanillaSt/1.x dead branches in nora-mcp/src and 100% active 53-tool runtime metadata & hints without confirm:true', async t => {
+  // 1. Static scan of all TypeScript files in nora-mcp/src/
+  const srcRoot = path.join(mcpRoot, 'src');
+  async function walkTs(dir) {
+    const out = [];
+    for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) out.push(...(await walkTs(full)));
+      else if (entry.name.endsWith('.ts')) out.push(full);
+    }
+    return out;
+  }
+  const tsFiles = await walkTs(srcRoot);
+  assert.ok(tsFiles.length > 0);
+  for (const file of tsFiles) {
+    const text = await fs.readFile(file, 'utf8');
+    const rel = path.relative(mcpRoot, file);
+    assert.doesNotMatch(text, /\bisVanillaSt\b/, `${rel} must not contain dead isVanillaSt()`);
+    assert.doesNotMatch(text, /\bnora\.control\.execute\b/, `${rel} must not contain retired nora.control.execute`);
+    assert.doesNotMatch(text, /\bnora\.mvu_model\.configure\b/, `${rel} must not contain retired nora.mvu_model.configure`);
+  }
+
+  // Helper to assert every st.*/nora.* tool name in a serialized payload is in the active 53 tools and zero confirm:true / confirm=true
+  const activeSet = new Set(EXPECTED_53_TOOLS);
+  function assertOnlyActive53ToolHints(label, payload) {
+    const text = typeof payload === 'string' ? payload : JSON.stringify(payload);
+    assert.doesNotMatch(text, /confirm\s*[:=]\s*true/i, `${label} must not emit stale confirm: true / confirm=true`);
+    const found = [...text.matchAll(/\b(?:st|nora)\.[a-z0-9_]+(?:\.[a-z0-9_]+)?\b/g)].map((m) => m[0]);
+    const invalid = [...new Set(found.filter((name) => !activeSet.has(name)))];
+    assert.deepEqual(invalid, [], `${label} referenced non-53/deleted tool names: ${JSON.stringify(invalid)}`);
+  }
+
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'st-mcp-meta-53-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const userDataRoot = path.join(root, 'default-user');
+  const uploadRoot = path.join(root, 'imports');
+  const configPath = path.join(root, 'config.yaml');
+  await fs.mkdir(path.join(userDataRoot, 'characters'), { recursive: true });
+  await fs.mkdir(uploadRoot, { recursive: true });
+  await fs.writeFile(configPath, 'port: 8000\nenableServerPlugins: false\n');
+
+  const cardWithScripts = {
+    avatar: 'Hero.png',
+    name: 'Hero',
+    data: {
+      name: 'Hero',
+      first_mes: 'Hello!',
+      extensions: {
+        regex_scripts: [{ id: 'r1', scriptName: 'UI', findRegex: '/a/', replaceString: '<b>a</b>', disabled: false }],
+        tavern_helper: { scripts: [{ name: 's1', content: 'console.log(1)', enabled: true }] },
+      },
+    },
+  };
+  let settingsState = {
+    extension_settings: {
+      disabledExtensions: ['third-party/JS-Slash-Runner'],
+      character_allowed_regex: [],
+      tavern_helper: { script: { enabled: { global: true, characters: [] }, popuped: { characters: ['Hero.png'] } } },
+      mvu_settings: { 更新方式: '随AI输出' },
+      regex: [],
+      quickReplyV2: { isEnabled: true, config: {} },
+    },
+  };
+  const mockHttp = {
+    get: async (route) => {
+      if (route === '/api/extensions/discover') return [{ name: 'third-party/JS-Slash-Runner' }];
+      return {};
+    },
+    post: async (route) => {
+      if (route === '/api/settings/get') return { settings: JSON.stringify(settingsState), quickReplyPresets: [] };
+      if (route === '/api/characters/all') return [cardWithScripts];
+      if (route === '/api/characters/get') return cardWithScripts;
+      if (route === '/api/groups/all') return [];
+      if (route === '/api/worldinfo/list') return ['Book1'];
+      if (route === '/api/worldinfo/get') {
+        return { entries: { '0': { uid: 0, comment: '[initvar] state', key: [], content: 'x: 1', disable: false } } };
+      }
+      return {};
+    },
+  };
+
+  // 2. InspectionPlane outputs (listCharacters, inspectCharacter, worldbook, mvu, plugin, regex, quickReply)
+  const insp = new StInspectionPlane(
+    { baseUrl: 'http://127.0.0.1:8000', configPath, mcpRoot, projectRoot: root, stRoot: root, userDataRoot },
+    mockHttp,
+  );
+  const inspOutputs = {
+    listCharacters: await insp.listCharacters(),
+    inspectCharacter: await insp.inspectCharacter('Hero.png'),
+    listWorldbooks: await insp.listWorldbooks(),
+    inspectWorldbook: await insp.inspectWorldbook('Book1'),
+    listWorldbookEntries: await insp.listWorldbookEntries('Book1'),
+    getMvuSettings: await insp.getMvuSettings(),
+    listMvuEntries: await insp.listMvuEntries({ book: 'Book1' }),
+    pluginRegistry: await insp.pluginRegistry(),
+    regexRegistry: await insp.regexRegistry(),
+    quickReplyRegistry: await insp.quickReplyRegistry(),
+  };
+  assertOnlyActive53ToolHints('StInspectionPlane', inspOutputs);
+  assert.equal(inspOutputs.listCharacters.chatListTool, 'st.character.manage');
+  assert.equal(inspOutputs.listCharacters.characters[0].avatarStatus.replaceVia, "st.character.manage(action='edit_avatar', avatar, avatarFilePath)");
+  assert.equal(inspOutputs.inspectCharacter.avatarStatus.replaceVia, "st.character.manage(action='edit_avatar', avatar, avatarFilePath)");
+  assert.equal(inspOutputs.listWorldbooks.mutationTool, 'st.worldbook.manage');
+  assert.equal(inspOutputs.inspectWorldbook.mutationTool, 'st.worldbook.entry');
+  assert.equal(inspOutputs.listWorldbookEntries.mutationTool, 'st.worldbook.entry');
+  assert.equal(inspOutputs.listMvuEntries.mutationTool, 'st.worldbook.entry');
+  assert.equal(inspOutputs.getMvuSettings.connectionTool, 'st.extension.manage');
+  assert.equal(inspOutputs.getMvuSettings.runtimeControlTool, 'st.extension.manage');
+  assert.deepEqual(inspOutputs.getMvuSettings.runtimeActions, ['settings_get', 'settings_update', 'set_enabled']);
+  assert.deepEqual(inspOutputs.pluginRegistry.frontendExtensionTools, ['st.extension.registry', 'st.extension.manage']);
+  assert.equal(inspOutputs.regexRegistry.controlTool, 'st.regex.manage');
+  assert.deepEqual(inspOutputs.regexRegistry.controlTools, ['st.regex.manage']);
+  assert.equal(inspOutputs.quickReplyRegistry.mutationTool, 'st.quick_reply.manage');
+  assert.deepEqual(inspOutputs.quickReplyRegistry.mutationTools, ['st.quick_reply.manage']);
+
+  // 3. st-helpers inspectCardRuntimeReadiness blockingIssues[].fixAction (both popup-dismissed & not-allowed)
+  const readiness1 = await inspectCardRuntimeReadiness(mockHttp, 'Hero.png', cardWithScripts);
+  assertOnlyActive53ToolHints('inspectCardRuntimeReadiness(dismissed)', readiness1.blockingIssues);
+  assert.ok(readiness1.blockingIssues.some((i) => i.code === 'TAVERN_HELPER_DISABLED' && i.fixAction === "st.extension.manage(action: 'set_enabled')"));
+  assert.ok(readiness1.blockingIssues.some((i) => i.code === 'CHARACTER_REGEX_NOT_ALLOWED' && i.fixAction === "st.character.manage(action: 'enable_card_runtime')"));
+  assert.ok(readiness1.blockingIssues.some((i) => i.code === 'TAVERN_HELPER_CHARACTER_SCRIPT_POPUP_DISMISSED' && i.fixAction === "st.character.manage(action: 'enable_card_runtime')"));
+
+  settingsState.extension_settings.tavern_helper.script.popuped.characters = [];
+  const readiness2 = await inspectCardRuntimeReadiness(mockHttp, 'Hero.png', cardWithScripts);
+  assertOnlyActive53ToolHints('inspectCardRuntimeReadiness(not-allowed)', readiness2.blockingIssues);
+  assert.ok(readiness2.blockingIssues.some((i) => i.code === 'TAVERN_HELPER_CHARACTER_SCRIPT_NOT_ALLOWED' && i.fixAction === "st.character.manage(action: 'enable_card_runtime')"));
+
+  // 4. StExtensionPersonaPlane reserved key error guidance
+  const extPlane = new StExtensionPersonaPlane({ stateRoot: root, userDataRoot, uploadRoot }, mockHttp);
+  await assert.rejects(
+    () => extPlane.updateExtensionSettings({ extensionKey: 'disabledExtensions', patch: {} }),
+    (err) => {
+      assert.equal(err.code, 'NORA_EXTENSION_SETTINGS_RESERVED');
+      assertOnlyActive53ToolHints('NORA_EXTENSION_SETTINGS_RESERVED', err.message);
+      assert.match(err.message, /st\.extension\.manage \(action: 'set_enabled'\)/);
+      return true;
+    },
+  );
+
+  // 5. external-cards fetchPublicCardToStaging nextStep guidance (using local mock fetchImpl)
+  const sampleCardJson = JSON.stringify({ spec: 'chara_card_v2', data: { name: 'PublicCard', first_mes: 'Hi' } });
+  const fakeFetch = async () => new Response(sampleCardJson, {
+    status: 200,
+    headers: { 'content-type': 'application/json' },
+  });
+  const fetched = await fetchPublicCardToStaging(
+    { uploadRoot },
+    { urlOrPath: 'https://files.catbox.moe/sample-card.json' },
+    {
+      fetchImpl: fakeFetch,
+      dnsLookup: async () => [{ address: '93.184.216.34', family: 4 }],
+      preflightFn: async () => ({ ok: true, missing: [], disabled: [] }),
+    },
+  );
+  assertOnlyActive53ToolHints('fetchPublicCardToStaging.nextStep', fetched.nextStep);
+  assert.match(fetched.nextStep, /st\.extension\.manage/);
+  assert.match(fetched.nextStep, /st\.character\.import\(\{ filePath: stagedFilePath \}\)/);
 });

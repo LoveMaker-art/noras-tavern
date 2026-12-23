@@ -257,7 +257,7 @@ export class StExtensionPersonaPlane {
     const safeKey = assertSafeRelativeSegment(request.extensionKey.trim(), "extensionKey");
     if (RESERVED_SETTINGS_KEYS.has(safeKey)) {
       throw new NoraRequestError(
-        `Use st.extension.set_enabled instead of writing '${safeKey}' directly.`,
+        `Use st.extension.manage (action: 'set_enabled') instead of writing '${safeKey}' directly.`,
         "NORA_EXTENSION_SETTINGS_RESERVED",
       );
     }

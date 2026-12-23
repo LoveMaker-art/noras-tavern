@@ -892,6 +892,6 @@ export async function fetchPublicCardToStaging(
     bytes: stagedBytes.length,
     summary,
     preflight,
-    nextStep: "Present the card overview, worldbook/regex details, and any missing/disabled extensions to the user. Wait for explicit confirmation before installing extensions (st.extension.install + st.extension.set_enabled) or importing via st.character.import({ filePath: stagedFilePath, confirm: true }).",
+    nextStep: "Present the card overview, worldbook/regex details, and any missing/disabled extensions to the user. Wait for explicit confirmation before installing extensions via st.extension.manage (action: 'install' / 'set_enabled') or importing via st.character.import({ filePath: stagedFilePath }).",
   };
 }

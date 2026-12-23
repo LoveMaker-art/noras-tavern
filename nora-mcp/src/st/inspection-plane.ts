@@ -37,10 +37,6 @@ export class StInspectionPlane {
     private readonly http: StHttpClient,
   ) {}
 
-  private isVanillaSt(): boolean {
-    return true;
-  }
-
   private async readLocalCharacterPngMeta(
     avatar: string,
   ): Promise<{ isPlaceholder: boolean | null; card: Record<string, unknown> | null }> {
@@ -130,9 +126,7 @@ export class StInspectionPlane {
     const { avatar: canonicalAvatar, card } = await fetchCharacterCard(this.http, avatar);
     const totalChars = measureJsonChars(card);
     const avatarStatus = await this.inspectAvatarStatus(canonicalAvatar);
-    const runtimeReadiness = this.isVanillaSt()
-      ? await inspectCardRuntimeReadiness(this.http, canonicalAvatar, card)
-      : undefined;
+    const runtimeReadiness = await inspectCardRuntimeReadiness(this.http, canonicalAvatar, card);
 
     const meta = {
       configurationAvailable: true,
@@ -505,7 +499,7 @@ export class StInspectionPlane {
     const characters = await this.http.post("/api/characters/all", {});
     if (!Array.isArray(characters)) throw new StMcpError("characters endpoint returned non-array response");
     const validChars = characters.filter(isRecord);
-    const replaceVia = "st.character.manage(action='edit_avatar', avatar, avatarFilePath, confirm=true)";
+    const replaceVia = "st.character.manage(action='edit_avatar', avatar, avatarFilePath)";
 
     const summaries = await runWithConcurrency(validChars, 8, async (char) => {
       const avatar = typeof char.avatar === "string" ? char.avatar : "";
@@ -611,7 +605,7 @@ export class StInspectionPlane {
       compact: true,
       characters: summaries,
       inspectTool: "st.character.inspect",
-      chatListTool: "st.character.chats",
+      chatListTool: "st.character.manage",
     };
   }
 
@@ -777,19 +771,13 @@ export class StInspectionPlane {
       usedChars += recordChars;
     }
 
-    const meta = this.isVanillaSt()
-      ? {
-        mutationTool: "st.worldbook.upsert_entry",
-        mutationTools: ["st.worldbook.upsert_entry", "st.worldbook.delete_entry"],
-        mutationActions: ["st.worldbook.upsert_entry", "st.worldbook.delete_entry"],
-        mutationScope: "vanilla-st-worldbook-entries",
-        requiresLiveClient: false,
-      }
-      : {
-        mutationTool: "nora.control.execute",
-        mutationActions: ["worldbook.update-entry", "worldbook.delete-entry"],
-        mutationScope: "active-world-owned-entries",
-      };
+    const meta = {
+      mutationTool: "st.worldbook.entry",
+      mutationTools: ["st.worldbook.entry"],
+      mutationActions: ["upsert", "delete"],
+      mutationScope: "vanilla-st-worldbook-entries",
+      requiresLiveClient: false,
+    };
 
     const result: Record<string, unknown> = {
       schema: "st-worldbook-entries/v1",
@@ -848,37 +836,27 @@ export class StInspectionPlane {
   async listWorldbooks(): Promise<unknown> {
     const books = await this.http.post("/api/worldinfo/list", {});
     if (!Array.isArray(books)) throw new StMcpError("worldbook list endpoint returned non-array response");
-    const meta = this.isVanillaSt()
-      ? {
-        mutationTool: "st.worldbook.create",
-        mutationTools: [
-          "st.worldbook.create",
-          "st.worldbook.upsert_entry",
-          "st.worldbook.delete_entry",
-          "st.worldbook.delete",
-          "st.worldbook.set_global",
-          "st.worldbook.settings_get",
-          "st.worldbook.settings_update",
-          "st.worldbook.manage",
-        ],
-        mutationActions: [
-          "st.worldbook.create",
-          "st.worldbook.upsert_entry",
-          "st.worldbook.delete_entry",
-          "st.worldbook.delete",
-          "st.worldbook.set_global",
-          "st.worldbook.settings_get",
-          "st.worldbook.settings_update",
-          "st.worldbook.manage",
-        ],
-        mutationScope: "vanilla-st-worldbooks",
-        requiresLiveClient: false,
-      }
-      : {
-        mutationTool: "nora.control.execute",
-        mutationActions: ["worldbook.update-entry", "worldbook.delete-entry"],
-        mutationScope: "active-world-owned-entries",
-      };
+    const meta = {
+      mutationTool: "st.worldbook.manage",
+      mutationTools: [
+        "st.worldbook.manage",
+        "st.worldbook.entry",
+        "st.worldbook.settings",
+      ],
+      mutationActions: [
+        "create",
+        "rename",
+        "duplicate",
+        "export",
+        "delete",
+        "set_global",
+        "upsert",
+        "get",
+        "update",
+      ],
+      mutationScope: "vanilla-st-worldbooks",
+      requiresLiveClient: false,
+    };
 
     return {
       schema: "st-worldbook-list/v1",
@@ -902,35 +880,26 @@ export class StInspectionPlane {
       ? Math.max(1000, Math.min(64000, Math.floor(options.maxChars ?? 12000)))
       : Math.max(1000, Math.min(MAX_BOUNDED_FOLD_CHARS, Math.floor(options.maxChars ?? 12000)));
 
-    const meta = this.isVanillaSt()
-      ? {
-        mutationTool: "st.worldbook.upsert_entry",
-        mutationTools: [
-          "st.worldbook.upsert_entry",
-          "st.worldbook.delete_entry",
-          "st.worldbook.delete",
-          "st.worldbook.set_global",
-          "st.worldbook.settings_get",
-          "st.worldbook.settings_update",
-          "st.worldbook.manage",
-        ],
-        mutationActions: [
-          "st.worldbook.upsert_entry",
-          "st.worldbook.delete_entry",
-          "st.worldbook.delete",
-          "st.worldbook.set_global",
-          "st.worldbook.settings_get",
-          "st.worldbook.settings_update",
-          "st.worldbook.manage",
-        ],
-        mutationScope: "vanilla-st-worldbooks",
-        requiresLiveClient: false,
-      }
-      : {
-        mutationTool: "nora.control.execute",
-        mutationActions: ["worldbook.update-entry", "worldbook.delete-entry"],
-        mutationScope: "active-world-owned-entries",
-      };
+    const meta = {
+      mutationTool: "st.worldbook.entry",
+      mutationTools: [
+        "st.worldbook.entry",
+        "st.worldbook.manage",
+        "st.worldbook.settings",
+      ],
+      mutationActions: [
+        "upsert",
+        "delete",
+        "rename",
+        "duplicate",
+        "export",
+        "set_global",
+        "get",
+        "update",
+      ],
+      mutationScope: "vanilla-st-worldbooks",
+      requiresLiveClient: false,
+    };
 
     if (typeof options.jsonPath === "string" && options.jsonPath.trim()) {
       const targetPath = options.jsonPath.trim();
@@ -1068,19 +1037,13 @@ export class StInspectionPlane {
     const settings = await this.settings();
     const mvuSettings = getPath(settings, "extension_settings.mvu_settings");
     const model = getPath(settings, "extension_settings.mvu_settings.额外模型解析配置");
-    const meta = this.isVanillaSt()
-      ? {
-        connectionTool: "st.extension.settings_update",
-        runtimeControlTool: "st.extension.settings_update",
-        runtimeActions: ["st.extension.settings_get", "st.extension.settings_update", "st.extension.set_enabled"],
-        configurationAvailable: true,
-        requiresLiveClient: false,
-      }
-      : {
-        connectionTool: "nora.mvu_model.configure",
-        runtimeControlTool: "nora.control.execute",
-        runtimeActions: ["mvu.configure", "mvu.enabled", "mvu.model", "mvu.runtime", "mvu.retry"],
-      };
+    const meta = {
+      connectionTool: "st.extension.manage",
+      runtimeControlTool: "st.extension.manage",
+      runtimeActions: ["settings_get", "settings_update", "set_enabled"],
+      configurationAvailable: true,
+      requiresLiveClient: false,
+    };
 
     return {
       schema: "st-mvu-settings/v1",
@@ -1181,19 +1144,13 @@ export class StInspectionPlane {
       usedChars += itemChars;
     }
 
-    const meta = this.isVanillaSt()
-      ? {
-        mutationTool: "st.worldbook.upsert_entry",
-        mutationTools: ["st.worldbook.upsert_entry", "st.worldbook.delete_entry"],
-        mutationActions: ["st.worldbook.upsert_entry", "st.worldbook.delete_entry"],
-        mutationScope: "vanilla-st-worldbook-entries",
-        requiresLiveClient: false,
-      }
-      : {
-        mutationTool: "nora.control.execute",
-        mutationActions: ["worldbook.update-entry", "worldbook.delete-entry"],
-        mutationScope: "active-world-owned-entries",
-      };
+    const meta = {
+      mutationTool: "st.worldbook.entry",
+      mutationTools: ["st.worldbook.entry"],
+      mutationActions: ["upsert", "delete"],
+      mutationScope: "vanilla-st-worldbook-entries",
+      requiresLiveClient: false,
+    };
 
     return {
       schema: "st-mvu-entries/v1",
@@ -1270,27 +1227,16 @@ export class StInspectionPlane {
 
   async pluginRegistry(): Promise<unknown> {
     const config = await this.readYamlFile(this.config.configPath);
-    const meta = this.isVanillaSt()
-      ? {
-        serverPluginConfigurationAvailable: false,
-        frontendExtensionConfigurationAvailable: true,
-        frontendExtensionTools: [
-          "st.extension.registry",
-          "st.extension.install",
-          "st.extension.set_enabled",
-          "st.extension.update",
-          "st.extension.uninstall",
-          "st.extension.settings_get",
-          "st.extension.settings_update",
-          "st.extension.git",
-        ],
-        requiresLiveClient: false,
-        reason: "Server plugins in config.yaml/plugins are inspection-only; manage frontend extensions via st.extension.install, st.extension.set_enabled, st.extension.update, st.extension.uninstall, and st.extension.settings_update.",
-      }
-      : {
-        configurationAvailable: false,
-        reason: "Server plugins are inspection-only; frontend extension controls are exposed by st.extension.registry.",
-      };
+    const meta = {
+      serverPluginConfigurationAvailable: false,
+      frontendExtensionConfigurationAvailable: true,
+      frontendExtensionTools: [
+        "st.extension.registry",
+        "st.extension.manage",
+      ],
+      requiresLiveClient: false,
+      reason: "Server plugins in config.yaml/plugins are inspection-only; manage frontend extensions via st.extension.registry and st.extension.manage.",
+    };
 
     return {
       serverPluginsEnabled: getPath(config, "enableServerPlugins"),
@@ -1422,19 +1368,13 @@ export class StInspectionPlane {
       usedChars += entryChars;
     }
 
-    const meta = this.isVanillaSt()
-      ? {
-        controlTool: "st.regex.upsert",
-        controlTools: ["st.regex.upsert", "st.regex.set_enabled", "st.regex.delete", "st.regex.manage"],
-        controlActions: ["st.regex.upsert", "st.regex.set_enabled", "st.regex.delete", "st.regex.manage"],
-        configurationAvailable: true,
-        requiresLiveClient: false,
-      }
-      : {
-        controlTool: "nora.control.execute",
-        controlActions: ["regex.create", "regex.enabled", "regex.update", "regex.delete"],
-        requiresLiveClient: true,
-      };
+    const meta = {
+      controlTool: "st.regex.manage",
+      controlTools: ["st.regex.manage"],
+      controlActions: ["upsert", "set_enabled", "delete", "reorder", "preset_upsert", "preset_delete", "dry_run"],
+      configurationAvailable: true,
+      requiresLiveClient: false,
+    };
 
     return {
       schema: "st-regex-registry/v1",
@@ -1536,18 +1476,13 @@ export class StInspectionPlane {
       usedChars += setChars;
     }
 
-    const meta = this.isVanillaSt()
-      ? {
-        configurationAvailable: true,
-        mutationTool: "st.quick_reply.upsert_set",
-        mutationTools: ["st.quick_reply.upsert_set", "st.quick_reply.delete_set", "st.quick_reply.manage"],
-        requiresLiveClient: false,
-        reason: "Manage Quick Reply V2 sets directly via st.quick_reply.upsert_set, st.quick_reply.delete_set, and st.quick_reply.manage (requires confirm: true).",
-      }
-      : {
-        configurationAvailable: false,
-        reason: "Quick Reply mutation is not part of the Nora product control catalog.",
-      };
+    const meta = {
+      configurationAvailable: true,
+      mutationTool: "st.quick_reply.manage",
+      mutationTools: ["st.quick_reply.manage"],
+      requiresLiveClient: false,
+      reason: "Manage Quick Reply V2 sets directly via st.quick_reply.manage.",
+    };
 
     return {
       schema: "st-quick-reply-registry/v1",
