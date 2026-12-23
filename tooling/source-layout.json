@@ -26,6 +26,10 @@
       "ops/plugins/"
     ],
     [
+      "nora/st-kb/",
+      "ops/st-kb/"
+    ],
+    [
       "deployment/update/system-update.js",
       "ops/installer/desktop/system-update.js"
     ],

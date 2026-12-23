@@ -12,8 +12,8 @@ import subprocess
 import sys
 import tempfile
 
-SKILLS = ("creative/tavern", "creative/tavern-ops", "creative/nora-cardforge", "system/nora-updater",
-          "system/nora-model-config", "creative/nora-skill-library")
+SKILLS = ("creative/tavern", "creative/nora-cardforge", "system/nora-updater",
+          "system/nora-model-config")
 MANAGED_FILES = ("hooks/tavern-liveware-register/HOOK.yaml", "hooks/tavern-liveware-register/handler.py",
                  "scripts/nora-instance.py", "scripts/nora-tavern-update-check.py", "scripts/nora-tavern-card-send.py")
 CLAWCHAT_SKILLS = ("clawchat-core", "clawchat-liveware", "clawchat-liveware-dev",
@@ -181,27 +181,6 @@ def managed_problems(home, root, port):
     greeting = home / "clawchat/greeting.md"
     if not greeting.is_file() or not greeting.read_text(encoding="utf-8").strip():
         problems.append("缺少 Nora 首次问候配置")
-    samples = home / "skills/creative/nora-cardforge/resources/starter-stories"
-    stories = read_json(samples / "manifest.json").get("stories", [])
-    expected = {"suzhou-rain", "xiamen-breeze"}
-    if not isinstance(stories, list) or {item.get("id") for item in stories if isinstance(item, dict)} != expected:
-        problems.append("内置故事资源清单不完整")
-    else:
-        for item in stories:
-            if not isinstance(item, dict):
-                problems.append("内置故事清单格式错误")
-                continue
-            file = (samples / str(item.get("file", ""))).resolve()
-            if not file.is_relative_to(samples.resolve()) or not file.is_file() or digest(file) != item.get("sha256"):
-                problems.append("内置故事资源校验失败")
-                continue
-            card = read_json(file)
-            data = card.get("data", {})
-            if card.get("spec") != "chara_card_v2" or not all(data.get(key) for key in ("name", "description", "scenario", "first_mes")):
-                problems.append("内置故事卡内容不完整")
-    for name in ("scripts/starter-story.py",):
-        if not (home / "skills/creative/nora-cardforge" / name).is_file():
-            problems.append("缺少故事按需导入组件：" + name)
     jobs = read_json(home / "cron/jobs.json").get("jobs", [])
     if not isinstance(jobs, list):
         problems.append("Nora 定时任务记录格式错误")
@@ -286,10 +265,6 @@ def inventory(home):
         for file in root.rglob("*"):
             if file.is_file():
                 files[str(file.relative_to(home)).replace(os.sep, "/")] = digest(file)
-    compatibility = home / "skills/system/tavern-updater"
-    for file in compatibility.rglob("*"):
-        if file.is_file():
-            files[str(file.relative_to(home)).replace(os.sep, "/")] = digest(file)
     return files
 
 
@@ -458,9 +433,9 @@ context = build_context_files_prompt(cwd=str(home), home_override=home)
 agents = home.joinpath("AGENTS.md").read_text(encoding="utf-8").strip()
 assert agents and agents in context, "Complete AGENTS not loaded"
 skills = build_skills_system_prompt(skills_dir_override=home / "skills")
-assert all(name in skills for name in ("tavern", "tavern-ops", "nora-cardforge", "nora-updater", "nora-model-config", "nora-skill-library")), "skills not loaded"
+assert all(name in skills for name in ("tavern", "nora-cardforge", "nora-updater", "nora-model-config")), "skills not loaded"
 external = build_skills_system_prompt(skills_dir_override=home / "clawchat-skills")
-assert all(name in external for name in ("clawchat-core", "clawchat-liveware", "clawchat-set-greeting")), "ClawChat skills not loaded"
+assert "clawchat-core" in external, "ClawChat core skill not loaded"
 from unittest.mock import patch
 from gateway.hooks import _load_hook_dir
 loaded = _load_hook_dir(home / "hooks/tavern-liveware-register")

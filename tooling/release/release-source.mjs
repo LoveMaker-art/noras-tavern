@@ -18,8 +18,6 @@ const MODEL_SKILL_SCRIPTS = ['configure_provider.py']
 
 export const NORA_SYSTEM_REQUIRED_FILES = [
     'ops/skills/system/nora-updater/scripts/update.py',
-    'ops/skills/system/nora-updater/references/release-compatibility.md',
-    'ops/skills/system/tavern-updater/scripts/update.py',
     'app/.tavern-release-version',
     'app/actor_self.md',
     'app/native-runtime.json',
@@ -34,6 +32,7 @@ export const NORA_SYSTEM_REQUIRED_FILES = [
     'ops/hooks/tavern-liveware-register/HOOK.yaml', 'ops/hooks/tavern-liveware-register/handler.py',
     'ops/plugins/nora-voice-echo/plugin.yaml', 'ops/plugins/nora-voice-echo/__init__.py',
     'ops/plugins/nora-st-wiki/plugin.yaml', 'ops/plugins/nora-st-wiki/__init__.py',
+    'ops/st-kb/README.md', 'ops/st-kb/01-ui.md', 'ops/st-kb/19-nora-cloud-and-play.md',
     'ops/updater/liveware_integration.py', 'ops/updater/liveware_notice.py', 'ops/updater/runtime_lock.py',
     'ops/updater/managed_context.py', 'ops/updater/hermes_context_hygiene.py', 'ops/installer/update_recovery.py', 'ops/installer/error_diagnostics.py',
     'ops/installer/operation_control.py', 'ops/installer/operation_cli.py', 'ops/installer/operation_node.mjs', 'ops/installer/operation_evidence.py', 'ops/installer/operation-budget.json',
@@ -47,12 +46,7 @@ export const NORA_SYSTEM_REQUIRED_FILES = [
     'ops/scripts/nora-tavern-card-send.py', 'ops/scripts/st-edge-proxy.mjs', 'ops/scripts/st-telemetry.mjs', 'ops/scripts/vanilla-st-default-api.mjs', 'ops/skills/agents-tavern.md',
     ...MODEL_SKILL_SCRIPTS,
     ...['hermes_model_config.py', 'hermes_model_probe.py', 'hermes_model_state.py'].map(name => `ops/installer/${name}`),
-    ...['scripts/library.py', 'scripts/activate.py', 'references/sources.json']
-        .map(name => `ops/skills/creative/nora-skill-library/${name}`),
-    ...['scripts/starter-story.py',
-        'resources/starter-stories/manifest.json', 'resources/starter-stories/suzhou-rain.json',
-        'resources/starter-stories/xiamen-breeze.json'].map(name => `ops/skills/creative/nora-cardforge/${name}`),
-    ...['creative/tavern', 'creative/tavern-ops', 'creative/nora-cardforge', 'system/nora-updater', 'system/nora-model-config', 'creative/nora-skill-library']
+    ...['creative/tavern', 'creative/nora-cardforge', 'system/nora-updater', 'system/nora-model-config']
         .map(name => `ops/skills/${name}/SKILL.md`),
 ];
 
@@ -265,9 +259,8 @@ export function collectRuntimeFiles(stage, sourceFiles) {
         'ops/scripts/vanilla-st-default-api.mjs',
         'ops/skills/INSTALL.md',
         'ops/skills/agents-tavern.md',
-        'ops/skills/system/tavern-updater/scripts/update.py',
     ]);
-    const skillRoots = ['ops/skills/creative/tavern/', 'ops/skills/creative/tavern-ops/', 'ops/skills/system/nora-updater/', 'ops/skills/creative/nora-cardforge/', 'ops/skills/system/nora-model-config/', 'ops/skills/creative/nora-skill-library/'];
+    const skillRoots = ['ops/skills/creative/tavern/', 'ops/skills/system/nora-updater/', 'ops/skills/creative/nora-cardforge/', 'ops/skills/system/nora-model-config/'];
     const omittedFiles = new Set([
         'ops/installer/launcher-ui-prototype.html',
         'ops/installer/launcher-refinement-preview.html',
@@ -280,14 +273,14 @@ export function collectRuntimeFiles(stage, sourceFiles) {
         || file.startsWith('ops/updater/')
         || file.startsWith('ops/hooks/tavern-liveware-register/')
         || file.startsWith('ops/plugins/nora-voice-echo/')
-        || file.startsWith('ops/plugins/nora-st-wiki/') || file === 'ops/eslint-owned.cjs'
+        || file.startsWith('ops/plugins/nora-st-wiki/')
+        || file.startsWith('ops/st-kb/') || file === 'ops/eslint-owned.cjs'
         || ['nora-mcp/package.json', 'nora-mcp/npm-shrinkwrap.json', 'nora-mcp/README.md'].includes(file)
         || skillRoots.some(root => file.startsWith(root) && (
             file === `${root}SKILL.md` || file.startsWith(`${root}references/`)
             || (root.includes('nora-cardforge/') && !['tests/', 'agents/'].some(exclude => file.startsWith(root + exclude)))
             || file === 'ops/skills/system/nora-updater/scripts/update.py'
             || MODEL_SKILL_SCRIPTS.includes(file)
-            || (root.includes('nora-skill-library/') && file.startsWith(`${root}scripts/`))
         ))
     )
         && !omittedFiles.has(file)

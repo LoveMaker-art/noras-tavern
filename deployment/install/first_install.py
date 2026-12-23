@@ -29,6 +29,7 @@ ROOT = HERE.parents[1]
 HOST_HOOK = Path("hooks/tavern-liveware-register")
 VOICE_ECHO_PLUGIN = Path("plugins/nora-voice-echo")
 ST_WIKI_PLUGIN = Path("plugins/nora-st-wiki")
+ST_KB = Path("st-kb")
 _installation_state = None
 
 
@@ -162,7 +163,7 @@ class FirstInstallJournal:
     STATE = {name.removeprefix('tavern-state/') for name in TAVERN if name.startswith('tavern-state/')}
     LEGACY_STATE = STATE - VANILLA_STATE
     HERMES = _recovery.MANAGED | {'config.yaml', '.ignore', 'AGENTS.md', 'AGENTS.md.bak', 'nora-instance.json',
-        'hooks/tavern-liveware-register', 'plugins/nora-voice-echo', 'plugins/nora-st-wiki', 'clawchat/greeting.md', 'clawchat/nora-greeting.json',
+        'hooks/tavern-liveware-register', 'plugins/nora-voice-echo', 'plugins/nora-st-wiki', 'st-kb', 'clawchat/greeting.md', 'clawchat/nora-greeting.json',
         'clawchat/greeting.nora-example.md', 'plugins/clawchat/clawchat_gateway/adapter.py',
         'plugins/clawchat/clawchat_gateway/storage.py'} | {'skills/' + name for name in _recovery.SKILLS}
 
@@ -1104,6 +1105,20 @@ def install_managed_plugins(home: Path, source: Path, journal=None) -> list[str]
     return installed
 
 
+def install_st_kb(home: Path, source: Path, journal=None) -> str | None:
+    origin = source / "ops" / ST_KB
+    if not origin.exists() and not origin.is_symlink():
+        return None
+    if not origin.is_dir() or origin.is_symlink():
+        raise RuntimeError("发布包受管酒馆百科目录无效：" + str(ST_KB))
+    missing = [name for name in ("README.md", "01-ui.md") if not (origin / name).is_file()]
+    if missing:
+        raise RuntimeError("发布包缺少受管酒馆百科文件：" + ", ".join(missing))
+    target = home / ST_KB
+    copy_tree(origin, target, journal)
+    return str(target)
+
+
 def snapshot_targets(home: Path, targets: list[Path], backup: Path) -> list[dict]:
     records = []
     root = Path(filesystem_path(backup / "targets"))
@@ -1659,6 +1674,7 @@ def _install(args, operation_id, context_ref) -> dict:
             hermes_home / HOST_HOOK,
             hermes_home / VOICE_ECHO_PLUGIN,
             *([hermes_home / ST_WIKI_PLUGIN] if (source / "ops" / ST_WIKI_PLUGIN).exists() else []),
+            *([hermes_home / ST_KB] if (source / "ops" / ST_KB).exists() else []),
             hermes_home / "nora-instance.json",
             hermes_home / "cron/jobs.json",
             hermes_home / "clawchat/greeting.md",
@@ -1698,6 +1714,7 @@ def _install(args, operation_id, context_ref) -> dict:
             skills = install_skills(hermes_home, prepared_skills, journal)
             host_hook = install_host_hook(hermes_home, source, journal)
             managed_plugins = install_managed_plugins(hermes_home, source, journal)
+            install_st_kb(hermes_home, source, journal)
             agents = install_agents(hermes_home, document, journal)
             mcp_bytes = (
                 render_mcp(hermes_home, install_root, args.port, runtime_mode="vanilla-st")
