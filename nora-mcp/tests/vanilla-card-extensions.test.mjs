@@ -187,15 +187,9 @@ test('US-003 Scene 3.2: st.extension.install stages in isolation, writes disable
         gitTimeoutMs: 60000,
     }, http, { cloneFn });
 
-    // Missing confirmation rejected
+    // Reserved name rejected (confirm optional in 3.0 operator mode)
     await assert.rejects(
-        plane.installExtension({ url: 'https://github.com/example/community-hud.git' }),
-        { code: 'CONFIRMATION_REQUIRED' },
-    );
-
-    // Reserved name rejected
-    await assert.rejects(
-        plane.installExtension({ url: 'https://github.com/example/JS-Slash-Runner.git', confirm: true }),
+        plane.installExtension({ url: 'https://github.com/example/JS-Slash-Runner.git' }),
         { code: 'NORA_EXTENSION_RESERVED_NAME' },
     );
     await assert.rejects(
@@ -255,12 +249,8 @@ test('US-003 Scene 3.2: st.extension.install stages in isolation, writes disable
         { code: 'NORA_EXTENSION_ALREADY_EXISTS' },
     );
 
-    // Secondary enable requires confirm: true
-    await assert.rejects(
-        plane.setExtensionEnabled({ extensionName: 'community-hud', enabled: true }),
-        { code: 'CONFIRMATION_REQUIRED' },
-    );
-    const enabled = await plane.setExtensionEnabled({ extensionName: 'community-hud', enabled: true, confirm: true });
+    // Secondary enable works directly without confirm in 3.0 operator mode
+    const enabled = await plane.setExtensionEnabled({ extensionName: 'community-hud', enabled: true });
     assert.equal(enabled.ok, true);
     assert.equal(enabled.saved, true);
     assert.equal(enabled.enabled, true);
@@ -304,8 +294,7 @@ test('US-003 Scene 3.3: st.character.import uses official ST endpoint, verifies 
         gitTimeoutMs: 60000,
     }, http);
 
-    await assert.rejects(plane.importCharacter({ filePath: cardPath }), { code: 'CONFIRMATION_REQUIRED' });
-    const res = await plane.importCharacter({ filePath: cardPath, confirm: true });
+    const res = await plane.importCharacter({ filePath: cardPath });
     assert.equal(res.ok, true);
     assert.equal(res.saved, true);
     assert.equal(res.verified, true);

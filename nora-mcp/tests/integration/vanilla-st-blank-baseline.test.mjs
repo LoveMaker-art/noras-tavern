@@ -199,12 +199,12 @@ provision_vanilla_st_data(
     assert.equal(defaultInspect.isError, false, JSON.stringify(defaultInspect.data));
     assert.ok(defaultInspect.data.promptCount >= 12);
 
-    const personaList = await call('st.user_persona.list');
+    const personaList = await call('st.user_persona.manage', { action: 'list' });
     assert.equal(personaList.isError, false, JSON.stringify(personaList.data));
     assert.equal(personaList.data.activePersona?.name, 'User');
     assert.equal(personaList.data.activePersona?.avatarId, 'user-default.png');
 
-    const bgList = await call('st.background.list');
+    const bgList = await call('st.background.manage', { action: 'list' });
     assert.equal(bgList.isError, false, JSON.stringify(bgList.data));
     assert.equal(bgList.data.activeBackground, '__transparent.png');
     assert.equal(bgList.data.fitting, 'classic');
@@ -227,7 +227,7 @@ provision_vanilla_st_data(
     assert.equal(derived.data.activeSummary?.temperature, 0.85);
     assert.equal(derived.data.activeSummary?.openai_max_context, 32768);
 
-    const appliedDefault = await call('st.preset.apply', { presetName: 'Default', confirm: true });
+    const appliedDefault = await call('st.preset.manage', { action: 'apply', presetName: 'Default' });
     assert.equal(appliedDefault.isError, false, JSON.stringify(appliedDefault.data));
 
     const restoredDefault = await call('st.preset.manage', { action: 'restore', name: 'Default', apiId: 'openai', confirm: true });
@@ -280,15 +280,15 @@ provision_vanilla_st_data(
         confirm: true,
     });
     assert.equal(qrBind.isError, false, JSON.stringify(qrBind.data));
-    const qrReg = await call('st.quick_reply.registry');
+    const qrReg = await call('st.quick_reply.manage', { action: 'list' });
     assert.equal(qrReg.isError, false, JSON.stringify(qrReg.data));
     assert.ok(qrReg.data.characterConfigs?.['沈明澜.png'], 'QR binding must persist in characterConfigs');
 
     // === F. Omitted .png across group / character rename / worldbook rename cascades ===
-    const groupRes = await call('st.group.upsert', {
+    const groupRes = await call('st.group.manage', {
+        action: 'upsert',
         name: '灯塔夜谈',
         members: ['沈明澜'],
-        confirm: true,
     });
     assert.equal(groupRes.isError, false, JSON.stringify(groupRes.data));
     assert.deepEqual(groupRes.data.group.members, ['沈明澜.png']);
@@ -297,22 +297,21 @@ provision_vanilla_st_data(
         action: 'rename',
         avatar: '沈明澜',
         newName: '沈明澜改',
-        confirm: true,
     });
     assert.equal(renamedChar.isError, false, JSON.stringify(renamedChar.data));
     assert.equal(renamedChar.data.avatar, '沈明澜改.png');
 
-    const groupAfterRename = await call('st.group.list');
+    const groupAfterRename = await call('st.group.manage', { action: 'list' });
     assert.deepEqual(groupAfterRename.data.groups[0].members, ['沈明澜改.png']);
 
-    const qrRegAfterRename = await call('st.quick_reply.registry');
+    const qrRegAfterRename = await call('st.quick_reply.manage', { action: 'list' });
     assert.ok(qrRegAfterRename.data.characterConfigs?.['沈明澜改.png']);
     assert.equal(qrRegAfterRename.data.characterConfigs?.['沈明澜.png'], undefined);
 
-    const personasAfterRename = await call('st.user_persona.list');
+    const personasAfterRename = await call('st.user_persona.manage', { action: 'list' });
     assert.equal(personasAfterRename.isError, false, JSON.stringify(personasAfterRename.data));
     const boundPersonaAfter = personasAfterRename.data.personas.find((p) => p.name === '周叙白');
-    assert.ok(boundPersonaAfter, 'exclusive persona must exist in st.user_persona.list');
+    assert.ok(boundPersonaAfter, 'exclusive persona must exist in st.user_persona.manage(list)');
     assert.deepEqual(boundPersonaAfter.connections, [{ type: 'character', id: '沈明澜改.png' }]);
     assert.equal(personasAfterRename.data.defaultPersona, null, 'defaultPersona must remain untouched on blank instance');
 
@@ -328,10 +327,10 @@ provision_vanilla_st_data(
     assert.equal(charInspected.data.card.data.extensions.world, '新港灯塔档案');
 
     // === G. Export to uploadRoot/exports/ -> preflight -> re-import round-trip (card & chat) ===
-    const exportedCard = await call('st.character.export', {
+    const exportedCard = await call('st.character.manage', {
+        action: 'export',
         avatar: '沈明澜改',
         format: 'png',
-        confirm: true,
     });
     assert.equal(exportedCard.isError, false, JSON.stringify(exportedCard.data));
     assert.ok(exportedCard.data.exportPath.startsWith(path.join(uploadRoot, 'exports') + path.sep));
@@ -358,22 +357,22 @@ provision_vanilla_st_data(
     });
     assert.equal(exportedChat.isError, false, JSON.stringify(exportedChat.data));
     assert.ok(exportedChat.data.exportPath.startsWith(path.join(uploadRoot, 'exports') + path.sep));
-    const reimportedChat = await call('st.chat.import', {
+    const reimportedChat = await call('st.chat.manage', {
+        action: 'import',
         filePath: exportedChat.data.exportPath,
         avatar: '沈明澜改',
-        confirm: true,
     });
     assert.equal(reimportedChat.isError, false, JSON.stringify(reimportedChat.data));
 
     // === H. st.play.snapshot 1-call 4-layer snapshot + spoiler shield against real ST 1.19.1 ===
     const secretTwist = '灯塔地下埋藏着早已沉没的秘银舱，只有触发剧情后才揭晓';
-    const addSecretEntry = await call('st.worldbook.upsert_entry', {
+    const addSecretEntry = await call('st.worldbook.entry', {
+        action: 'upsert',
         book: '新港灯塔档案',
         comment: '<!-- ACU_META --> 地下秘银舱真相',
         key: ['地下室', '秘银'],
         constant: false,
         content: secretTwist,
-        confirm: true,
     });
     assert.equal(addSecretEntry.isError, false, JSON.stringify(addSecretEntry.data));
 
@@ -391,14 +390,14 @@ provision_vanilla_st_data(
     assert.equal(snap.data.sessionAndPreset.activePreset.name, 'Default');
 
     // === I. Real ST 1.19.1 Stage 1.5: disabled worldbook authorGuide, character variable set/delete (__@@UNSET@@__), & preset atomic surgery ===
-    const addAuthorFaq = await call('st.worldbook.upsert_entry', {
+    const addAuthorFaq = await call('st.worldbook.entry', {
+        action: 'upsert',
         book: '新港灯塔档案',
         comment: '【必看】作者玩法说明 FAQ',
         key: [],
         constant: false,
         disable: true,
         content: '游玩说明：先检查灯塔油量，再自由探索港口支线。',
-        confirm: true,
     });
     assert.equal(addAuthorFaq.isError, false, JSON.stringify(addAuthorFaq.data));
 

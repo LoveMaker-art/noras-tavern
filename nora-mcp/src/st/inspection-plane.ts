@@ -38,7 +38,7 @@ export class StInspectionPlane {
   ) {}
 
   private isVanillaSt(): boolean {
-    return this.config.runtimeMode === "vanilla-st";
+    return true;
   }
 
   private async readLocalCharacterPngMeta(
@@ -66,7 +66,7 @@ export class StInspectionPlane {
   }
 
   private async inspectAvatarStatus(avatar: string): Promise<{ isPlaceholder: boolean | null; replaceVia: string }> {
-    const replaceVia = "st.character.manage(action='edit_avatar', avatar, avatarFilePath, confirm=true)";
+    const replaceVia = "st.character.manage(action='edit_avatar', avatar, avatarFilePath)";
     const local = await this.readLocalCharacterPngMeta(avatar);
     return {
       isPlaceholder: local.isPlaceholder,
@@ -134,18 +134,13 @@ export class StInspectionPlane {
       ? await inspectCardRuntimeReadiness(this.http, canonicalAvatar, card)
       : undefined;
 
-    const meta = this.isVanillaSt()
-      ? {
-        configurationAvailable: true,
-        mutationTool: "st.character.update",
-        mutationTools: ["st.character.update", "st.character.manage", "st.character.delete", "st.character.export"],
-        requiresLiveClient: false,
-        reason: "Edit character cards via st.character.update, replace avatar or manage lifecycle via st.character.manage (e.g. action='edit_avatar'), export via st.character.export, or delete via st.character.delete (requires confirm: true).",
-      }
-      : {
-        configurationAvailable: false,
-        reason: "Library source cards are read-only; edit the active World runtime card through nora.control.execute with cards.fields.",
-      };
+    const meta = {
+      configurationAvailable: true,
+      mutationTool: "st.character.update",
+      mutationTools: ["st.character.update", "st.character.manage"],
+      requiresLiveClient: false,
+      reason: "Edit character cards via st.character.update, or replace avatar, export, delete, or authorize runtime via st.character.manage.",
+    };
 
     // L2 drill-down: safe in-memory jsonPath lookup on sanitized card
     if (typeof options.jsonPath === "string" && options.jsonPath.trim()) {
@@ -461,6 +456,19 @@ export class StInspectionPlane {
       }
     }
 
+    const suggestedActions: Array<Record<string, unknown>> = [];
+    if (runtimeReadiness && (
+      runtimeReadiness.regexAllowed === false
+      || runtimeReadiness.tavernHelperCharacterScriptAllowed === false
+      || (Array.isArray(runtimeReadiness.blockingIssues) && runtimeReadiness.blockingIssues.some((i) => /REGEX|TAVERN_HELPER/i.test(i.code)))
+    )) {
+      suggestedActions.push({
+        tool: "st.character.manage",
+        action: "enable_card_runtime",
+        avatar: canonicalAvatar,
+      });
+    }
+
     const result: Record<string, unknown> = {
       schema: "st-character-core/v1",
       avatar: canonicalAvatar,
@@ -469,6 +477,7 @@ export class StInspectionPlane {
       externalUrls: visibleTextSummary.externalUrls,
       visibleTextSummary,
       ...(isDefaultL1 ? { playGuideHint: "For spoiler-free play guide, UI/FAQ/tag protocols, worldbook switches, and active preset/chat diagnostics in one call, prefer st.play.snapshot." } : {}),
+      ...(suggestedActions.length > 0 ? { suggestedAction: suggestedActions[0], suggestedActions } : {}),
       card: boundedCard,
       coreFields: characterCoreFields(),
       truncated,
@@ -1227,47 +1236,34 @@ export class StInspectionPlane {
       };
     }) : discovered;
 
-    const meta = this.isVanillaSt()
-      ? {
-        controlTool: "st.extension.set_enabled",
-        controlTools: [
-          "st.extension.install",
-          "st.extension.set_enabled",
-          "st.extension.update",
-          "st.extension.uninstall",
-          "st.extension.settings_get",
-          "st.extension.settings_update",
-          "st.extension.git",
-        ],
-        controlActions: [
-          "st.extension.install",
-          "st.extension.set_enabled",
-          "st.extension.update",
-          "st.extension.uninstall",
-          "st.extension.settings_get",
-          "st.extension.settings_update",
-          "st.extension.git",
-        ],
-        inventoryKind: "discovered-modules",
-        lifecyclePolicy: "Manage third-party extensions directly via st.extension.* tools (built-in/reserved extensions are protected from uninstall; requires confirm: true).",
-        configurationAvailable: true,
-        requiresLiveClient: false,
-        settingsRoot: "extension_settings",
-      }
-      : {
-        controlTool: "nora.control.execute",
-        controlActions: ["plugins.enabled", "plugins.configure", "plugins.install", "plugins.update", "plugins.uninstall"],
-        inventoryKind: "discovered-modules",
-        liveLibraryAction: "plugins.list",
-        lifecyclePolicy: "Read plugins.list for editable/protected policy and revision; discovered modules are not necessarily editable library items.",
-        requiresLiveClient: true,
-        settingsRoot: "extension_settings",
-      };
+    const meta = {
+      controlTool: "st.extension.manage",
+      controlTools: ["st.extension.manage"],
+      controlActions: [
+        "install",
+        "set_enabled",
+        "update",
+        "uninstall",
+        "settings_get",
+        "settings_update",
+        "git_version",
+        "git_branches",
+        "git_switch_branch",
+      ],
+      inventoryKind: "discovered-modules",
+      lifecyclePolicy: "Manage third-party extensions directly via st.extension.manage (built-in/reserved extensions are protected from uninstall).",
+      configurationAvailable: true,
+      requiresLiveClient: false,
+      settingsRoot: "extension_settings",
+    };
+
+    const serverPlugins = await this.pluginRegistry().catch(() => null);
 
     return {
       extensions,
       extensionSettingsKeys: Object.keys(extensionSettings).sort(),
       disabledExtensions: [...disabled].sort(),
+      ...(serverPlugins ? { serverPlugins } : {}),
       ...meta,
     };
   }

@@ -191,35 +191,18 @@ test('Task 1.1 (US-004 / LLM01·06): missing confirm, SSRF/cloud-metadata/file/c
         },
     );
 
-    // 1. Missing confirm hard-rejected
-    await assert.rejects(
-        plane.configureConnection({
-            source: 'custom',
-            customUrl: 'https://api.example.com/v1',
-            apiKey: 'sk-test-secret-998877',
-            model: 'deepseek-chat',
-            profileName: '主力中转',
-        }),
-        { code: 'CONFIRMATION_REQUIRED' },
-    );
-    await assert.rejects(
-        plane.manageConnectionProfile({ action: 'delete', profileName: '测试中转' }),
-        { code: 'CONFIRMATION_REQUIRED' },
-    );
-    assert.equal(probeInvoked, 0);
-    assert.equal(mock.snapshot(), before);
-
-    // 2. Illegal protocol & embedded credentials
+    // 1. Illegal protocol & embedded credentials (confirm is optional in 3.0 operator mode)
     await assert.rejects(
         plane.configureConnection({
             source: 'custom',
             customUrl: 'file:///etc/passwd',
             apiKey: 'sk-test-secret-998877',
             model: 'deepseek-chat',
-            confirm: true,
         }),
         { code: 'NORA_CONNECTION_URL_INVALID' },
     );
+    assert.equal(probeInvoked, 0);
+    assert.equal(mock.snapshot(), before);
     await assert.rejects(
         plane.configureConnection({
             source: 'custom',
@@ -815,30 +798,18 @@ test('Stdio MCP end-to-end: st.connection.configure / secrets_list / profile_man
 
     const secretValue = 'sk-test-secret-998877';
 
-    // 1. Missing confirm blocked at tool-policy layer
-    const noConfirm = await callJson('st.connection.configure', {
-        source: 'custom',
-        customUrl: 'https://relay.example.com/v1',
-        apiKey: secretValue,
-        model: 'deepseek-chat',
-    });
-    assert.equal(noConfirm.isError, true);
-    assert.equal(noConfirm.data.code, 'CONFIRMATION_REQUIRED');
-    assert.equal(JSON.stringify(noConfirm).includes(secretValue), false);
-
-    // 2. SSRF metadata URL blocked
+    // 1. SSRF metadata URL blocked (confirm optional in 3.0 operator mode; secret never echoed)
     const ssrf = await callJson('st.connection.configure', {
         source: 'custom',
         customUrl: 'http://169.254.169.254/latest/meta-data',
         apiKey: secretValue,
         model: 'deepseek-chat',
-        confirm: true,
     });
     assert.equal(ssrf.isError, true);
     assert.equal(ssrf.data.code, 'NORA_CONNECTION_URL_SSRF_BLOCKED');
     assert.equal(JSON.stringify(ssrf).includes(secretValue), false);
 
-    // 3. forceSave write + readback + secrets_list + profile_manage delete
+    // 2. forceSave write (works without confirm) + readback via st.connection.get (includes secretHandles) + profile_manage delete
     const configured = await callJson('st.connection.configure', {
         source: 'custom',
         customUrl: 'https://relay.example.com/v1',
@@ -846,7 +817,6 @@ test('Stdio MCP end-to-end: st.connection.configure / secrets_list / profile_man
         model: 'deepseek-chat',
         profileName: '主力中转',
         forceSave: true,
-        confirm: true,
     });
     assert.equal(configured.isError, false);
     assert.equal(configured.data.saved, true);
@@ -854,10 +824,11 @@ test('Stdio MCP end-to-end: st.connection.configure / secrets_list / profile_man
     assert.equal(configured.data.probeStatus, 'skipped');
     assert.equal(JSON.stringify(configured).includes(secretValue), false);
 
-    const listed = await callJson('st.connection.secrets_list', {});
+    const listed = await callJson('st.connection.get', {});
     assert.equal(listed.isError, false);
     assert.equal(JSON.stringify(listed).includes(secretValue), false);
     assert.ok(listed.data.connectionProfiles.some((p) => p.name === '主力中转' && p.isActive === true));
+    assert.ok(Array.isArray(listed.data.secretHandles), 'st.connection.get must include secretHandles summary');
 
     const deleted = await callJson('st.connection.profile_manage', {
         action: 'delete',

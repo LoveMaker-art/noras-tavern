@@ -909,12 +909,7 @@ test('Stage 1 deep-review edge guards: preset identifier/L1/scriptName/maxChars<
     const wbInspectClamp = await wbInspector.inspectWorldbook('GiantBook', { uid: 7, maxChars: 60000 });
     assert.ok(JSON.stringify(wbInspectClamp).length <= 24000, `worldbook.inspect non-full maxChars:60000 must clamp <=24000, got ${JSON.stringify(wbInspectClamp).length}`);
 
-    // 3. st.play.snapshot: (e) legacy mode hard block
-    await assert.rejects(
-        buildPlaySnapshot({ userDataRoot, runtimeMode: 'legacy' }, { post: async () => ({}) }, {}),
-        { code: 'NORA_VANILLA_ST_REQUIRED' },
-    );
-
+    // 3. st.play.snapshot: (e) pure 3.0 vanilla-st runtime (legacy mode removed)
     // Seed chats: orphan deleted character has NEWER mtime than existing character 次新活跃角色
     const validChatPath = path.join(userDataRoot, 'chats', '次新活跃角色', 'chat1.jsonl');
     const orphanChatPath = path.join(userDataRoot, 'chats', '已删幽灵角色', 'chat_newer.jsonl');

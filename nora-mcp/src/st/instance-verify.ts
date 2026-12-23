@@ -19,8 +19,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * Verify a pure official vanilla SillyTavern instance without requiring legacy
- * `/api/nora-worlds-v2/status`:
+ * Verify a pure official vanilla SillyTavern 3.0 instance:
  * 1. Loopback HTTP origin check (no remote / Liveware URL).
  * 2. Local `config.yaml` points `dataRoot` (resolved via realpath) to this
  *    instance's configured data directory, and matching port if declared.

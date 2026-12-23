@@ -975,7 +975,7 @@ test('Stage 1.6 (5): server.ts registers all Stage 1.6-1.7 MCP tool schema field
     };
 
     assert.match(sliceTool('st.preset.save'), /\ballowPresetRuntime\b/);
-    assert.match(sliceTool('st.preset.apply'), /\ballowPresetRuntime\b/);
+    assert.match(sliceTool('st.preset.manage'), /\ballowPresetRuntime\b/);
     const charManage = sliceTool('st.character.manage');
     assert.match(charManage, /\bavatars\b/);
     assert.match(charManage, /\ball\b/);

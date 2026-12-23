@@ -44,7 +44,7 @@ export interface ExtensionPersonaPlaneOptions {
 }
 
 type ConfigSubset = Pick<NoraMcpConfig, "userDataRoot" | "stRoot" | "gitTimeoutMs">
-  & Partial<Pick<NoraMcpConfig, "stateRoot" | "uploadRoot" | "inboundMediaRoots">>;
+  & Partial<Pick<NoraMcpConfig, "stateRoot" | "uploadRoot" | "inboundMediaRoots" | "hermesHome">>;
 
 function sanitizeRemoteUrl(raw: unknown): string {
   if (typeof raw !== "string" || !raw.trim()) return "";

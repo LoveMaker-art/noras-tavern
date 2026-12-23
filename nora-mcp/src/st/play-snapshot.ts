@@ -103,7 +103,7 @@ async function inspectLocalAvatarStatus(
   userDataRoot: string | undefined,
   avatar: string,
 ): Promise<{ isPlaceholder: boolean | null; replaceVia: string }> {
-  const replaceVia = "st.character.manage(action='edit_avatar', avatar, avatarFilePath, confirm=true)";
+  const replaceVia = "st.character.manage(action='edit_avatar', avatar, avatarFilePath)";
   if (!userDataRoot || !avatar.trim()) return { isPlaceholder: null, replaceVia };
   try {
     const fullPath = await resolveInsideRoot(path.join(userDataRoot, "characters"), avatar.trim(), {
@@ -546,11 +546,62 @@ function fitSnapshotToBudget(snapshot: Record<string, unknown>, maxChars: number
   // Pass 4: Hard recursive fold fuse guaranteeing <= maxChars
   const folded = foldBoundedJson(snapshot, {
     maxChars,
-    focusPaths: ["target", "cardOpening", "components", "worldbook", "sessionAndPreset"],
+    focusPaths: ["target", "suggestedAction", "suggestedActions", "cardOpening", "components", "worldbook", "sessionAndPreset"],
     alreadySanitized: true,
     previewChars: 80,
   });
   return isRecord(folded.value) ? folded.value : snapshot;
+}
+
+const SUB_API_VAR_KEY_RE = /(?:api_?url|base_?url|endpoint|api_?key|api_?model|\bmodel\b)/i;
+
+function hasEmptySubApiFields(fields: Record<string, unknown>, depth = 0): boolean {
+  if (depth > 3) return false;
+  for (const [k, v] of Object.entries(fields)) {
+    if (!isRecord(v)) continue;
+    if (SUB_API_VAR_KEY_RE.test(k)) {
+      if (v.empty === true || v.configured === false) return true;
+    }
+    if (v.type === "object" && isRecord(v.fields) && hasEmptySubApiFields(v.fields, depth + 1)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function buildSuggestedActionsForCard(
+  avatar: string,
+  runtimeReadiness: {
+    regexAllowed?: boolean | null;
+    tavernHelperCharacterScriptAllowed?: boolean | null;
+    blockingIssues?: Array<{ code: string }>;
+  },
+  characterVariablesSummary: { keyCount: number; fields: Record<string, unknown> },
+): Array<Record<string, unknown>> {
+  const actions: Array<Record<string, unknown>> = [];
+  const blockingCodes = new Set((runtimeReadiness.blockingIssues || []).map((i) => i.code));
+  const needsRuntimeAllow = runtimeReadiness.regexAllowed === false
+    || runtimeReadiness.tavernHelperCharacterScriptAllowed === false
+    || blockingCodes.has("CHARACTER_REGEX_NOT_ALLOWED")
+    || blockingCodes.has("TAVERN_HELPER_SCRIPT_NOT_ALLOWED")
+    || blockingCodes.has("REGEX_NOT_ALLOWED");
+  if (needsRuntimeAllow) {
+    actions.push({
+      tool: "st.character.manage",
+      action: "enable_card_runtime",
+      avatar,
+    });
+  }
+  if (characterVariablesSummary.keyCount > 0 && hasEmptySubApiFields(characterVariablesSummary.fields)) {
+    actions.push({
+      tool: "st.variables.manage",
+      action: "set",
+      scope: "character",
+      avatar,
+      placeholders: ["$NORA_ACTIVE_API_URL", "$NORA_ACTIVE_API_KEY", "$NORA_ACTIVE_API_MODEL"],
+    });
+  }
+  return actions;
 }
 
 function fitMultiCardSnapshotToBudget(snapshot: Record<string, unknown>, maxChars: number): Record<string, unknown> {
@@ -820,12 +871,6 @@ export async function buildPlaySnapshot(
   request: PlaySnapshotRequest = {},
   externalFetchOptions?: ExternalAppFetchOptions,
 ): Promise<Record<string, unknown>> {
-  if (config.runtimeMode === "legacy") {
-    throw new NoraRequestError(
-      "st.play.snapshot requires vanilla-st runtime mode and is unavailable in legacy mode.",
-      "NORA_VANILLA_ST_REQUIRED",
-    );
-  }
   const maxChars = Math.max(MIN_SNAPSHOT_CHARS, Math.min(MAX_SNAPSHOT_CHARS, Math.floor(request.maxChars ?? DEFAULT_SNAPSHOT_MAX_CHARS)));
 
   const [rawCharacters, activeChats, settingsEnvelope, rawWorldbookList] = await Promise.all([
@@ -1109,6 +1154,12 @@ export async function buildPlaySnapshot(
     activePreset,
   };
 
+  const suggestedActions = buildSuggestedActionsForCard(
+    canonicalAvatar,
+    runtimeReadiness,
+    embeddedSignals.characterVariablesSummary,
+  );
+
   const snapshot: Record<string, unknown> = {
     ok: true,
     schema: "st-play-snapshot/v1",
@@ -1118,6 +1169,7 @@ export async function buildPlaySnapshot(
       name: characterName,
       resolvedBy,
     },
+    ...(suggestedActions.length > 0 ? { suggestedAction: suggestedActions[0], suggestedActions } : {}),
     recentCandidates,
     cardOpening,
     components,

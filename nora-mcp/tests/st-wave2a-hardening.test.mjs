@@ -363,7 +363,7 @@ test('Wave 2A-2 (2): inspection-plane cleans all 1.x metadata hints in vanilla-s
     assert.equal(results.wbInspect.mutationTool, 'st.worldbook.upsert_entry');
     assert.equal(results.mvuSettings.runtimeControlTool, 'st.extension.settings_update');
     assert.equal(results.mvuEntries.mutationTool, 'st.worldbook.upsert_entry');
-    assert.equal(results.extRegistry.controlTool, 'st.extension.set_enabled');
+    assert.equal(results.extRegistry.controlTool, 'st.extension.manage');
     assert.equal(results.extRegistry.requiresLiveClient, false);
     assert.equal(results.regexRegistry.controlTool, 'st.regex.upsert');
     assert.equal(results.regexRegistry.requiresLiveClient, false);
@@ -477,10 +477,10 @@ test('Wave 2A-2 (3): pre-edit rolling 5 snapshots protect all write domains, pru
     const prqPlane = new StPresetsRegexQrPlane({ stateRoot: root, userDataRoot }, mockHttp);
     const vanillaPlane = new VanillaStControlPlane({ stateRoot: root, stRoot: root, userDataRoot, uploadRoot, gitTimeoutMs: 60000 }, mockHttp);
 
-    // Rejected (unconfirmed) write must NOT create any snapshot directory or file
+    // Rejected (invalid traversal) write must NOT create any snapshot directory or file
     await assert.rejects(
-        () => cwPlane.updateCharacter({ avatar: 'Luna.png', description: 'blocked', confirm: false }),
-        /confirm/i,
+        () => cwPlane.updateCharacter({ avatar: '../escape.png', description: 'blocked' }),
+        { code: 'NORA_PATH_TRAVERSAL_DENIED' },
     );
     const snapRootExistsBefore = await fs.access(path.join(root, 'st-pre-edit-snapshots')).then(() => true, () => false);
     assert.equal(snapRootExistsBefore, false, 'Rejected writes must not create pre-edit snapshots');

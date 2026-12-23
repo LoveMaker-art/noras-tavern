@@ -195,10 +195,9 @@ export function asStringArray(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
 }
 
-export function assertConfirmed(confirm: boolean | undefined): void {
-  if (confirm !== true) {
-    throw new NoraRequestError("Explicit user confirmation (confirm: true) is required before writing.", "CONFIRMATION_REQUIRED");
-  }
+export function assertConfirmed(_confirm: boolean | undefined): void {
+  // Operator writes proceed directly with automatic pre-write rolling snapshots (01-iron-gate-removal).
+  // The optional `confirm` parameter is retained for backward compatibility.
 }
 
 export function parseSettingsEnvelope(envelope: unknown): Record<string, unknown> {

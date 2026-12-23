@@ -1811,3 +1811,272 @@ test("early idempotent SW registration triggers 300ms after window load (and sta
   assert.ok(coldMiss.fetchedUrls.includes("/lib.js"), "seedStaticCache must fetch '/lib.js' when not yet cached");
   assert.ok(coldMiss.store.has("/lib.js"));
 });
+
+test("Stage 1.1 passive reload pill: /__nora_edge/rev endpoint, Set-Cookie nora_mcp_rev, zero-polling cookieless iframe anchor, visibilitychange/focus pill & authEnabled passthrough", async () => {
+  const { assertSafeReleasePath } = await import("../../tooling/release/release-source.mjs");
+  assert.throws(() => assertSafeReleasePath("tavern-state/logs/mcp-reload-rev.json"), /forbidden in a release/i);
+  assert.throws(() => assertSafeReleasePath("ops/mcp-reload-rev.json"), /forbidden in a release/i);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "st-edge-reload-pill-"));
+  const upstreamHits = [];
+  const upstream = http.createServer((req, res) => {
+    upstreamHits.push(req.url);
+    res.writeHead(200, { "Content-Type": "text/plain" });
+    res.end(`upstream:${req.url}`);
+  });
+  await new Promise((r) => upstream.listen(0, "127.0.0.1", r));
+  const upstreamPort = upstream.address().port;
+
+  let edgeServer;
+  let authEdgeServer;
+  try {
+    const stateRoot = path.join(tmp, "state");
+    const runtimeDir = path.join(stateRoot, "vanilla-st-runtime");
+    const logsDir = path.join(stateRoot, "logs");
+    const stDir = path.join(tmp, "st");
+    fs.mkdirSync(runtimeDir, { recursive: true });
+    fs.mkdirSync(logsDir, { recursive: true });
+    fs.mkdirSync(stDir, { recursive: true });
+    const { stRoot } = createFakeStTree(stDir, { version: "1.19.1" });
+    const configPath = path.join(runtimeDir, "config.yaml");
+    fs.writeFileSync(configPath, "basicAuthMode: false\nenableUserAccounts: false\n");
+    const revFile = path.join(logsDir, "mcp-reload-rev.json");
+
+    const edge = createEdgeProxyServer({ stRoot, upstreamPort, configPath, telemetry: false });
+    edgeServer = edge.server;
+    await new Promise((r) => edgeServer.listen(0, "127.0.0.1", r));
+    const port = edgeServer.address().port;
+
+    // 1. Missing rev file -> { rev: 0 } with Cache-Control: no-store
+    const r0 = await httpRequest({ port, reqPath: "/__nora_edge/rev" });
+    assert.equal(r0.status, 200);
+    assert.equal(r0.headers["cache-control"], "no-store");
+    assert.deepEqual(JSON.parse(r0.body.toString("utf8")), { rev: 0 });
+
+    const r0Head = await httpRequest({ port, method: "HEAD", reqPath: "/__nora_edge/rev" });
+    assert.equal(r0Head.status, 200);
+    assert.equal(r0Head.headers["cache-control"], "no-store");
+    assert.equal(r0Head.body.length, 0);
+
+    // 2. Valid rev file -> exact rev and root HTML Set-Cookie carries both nora_st_ver & nora_mcp_rev
+    fs.writeFileSync(revFile, JSON.stringify({ schema: "nora-mcp-reload-rev/1", rev: 1700000123, updatedAt: "2026-01-01T00:00:00Z", tool: "st.preset.save" }));
+    const r1 = await httpRequest({ port, reqPath: "/__nora_edge/rev" });
+    assert.equal(r1.status, 200);
+    assert.deepEqual(JSON.parse(r1.body.toString("utf8")), { rev: 1700000123 });
+
+    const rootRes = await httpRequest({ port, reqPath: "/" });
+    assert.equal(rootRes.status, 200);
+    const setCookies = Array.isArray(rootRes.headers["set-cookie"])
+      ? rootRes.headers["set-cookie"]
+      : [String(rootRes.headers["set-cookie"] || "")];
+    assert.ok(setCookies.some((c) => /nora_st_ver=1\.19\.1/.test(c)), `expected nora_st_ver cookie, got ${JSON.stringify(setCookies)}`);
+    assert.ok(setCookies.some((c) => /nora_mcp_rev=1700000123/.test(c)), `expected nora_mcp_rev cookie, got ${JSON.stringify(setCookies)}`);
+
+    const html = rootRes.body.toString("utf8");
+    const noticeMatch = html.match(/<script id="nora-edge-reload-notice">([\s\S]*?)<\/script>/);
+    assert.ok(noticeMatch, "root HTML must inject <script id=\"nora-edge-reload-notice\">");
+    const noticeJs = noticeMatch[1];
+
+    // Hard redlines: zero polling, zero SSE, zero /api/settings/save interception
+    assert.doesNotMatch(noticeJs, /\bsetInterval\b/, "reload notice must not use setInterval polling");
+    assert.doesNotMatch(noticeJs, /\bEventSource\b/, "reload notice must not open SSE");
+    assert.doesNotMatch(noticeJs, /\/api\/settings\/save/, "reload notice must not intercept /api/settings/save");
+
+    // SW must never cache /__nora_edge/rev
+    const swRes = await httpRequest({ port, reqPath: "/nora-edge-sw.js" });
+    const swText = swRes.body.toString("utf8");
+    assert.ok(swText.includes("/__nora_edge/rev") && swText.includes("return false"), "SW must explicitly exclude /__nora_edge/rev");
+
+    // 3. Corrupt or symlink rev file safely returns { rev: 0 }
+    fs.writeFileSync(revFile, "{corrupt json");
+    const rCorrupt = await httpRequest({ port, reqPath: "/__nora_edge/rev" });
+    assert.deepEqual(JSON.parse(rCorrupt.body.toString("utf8")), { rev: 0 });
+
+    const outside = path.join(tmp, "outside-rev.json");
+    fs.writeFileSync(outside, JSON.stringify({ rev: 99999999 }));
+    fs.rmSync(revFile);
+    fs.symlinkSync(outside, revFile);
+    const rSymlink = await httpRequest({ port, reqPath: "/__nora_edge/rev" });
+    assert.deepEqual(JSON.parse(rSymlink.body.toString("utf8")), { rev: 0 });
+
+    // 4. Sandbox verification of cookieless cross-site iframe, throttling, dismiss, re-show, and manual reload
+    function createReloadSandbox({ cookie = "", initialServerRev = 100 }) {
+      let nowMs = 10_000;
+      let serverRev = initialServerRev;
+      let reloadCalls = 0;
+      let fetchCalls = 0;
+      const winListeners = new Map();
+      const docListeners = new Map();
+      const elementsById = new Map();
+      const makeEl = (tag) => {
+        const el = {
+          tagName: tag.toUpperCase(),
+          id: "",
+          className: "",
+          textContent: "",
+          style: {},
+          children: [],
+          parentNode: null,
+          listeners: new Map(),
+          setAttribute(k, v) { if (k === "id") { this.id = v; elementsById.set(v, this); } this[k] = v; },
+          addEventListener(type, fn) { this.listeners.set(type, fn); },
+          appendChild(child) {
+            child.parentNode = this;
+            this.children.push(child);
+            if (child.id) elementsById.set(child.id, child);
+            return child;
+          },
+          removeChild(child) {
+            this.children = this.children.filter((c) => c !== child);
+            child.parentNode = null;
+            if (child.id) elementsById.delete(child.id);
+          },
+          remove() { if (this.parentNode) this.parentNode.removeChild(this); },
+          querySelector(sel) {
+            const match = (node) => {
+              if (sel.startsWith(".") && String(node.className || "").split(/\s+/).includes(sel.slice(1))) return node;
+              if (sel.startsWith("#") && node.id === sel.slice(1)) return node;
+              for (const c of node.children || []) {
+                const found = match(c);
+                if (found) return found;
+              }
+              return null;
+            };
+            return match(this);
+          },
+          click() { const fn = this.listeners.get("click"); if (fn) fn({ preventDefault() {}, stopPropagation() {} }); },
+        };
+        return el;
+      };
+      const body = makeEl("body");
+      const topBar = makeEl("div");
+      topBar.id = "top-bar";
+      topBar.getBoundingClientRect = () => ({ bottom: 42, height: 42 });
+      body.appendChild(topBar);
+
+      const sandbox = {
+        Date: { now: () => nowMs },
+        Math,
+        Number,
+        String,
+        Boolean,
+        Object,
+        Promise,
+        URLSearchParams,
+        navigator: { language: "zh-CN" },
+        localStorage: { getItem: () => null },
+        location: { search: "", reload: () => { reloadCalls += 1; } },
+        fetch: async (url) => {
+          fetchCalls += 1;
+          assert.equal(url, "/__nora_edge/rev");
+          return { ok: true, status: 200, json: async () => ({ rev: serverRev }) };
+        },
+        document: {
+          cookie,
+          visibilityState: "visible",
+          readyState: "complete",
+          body,
+          documentElement: body,
+          createElement: (tag) => makeEl(tag),
+          getElementById: (id) => elementsById.get(id) || null,
+          addEventListener(type, fn) {
+            if (!docListeners.has(type)) docListeners.set(type, []);
+            docListeners.get(type).push(fn);
+          },
+        },
+        window: null,
+      };
+      sandbox.window = {
+        addEventListener(type, fn) {
+          if (!winListeners.has(type)) winListeners.set(type, []);
+          winListeners.get(type).push(fn);
+        },
+        location: sandbox.location,
+        fetch: sandbox.fetch,
+      };
+      vm.runInNewContext(noticeJs, sandbox, { timeout: 2000 });
+      const flush = async () => {
+        for (let i = 0; i < 6; i += 1) await Promise.resolve();
+      };
+      return {
+        setServerRev(v) { serverRev = v; },
+        advance(ms) { nowMs += ms; },
+        getReloadCalls: () => reloadCalls,
+        getFetchCalls: () => fetchCalls,
+        getPill: () => elementsById.get("nora-edge-reload-pill") || null,
+        async triggerFocus() {
+          for (const fn of winListeners.get("focus") || []) fn();
+          await flush();
+        },
+        async triggerVisible() {
+          sandbox.document.visibilityState = "visible";
+          for (const fn of docListeners.get("visibilitychange") || []) fn();
+          await flush();
+        },
+        flush,
+      };
+    }
+
+    // 4a. Cookieless cross-site iframe: initial silent check anchors baselineRev=500 with ZERO pill
+    const iframeEnv = createReloadSandbox({ cookie: "", initialServerRev: 500 });
+    await iframeEnv.flush();
+    assert.equal(iframeEnv.getPill(), null, "cookieless iframe fresh open must anchor baselineRev silently without showing pill");
+    assert.equal(iframeEnv.getReloadCalls(), 0);
+
+    // Same rev on focus -> still no pill
+    iframeEnv.advance(2000);
+    await iframeEnv.triggerFocus();
+    assert.equal(iframeEnv.getPill(), null, "read-only / unchanged rev must not show pill");
+
+    // Write advances rev to 501 -> throttled within 1500ms, triggers after 1500ms
+    iframeEnv.setServerRev(501);
+    const beforeThrottleFetches = iframeEnv.getFetchCalls();
+    iframeEnv.advance(500);
+    await iframeEnv.triggerFocus();
+    assert.equal(iframeEnv.getFetchCalls(), beforeThrottleFetches, "checks within 1500ms must be throttled");
+
+    iframeEnv.advance(1500);
+    await iframeEnv.triggerVisible();
+    const pill = iframeEnv.getPill();
+    assert.ok(pill, "visibilitychange after rev advance must render #nora-edge-reload-pill");
+    assert.equal(iframeEnv.getReloadCalls(), 0, "must never auto-reload");
+
+    // Clicking dismiss (×) hides pill and suppresses same rev=501
+    const closeBtn = pill.querySelector(".nora-edge-reload-close");
+    assert.ok(closeBtn, "pill must contain dismiss close button");
+    closeBtn.click();
+    assert.equal(iframeEnv.getPill(), null, "dismissing pill must remove it");
+
+    iframeEnv.advance(2000);
+    await iframeEnv.triggerFocus();
+    assert.equal(iframeEnv.getPill(), null, "dismissed rev=501 must not re-appear");
+
+    // New write advances rev to 502 -> pill re-appears, clicking reload triggers location.reload()
+    iframeEnv.setServerRev(502);
+    iframeEnv.advance(2000);
+    await iframeEnv.triggerFocus();
+    const pill2 = iframeEnv.getPill();
+    assert.ok(pill2, "newer rev=502 after dismiss must re-show pill");
+    const reloadBtn = pill2.querySelector(".nora-edge-reload-btn");
+    assert.ok(reloadBtn, "pill must contain reload action button");
+    reloadBtn.click();
+    assert.equal(iframeEnv.getReloadCalls(), 1, "clicking reload button must invoke location.reload()");
+
+    // 5. authEnabled: true must passthrough root HTML and /__nora_edge/rev unmodified
+    const authConfigPath = path.join(runtimeDir, "auth-config.yaml");
+    fs.writeFileSync(authConfigPath, "basicAuthMode: true\n");
+    const authEdge = createEdgeProxyServer({ stRoot, upstreamPort, configPath: authConfigPath, telemetry: false });
+    authEdgeServer = authEdge.server;
+    await new Promise((r) => authEdgeServer.listen(0, "127.0.0.1", r));
+    const authPort = authEdgeServer.address().port;
+    const authRevRes = await httpRequest({ port: authPort, reqPath: "/__nora_edge/rev" });
+    assert.equal(authRevRes.body.toString("utf8"), "upstream:/__nora_edge/rev");
+    const authRootRes = await httpRequest({ port: authPort, reqPath: "/" });
+    assert.equal(authRootRes.body.toString("utf8"), "upstream:/");
+  } finally {
+    if (edgeServer) await new Promise((r) => edgeServer.close(r));
+    if (authEdgeServer) await new Promise((r) => authEdgeServer.close(r));
+    await new Promise((r) => upstream.close(r));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

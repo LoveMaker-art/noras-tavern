@@ -13,45 +13,56 @@ if __package__:
 else:
     from core_test_environment import resolve_node
 
-PROBE = Path(__file__).resolve().parents[1] / 'installer/mcp_probe.mjs'
+_PROJECTED_PROBE = Path(__file__).resolve().parents[1] / 'installer/mcp_probe.mjs'
+PROBE = _PROJECTED_PROBE if _PROJECTED_PROBE.is_file() else (
+    Path(__file__).resolve().parents[2] / 'deployment/shared/mcp_probe.mjs'
+)
 NODE = resolve_node()
 
 
 @unittest.skipUnless(NODE, 'requires NORA_TEST_NODE or a local Node executable')
 class McpProbeTests(unittest.TestCase):
-    def fixture(self, directory):
+    def fixture(self, directory, reported_root=None):
         package = directory / 'node_modules/@modelcontextprotocol/sdk'
         package.mkdir(parents=True)
         (package / 'package.json').write_text(json.dumps({'name': '@modelcontextprotocol/sdk', 'exports': {
             './client/index.js': './client.js', './client/stdio.js': './stdio.js'}}))
-        (package / 'client.js').write_text('''
-exports.Client = class {
-  async connect(transport) {
+        state = directory / 'state'
+        user_root = state / 'vanilla-st/default-user'
+        user_root.mkdir(parents=True)
+        target_root = str(reported_root or user_root)
+        (package / 'client.js').write_text(f'''
+exports.Client = class {{
+  async connect(transport) {{
     if (transport.config.command !== 'fixture-server' || transport.config.args.length !== 1) throw Error('bad input');
     this.config = transport.config;
-  }
-  async listTools() {
+  }}
+  async listTools() {{
     if (this.config.env.PROBE_FAIL) throw Error('PRIVATE_RESPONSE');
-    return {tools: [{name: 'nora.world.list'}]};
-  }
-  async callTool() { throw Error('Maintenance must not invoke a world tool'); }
-  async close() { require('node:fs').writeFileSync(process.env.PROBE_CLOSE_PATH, 'closed'); }
-};
+    return {{tools: [{{name: 'nora.status'}}, {{name: 'st.character.list'}}]}};
+  }}
+  async callTool(req) {{
+    if (req.name !== 'nora.status') throw Error('Maintenance must only call nora.status');
+    return {{content: [{{type: 'text', text: JSON.stringify({{
+      ok: true, vanillaStVerified: true, instanceMatches: true,
+      userDataRoot: {json.dumps(target_root)}, pkgVersion: '1.19.1'
+    }})}}]}};
+  }}
+  async close() {{ require('node:fs').writeFileSync(process.env.PROBE_CLOSE_PATH, 'closed'); }}
+}};
 ''')
         (package / 'stdio.js').write_text('exports.StdioClientTransport = class { constructor(config) {this.config=config;} };')
-        state = directory / 'state'
-        (state / 'native/default-user').mkdir(parents=True)
         return {'command': 'fixture-server', 'args': ['read-fixture'], 'env': {
             'PRIVATE_KEY': 'PRIVATE_VALUE', 'NORA_MCP_STATE_ROOT': str(state)}}
 
     @contextmanager
-    def instance(self, value, root):
+    def instance(self, value):
         requests = []
 
-        class StatusHandler(BaseHTTPRequestHandler):
+        class VersionHandler(BaseHTTPRequestHandler):
             def do_GET(self):
                 requests.append(self.path)
-                data = json.dumps({'enabled': True, 'schema': 2, 'userDataRoot': str(root)}).encode()
+                data = json.dumps({'pkgVersion': '1.19.1', 'gitBranch': 'release'}).encode()
                 self.send_response(200)
                 self.send_header('Content-Type', 'application/json')
                 self.send_header('Content-Length', str(len(data)))
@@ -61,7 +72,7 @@ exports.Client = class {
             def log_message(self, *_):
                 pass
 
-        with ThreadingHTTPServer(('127.0.0.1', 0), StatusHandler) as server:
+        with ThreadingHTTPServer(('127.0.0.1', 0), VersionHandler) as server:
             value['env']['NORA_MCP_BASE_URL'] = f'http://127.0.0.1:{server.server_port}'
             worker = Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01})
             worker.start()
@@ -76,26 +87,27 @@ exports.Client = class {
             env={**os.environ, 'PROBE_CLOSE_PATH': str(directory / 'closed')},
             input=value if isinstance(value, str) else json.dumps(value), text=True, capture_output=True, timeout=15)
 
-    def test_actual_owned_probe_binds_the_instance_without_calling_world_storage(self):
+    def test_actual_owned_probe_verifies_3_0_status_and_vanilla_st_binding(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary); value = self.fixture(root)
-            with self.instance(value, root / 'state/native/default-user') as requests:
+            with self.instance(value) as requests:
                 result = self.run_probe(root, value)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual((root / 'closed').read_text(), 'closed')
             self.assertEqual(result.stdout + result.stderr, '')
-            self.assertEqual(requests, ['/api/nora-worlds-v2/status'])
-            self.assertEqual(list((root / 'state/native/default-user').iterdir()), [])
+            self.assertEqual(requests, ['/version'])
+            self.assertEqual(list((root / 'state/vanilla-st/default-user').iterdir()), [])
 
     def test_rejects_a_healthy_listener_for_another_instance(self):
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary); value = self.fixture(root)
+            root = Path(temporary)
             other = root / 'other'
             other.mkdir()
-            with self.instance(value, other) as requests:
+            value = self.fixture(root, reported_root=other)
+            with self.instance(value) as requests:
                 result = self.run_probe(root, value)
             self.assertEqual(result.returncode, 1)
-            self.assertEqual(requests, ['/api/nora-worlds-v2/status'])
+            self.assertEqual(requests, ['/version'])
             self.assertEqual(result.stderr.strip(), 'MCP read probe failed.')
             self.assertNotIn(str(other), result.stdout + result.stderr)
 

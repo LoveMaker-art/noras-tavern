@@ -452,12 +452,6 @@ export async function manageTelemetry(
   }
 
   if (request.action === "set_enabled") {
-    if (request.confirm !== true) {
-      throw new NoraRequestError(
-        "Changing anonymous telemetry preference requires explicit confirm: true.",
-        "CONFIRMATION_REQUIRED",
-      );
-    }
     if (typeof request.enabled !== "boolean") {
       throw new NoraRequestError(
         "enabled (boolean) is required when action is set_enabled.",

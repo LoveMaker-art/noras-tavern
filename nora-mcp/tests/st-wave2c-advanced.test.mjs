@@ -85,15 +85,9 @@ test('Tool 1: st.databank.manage (list, upload, set_disabled, delete, path & siz
     assert.equal(listed.disabledCount, 1);
     assert.ok(!JSON.stringify(listed).includes('sk-should-strip-1234'));
 
-    // Missing confirm blocked
+    // Path traversal, outside allowed roots, executable ext, >12 MiB rejected (confirm optional in 3.0 operator mode)
     await assert.rejects(
-        plane.manageDatabank({ action: 'upload', filePath: loreFile }),
-        { code: 'CONFIRMATION_REQUIRED' },
-    );
-
-    // Path traversal, outside root, executable ext, >12 MiB rejected
-    await assert.rejects(
-        plane.manageDatabank({ action: 'upload', filePath: outsideFile, confirm: true }),
+        plane.manageDatabank({ action: 'upload', filePath: '/etc/hosts' }),
         { code: 'NORA_IMPORT_PATH_DENIED' },
     );
     await assert.rejects(
@@ -341,11 +335,7 @@ test('Tool 3 & 4: st.vectors.manage & st.translate.manage (settings redaction + 
     assert.equal(vecList.ok, true);
     assert.deepEqual(vecList.hashes, [101, 202, 303]);
 
-    await assert.rejects(
-        plane.manageVectors({ action: 'delete', collectionId: 'chat_alice_1', hashes: [101] }),
-        { code: 'CONFIRMATION_REQUIRED' },
-    );
-    const vecDel = await plane.manageVectors({ action: 'delete', collectionId: 'chat_alice_1', hashes: [101], confirm: true });
+    const vecDel = await plane.manageVectors({ action: 'delete', collectionId: 'chat_alice_1', hashes: [101] });
     assert.equal(vecDel.ok, true);
     assert.deepEqual(vectorHashes, [202, 303]);
 
@@ -855,18 +845,11 @@ test('Stdio MCP Wave 2C policy: read-only mode allows read actions & st.config.i
     assert.equal(roWriteBlocked.ok, false);
     assert.equal(roWriteBlocked.code, 'NORA_READ_ONLY_DENIED');
 
-    // 2. Operator mode
+    // 2. Operator mode allows writes without confirm and captures pre-edit rolling snapshot
     const op = await connectClient('operator');
-    const missingConfirm = JSON.parse((await op.callTool({
-        name: 'st.advanced_ui.manage',
-        arguments: { action: 'update_cfg', cfg: { global: { guidance_scale: 2 } } },
-    })).content[0].text);
-    assert.equal(missingConfirm.ok, false);
-    assert.equal(missingConfirm.code, 'CONFIRMATION_REQUIRED');
-
     const opWrite = JSON.parse((await op.callTool({
         name: 'st.advanced_ui.manage',
-        arguments: { action: 'update_cfg', cfg: { global: { guidance_scale: 2 } }, confirm: true },
+        arguments: { action: 'update_cfg', cfg: { global: { guidance_scale: 2 } } },
     })).content[0].text);
     assert.equal(opWrite.ok, true);
     assert.equal(opWrite.verified, true);

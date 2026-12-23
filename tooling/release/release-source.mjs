@@ -71,7 +71,7 @@ export function assertSafeReleasePath(relative, { updaterDependencies = false } 
         || parts.some(part => ['.git', 'local-state', 'tavern-state', 'data', 'logs', 'backups', '__pycache__', '_cache'].includes(part))
         || (parts.includes('node_modules') && !(updaterDependencies && relative.startsWith(`${UPDATER_DEPENDENCY_ROOT}/node_modules/`)))
         || parts.some(part => /^\.env(?:\.|$)/.test(part))
-        || /(?:^|\/)(?:secrets\.json|config\.yaml|settings\.json|cookie-secret\.txt|apps\.json|telemetry-identity\.json|telemetry-buffer\.json|telemetry-config\.json|vanilla-st-default-api\.json|memory_store\.db)$/.test(relative)
+        || /(?:^|\/)(?:secrets\.json|config\.yaml|settings\.json|cookie-secret\.txt|apps\.json|telemetry-identity\.json|telemetry-buffer\.json|telemetry-config\.json|vanilla-st-default-api\.json|memory_store\.db|mcp-reload-rev\.json)$/.test(relative)
         || /(?:^|\/)(?:model_configs\.json|model-input\.json|secrets\.json)(?:\.[^/]*)?$/.test(relative)
         || /\.(?:log|pyc|pem|key)$/.test(relative)) {
         throw new Error(`Private/runtime file is forbidden in a release: ${relative}`);

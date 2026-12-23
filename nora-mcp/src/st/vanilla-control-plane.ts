@@ -99,7 +99,7 @@ export interface VanillaControlOptions {
 
 type HttpSubset = Pick<NoraHttpClient, "get" | "post">;
 type ConfigSubset = Pick<NoraMcpConfig, "stateRoot" | "stRoot" | "userDataRoot" | "uploadRoot" | "gitTimeoutMs">
-  & Partial<Pick<NoraMcpConfig, "inboundMediaRoots">>;
+  & Partial<Pick<NoraMcpConfig, "inboundMediaRoots" | "hermesHome">>;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -121,10 +121,8 @@ function parseSettingsEnvelope(envelope: unknown): Record<string, unknown> {
   throw new NoraRequestError("SillyTavern settings payload is missing or invalid.", "NORA_INVALID_RESPONSE");
 }
 
-function assertConfirmed(confirm: boolean | undefined): void {
-  if (confirm !== true) {
-    throw new NoraRequestError("Explicit user confirmation (confirm: true) is required before writing.", "CONFIRMATION_REQUIRED");
-  }
+function assertConfirmed(_confirm: boolean | undefined): void {
+  // Operator writes proceed directly with pre-write rolling snapshots; confirm remains optional.
 }
 
 async function defaultGitClone(url: string, targetDir: string, options: { branch?: string; timeoutMs: number }): Promise<void> {
@@ -253,6 +251,23 @@ export class VanillaStControlPlane {
       }
     }
 
+    const suggestedActions: Array<Record<string, unknown>> = [];
+    if (missing.length > 0) {
+      suggestedActions.push({
+        tool: "st.extension.manage",
+        action: "install",
+        missing: missing.map((m) => m.id),
+      });
+    }
+    if (installedButDisabled.length > 0) {
+      suggestedActions.push({
+        tool: "st.extension.manage",
+        action: "set_enabled",
+        enabled: true,
+        extensions: installedButDisabled,
+      });
+    }
+
     return {
       ok: true,
       readOnly: true,
@@ -271,6 +286,7 @@ export class VanillaStControlPlane {
       installedAndEnabled,
       installedButDisabled,
       missing,
+      ...(suggestedActions.length > 0 ? { suggestedAction: suggestedActions[0], suggestedActions } : {}),
     };
   }
 
@@ -1100,11 +1116,21 @@ export class VanillaStControlPlane {
       }
     }
 
+    const changes: Record<string, { before: unknown; after: unknown }> = {};
+    for (const key of updatedFields) {
+      const beforeVal = key in currentPowerUser ? currentPowerUser[key] : null;
+      const afterVal = afterPowerUser[key];
+      if (JSON.stringify(beforeVal) !== JSON.stringify(afterVal)) {
+        changes[key] = { before: beforeVal, after: afterVal };
+      }
+    }
+
     return {
       ok: true,
       saved: true,
       reloadRequired: true,
       updatedFields,
+      changes,
       appearance: Object.fromEntries(updatedFields.map((key) => [key, afterPowerUser[key]])),
       preEditSnapshot,
     };

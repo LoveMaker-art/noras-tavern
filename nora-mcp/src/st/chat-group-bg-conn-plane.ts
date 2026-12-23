@@ -193,7 +193,7 @@ function formatJsonlAsPlainText(raw: string): string {
 }
 
 type ConfigSubset = Pick<NoraMcpConfig, "stateRoot" | "userDataRoot" | "uploadRoot">
-  & Partial<Pick<NoraMcpConfig, "inboundMediaRoots">>;
+  & Partial<Pick<NoraMcpConfig, "inboundMediaRoots" | "hermesHome">>;
 
 function ensureJsonlName(raw: string, label: string): string {
   const safe = assertSafeRelativeSegment(raw.trim(), label);
@@ -1113,6 +1113,7 @@ export class StChatGroupBgConnPlane {
       model: typeof p.model === "string" ? p.model : "",
       preset: typeof p.preset === "string" ? p.preset : "",
       apiUrl: typeof p["api-url"] === "string" ? redactSecrets(p["api-url"]) : null,
+      isActive: Boolean(activeConnectionProfile && typeof p.id === "string" && p.id === activeConnectionProfile),
     }));
 
     const platformDefault = await readPlatformDefaultStatus(this.config.stateRoot, {
@@ -1137,6 +1138,14 @@ export class StChatGroupBgConnPlane {
       connectionProfiles,
       platformDefault,
     };
+
+    const secretHandlesSummary = await listStConnectionSecrets(this.http).catch(() => null);
+    if (secretHandlesSummary && isRecord(secretHandlesSummary)) {
+      baseResult.secretHandles = secretHandlesSummary.secrets ?? [];
+      if (typeof secretHandlesSummary.secretCount === "number") {
+        baseResult.secretCount = secretHandlesSummary.secretCount;
+      }
+    }
 
     const wantsModelsOrProbe = request.probe === true || request.includeModels === true;
     const wantsGenerate = request.testGenerate === true;

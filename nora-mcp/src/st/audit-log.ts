@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { NoraMcpConfig } from "../config.js";
@@ -41,73 +42,51 @@ interface AuditStats {
 }
 
 const AUDITED_TOOLS = new Set([
-  "st.card.preflight",
-  "st.card.create",
-  "st.card.search_public",
-  "st.card.fetch_public",
-  "st.extension.install",
-  "st.extension.set_enabled",
-  "st.extension.update",
-  "st.extension.uninstall",
-  "st.extension.settings_get",
-  "st.extension.settings_update",
-  "st.extension.git",
+  "nora.status",
+  "nora.persona.soul",
+  "nora.telemetry.manage",
+  "st.play.snapshot",
+  "st.logs.read",
+  "st.config.inspect",
+  "st.tokenizer.count",
+  "st.character.list",
+  "st.character.inspect",
   "st.character.import",
   "st.character.update",
-  "st.character.delete",
-  "st.character.export",
   "st.character.manage",
-  "st.worldbook.create",
-  "st.worldbook.upsert_entry",
-  "st.worldbook.delete_entry",
-  "st.worldbook.delete",
-  "st.worldbook.set_global",
-  "st.worldbook.settings_get",
-  "st.worldbook.settings_update",
+  "st.card.preflight",
+  "st.card.create",
+  "st.card.public",
+  "st.worldbook.list",
+  "st.worldbook.inspect",
   "st.worldbook.manage",
-  "st.tag.list",
-  "st.tag.manage",
-  "st.appearance.get",
-  "st.appearance.update",
-  "st.theme.manage",
-  "st.preset.apply",
+  "st.worldbook.entry",
+  "st.worldbook.settings",
   "st.preset.list",
   "st.preset.inspect",
   "st.preset.save",
-  "st.preset.delete",
   "st.preset.manage",
-  "st.regex.upsert",
-  "st.regex.set_enabled",
-  "st.regex.delete",
-  "st.regex.manage",
-  "st.quick_reply.upsert_set",
-  "st.quick_reply.delete_set",
-  "st.quick_reply.manage",
-  "st.user_persona.list",
-  "st.user_persona.upsert",
-  "st.user_persona.delete",
-  "st.user_persona.manage",
-  "st.chat.read_recent",
-  "st.chat.search",
-  "st.chat.recent",
-  "st.chat.group_read",
-  "st.chat.import",
-  "st.chat.bookmarks",
-  "st.chat.manage",
-  "st.chat.authors_note",
-  "st.variables.manage",
-  "st.group.list",
-  "st.group.upsert",
-  "st.group.delete",
-  "st.background.list",
-  "st.background.manage",
-  "st.tokenizer.count",
-  "st.snapshot.manage",
   "st.connection.get",
-  "st.connection.update",
-  "st.connection.secrets_list",
   "st.connection.configure",
   "st.connection.profile_manage",
+  "st.chat.read_recent",
+  "st.chat.search",
+  "st.chat.authors_note",
+  "st.chat.manage",
+  "st.group.manage",
+  "st.appearance.get",
+  "st.appearance.update",
+  "st.theme.manage",
+  "st.background.manage",
+  "st.extension.registry",
+  "st.extension.manage",
+  "st.regex.registry",
+  "st.regex.manage",
+  "st.quick_reply.manage",
+  "st.variables.manage",
+  "st.user_persona.manage",
+  "st.tag.manage",
+  "st.snapshot.manage",
   "st.databank.manage",
   "st.summarize.manage",
   "st.vectors.manage",
@@ -116,13 +95,66 @@ const AUDITED_TOOLS = new Set([
   "st.gallery.manage",
   "st.assets.manage",
   "st.advanced_ui.manage",
-  "st.config.inspect",
-  "st.play.snapshot",
-  "st.logs.read",
-  "nora.persona.read_soul",
-  "nora.persona.update_soul",
-  "nora.telemetry.manage",
 ]);
+
+let reloadRevQueue: Promise<void> = Promise.resolve();
+
+async function advanceReloadRevAtomic(targetLogDir: string, entry: AuditEntry): Promise<void> {
+  const dirStat = await fs.lstat(targetLogDir).catch(() => null);
+  if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) return;
+
+  const revPath = path.join(targetLogDir, "mcp-reload-rev.json");
+  let prevRev = 0;
+  const existingStat = await fs.lstat(revPath).catch(() => null);
+  if (existingStat) {
+    if (existingStat.isSymbolicLink() || !existingStat.isFile()) return;
+    try {
+      const parsed = JSON.parse(await fs.readFile(revPath, "utf8")) as Record<string, unknown>;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const raw = parsed.rev;
+        if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
+          prevRev = Math.floor(raw);
+        }
+      }
+    } catch {
+      prevRev = 0;
+    }
+  }
+
+  const nextRev = Math.max(prevRev + 1, Date.now());
+  const payload = {
+    schema: "nora-mcp-reload-rev/1",
+    rev: nextRev,
+    updatedAt: entry.ts,
+    tool: entry.tool,
+  };
+  const tmpPath = path.join(targetLogDir, `.mcp-reload-rev.json.tmp-${process.pid}-${crypto.randomUUID()}`);
+  const fh = await fs.open(tmpPath, "wx", 0o600);
+  try {
+    await fh.writeFile(`${JSON.stringify(payload)}\n`, "utf8");
+    await fh.sync();
+  } finally {
+    await fh.close();
+  }
+  try {
+    // Re-check symlink right before rename
+    const beforeRename = await fs.lstat(revPath).catch(() => null);
+    if (beforeRename && (beforeRename.isSymbolicLink() || !beforeRename.isFile())) {
+      await fs.unlink(tmpPath).catch(() => {});
+      return;
+    }
+    await fs.rename(tmpPath, revPath);
+  } catch (error) {
+    await fs.unlink(tmpPath).catch(() => {});
+    throw error;
+  }
+}
+
+function enqueueReloadRevAdvance(targetLogDir: string, entry: AuditEntry): Promise<void> {
+  const task = reloadRevQueue.then(() => advanceReloadRevAtomic(targetLogDir, entry));
+  reloadRevQueue = task.catch(() => {});
+  return task.catch(() => {});
+}
 
 function nonNegInt(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0;
@@ -166,9 +198,9 @@ function defaultStats(): AuditStats {
 }
 
 /**
- * PRD 5.2: Local-only zero-raw-text structured operation receipt log & counters.
+ * Local-only zero-raw-text structured operation receipt log, counters, and passive reload revision marker.
  * Never logs chat text, card content, queries, prompts, or secrets.
- * Best-effort: only writes when an existing log dir (or existing stateRoot) is available.
+ * Best-effort: only writes when an existing stateRoot is available.
  */
 export async function recordToolAudit(
   config: Pick<NoraMcpConfig, "stateRoot" | "logDirs">,
@@ -214,7 +246,6 @@ export async function recordToolAudit(
     try {
       const parsed = JSON.parse(await fs.readFile(statsPath, "utf8")) as Record<string, unknown>;
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        // Backward-compatible upgrade from nora-mcp-stats/1 (or v2) preserving all numeric counters
         stats = {
           schema: "nora-mcp-stats/2",
           cardImportSuccess: nonNegInt(parsed.cardImportSuccess),
@@ -252,21 +283,20 @@ export async function recordToolAudit(
       if (cat === "compressed_photo") stats.cardImportCompressedPhoto += 1;
       else if (cat === "invalid_format") stats.cardImportInvalidFormat += 1;
       else stats.cardImportOtherError += 1;
-    } else if (entry.tool === "st.card.search_public") {
+    } else if (entry.tool === "st.card.public" && entry.action === "search") {
       if (entry.ok) stats.cardSearchSuccess += 1;
       else stats.cardSearchFailure += 1;
     } else if (
       entry.tool === "st.connection.configure"
-      || entry.tool === "st.connection.update"
       || entry.tool === "st.connection.profile_manage"
     ) {
       if (entry.ok) stats.configHelpSuccess += 1;
       else stats.configHelpFailure += 1;
-    } else if (entry.tool === "st.extension.install") {
+    } else if (entry.tool === "st.extension.manage" && entry.action === "install") {
       if (entry.ok) stats.extensionInstallSuccess += 1;
       else stats.extensionInstallFailure += 1;
     } else if (
-      (entry.tool === "st.chat.read_recent" || entry.tool === "st.chat.recent" || entry.tool === "st.chat.group_read")
+      (entry.tool === "st.chat.read_recent" || (entry.tool === "st.chat.manage" && entry.action === "recent"))
       && entry.ok
     ) {
       stats.lightChatReadCount += 1;
@@ -275,6 +305,10 @@ export async function recordToolAudit(
     }
     stats.updatedAt = entry.ts;
     await fs.writeFile(statsPath, `${JSON.stringify(stats, null, 2)}\n`, { mode: 0o600 });
+
+    if (entry.ok === true && entry.reloadRequired === true) {
+      await enqueueReloadRevAdvance(targetLogDir, safeRecord);
+    }
   } catch {
     // Best-effort local observability must never break a tool call
   }

@@ -106,7 +106,6 @@ export interface UpdateSoulRequest {
 
 /**
  * US-006 Scene 6.2: Dedicated controlled SOUL.md atomic update tool.
- * - Requires confirm: true (returns CONFIRMATION_REQUIRED otherwise)
  * - Code-layer hard-blocks any targetFile other than "SOUL.md" (never touches AGENTS.md or USER.md)
  * - Rejects empty/whitespace content or symlinked SOUL.md
  * - Automatically creates an immutable private backup in HERMES_HOME/backups/soul/ before atomic replace
@@ -115,10 +114,6 @@ export async function updateSoulFile(
   config: Pick<NoraMcpConfig, "hermesHome">,
   request: UpdateSoulRequest,
 ): Promise<Record<string, unknown>> {
-  if (request.confirm !== true) {
-    throw new NoraRequestError("Updating Nora's persona (SOUL.md) requires explicit confirm: true.", "CONFIRMATION_REQUIRED");
-  }
-
   if (request.targetFile !== undefined && request.targetFile !== "SOUL.md") {
     throw new NoraRequestError(
       "Only SOUL.md may be updated by this tool. AGENTS.md, USER.md, greeting.md, and other files are protected.",

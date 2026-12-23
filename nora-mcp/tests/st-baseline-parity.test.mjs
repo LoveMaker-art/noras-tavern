@@ -723,15 +723,9 @@ test('US-003 & metadata: st.card.create(userPersona) binds exclusive character p
         logDirs: [],
         inboundMediaRoots: [],
     }, http);
-    const cmap = await nora.controlMap();
-    assert.ok(JSON.stringify(cmap.stTools).includes('st.card.create'), 'controlMap must advertise st.card.create');
-    assert.equal(
-        cmap.excluded.some((line) => /Role-card authoring/i.test(String(line))),
-        false,
-        'controlMap must no longer claim role-card authoring is excluded',
-    );
-    const cloc = await nora.configLocations();
-    assert.equal(cloc.roots.exportRoot, path.join(uploadRoot, 'exports'));
-    assert.ok(JSON.stringify(cloc.stDomains).includes('st.card.create'));
-    assert.ok(JSON.stringify(cloc.stDomains).includes('st.advanced_ui.manage'));
+    const status = await nora.status(undefined, async () => ({ pkgVersion: '1.19.1' }));
+    assert.equal(status.runtimeMode, 'vanilla-st');
+    assert.equal(status.vanillaStVerified, true);
+    assert.equal(typeof nora.controlMap, 'undefined', '1.x controlMap meta tool must be deleted');
+    assert.equal(typeof nora.configLocations, 'undefined', '1.x configLocations meta tool must be deleted');
 });

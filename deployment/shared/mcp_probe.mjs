@@ -1,4 +1,4 @@
-// A read-only install acceptance probe. Configuration arrives through stdin.
+// A read-only 3.0 install acceptance probe. Configuration arrives through stdin.
 import { createRequire } from 'node:module';
 import { realpath } from 'node:fs/promises';
 import path from 'node:path';
@@ -24,28 +24,41 @@ try {
   const transport = new StdioClientTransport({ ...config, env, stderr: 'pipe' });
   await client.connect(transport);
   const tools = await client.listTools();
-  if (!tools.tools.some(tool => tool.name === 'nora.world.list')) throw new Error('missing world tool');
+  if (!tools.tools.some(tool => tool.name === 'nora.status')) throw new Error('missing status tool');
 
-  // Listing worlds initializes the story writer and can quarantine data.
-  // Verify the live HTTP instance using the status route, which only reports
-  // the instance binding and does not initialize world storage.
-  const origin = new URL(env.NORA_MCP_BASE_URL);
+  const rawBaseUrl = env.ST_MCP_BASE_URL || env.NORA_MCP_BASE_URL || '';
+  const rawStateRoot = env.ST_MCP_STATE_ROOT || env.NORA_MCP_STATE_ROOT || '';
+  const origin = new URL(rawBaseUrl);
   if (origin.protocol !== 'http:' || !['127.0.0.1', '[::1]'].includes(origin.hostname)
       || origin.username || origin.password || origin.search || origin.hash || origin.pathname !== '/'
-      || !path.isAbsolute(env.NORA_MCP_STATE_ROOT || '')) throw new Error('invalid instance binding');
-  const nativeRoot = env.NORA_MCP_NATIVE_DATA_ROOT || path.join(env.NORA_MCP_STATE_ROOT, 'native');
-  const expectedRoot = env.NORA_MCP_USER_DATA_ROOT || path.join(nativeRoot, 'default-user');
-  const configuredTimeout = Number(env.NORA_MCP_TIMEOUT_MS);
+      || !path.isAbsolute(rawStateRoot)) throw new Error('invalid instance binding');
+  const nativeRoot = env.ST_MCP_NATIVE_DATA_ROOT || env.NORA_MCP_NATIVE_DATA_ROOT || path.join(rawStateRoot, 'vanilla-st');
+  const expectedRoot = env.ST_MCP_USER_DATA_ROOT || env.NORA_MCP_USER_DATA_ROOT || path.join(nativeRoot, 'default-user');
+  const configuredTimeout = Number(env.ST_MCP_TIMEOUT_MS || env.NORA_MCP_TIMEOUT_MS);
   const timeout = Number.isFinite(configuredTimeout) && configuredTimeout > 0
     ? Math.min(60_000, Math.ceil(configuredTimeout)) : 30_000;
-  const response = await fetch(new URL('/api/nora-worlds-v2/status', origin), {
+
+  // Verify live official SillyTavern HTTP origin via read-only /version route
+  const response = await fetch(new URL('/version', origin), {
     headers: { Accept: 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(timeout),
   });
-  if (!response.ok) throw new Error('instance status failed');
-  const status = await response.json();
-  if (status.enabled !== true || status.schema !== 2 || typeof status.userDataRoot !== 'string'
+  if (!response.ok) throw new Error('instance version failed');
+  const versionInfo = await response.json();
+  if (!versionInfo || typeof versionInfo.pkgVersion !== 'string' || !versionInfo.pkgVersion.trim()) {
+    throw new Error('invalid vanilla ST version response');
+  }
+
+  // Verify 3.0 MCP -> Vanilla ST binding through strictly read-only nora.status
+  const statusCall = await client.callTool({ name: 'nora.status', arguments: {} });
+  if (statusCall?.isError) throw new Error('nora.status reported error');
+  const firstText = statusCall?.content?.[0]?.type === 'text' ? statusCall.content[0].text : '';
+  const status = JSON.parse(firstText);
+  if (!status || status.ok !== true || status.vanillaStVerified !== true || status.instanceMatches !== true
+      || typeof status.userDataRoot !== 'string'
       || !path.isAbsolute(status.userDataRoot)
-      || await realpath(status.userDataRoot) !== await realpath(expectedRoot)) throw new Error('instance binding differs');
+      || await realpath(status.userDataRoot) !== await realpath(expectedRoot)) {
+    throw new Error('instance binding differs');
+  }
 } catch {
   // Responses and configuration must never enter command logs or diagnostics.
   console.error('MCP read probe failed.');

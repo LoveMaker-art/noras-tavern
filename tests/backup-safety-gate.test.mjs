@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
-import { verifyBackupSafety } from '../tooling/checks/verify-backup-safety.mjs';
+import { BACKUP_SAFETY_TEST_ARGS, verifyBackupSafety } from '../tooling/checks/verify-backup-safety.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const requireMcp = createRequire(path.join(root, 'nora-mcp/package.json'));
@@ -42,7 +42,7 @@ test('the backup gate blocks failing tests, killed workers and timeouts', () => 
     assert.ok(commands[0][1].includes('node_modules/typescript/bin/tsc'));
     assert.equal(commands[1][0], process.execPath);
     assert.equal(commands[1][2].cwd, path.join(root, 'nora-mcp'));
-    assert.deepEqual(commands[1][1], ['--test', 'tests/backups.test.mjs', 'tests/integration/backups.test.mjs']);
+    assert.deepEqual(commands[1][1], BACKUP_SAFETY_TEST_ARGS);
     assert.equal(commands[0][2].timeout, 240000);
     assert.equal(commands[1][2].timeout, 240000);
     assert.ok(commands.every(command => command[2].killSignal === 'SIGKILL'));

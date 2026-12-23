@@ -87,11 +87,7 @@ test('Domain 1: st.regex.manage (reorder, preset_upsert, preset_delete, read-onl
         { code: 'NORA_REGEX_UNSAFE_PATTERN' },
     );
 
-    // 3. reorder requires confirm and persists order with snapshot
-    await assert.rejects(
-        plane.manageRegex({ action: 'reorder', scope: 'global', orderedIds: ['r2', 'r1'] }),
-        { code: 'CONFIRMATION_REQUIRED' },
-    );
+    // 3. reorder persists order with snapshot (confirm optional in 3.0 operator mode)
     const reordered = await plane.manageRegex({
         action: 'reorder',
         scope: 'global',
@@ -192,12 +188,6 @@ test('Domain 2: st.quick_reply.manage (bind_character/unbind_character & increme
     };
 
     const plane = new StPresetsRegexQrPlane({ stateRoot: root, userDataRoot }, httpMock);
-
-    // Requires confirm
-    await assert.rejects(
-        plane.manageQuickReply({ action: 'bind_character', name: 'CombatBar', avatar: 'Alice.png' }),
-        { code: 'CONFIRMATION_REQUIRED' },
-    );
 
     // bind_character & unbind_character write quickReplyV2.characterConfigs and remove legacy charConfig
     const bound = await plane.manageQuickReply({
@@ -339,13 +329,9 @@ test('Domain 3: st.user_persona.manage (list_avatars, upload_avatar, switch_acti
     assert.equal(listRes.readOnly, true);
     assert.deepEqual(listRes.avatars, ['user-default.png']);
 
-    // 2. upload_avatar requires confirm and enforces uploadRoot containment
+    // 2. upload_avatar enforces allowed import root containment
     await assert.rejects(
-        plane.manageUserPersona({ action: 'upload_avatar', filePath: avatarFile }),
-        { code: 'CONFIRMATION_REQUIRED' },
-    );
-    await assert.rejects(
-        plane.manageUserPersona({ action: 'upload_avatar', filePath: '/etc/passwd', confirm: true }),
+        plane.manageUserPersona({ action: 'upload_avatar', filePath: '/etc/passwd' }),
         { code: 'NORA_IMPORT_PATH_DENIED' },
     );
     const uploaded = await plane.manageUserPersona({
@@ -389,11 +375,7 @@ test('Domain 3: st.user_persona.manage (list_avatars, upload_avatar, switch_acti
     assert.equal(br.count, 2);
 
     await assert.rejects(
-        plane.manageExtensionGit({ action: 'switch_branch', extensionName: 'my-ext', branch: 'origin/dev' }),
-        { code: 'CONFIRMATION_REQUIRED' },
-    );
-    await assert.rejects(
-        plane.manageExtensionGit({ action: 'switch_branch', extensionName: 'JS-Slash-Runner', branch: 'dev', confirm: true }),
+        plane.manageExtensionGit({ action: 'switch_branch', extensionName: 'JS-Slash-Runner', branch: 'dev' }),
         { code: 'NORA_EXTENSION_RESERVED_NAME' },
     );
     const sw = await plane.manageExtensionGit({
@@ -532,11 +514,7 @@ test('Domain 4: background extensions, chat recent/group_read/import/bookmarks, 
     assert.ok(JSON.stringify(grpSearch).length <= 6000);
 
     // 4. st.chat.import (safe uploadRoot path)
-    await assert.rejects(
-        plane.importChat({ filePath: importFile, avatar: 'Alice.png' }),
-        { code: 'CONFIRMATION_REQUIRED' },
-    );
-    const imported = await plane.importChat({ filePath: importFile, avatar: 'Alice.png', confirm: true });
+    const imported = await plane.importChat({ filePath: importFile, avatar: 'Alice.png' });
     assert.equal(imported.ok, true);
     assert.equal(imported.verified, true);
     assert.deepEqual(imported.importedFiles, ['Alice - imported.jsonl']);
@@ -659,12 +637,7 @@ test('Domain 5: st.snapshot.manage (list_st, list_pre_edit, make_st, restore_st)
     assert.equal(listPre.count, 1);
     assert.equal(listPre.snapshots[0].domain, 'preset');
 
-    await assert.rejects(
-        manageSnapshots({ stateRoot: root, userDataRoot }, httpMock, { action: 'make_st' }),
-        { code: 'CONFIRMATION_REQUIRED' },
-    );
-
-    const made = await manageSnapshots({ stateRoot: root, userDataRoot }, httpMock, { action: 'make_st', confirm: true });
+    const made = await manageSnapshots({ stateRoot: root, userDataRoot }, httpMock, { action: 'make_st' });
     assert.equal(made.ok, true);
     assert.equal(made.count, 2);
 
@@ -759,7 +732,7 @@ test('Domain 6: MCP stdio read-only policy allows read-only sub-actions and bloc
     const bgFolders = JSON.parse((await client.callTool({ name: 'st.background.manage', arguments: { action: 'list_folders' } })).content[0].text);
     assert.equal(bgFolders.ok, true);
 
-    const extVer = JSON.parse((await client.callTool({ name: 'st.extension.git', arguments: { action: 'version', extensionName: 'demo' } })).content[0].text);
+    const extVer = JSON.parse((await client.callTool({ name: 'st.extension.manage', arguments: { action: 'git_version', extensionName: 'demo' } })).content[0].text);
     assert.equal(extVer.ok, true);
 
     const vars = JSON.parse((await client.callTool({ name: 'st.variables.manage', arguments: { action: 'get', scope: 'global' } })).content[0].text);
@@ -778,7 +751,7 @@ test('Domain 6: MCP stdio read-only policy allows read-only sub-actions and bloc
         ['st.regex.manage', { action: 'reorder', scope: 'global', orderedIds: ['r1'], confirm: true }],
         ['st.user_persona.manage', { action: 'switch_active', avatarId: 'user-default.png', confirm: true }],
         ['st.background.manage', { action: 'set_fitting', fitting: 'cover', confirm: true }],
-        ['st.extension.git', { action: 'switch_branch', extensionName: 'demo', branch: 'dev', confirm: true }],
+        ['st.extension.manage', { action: 'git_switch_branch', extensionName: 'demo', branch: 'dev', confirm: true }],
         ['st.variables.manage', { action: 'set', scope: 'global', key: 'x', value: '1', confirm: true }],
         ['st.snapshot.manage', { action: 'make_st', confirm: true }],
     ]) {

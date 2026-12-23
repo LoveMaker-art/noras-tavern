@@ -112,7 +112,7 @@ function extractWorldInfoEngineSettings(wiSettings: Record<string, unknown>, top
 }
 
 type ConfigSubset = Pick<NoraMcpConfig, "stateRoot" | "userDataRoot" | "uploadRoot">
-  & Partial<Pick<NoraMcpConfig, "inboundMediaRoots">>;
+  & Partial<Pick<NoraMcpConfig, "inboundMediaRoots" | "hermesHome">>;
 
 export interface CharacterUpdateRequest {
   avatar: string;

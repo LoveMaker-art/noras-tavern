@@ -66,17 +66,10 @@ test('US-006 Scene 6.2: nora.persona.update_soul enforces confirm, auto-backs up
     assert.equal(readBefore.ok, true);
     assert.match(readBefore.content, /Warm and witty/);
 
-    // Missing confirmation rejected
-    await assert.rejects(
-        updateSoulFile(cfg, { content: '# Nora Soul v2\nDirect and playful.\n' }),
-        { code: 'CONFIRMATION_REQUIRED' },
-    );
-    assert.equal(await fs.readFile(soulPath, 'utf8'), '# Nora Soul v1\nWarm and witty.\n');
-
-    // Protected files hard-blocked
+    // Protected files hard-blocked (confirm optional in 3.0 operator mode)
     for (const forbidden of ['AGENTS.md', 'USER.md', 'greeting.md', '../SOUL.md', 'config.yaml']) {
         await assert.rejects(
-            updateSoulFile(cfg, { targetFile: forbidden, content: 'overwrite', confirm: true }),
+            updateSoulFile(cfg, { targetFile: forbidden, content: 'overwrite' }),
             { code: 'NORA_PROTECTED_FILE_DENIED' },
         );
     }
@@ -258,31 +251,26 @@ test('Stdio MCP -> pure vanilla ST 1.19.0 HTTP integration covers all 6 guardrai
     assert.equal(status.data.pkgVersion, '1.19.0');
     assert.equal(legacyStatusCalled, false, 'vanilla-st mode must never depend on /api/nora-worlds-v2/status');
 
-    // 2. Write without confirm returns CONFIRMATION_REQUIRED
-    const deniedWrite = await call('st.appearance.update', { themeName: 'Nora Mobile Comfort' });
-    assert.equal(deniedWrite.isError, true);
-    assert.equal(deniedWrite.data.code, 'CONFIRMATION_REQUIRED');
-
-    // 3. Card preflight + extension enable + character import
+    // 2. Card preflight + extension enable + character import (writes succeed directly without confirm in operator mode)
     const preflight = await call('st.card.preflight', { filePath: path.join(uploadRoot, 'aria.json') });
     assert.equal(preflight.isError, false, JSON.stringify(preflight.data));
     assert.ok(preflight.data.installedButDisabled.includes('JS-Slash-Runner'));
 
-    const enabled = await call('st.extension.set_enabled', { extensionName: 'JS-Slash-Runner', enabled: true, confirm: true });
+    const enabled = await call('st.extension.manage', { action: 'set_enabled', extensionName: 'JS-Slash-Runner', enabled: true });
     assert.equal(enabled.isError, false, JSON.stringify(enabled.data));
     assert.equal(enabled.data.reloadRequired, true);
     assert.equal(enabled.data.enabled, true);
 
-    const imported = await call('st.character.import', { filePath: path.join(uploadRoot, 'aria.json'), confirm: true });
+    const imported = await call('st.character.import', { filePath: path.join(uploadRoot, 'aria.json') });
     assert.equal(imported.isError, false, JSON.stringify(imported.data));
     assert.equal(imported.data.verified, true);
     assert.equal(imported.data.reloadRequired, true);
 
-    // 4. Appearance & preset whitelist merge
-    const appRes = await call('st.appearance.update', { themeName: 'Nora Mobile Comfort', fontScale: 1.15, confirm: true });
+    // 3. Appearance & preset whitelist merge
+    const appRes = await call('st.appearance.update', { themeName: 'Nora Mobile Comfort', fontScale: 1.15 });
     assert.equal(appRes.isError, false, JSON.stringify(appRes.data));
     assert.equal(appRes.data.reloadRequired, true);
-    const presetRes = await call('st.preset.apply', { presetName: 'Nora-CN-RP-Default', confirm: true });
+    const presetRes = await call('st.preset.manage', { action: 'apply', presetName: 'Nora-CN-RP-Default' });
     assert.equal(presetRes.isError, false, JSON.stringify(presetRes.data));
     assert.equal(settings.oai_settings.custom_url, 'https://keep.example/v1');
     assert.equal(settings.oai_settings.custom_model, 'keep-model');
@@ -307,11 +295,11 @@ test('Stdio MCP -> pure vanilla ST 1.19.0 HTTP integration covers all 6 guardrai
     assert.equal(logsRes.raw.includes('eyJhbGci'), false);
     assert.ok(logsRes.raw.includes('<REDACTED>'));
 
-    const deniedSoul = await call('nora.persona.update_soul', { targetFile: 'AGENTS.md', content: 'nope', confirm: true });
+    const deniedSoul = await call('nora.persona.soul', { action: 'update', targetFile: 'AGENTS.md', content: 'nope' });
     assert.equal(deniedSoul.isError, true);
     assert.equal(deniedSoul.data.code, 'NORA_PROTECTED_FILE_DENIED');
 
-    const soulRes = await call('nora.persona.update_soul', { content: '# Updated Nora Soul\n', confirm: true });
+    const soulRes = await call('nora.persona.soul', { action: 'update', content: '# Updated Nora Soul\n' });
     assert.equal(soulRes.isError, false, JSON.stringify(soulRes.data));
     assert.equal(await fs.readFile(path.join(hermesHome, 'SOUL.md'), 'utf8'), '# Updated Nora Soul\n');
     assert.equal(await fs.readFile(path.join(hermesHome, 'AGENTS.md'), 'utf8'), '# Original AGENTS\n');

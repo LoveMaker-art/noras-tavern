@@ -586,13 +586,12 @@ test('Stdio st-mcp exposes st.card.search_public & st.card.fetch_public, blocks 
 
     const { tools } = await client.listTools();
     const names = tools.map(item => item.name);
-    assert.ok(names.includes('st.card.search_public'), 'st.card.search_public must be exposed');
-    assert.ok(names.includes('st.card.fetch_public'), 'st.card.fetch_public must be exposed');
+    assert.ok(names.includes('st.card.public'), 'st.card.public must be exposed');
 
     // SSRF blocked over real stdio MCP call (no confirm required)
     const ssrfRes = await client.callTool({
-        name: 'st.card.fetch_public',
-        arguments: { urlOrPath: 'http://169.254.169.254/latest/meta-data/' },
+        name: 'st.card.public',
+        arguments: { action: 'fetch', urlOrPath: 'http://169.254.169.254/latest/meta-data/' },
     });
     assert.equal(ssrfRes.isError, true);
     const ssrfBody = JSON.parse(ssrfRes.content[0].text);
@@ -602,8 +601,9 @@ test('Stdio st-mcp exposes st.card.search_public & st.card.fetch_public, blocks 
     // Verify audit log recorded the tool invocation cleanly
     const auditLog = await fs.readFile(path.join(logsDir, 'nora-mcp-ops.jsonl'), 'utf8');
     const entries = auditLog.trim().split('\n').map(line => JSON.parse(line));
-    const entry = entries.find(e => e.tool === 'st.card.fetch_public');
-    assert.ok(entry, 'audit log must record st.card.fetch_public');
+    const entry = entries.find(e => e.tool === 'st.card.public');
+    assert.ok(entry, 'audit log must record st.card.public');
+    assert.equal(entry.action, 'fetch');
     assert.equal(entry.ok, false);
     assert.match(String(entry.errorCode), /URL_INVALID|SSRF_BLOCKED/);
 });
