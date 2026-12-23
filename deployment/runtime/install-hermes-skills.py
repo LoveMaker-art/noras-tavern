@@ -83,7 +83,12 @@ def validate_updater_targets(home, prepared):
     full Nora initialization inventory. Extra user files also refuse migration.
     """
     home = Path(home).absolute()
-    updating = tuple(relative for relative in ("system/nora-updater", *COMPATIBILITY_SKILLS) if relative in prepared)
+    updating = []
+    if "system/nora-updater" in prepared:
+        updating.extend(("system/nora-updater", "system/tavern-updater"))
+    for relative in COMPATIBILITY_SKILLS:
+        if relative in prepared and relative not in updating:
+            updating.append(relative)
     if not updating:
         return
     inventories = []
@@ -122,7 +127,7 @@ def validate_updater_targets(home, prepared):
         if not target.exists():
             continue
         actual = tree_hashes(target)
-        if actual == tree_hashes(Path(prepared[relative])):
+        if relative in prepared and actual == tree_hashes(Path(prepared[relative])):
             continue
         prefix = "ops/skills/" + relative + "/"
         if actual and any(actual == {key[len(prefix):]: digest for key, digest in inventory.items()
