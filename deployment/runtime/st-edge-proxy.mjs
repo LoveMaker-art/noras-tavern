@@ -78,6 +78,204 @@ body>#preloader::after{content:var(--nora-loading-label,"正在连接 SillyTaver
 body:has(#loader)>#preloader::before,body>#preloader.nora-st-loader-active::before,body:has(#loader)>#preloader::after,body>#preloader.nora-st-loader-active::after{display:none!important;animation:none!important}
 </style>`;
 
+// Lift SillyTavern mobile bottom safe-area support beyond upstream iOS-only (-webkit-touch-callout + body.PWA) rules
+// so real OS env(safe-area-inset-bottom) works across Android/iOS containers while never adding padding on gesture-nav phones.
+const MOBILE_SAFE_AREA_STYLE = `<style id="nora-edge-mobile-safe-area">
+:root{
+  --nora-env-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --nora-fallback-safe-bottom: 0px;
+  --nora-safe-bottom-override: 0px;
+  --nora-safe-bottom: max(var(--nora-env-safe-bottom), var(--nora-fallback-safe-bottom), var(--nora-safe-bottom-override));
+  --nora-safe-bottom-active: var(--nora-safe-bottom);
+}
+html.nora-kb-open{--nora-safe-bottom-active: 0px;}
+@media screen and (max-width: 1000px){
+  #sheld, body.PWA #sheld{padding-bottom: var(--nora-safe-bottom-active) !important;box-sizing: border-box;}
+  #chat{max-height: calc(100dvh - var(--topBarBlockSize, 40px) - var(--bottomFormBlockSize, 60px) - var(--nora-safe-bottom-active)) !important;}
+  #extensionsMenu, #options .options-content{max-height: calc(100dvh - (2 * var(--bottomFormBlockSize, 60px) + 10px) - var(--nora-safe-bottom-active)) !important;}
+  dialog.popup{max-height: calc(100dvh - 2em - var(--nora-safe-bottom-active)) !important;}
+  #left-nav-panel, #right-nav-panel, #character_popup, #world_popup, .drawer-content{padding-bottom: calc(12px + var(--nora-safe-bottom-active)) !important;}
+}
+</style>`;
+
+// Probe real env(safe-area-inset-bottom) and apply a bounded fallback ONLY when Android embedded/WebView screen
+// geometry objectively proves a persistent 3-button nav bar, while collapsing to 0px when the soft keyboard opens.
+const MOBILE_SAFE_AREA_SCRIPT = `<script id="nora-edge-mobile-safe-area">(function(){try{
+if(window.__noraEdgeMobileSafeAreaLoaded)return;window.__noraEdgeMobileSafeAreaLoaded=1;
+var docEl=document.documentElement;if(!docEl||!docEl.style)return;
+var probe=null,kbOpen=false,pendingOrientReset=false;
+function parseOverridePx(raw){
+  if(raw===null||raw===undefined)return null;
+  var s=String(raw).trim();if(!s||!/^\\d+(?:\\.\\d+)?$/.test(s))return null;
+  var n=Number(s);if(!isFinite(n)||n<0||n>120)return null;
+  return Math.round(n);
+}
+function getSearchParams(){
+  try{return new URLSearchParams((location&&location.search)||"");}catch(e){return null;}
+}
+function readExplicitOverride(sp){
+  if(sp&&sp.has("safeBottom")){
+    var qv=parseOverridePx(sp.get("safeBottom"));
+    if(qv!==null)return qv;
+  }
+  try{
+    if(typeof localStorage!=="undefined"&&localStorage&&typeof localStorage.getItem==="function"){
+      var sv=parseOverridePx(localStorage.getItem("nora_safe_bottom_px"));
+      if(sv!==null)return sv;
+    }
+  }catch(e){}
+  return null;
+}
+function measureEnvBottom(){
+  try{
+    var host=document.body||docEl;
+    if(!host||!document.createElement||typeof getComputedStyle!=="function")return 0;
+    if(!probe){
+      probe=document.createElement("div");
+      probe.id="nora-safe-area-probe";
+      if(typeof probe.setAttribute==="function")probe.setAttribute("aria-hidden","true");
+      probe.style.cssText="position:fixed;left:-9999px;bottom:0;width:0;height:0;padding-bottom:env(safe-area-inset-bottom,0px);pointer-events:none;visibility:hidden;border:0;margin:0;";
+      host.appendChild(probe);
+    }else if(document.body&&probe.parentNode!==document.body){
+      document.body.appendChild(probe);
+    }else if(!probe.parentNode){
+      host.appendChild(probe);
+    }
+    var cs=getComputedStyle(probe);
+    var val=cs?(cs.paddingBottom||(typeof cs.getPropertyValue==="function"?cs.getPropertyValue("padding-bottom"):"")):"";
+    var px=parseFloat(val);
+    return isFinite(px)&&px>0?px:0;
+  }catch(e){return 0;}
+}
+function isEmbeddedAndroid(sp){
+  var ua=(navigator&&navigator.userAgent)||"";
+  if(!/Android/i.test(ua))return false;
+  var isWebView=/;\\s*wv\\b/i.test(ua)||/\\bVersion\\/[\\d.]+\\s+Chrome\\//i.test(ua);
+  var inIframe=false;
+  try{inIframe=window.self!==window.top;}catch(e){inIframe=true;}
+  var host=(location&&location.hostname)?String(location.hostname).toLowerCase():"";
+  var isLivewareHost=/(?:^|\\.)apps\\.clawling\\.[a-z0-9.-]+$/i.test(host);
+  var hasLangAndTheme=Boolean(sp&&sp.has("lang")&&sp.has("theme"));
+  return isWebView||inIframe||isLivewareHost||hasLangAndTheme;
+}
+function computeFallbackPx(sp,envBottom){
+  if(envBottom>=8)return 0;
+  if(!isEmbeddedAndroid(sp))return 0;
+  var sc=window.screen||{};
+  var sh=Number(sc.height)||0,sah=Number(sc.availHeight)||0,sat=Math.max(0,Number(sc.availTop)||0);
+  if(!(sh>0&&sah>0))return 0;
+  var totalDiff=sh-sah;
+  var bottomRaw=totalDiff-sat;
+  if(!(bottomRaw>=42&&totalDiff>=68))return 0;
+  var isTop=true;
+  try{isTop=window.self===window.top;}catch(e){isTop=false;}
+  var ih=Number(window.innerHeight)||0;
+  if(isTop&&ih>0&&ih<=sah-24)return 0;
+  var navEst=sat>0?bottomRaw:(totalDiff-32);
+  return Math.max(48,Math.min(56,Math.round(navEst+4)));
+}
+function syncSafeArea(){
+  var sp=getSearchParams();
+  var overridePx=readExplicitOverride(sp);
+  if(overridePx!==null){
+    docEl.style.setProperty("--nora-safe-bottom-override",overridePx+"px");
+    docEl.style.setProperty("--nora-fallback-safe-bottom","0px");
+    return;
+  }
+  docEl.style.removeProperty("--nora-safe-bottom-override");
+  if(kbOpen)return;
+  var envBottom=measureEnvBottom();
+  var fbPx=computeFallbackPx(sp,envBottom);
+  docEl.style.setProperty("--nora-fallback-safe-bottom",fbPx+"px");
+}
+function getViewportMetrics(){
+  var vv=window.visualViewport;
+  var ih=Number(window.innerHeight)||0;
+  var iw=Number(window.innerWidth)||0;
+  var vvh=(vv&&vv.height>0)?Number(vv.height):ih;
+  var vvw=(vv&&vv.width>0)?Number(vv.width):iw;
+  return {w:vvw||iw,h:vvh||ih,ih:ih||vvh,vvh:vvh||ih};
+}
+function getOrientKey(){
+  try{
+    if(screen&&screen.orientation&&typeof screen.orientation.type==="string"&&screen.orientation.type){
+      return screen.orientation.type.indexOf("landscape")===0?"L":"P";
+    }
+  }catch(e){}
+  if(screen&&screen.width>0&&screen.height>0){
+    return screen.width>screen.height?"L":"P";
+  }
+  return (window.innerWidth||0)>(window.innerHeight||0)?"L":"P";
+}
+function isEditable(el){
+  if(!el)return false;
+  if(el.isContentEditable)return true;
+  var tag=String(el.tagName||"").toUpperCase();
+  if(tag==="TEXTAREA")return !el.readOnly&&!el.disabled;
+  if(tag==="INPUT"){
+    var t=String(el.type||"text").toLowerCase();
+    if(t==="button"||t==="submit"||t==="reset"||t==="checkbox"||t==="radio"||t==="range"||t==="file"||t==="color"||t==="hidden"||t==="image")return false;
+    return !el.readOnly&&!el.disabled;
+  }
+  return false;
+}
+var initMetrics=getViewportMetrics();
+var lastOrient=getOrientKey();
+var lastWidth=initMetrics.w,lastHeight=initMetrics.h;
+var baseHeight=Math.max(initMetrics.ih,initMetrics.vvh);
+function syncKeyboard(activeOverride){
+  var m=getViewportMetrics();
+  var orient=getOrientKey();
+  if(orient!==lastOrient||(pendingOrientReset&&Math.abs(m.w-lastWidth)>40)){
+    lastOrient=orient;lastWidth=m.w;lastHeight=m.h;
+    baseHeight=Math.max(m.ih,m.vvh);
+    pendingOrientReset=false;
+  }else{
+    var maxH=Math.max(m.ih,m.vvh);
+    if(maxH>baseHeight)baseHeight=maxH;
+    lastWidth=m.w;lastHeight=m.h;
+  }
+  var shrink=baseHeight>0?(baseHeight-m.h):0;
+  var vvDiff=m.ih-m.vvh;
+  var active=activeOverride!==undefined?activeOverride:document.activeElement;
+  var open=(shrink>100)||(isEditable(active)&&vvDiff>80);
+  kbOpen=Boolean(open);
+  if(docEl.classList){
+    if(kbOpen)docEl.classList.add("nora-kb-open");
+    else docEl.classList.remove("nora-kb-open");
+  }
+}
+function onViewportResize(){
+  syncKeyboard();
+  syncSafeArea();
+}
+function onOrientationChange(){
+  var m=getViewportMetrics();
+  var unchanged=(m.w===lastWidth&&m.h===lastHeight&&getOrientKey()===lastOrient);
+  lastOrient=getOrientKey();
+  lastWidth=m.w;lastHeight=m.h;
+  baseHeight=Math.max(m.ih,m.vvh);
+  pendingOrientReset=unchanged;
+  syncKeyboard();
+  syncSafeArea();
+}
+syncKeyboard();
+syncSafeArea();
+if(window.visualViewport&&typeof window.visualViewport.addEventListener==="function"){
+  window.visualViewport.addEventListener("resize",onViewportResize);
+}
+window.addEventListener("resize",onViewportResize);
+window.addEventListener("orientationchange",onOrientationChange);
+document.addEventListener("focusin",function(ev){syncKeyboard(ev&&ev.target?ev.target:document.activeElement);});
+document.addEventListener("focusout",function(ev){
+  var next=(ev&&ev.relatedTarget!==undefined)?ev.relatedTarget:document.activeElement;
+  syncKeyboard(next);
+});
+if(document.readyState==="loading"){
+  document.addEventListener("DOMContentLoaded",function(){syncKeyboard();syncSafeArea();},{once:true});
+}
+}catch(e){}})();</script>`;
+
 // Fix jQuery UI Tabs _isLocal() under <base href="/"> when the page URL has query parameters
 // (e.g. ClawChat/Liveware ?lang=zh&theme=light). Without this, jQuery UI treats local <a href="#bg_global_tab">
 // links as remote AJAX tabs, fetches GET /, and injects a duplicate index.html (#preloader + scripts) into #bg_tabs.
@@ -1043,7 +1241,7 @@ export function buildEdgeBundle(stRoot, { configPath = null } = {}) {
   const swVariants = precompress(swScript, true);
 
   const telemetryScript = buildBootTelemetryScript(bootPackPath, cacheTag);
-  transformedHead = `${transformedHead}\n    ${INSTANT_PRELOADER_STYLE}\n    ${telemetryScript}\n    ${preloadTags}\n`;
+  transformedHead = `${transformedHead}\n    ${INSTANT_PRELOADER_STYLE}\n    ${MOBILE_SAFE_AREA_STYLE}\n    ${MOBILE_SAFE_AREA_SCRIPT}\n    ${telemetryScript}\n    ${preloadTags}\n`;
   const finalHtml = `${transformedHead}${transformedBody}`;
   const htmlVariants = precompress(finalHtml, true);
 

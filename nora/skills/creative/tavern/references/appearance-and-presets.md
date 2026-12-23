@@ -13,6 +13,7 @@
 2. **自然口吻商量确认（去表单腔）**：用一两句自然口吻说清本次要改的具体项（字号、主题切换/保存/删除、聊天宽度、时间戳/计时器/字数统计/自动滚底/紧凑输入/减少动效/立绘模式/快捷切卡/回车发送、安全自定义 CSS，或预设与采样/推理参数 `reasoningEffort` / `showThoughts` / `customPromptPostProcessing`），不念未改动的默认项，顺带说明模型连接、密钥与插件开关不动，获明确同意后再写入。
 3. **白名单安全写入与一步原子预设手术**：
    - 美化与界面开关：`st.appearance.update`（39 项白名单字段 + `confirm: true`）；
+   - **安卓底栏遮挡兜底**：若极个别双盲安卓 ROM 既未上报安全区也未上报 `availHeight` 差值、玩家反馈酒馆底栏输入框仍与虚拟按键重叠（或需微调底边距），经确认调 `st.appearance.update` 在 `custom_css` 写入 `:root { --nora-safe-bottom-override: 52px; }`（按需改 `0px` 还原）；
    - 主题管理：`st.theme.manage`（`save` 自动水合完整主题底板 / `delete` / `apply` + `confirm: true`）；
    - **社区大预设默认纯拨内置开关、角色同名预设自动切换与后台无感放行（优先用 `st.preset.save`）**：
      - **纯拨内置开关（零乱改原文）**：调校模块化社区大预设默认**只拨动内置积木开关（`promptOrder`）与正则/脚本开关（`presetRegexPatch`/`presetScriptPatch`），未经要求绝不手写篡改原作者提示词正文**（仅明确要求改文风/字数/句式时才用 `promptPatches` 做局部替换）；例如玩家想去掉底部“选择一个回应”选项框时，双关内置 `📘选项` 提示词块与对应选项正则即可干净生效。
