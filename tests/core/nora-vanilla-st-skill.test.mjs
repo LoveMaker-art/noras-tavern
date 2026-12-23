@@ -3249,3 +3249,32 @@ test('post-import-play-and-diagnostic-loop (Stage 2.8 / US-001 & US-004): multi-
         assert.doesNotMatch(text, /NORA_DELETE_SECOND_CONFIRM_REQUIRED|firstAlternatePreview|multi-card/i, `${label} must remain untouched`);
     }
 });
+
+test('liveware-mobile-bottom-safe-area: appearance-and-presets.md documents --nora-safe-bottom-override owner fallback within <=8192B and three-layer orthogonality', () => {
+    const presetsRef = read('nora/skills/creative/tavern/references/appearance-and-presets.md');
+    const agents = read('nora/AGENTS.md');
+    const registeredTools = extractRegisteredMcpTools();
+
+    const bytes = Buffer.byteLength(presetsRef, 'utf8');
+    assert.ok(bytes <= 8192, `appearance-and-presets.md exceeds 8192B: ${bytes}`);
+
+    // Documents owner fallback for double-blind Android ROMs via st.appearance.update + custom_css
+    assert.match(presetsRef, /--nora-safe-bottom-override:\s*52px/);
+    assert.match(presetsRef, /custom_css/);
+    assert.match(presetsRef, /st\.appearance\.update/);
+    assert.match(presetsRef, /0px/);
+    assert.match(presetsRef, /安卓[\s\S]{0,60}(?:虚拟按键|底栏|遮挡|重叠)/);
+
+    // Three-layer orthogonality & budgets strictly preserved
+    const agentsLines = agents.replace(/\r\n/g, '\n').trimEnd().split('\n');
+    assert.ok(agentsLines.length <= 30, `nora/AGENTS.md exceeds 30 lines: ${agentsLines.length}`);
+    assert.ok(agents.length <= 2200, `nora/AGENTS.md exceeds 2200 chars: ${agents.length}`);
+    assert.doesNotMatch(agents, /\bst\.[a-z0-9_.]+\b/, 'nora/AGENTS.md must not hardcode concrete st.* tool names');
+    for (const forbidden of ['白话', '大白话', '**请先刷新 SillyTavern 页面再继续操作**']) {
+        assert.ok(!presetsRef.includes(forbidden), `appearance-and-presets.md must not contain forbidden phrase: ${forbidden}`);
+    }
+    const citedTools = new Set([...presetsRef.matchAll(/`((?:st|nora)\.[a-z0-9_.]+)`/g)].map((m) => m[1]));
+    for (const toolName of citedTools) {
+        assert.ok(registeredTools.has(toolName), `Unknown MCP tool cited in appearance-and-presets.md: ${toolName}`);
+    }
+});

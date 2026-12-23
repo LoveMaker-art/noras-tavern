@@ -4,6 +4,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import vm from "node:vm";
 import zlib from "node:zlib";
 
 import {
@@ -512,4 +513,588 @@ test("buildEdgeBundle paints localized loading caption and seeds ST language fro
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+function extractMobileSafeAreaAssets() {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "st-edge-safe-"));
+  try {
+    const { stRoot } = createFakeStTree(tmp);
+    const bundle = buildEdgeBundle(stRoot);
+    const html = bundle.htmlVariants.raw.toString("utf8");
+    const styleMatch = html.match(/<style id="nora-edge-mobile-safe-area">([\s\S]*?)<\/style>/);
+    const scriptMatch = html.match(/<script id="nora-edge-mobile-safe-area">([\s\S]*?)<\/script>/);
+    return {
+      html,
+      styleCss: styleMatch ? styleMatch[1] : null,
+      scriptJs: scriptMatch ? scriptMatch[1] : null,
+    };
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+function runSafeAreaSandbox(scriptJs, opts = {}) {
+  const {
+    userAgent = "Mozilla/5.0 (Linux; Android 14; Pixel 8; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/126.0.0.0 Mobile Safari/537.36",
+    hostname = "demo.apps.clawling.io",
+    search = "?lang=zh&theme=dark",
+    inIframe = false,
+    envBottomPx = 0,
+    screenWidth = 412,
+    screenHeight = 915,
+    availHeight = 835,
+    availTop = 0,
+    orientationType = null,
+    innerWidth = 412,
+    innerHeight = 915,
+    vvWidth = innerWidth,
+    vvHeight = innerHeight,
+    storage = {},
+    hasBody = true,
+  } = opts;
+
+  const props = new Map();
+  const classes = new Set();
+  const createdElements = [];
+  const winListeners = new Map();
+  const docListeners = new Map();
+  const vvListeners = new Map();
+  const store = new Map(Object.entries(storage));
+
+  function addListener(map, type, fn) {
+    if (!map.has(type)) map.set(type, []);
+    map.get(type).push(fn);
+  }
+  function emit(map, type, ev = {}) {
+    for (const fn of map.get(type) || []) {
+      fn(ev);
+    }
+  }
+
+  const documentElement = {
+    style: {
+      setProperty(k, v) {
+        props.set(String(k), String(v));
+      },
+      getPropertyValue(k) {
+        return props.get(String(k)) || "";
+      },
+      removeProperty(k) {
+        props.delete(String(k));
+      },
+    },
+    classList: {
+      add(c) {
+        classes.add(c);
+      },
+      remove(c) {
+        classes.delete(c);
+      },
+      toggle(c, force) {
+        if (force === undefined) {
+          if (classes.has(c)) classes.delete(c);
+          else classes.add(c);
+          return classes.has(c);
+        }
+        if (force) classes.add(c);
+        else classes.delete(c);
+        return Boolean(force);
+      },
+      contains(c) {
+        return classes.has(c);
+      },
+    },
+    children: [],
+    appendChild(el) {
+      el.parentNode = documentElement;
+      this.children.push(el);
+      return el;
+    },
+  };
+
+  const body = {
+    children: [],
+    appendChild(el) {
+      el.parentNode = body;
+      this.children.push(el);
+      return el;
+    },
+  };
+
+  const documentObj = {
+    readyState: hasBody ? "complete" : "loading",
+    documentElement,
+    body: hasBody ? body : null,
+    activeElement: null,
+    createElement(tag) {
+      const attrs = {};
+      const el = {
+        tagName: String(tag).toUpperCase(),
+        id: "",
+        style: { cssText: "" },
+        parentNode: null,
+        setAttribute(k, v) {
+          attrs[k] = String(v);
+        },
+        getAttribute(k) {
+          return attrs[k];
+        },
+      };
+      createdElements.push(el);
+      return el;
+    },
+    addEventListener(type, fn) {
+      addListener(docListeners, type, fn);
+    },
+  };
+
+  const screenObj = {
+    width: screenWidth,
+    height: screenHeight,
+    availHeight,
+    availTop,
+    orientation: orientationType ? { type: orientationType } : undefined,
+  };
+
+  const visualViewport = {
+    width: vvWidth,
+    height: vvHeight,
+    addEventListener(type, fn) {
+      addListener(vvListeners, type, fn);
+    },
+  };
+
+  const localStorageObj = {
+    getItem(k) {
+      return store.has(k) ? store.get(k) : null;
+    },
+    setItem(k, v) {
+      store.set(String(k), String(v));
+    },
+    removeItem(k) {
+      store.delete(String(k));
+    },
+  };
+
+  let currentEnvBottomPx = envBottomPx;
+  const topObj = inIframe ? {} : null;
+
+  const sandbox = {
+    URLSearchParams,
+    Math,
+    Number,
+    String,
+    Boolean,
+    Object,
+    Array,
+    RegExp,
+    Promise,
+    parseFloat,
+    isFinite,
+    setTimeout: (fn) => {
+      fn();
+      return 0;
+    },
+    clearTimeout: () => {},
+    navigator: { userAgent },
+    location: { hostname, search, pathname: "/", href: `https://${hostname}/${search}` },
+    screen: screenObj,
+    localStorage: localStorageObj,
+    document: documentObj,
+    visualViewport,
+    innerWidth,
+    innerHeight,
+    getComputedStyle(el) {
+      const isProbe = Boolean(el && /safe-area-inset-bottom/.test(el.style?.cssText || ""));
+      const pad = isProbe ? `${currentEnvBottomPx}px` : "0px";
+      return {
+        paddingBottom: pad,
+        getPropertyValue(prop) {
+          return prop === "padding-bottom" ? pad : "";
+        },
+      };
+    },
+    addEventListener(type, fn) {
+      addListener(winListeners, type, fn);
+    },
+  };
+  sandbox.window = sandbox;
+  sandbox.self = sandbox;
+  sandbox.top = inIframe ? topObj : sandbox;
+  sandbox.globalThis = sandbox;
+
+  vm.runInNewContext(scriptJs, sandbox, { timeout: 2000 });
+
+  return {
+    sandbox,
+    document: documentObj,
+    documentElement,
+    screen: screenObj,
+    visualViewport,
+    createdElements,
+    getProp: (k) => documentElement.style.getPropertyValue(k),
+    hasClass: (c) => documentElement.classList.contains(c),
+    setEnvBottom: (px) => {
+      currentEnvBottomPx = px;
+    },
+    dispatchWindow: (type, ev) => emit(winListeners, type, ev),
+    dispatchDocument: (type, ev) => emit(docListeners, type, ev),
+    dispatchViewport: (type, ev) => emit(vvListeners, type, ev),
+  };
+}
+
+test("buildEdgeBundle injects mobile safe-area style and script into head without touching .mes_text", () => {
+  const { html, styleCss, scriptJs } = extractMobileSafeAreaAssets();
+  assert.ok(styleCss, "accelerated HTML must include <style id=\"nora-edge-mobile-safe-area\">");
+  assert.ok(scriptJs, "accelerated HTML must include <script id=\"nora-edge-mobile-safe-area\">");
+
+  const headPart = html.slice(0, html.indexOf("</head>"));
+  assert.ok(headPart.includes('id="nora-edge-mobile-safe-area"'), "safe-area tags must be injected in <head>");
+
+  // CSS variable layer & keyboard collapse
+  assert.match(styleCss, /--nora-env-safe-bottom:\s*env\(safe-area-inset-bottom,\s*0px\)/);
+  assert.match(styleCss, /--nora-fallback-safe-bottom:\s*0px/);
+  assert.match(styleCss, /--nora-safe-bottom-override:\s*0px/);
+  assert.match(
+    styleCss,
+    /--nora-safe-bottom:\s*max\(var\(--nora-env-safe-bottom\),\s*var\(--nora-fallback-safe-bottom\),\s*var\(--nora-safe-bottom-override\)\)/,
+  );
+  assert.match(styleCss, /--nora-safe-bottom-active:\s*var\(--nora-safe-bottom\)/);
+  assert.match(styleCss, /html\.nora-kb-open\s*\{\s*--nora-safe-bottom-active:\s*0px/);
+
+  // Responsive mobile rules (max-width: 1000px) lifting upstream iOS/PWA-only gate
+  assert.match(styleCss, /@media\s+screen\s+and\s*\(max-width:\s*1000px\)/);
+  assert.match(styleCss, /#sheld,\s*body\.PWA\s+#sheld\s*\{[^}]*padding-bottom:\s*var\(--nora-safe-bottom-active\)\s*!important/);
+  assert.match(styleCss, /#chat[\s\S]*?max-height:\s*calc\([^)]*-\s*var\(--nora-safe-bottom-active\)/);
+  assert.match(styleCss, /#extensionsMenu[\s\S]*?max-height:\s*calc\([^)]*-\s*var\(--nora-safe-bottom-active\)/);
+  assert.match(styleCss, /#options\s+\.options-content[\s\S]*?max-height:\s*calc\([^)]*-\s*var\(--nora-safe-bottom-active\)/);
+  assert.match(styleCss, /dialog\.popup[\s\S]*?max-height:\s*calc\([^)]*-\s*var\(--nora-safe-bottom-active\)/);
+  for (const sel of ["#left-nav-panel", "#right-nav-panel", "#character_popup", "#world_popup", ".drawer-content"]) {
+    assert.ok(styleCss.includes(sel), `safe-area CSS must include drawer/panel selector ${sel}`);
+  }
+  assert.match(styleCss, /padding-bottom:\s*calc\(12px\s*\+\s*var\(--nora-safe-bottom-active\)\)/);
+
+  // Strict boundary: never touch #chat .mes_text character card render region
+  assert.ok(!styleCss.includes(".mes_text"), "safe-area CSS must never touch .mes_text");
+  assert.ok(!scriptJs.includes(".mes_text"), "safe-area script must never touch .mes_text");
+
+  // Valid JS syntax
+  new Function(scriptJs);
+});
+
+test("mobile safe-area script discriminates Android 3-button nav vs full-screen gesture nav vs native env() reporting", () => {
+  const { scriptJs } = extractMobileSafeAreaAssets();
+  assert.ok(scriptJs, "safe-area script must exist");
+
+  // 1. Android Liveware WebView with 3-button nav (env=0, screen.height=915, availHeight=835 -> diff 80>=68) => 52px
+  const threeBtn = runSafeAreaSandbox(scriptJs, {
+    envBottomPx: 0,
+    screenHeight: 915,
+    availHeight: 835,
+    availTop: 0,
+    innerHeight: 915,
+  });
+  assert.equal(threeBtn.getProp("--nora-fallback-safe-bottom"), "52px");
+  assert.ok(
+    threeBtn.createdElements.some((el) => /position:\s*fixed/.test(el.style.cssText) && /width:\s*0/.test(el.style.cssText) && /height:\s*0/.test(el.style.cssText)),
+    "script must measure env(safe-area-inset-bottom) using an off-screen 0x0 fixed probe",
+  );
+
+  // 1b. Same with explicit availTop=32 => bottomDiff=48 >= 42 -> 48+4 = 52px
+  const threeBtnWithTop = runSafeAreaSandbox(scriptJs, {
+    envBottomPx: 0,
+    screenHeight: 915,
+    availHeight: 835,
+    availTop: 32,
+    innerHeight: 915,
+  });
+  assert.equal(threeBtnWithTop.getProp("--nora-fallback-safe-bottom"), "52px");
+
+  // 1c. Clamp bounds: 44px nav -> 48px min; 68px nav -> 56px max; large top cutout leaving bottom <42px -> 0px
+  const clampedMin = runSafeAreaSandbox(scriptJs, {
+    envBottomPx: 0,
+    screenHeight: 915,
+    availHeight: 847,
+    availTop: 24,
+    innerHeight: 915,
+  });
+  assert.equal(clampedMin.getProp("--nora-fallback-safe-bottom"), "48px");
+
+  const clampedMax = runSafeAreaSandbox(scriptJs, {
+    envBottomPx: 0,
+    screenHeight: 915,
+    availHeight: 815,
+    availTop: 32,
+    innerHeight: 915,
+  });
+  assert.equal(clampedMax.getProp("--nora-fallback-safe-bottom"), "56px");
+
+  const largeCutoutNoThreeBtn = runSafeAreaSandbox(scriptJs, {
+    envBottomPx: 0,
+    screenHeight: 915,
+    availHeight: 843,
+    availTop: 36,
+    innerHeight: 915,
+  });
+  assert.equal(largeCutoutNoThreeBtn.getProp("--nora-fallback-safe-bottom"), "0px");
+
+  // 2. Android Liveware WebView WITHOUT bottom 3-button nav (gesture nav: status bar 32px only -> diff 32 < 68) => STRICTLY 0px
+  const gestureStatusOnly = runSafeAreaSandbox(scriptJs, {
+    envBottomPx: 0,
+    screenHeight: 915,
+    availHeight: 883,
+    availTop: 32,
+    innerHeight: 915,
+  });
+  assert.equal(gestureStatusOnly.getProp("--nora-fallback-safe-bottom"), "0px");
+
+  // 2b. Android Liveware WebView full-screen gesture nav (availHeight == screen.height -> diff 0) => STRICTLY 0px
+  const gestureFull = runSafeAreaSandbox(scriptJs, {
+    envBottomPx: 0,
+    screenHeight: 915,
+    availHeight: 915,
+    availTop: 0,
+    innerHeight: 915,
+  });
+  assert.equal(gestureFull.getProp("--nora-fallback-safe-bottom"), "0px");
+
+  // 2c. Top-level WebView where host already cropped innerHeight inside availHeight - 24 => 0px
+  const preCroppedHost = runSafeAreaSandbox(scriptJs, {
+    envBottomPx: 0,
+    inIframe: false,
+    screenHeight: 915,
+    availHeight: 835,
+    innerHeight: 800,
+  });
+  assert.equal(preCroppedHost.getProp("--nora-fallback-safe-bottom"), "0px");
+
+  // 2d. Embedded iframe on Android with 3-button screen geometry still applies 52px
+  const embeddedIframe = runSafeAreaSandbox(scriptJs, {
+    userAgent: "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36",
+    hostname: "tavern.example.com",
+    search: "",
+    inIframe: true,
+    envBottomPx: 0,
+    screenHeight: 915,
+    availHeight: 835,
+    innerHeight: 780,
+  });
+  assert.equal(embeddedIframe.getProp("--nora-fallback-safe-bottom"), "52px");
+
+  // 2d-ii. Android Version/x.x Chrome/ WebView UA and ?lang=&theme= query params also qualify
+  const versionChromeWebView = runSafeAreaSandbox(scriptJs, {
+    userAgent: "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Version/4.0 Chrome/126.0.0.0 Mobile Safari/537.36",
+    hostname: "tavern.example.com",
+    search: "",
+    inIframe: false,
+    envBottomPx: 0,
+    screenHeight: 915,
+    availHeight: 835,
+    innerHeight: 915,
+  });
+  assert.equal(versionChromeWebView.getProp("--nora-fallback-safe-bottom"), "52px");
+
+  const langThemeContainer = runSafeAreaSandbox(scriptJs, {
+    userAgent: "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36",
+    hostname: "tavern.example.com",
+    search: "?lang=zh&theme=light",
+    inIframe: false,
+    envBottomPx: 0,
+    screenHeight: 915,
+    availHeight: 835,
+    innerHeight: 915,
+  });
+  assert.equal(langThemeContainer.getProp("--nora-fallback-safe-bottom"), "52px");
+
+  // 2d-iii. Runs cleanly in <head> before document.body exists, then re-syncs on DOMContentLoaded
+  const headEarly = runSafeAreaSandbox(scriptJs, {
+    hasBody: false,
+    envBottomPx: 0,
+    screenHeight: 915,
+    availHeight: 835,
+    innerHeight: 915,
+  });
+  assert.equal(headEarly.getProp("--nora-fallback-safe-bottom"), "52px");
+  const lateBody = { children: [], appendChild(el) { el.parentNode = lateBody; this.children.push(el); return el; } };
+  headEarly.document.body = lateBody;
+  headEarly.document.readyState = "interactive";
+  headEarly.setEnvBottom(48);
+  headEarly.dispatchDocument("DOMContentLoaded");
+  assert.equal(headEarly.getProp("--nora-fallback-safe-bottom"), "0px");
+  assert.equal(lateBody.children.length, 1);
+
+  // 2e. Plain Android Chrome (not WebView, not iframe, not *.apps.clawling.*, no lang+theme) => 0px
+  const plainAndroidChrome = runSafeAreaSandbox(scriptJs, {
+    userAgent: "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36",
+    hostname: "127.0.0.1",
+    search: "",
+    inIframe: false,
+    envBottomPx: 0,
+    screenHeight: 915,
+    availHeight: 835,
+    innerHeight: 915,
+  });
+  assert.equal(plainAndroidChrome.getProp("--nora-fallback-safe-bottom"), "0px");
+
+  // 3. Native OS env(safe-area-inset-bottom) reporting (48px / 24px / 0px) passes through without stacking
+  const native48 = runSafeAreaSandbox(scriptJs, {
+    envBottomPx: 48,
+    screenHeight: 915,
+    availHeight: 835,
+    innerHeight: 915,
+  });
+  assert.equal(native48.getProp("--nora-fallback-safe-bottom"), "0px");
+
+  const native24 = runSafeAreaSandbox(scriptJs, {
+    envBottomPx: 24,
+    screenHeight: 915,
+    availHeight: 835,
+    innerHeight: 915,
+  });
+  assert.equal(native24.getProp("--nora-fallback-safe-bottom"), "0px");
+
+  const iosEnv0 = runSafeAreaSandbox(scriptJs, {
+    userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148",
+    envBottomPx: 0,
+    screenHeight: 844,
+    availHeight: 760,
+    innerHeight: 844,
+  });
+  assert.equal(iosEnv0.getProp("--nora-fallback-safe-bottom"), "0px");
+});
+
+test("mobile safe-area script toggles html.nora-kb-open on soft keyboard open/close and resets baseline on orientationchange", () => {
+  const { scriptJs } = extractMobileSafeAreaAssets();
+  assert.ok(scriptJs, "safe-area script must exist");
+
+  const env = runSafeAreaSandbox(scriptJs, {
+    envBottomPx: 0,
+    screenWidth: 412,
+    screenHeight: 915,
+    availHeight: 835,
+    innerWidth: 412,
+    innerHeight: 915,
+    vvWidth: 412,
+    vvHeight: 915,
+  });
+  assert.equal(env.hasClass("nora-kb-open"), false);
+
+  // 1. Soft keyboard shrinks viewport >100px -> adds html.nora-kb-open
+  env.sandbox.innerHeight = 560;
+  env.visualViewport.height = 560;
+  env.dispatchViewport("resize");
+  assert.equal(env.hasClass("nora-kb-open"), true);
+
+  // 2. Soft keyboard closes -> immediately removes html.nora-kb-open
+  env.sandbox.innerHeight = 915;
+  env.visualViewport.height = 915;
+  env.dispatchViewport("resize");
+  assert.equal(env.hasClass("nora-kb-open"), false);
+
+  // 3. Editable element focused with innerHeight - visualViewport.height > 80 (even if baseline shrink <= 100)
+  const textarea = { tagName: "TEXTAREA", readOnly: false, disabled: false };
+  env.document.activeElement = textarea;
+  env.sandbox.innerHeight = 915;
+  env.visualViewport.height = 820;
+  env.dispatchDocument("focusin", { target: textarea });
+  env.dispatchViewport("resize");
+  assert.equal(env.hasClass("nora-kb-open"), true);
+
+  // Blur + viewport restore removes html.nora-kb-open
+  env.document.activeElement = null;
+  env.visualViewport.height = 915;
+  env.dispatchDocument("focusout", { target: textarea, relatedTarget: null });
+  env.dispatchViewport("resize");
+  assert.equal(env.hasClass("nora-kb-open"), false);
+
+  // 4. Orientation change to landscape resets baseline so 412px height is NOT misclassified as keyboard open
+  env.screen.width = 915;
+  env.screen.height = 412;
+  env.screen.availHeight = 388;
+  env.sandbox.innerWidth = 915;
+  env.sandbox.innerHeight = 412;
+  env.visualViewport.width = 915;
+  env.visualViewport.height = 412;
+  env.dispatchWindow("orientationchange");
+  assert.equal(env.hasClass("nora-kb-open"), false);
+  assert.equal(env.getProp("--nora-fallback-safe-bottom"), "0px");
+
+  // 5. Opening keyboard in landscape (412 -> 240, shrink 172 > 100) still toggles nora-kb-open
+  env.sandbox.innerHeight = 240;
+  env.visualViewport.height = 240;
+  env.dispatchWindow("resize");
+  assert.equal(env.hasClass("nora-kb-open"), true);
+
+  env.sandbox.innerHeight = 412;
+  env.visualViewport.height = 412;
+  env.dispatchWindow("resize");
+  assert.equal(env.hasClass("nora-kb-open"), false);
+});
+
+test("mobile safe-area script supports ?safeBottom=<0..120>, localStorage.nora_safe_bottom_px, and keeps --nora-safe-bottom-override unshadowed when unset", () => {
+  const { scriptJs } = extractMobileSafeAreaAssets();
+  assert.ok(scriptJs, "safe-area script must exist");
+
+  // 1. ?safeBottom=52 explicitly sets --nora-safe-bottom-override even on gesture-nav devices
+  const queryOverride = runSafeAreaSandbox(scriptJs, {
+    search: "?lang=zh&theme=dark&safeBottom=52",
+    envBottomPx: 0,
+    screenHeight: 915,
+    availHeight: 915,
+    innerHeight: 915,
+  });
+  assert.equal(queryOverride.getProp("--nora-safe-bottom-override"), "52px");
+
+  // 2. ?safeBottom=0 explicitly disables fallback even on 3-button Android
+  const queryZero = runSafeAreaSandbox(scriptJs, {
+    search: "?safeBottom=0",
+    envBottomPx: 0,
+    screenHeight: 915,
+    availHeight: 835,
+    innerHeight: 915,
+  });
+  assert.equal(queryZero.getProp("--nora-safe-bottom-override"), "0px");
+  assert.equal(queryZero.getProp("--nora-fallback-safe-bottom"), "0px");
+
+  // 3. localStorage.nora_safe_bottom_px sets --nora-safe-bottom-override
+  const storageOverride = runSafeAreaSandbox(scriptJs, {
+    search: "?lang=zh&theme=dark",
+    storage: { nora_safe_bottom_px: "44" },
+    envBottomPx: 0,
+    screenHeight: 915,
+    availHeight: 915,
+    innerHeight: 915,
+  });
+  assert.equal(storageOverride.getProp("--nora-safe-bottom-override"), "44px");
+
+  // 4. Query parameter takes precedence over localStorage
+  const queryWins = runSafeAreaSandbox(scriptJs, {
+    search: "?safeBottom=60",
+    storage: { nora_safe_bottom_px: "44" },
+    envBottomPx: 0,
+    screenHeight: 915,
+    availHeight: 915,
+    innerHeight: 915,
+  });
+  assert.equal(queryWins.getProp("--nora-safe-bottom-override"), "60px");
+
+  // 5. Out-of-range / invalid values are safely ignored and leave inline --nora-safe-bottom-override empty for custom_css
+  const invalidQuery = runSafeAreaSandbox(scriptJs, {
+    search: "?safeBottom=999",
+    envBottomPx: 0,
+    screenHeight: 915,
+    availHeight: 915,
+    innerHeight: 915,
+  });
+  assert.equal(invalidQuery.getProp("--nora-safe-bottom-override"), "");
+
+  // 6. Default (unset) leaves inline --nora-safe-bottom-override empty so ST custom_css :root override works
+  const defaultUnset = runSafeAreaSandbox(scriptJs, {
+    search: "?lang=zh&theme=dark",
+    envBottomPx: 0,
+    screenHeight: 915,
+    availHeight: 915,
+    innerHeight: 915,
+  });
+  assert.equal(defaultUnset.getProp("--nora-safe-bottom-override"), "");
 });
