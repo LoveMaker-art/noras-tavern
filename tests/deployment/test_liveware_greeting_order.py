@@ -346,7 +346,8 @@ class GreetingTemplateTests(unittest.TestCase):
                 self.assertIn("对面的座位还空着", body)
                 self.assertIn("平台点数（CSP）", body)
                 self.assertIn("API", body)
-                self.assertIn("您", body)
+                self.assertIn("你", body)
+                self.assertNotIn("您", body)
                 self.assertTrue(body.endswith("。"))
             elif language == "繁體中文":
                 self.assertLessEqual(len(body), 330)
@@ -355,7 +356,8 @@ class GreetingTemplateTests(unittest.TestCase):
                 self.assertIn("對面的座位還空著", body)
                 self.assertIn("平台點數（CSP）", body)
                 self.assertIn("API", body)
-                self.assertIn("您", body)
+                self.assertIn("你", body)
+                self.assertNotIn("您", body)
                 self.assertTrue(body.endswith("。"))
             else:
                 self.assertLessEqual(len(body), 920)
