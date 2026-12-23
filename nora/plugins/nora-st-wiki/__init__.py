@@ -1,19 +1,17 @@
-"""Zero-dependency Hermes plugin: section-level weighted BM25 search over SillyTavern 1.19.1 Wiki (st-kb)."""
+"""Zero-dependency Hermes plugin: L1/L2 progressive BM25 search over standalone SillyTavern 1.19.1 Wiki (st-kb)."""
 from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
-import inspect
-import json
 import math
 import os
 from pathlib import Path
 import re
 import threading
-import time
 
 _MAX_OUTPUT_CHARS = 4500
+_MAX_L2_TOC_CHARS = 1500
 _MAX_QUERIES = 3
 _DEFAULT_TOP_K = 3
 _MIN_TOP_K = 1
@@ -27,11 +25,11 @@ _BM25_B = 0.75
 _SYNONYM_TERM_WEIGHT = 0.72
 _MIN_VALID_SCORE = 1.6
 
-_ST_KB_REL = Path("skills/creative/tavern/references/st-kb")
+_ST_KB_REL = Path("st-kb")
 _TOOL_DESCRIPTION = (
-    "检索 SillyTavern 1.19.1 十八篇权威功能 Wiki（st-kb）的小节原文卡片。"
-    "凡回答酒馆界面位置、按钮译名、设置功能、玩法机制、宏/斜杠命令或故障排查问题，应优先调用本工具；"
-    "跨多模块复合问题可通过 queries 一次传最多 3 条子查询聚齐关联小节。"
+    "检索 SillyTavern 1.19.1 与诺拉云端酒馆 19 篇权威百科（st-kb）的渐进式知识卡片。"
+    "L1 按 query/queries 搜索精准小节原文并附同篇其余小节目录脚标；"
+    "L2 传 doc（可选 section）定向查看专篇目录树或指定小节完整原文。"
 )
 _TOOL_SCHEMA = {
     "name": "st_wiki_search",
@@ -41,20 +39,28 @@ _TOOL_SCHEMA = {
         "properties": {
             "query": {
                 "type": "string",
-                "description": "单条检索问题或关键词（支持自然口语、玩家俗称、中文界面按钮名、英文术语、宏/斜杠命令或工具名）。",
+                "description": "L1 单条检索问题或关键词（支持自然口语、玩家俗称、中文界面按钮名、英文术语、宏/斜杠命令或云端现象）。",
             },
             "queries": {
                 "type": "array",
                 "items": {"type": "string"},
                 "maxItems": _MAX_QUERIES,
-                "description": "可选，最多 3 条并行子查询，用于一次聚齐跨模块关联小节（如同时检索世界书锚点与预设引用）。",
+                "description": "L1 可选，最多 3 条并行子查询，用于一次聚齐跨模块关联小节。",
             },
             "top_k": {
                 "type": "integer",
                 "minimum": _MIN_TOP_K,
                 "maximum": _MAX_TOP_K,
                 "default": _DEFAULT_TOP_K,
-                "description": "返回小节数量上限（默认 3，范围 1..5）。",
+                "description": "L1 返回小节数量上限（默认 3，范围 1..5）。",
+            },
+            "doc": {
+                "type": "string",
+                "description": "L2 定向深读目标专篇名（如 '10-world-info' 或 '19-nora-cloud-and-play'）；仅传 doc 返回该篇目录树与首段摘要（<=1500字）。",
+            },
+            "section": {
+                "type": "string",
+                "description": "L2 可选，配合 doc 子串匹配小节标题，精准返回该小节完整原文（<=4500字）。",
             },
         },
     },
@@ -81,7 +87,7 @@ _SINGLE_CJK_STOPWORDS = frozenset({
     "的", "了", "吗", "呢", "啊", "吧", "呀", "么", "和", "与", "跟",
     "把", "给", "让", "被", "是", "有", "我", "你", "他", "她", "它",
     "这", "那", "个", "在", "到", "去", "来", "要", "会", "能", "想",
-    "也", "都", "就", "还", "再", "又", "很", "太", "更", "最", "把",
+    "也", "都", "就", "还", "再", "又", "很", "太", "更", "最",
 })
 
 # Broad beginner / overview queries that should return 01-ui.md + README.md overview directly.
@@ -91,7 +97,7 @@ _BROAD_OVERVIEW_PATTERNS = (
     re.compile(r"^(?:help|overview|guide|menu|icons|ui)$", re.I),
 )
 
-# Colloquial player slang -> canonical ST 1.19.1 terminology expansion table.
+# Colloquial player slang -> canonical ST 1.19.1 & Nora cloud terminology expansion table.
 _SYNONYM_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
     (
         ("马甲", "皮套", "玩家人设", "防串戏", "串戏", "绑定人设", "绑角色卡"),
@@ -197,6 +203,31 @@ _SYNONYM_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
         ("快捷键", "热键", "手机竖屏", "收起抽屉"),
         "快捷键 hotkeys 手机竖屏 抽屉 顶栏",
     ),
+    # 19-nora-cloud-and-play.md cloud & real-play synonym rules
+    (
+        ("入口", "星芒", "打不开", "找不到", "首次加载", "转圈", "加载慢", "缓存", "网络加速", "刷新提示", "旧页面", "旧标签", "覆盖", "预热"),
+        "酒馆入口 星芒 首次冷加载 缓存 海外云端 网络加速 刷新胶囊 旧标签页 覆盖",
+    ),
+    (
+        ("安全区", "safe-area", "虚拟按键", "三键", "导航栏", "底部遮挡", "输入框遮挡", "垫高", "nora-safe-bottom-override"),
+        "手机端 底部安全区 safe-area 虚拟按键 三键导航栏 底部遮挡 nora-safe-bottom-override",
+    ),
+    (
+        ("默认模型", "csp", "平台点数", "扣费", "换模型", "推荐api", "国内api", "硅基", "百炼", "deepseek", "milo", "客服", "反馈群"),
+        "云端默认 csp 轻快体验档 双模型 独立 外部api deepseek 硅基流动 阿里云百炼 milo 904830926",
+    ),
+    (
+        ("发原图", "相册压缩", "损坏", "元数据", "小手机", "副api", "立绘不动", "画面静止", "跳时间", "快进", "外链前端"),
+        "发送文件 原图 相册压缩 元数据 五载体 小手机 副api 静态立绘 推进时间 快进 外链webapp",
+    ),
+    (
+        ("同名预设", "自动切预设", "自动切换", "autoselectpreset", "连接档绑预设", "选择一个回应", "选项框", "社区预设"),
+        "角色同名预设 autoSelectPreset 连接档 预设留空 模块化社区预设 选择一个回应 选项框",
+    ),
+    (
+        ("一直转圈", "伪流式", "整段蹦出", "function_calling", "dummy", "空回复", "0字", "八股", "凑字数", "cloudflare"),
+        "玩卡异常 伪流式 整段蹦出 function_calling dummy 429 401 400 cloudflare 空回复 0字 八股",
+    ),
 )
 
 
@@ -204,6 +235,7 @@ _SYNONYM_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
 class _SectionCard:
     card_id: str
     filename: str
+    section_label: str
     breadcrumb: str
     body: str
     weighted_tf: Mapping[str, float]
@@ -211,8 +243,18 @@ class _SectionCard:
 
 
 @dataclass(frozen=True)
+class _DocMeta:
+    filename: str
+    stem: str
+    title: str
+    intro: str
+    cards: tuple[_SectionCard, ...]
+
+
+@dataclass(frozen=True)
 class _WikiIndex:
     cards: tuple[_SectionCard, ...]
+    docs: Mapping[str, _DocMeta]
     idf: Mapping[str, float]
     avgdl: float
     readme_text: str
@@ -250,7 +292,6 @@ def _tokenize(text: str, *, is_query: bool = False) -> list[str]:
         return []
     tokens: list[str] = []
 
-    # 1. Exact unwrapped macros: {{user}}, {{outlet::name}}
     for match in _MACRO_RE.finditer(text):
         inner = match.group(1).lower()
         tokens.append(inner)
@@ -258,7 +299,6 @@ def _tokenize(text: str, *, is_query: bool = False) -> list[str]:
             if len(part) >= 2 and part not in _ASCII_STOPWORDS:
                 tokens.append(part)
 
-    # 2. Exact slash commands: /setvar, /help
     for match in _SLASH_RE.finditer(text):
         cmd = match.group(1).lower()
         tokens.append(cmd)
@@ -266,7 +306,6 @@ def _tokenize(text: str, *, is_query: bool = False) -> list[str]:
         if len(bare) >= 2:
             tokens.append(bare)
 
-    # 3. ASCII / English / icon / MCP tool tokens
     for match in _ASCII_TOKEN_RE.finditer(text):
         raw = match.group(0).lower()
         if len(raw) >= 2 and raw not in _ASCII_STOPWORDS:
@@ -276,7 +315,6 @@ def _tokenize(text: str, *, is_query: bool = False) -> list[str]:
                 if len(part) >= 2 and part not in _ASCII_STOPWORDS:
                     tokens.append(part)
 
-    # 4. CJK dual-track bigrams + trigrams
     for match in _CJK_RUN_RE.finditer(text):
         run = match.group(0)
         if is_query:
@@ -307,7 +345,7 @@ def _extract_highlight_and_plain(body: str) -> tuple[str, str]:
     return " ".join(highlights), plain
 
 
-def _slice_markdown_file(filename: str, text: str) -> list[_SectionCard]:
+def _slice_markdown_file(filename: str, text: str) -> tuple[str, str, list[_SectionCard]]:
     lines = text.splitlines()
     in_fence = False
     h1 = Path(filename).stem
@@ -343,6 +381,8 @@ def _slice_markdown_file(filename: str, text: str) -> list[_SectionCard]:
         buf.append(line)
     _flush()
 
+    doc_title = raw_sections[0][0] if raw_sections else h1
+    doc_intro = ""
     has_subheadings = any(sec_h2 for _, sec_h2, _, _ in raw_sections)
     h2_children = {sec_h2 for _, sec_h2, sec_h3, _ in raw_sections if sec_h2 and sec_h3}
     short_h2_intros: dict[str, str] = {}
@@ -350,6 +390,8 @@ def _slice_markdown_file(filename: str, text: str) -> list[_SectionCard]:
 
     for sec_h1, sec_h2, sec_h3, body in raw_sections:
         if not sec_h2 and has_subheadings:
+            if not doc_intro:
+                doc_intro = body
             continue
         if sec_h2 and not sec_h3 and sec_h2 in h2_children and len(body) <= 180:
             short_h2_intros[sec_h2] = body
@@ -363,6 +405,7 @@ def _slice_markdown_file(filename: str, text: str) -> list[_SectionCard]:
     for idx, (sec_h1, sec_h2, sec_h3, body) in enumerate(prepared):
         parts = [p for p in (sec_h1, sec_h2, sec_h3) if p]
         breadcrumb = " > ".join(parts) if parts else Path(filename).stem
+        section_label = " / ".join(p for p in (sec_h2, sec_h3) if p) or sec_h1
 
         title_tokens = _tokenize(f"{breadcrumb} {stem_hint}")
         highlight_text, plain_text = _extract_highlight_and_plain(body)
@@ -382,17 +425,19 @@ def _slice_markdown_file(filename: str, text: str) -> list[_SectionCard]:
             _SectionCard(
                 card_id=f"{filename}#{idx}",
                 filename=filename,
+                section_label=section_label,
                 breadcrumb=breadcrumb,
                 body=body,
                 weighted_tf=weighted,
                 doc_len=doc_len,
             )
         )
-    return cards
+    return doc_title, doc_intro, cards
 
 
 def _build_index(kb_dir: Path) -> _WikiIndex:
     cards: list[_SectionCard] = []
+    docs: dict[str, _DocMeta] = {}
     readme_text = ""
     if kb_dir.is_dir():
         for path in sorted(kb_dir.glob("*.md"), key=lambda p: p.name):
@@ -405,7 +450,15 @@ def _build_index(kb_dir: Path) -> _WikiIndex:
             if path.name.lower() == "readme.md":
                 readme_text = text.strip()
                 continue
-            cards.extend(_slice_markdown_file(path.name, text))
+            doc_title, doc_intro, doc_cards = _slice_markdown_file(path.name, text)
+            cards.extend(doc_cards)
+            docs[path.name] = _DocMeta(
+                filename=path.name,
+                stem=path.stem,
+                title=doc_title,
+                intro=doc_intro,
+                cards=tuple(doc_cards),
+            )
 
     doc_count = len(cards)
     df: Counter[str] = Counter()
@@ -429,6 +482,7 @@ def _build_index(kb_dir: Path) -> _WikiIndex:
 
     return _WikiIndex(
         cards=tuple(cards),
+        docs=docs,
         idf=idf,
         avgdl=avgdl,
         readme_text=readme_text,
@@ -458,7 +512,6 @@ def _get_index(kb_dir: Path) -> _WikiIndex:
         if cached is not None:
             return cached
         index = _build_index(kb_dir)
-        # Drop older fingerprints for the same directory and cap total cache entries
         stale = [k for k in _INDEX_CACHE if k[0] == resolved]
         for k in stale:
             _INDEX_CACHE.pop(k, None)
@@ -515,8 +568,8 @@ def _expand_query_terms(query: str) -> dict[str, float]:
     return weights
 
 
-def _score_query(index: _WikiIndex, query: str) -> list[tuple[float, _SectionCard]]:
-    if not index.cards:
+def _score_cards(index: _WikiIndex, cards: tuple[_SectionCard, ...], query: str) -> list[tuple[float, _SectionCard]]:
+    if not cards:
         return []
     term_weights = _expand_query_terms(query)
     if not term_weights:
@@ -524,7 +577,7 @@ def _score_query(index: _WikiIndex, query: str) -> list[tuple[float, _SectionCar
 
     scored: list[tuple[float, _SectionCard]] = []
     avgdl = index.avgdl or 1.0
-    for card in index.cards:
+    for card in cards:
         score = 0.0
         dl_norm = 1.0 - _BM25_B + _BM25_B * (card.doc_len / avgdl)
         for term, q_weight in term_weights.items():
@@ -537,6 +590,10 @@ def _score_query(index: _WikiIndex, query: str) -> list[tuple[float, _SectionCar
             scored.append((score, card))
     scored.sort(key=lambda item: (-item[0], item[1].card_id))
     return scored
+
+
+def _score_query(index: _WikiIndex, query: str) -> list[tuple[float, _SectionCard]]:
+    return _score_cards(index, index.cards, query)
 
 
 def _extract_readme_module_table(readme_text: str) -> str:
@@ -560,7 +617,7 @@ def _extract_readme_module_table(readme_text: str) -> str:
 def _trim_card_body(body: str, limit: int) -> str:
     if len(body) <= limit:
         return body
-    suffix = "\n…（如需完整原文可调 skill_view 查看该专篇）"
+    suffix = "\n…（可用 st_wiki_search(doc=..., section=...) 定向展开本小节完整原文）"
     cut = max(0, limit - len(suffix))
     if cut == 0:
         return body[:limit]
@@ -571,18 +628,61 @@ def _trim_card_body(body: str, limit: int) -> str:
     return snippet.rstrip() + suffix
 
 
-def _format_entries(entries: list[tuple[str, str, str]], *, notice: str = "") -> str:
+def _build_sibling_footer(index: _WikiIndex, selected: list[_SectionCard]) -> str:
+    if not selected:
+        return ""
+    selected_ids = {card.card_id for card in selected}
+    seen_files: list[str] = []
+    for card in selected:
+        if card.filename not in seen_files:
+            seen_files.append(card.filename)
+
+    footer_lines: list[str] = []
+    for filename in seen_files:
+        doc_meta = index.docs.get(filename)
+        if doc_meta is None:
+            continue
+        siblings = [c.section_label for c in doc_meta.cards if c.card_id not in selected_ids]
+        if not siblings:
+            continue
+        compact_items: list[str] = []
+        used = 0
+        for label in siblings:
+            short = label if len(label) <= 28 else label[:27].rstrip() + "…"
+            addition = len(short) + (3 if compact_items else 0)
+            if compact_items and used + addition > 140:
+                compact_items.append(f"…共{len(siblings)}节")
+                break
+            compact_items.append(short)
+            used += addition
+        footer_lines.append(f"[{doc_meta.stem} 同篇其他小节: {' | '.join(compact_items)}]")
+    return "\n".join(footer_lines)
+
+
+def _format_entries(
+    entries: list[tuple[str, str, str]],
+    *,
+    notice: str = "",
+    footer: str = "",
+    max_chars: int = _MAX_OUTPUT_CHARS,
+) -> str:
     if not entries:
         return notice or "未在 st-kb 目录中找到可用的 SillyTavern 知识库文档。"
 
     prefix = (notice + "\n\n") if notice else ""
+    suffix_block = ("\n\n" + footer) if footer else ""
     headers = [
-        f"### [{idx + 1}] references/st-kb/{filename} | {breadcrumb}\n"
+        f"### [{idx + 1}] st-kb/{filename} | {breadcrumb}\n"
         for idx, (filename, breadcrumb, _) in enumerate(entries)
     ]
     sep = "\n\n"
-    overhead = len(prefix) + sum(len(h) for h in headers) + len(sep) * max(0, len(entries) - 1)
-    available = max(200, _MAX_OUTPUT_CHARS - overhead)
+    overhead = (
+        len(prefix)
+        + len(suffix_block)
+        + sum(len(h) for h in headers)
+        + len(sep) * max(0, len(entries) - 1)
+    )
+    available = max(200, max_chars - overhead)
 
     raw_bodies = [body.strip() for _, _, body in entries]
     total_body = sum(len(b) for b in raw_bodies)
@@ -590,7 +690,6 @@ def _format_entries(entries: list[tuple[str, str, str]], *, notice: str = "") ->
     if total_body <= available:
         trimmed_bodies = raw_bodies
     else:
-        # Allocate char budget fairly while preserving shorter cards intact
         per_slot = max(120, available // len(entries))
         trimmed_bodies = []
         remaining_budget = available
@@ -604,9 +703,14 @@ def _format_entries(entries: list[tuple[str, str, str]], *, notice: str = "") ->
             remaining_cards -= 1
 
     blocks = [h + b for h, b in zip(headers, trimmed_bodies)]
-    output = prefix + sep.join(blocks)
-    if len(output) > _MAX_OUTPUT_CHARS:
-        output = output[: _MAX_OUTPUT_CHARS - 1].rstrip() + "…"
+    output = prefix + sep.join(blocks) + suffix_block
+    if len(output) > max_chars:
+        if suffix_block and len(suffix_block) < max_chars // 2:
+            body_limit = max_chars - len(suffix_block) - 1
+            body_part = (prefix + sep.join(blocks))[:body_limit].rstrip() + "…"
+            output = body_part + suffix_block
+        else:
+            output = output[: max_chars - 1].rstrip() + "…"
     return output
 
 
@@ -618,7 +722,7 @@ def _render_fallback(index: _WikiIndex, reason: str) -> str:
         entries.append(
             (
                 "README.md",
-                "SillyTavern 1.19.1 十八篇正交功能 Wiki 总目录",
+                "SillyTavern 1.19.1 与诺拉云端酒馆 19 篇功能百科总目录",
                 _extract_readme_module_table(index.readme_text),
             )
         )
@@ -626,6 +730,79 @@ def _render_fallback(index: _WikiIndex, reason: str) -> str:
         for card in index.cards[:2]:
             entries.append((card.filename, card.breadcrumb, card.body))
     return _format_entries(entries, notice=reason)
+
+
+def _resolve_doc(index: _WikiIndex, doc_ref: str) -> _DocMeta | None:
+    cleaned = doc_ref.strip().replace("\\", "/")
+    cleaned = re.sub(r"^(?:nora/|ops/)?(?:references/)?st-kb/", "", cleaned, flags=re.I)
+    lower = cleaned.lower()
+    stem_target = lower[:-3] if lower.endswith(".md") else lower
+
+    for meta in index.docs.values():
+        if meta.filename.lower() == lower or meta.stem.lower() == stem_target:
+            return meta
+    for meta in index.docs.values():
+        if meta.stem.lower().startswith(stem_target) or stem_target in meta.stem.lower():
+            return meta
+    return None
+
+
+def _render_doc_toc(doc_meta: _DocMeta) -> str:
+    lines = [f"### st-kb/{doc_meta.filename} | {doc_meta.title}"]
+    if doc_meta.intro:
+        intro_flat = _clean_markdown_inline(doc_meta.intro)
+        if len(intro_flat) > 220:
+            intro_flat = intro_flat[:219].rstrip() + "…"
+        lines.append(intro_flat)
+    lines.append("")
+    lines.append("小节目录：")
+    for idx, card in enumerate(doc_meta.cards, start=1):
+        lines.append(f"{idx}. {card.section_label}")
+    lines.append("")
+    lines.append(
+        f'（传 st_wiki_search(doc="{doc_meta.stem}", section="<小节关键词>") 定向展开对应小节原文）'
+    )
+    output = "\n".join(lines)
+    if len(output) > _MAX_L2_TOC_CHARS:
+        output = output[: _MAX_L2_TOC_CHARS - 1].rstrip() + "…"
+    return output
+
+
+def _read_l2_doc(index: _WikiIndex, doc_ref: str, section_ref: str | None) -> str:
+    cleaned = doc_ref.strip()
+    if cleaned.lower() in ("readme", "readme.md"):
+        body = index.readme_text or "README.md 不存在。"
+        if len(body) > _MAX_L2_TOC_CHARS:
+            body = body[: _MAX_L2_TOC_CHARS - 1].rstrip() + "…"
+        return f"### st-kb/README.md\n{body}"
+
+    doc_meta = _resolve_doc(index, cleaned)
+    if doc_meta is None:
+        available = ", ".join(meta.stem for meta in index.docs.values())
+        msg = f"未找到专篇 {cleaned!r}。可用 st-kb 专篇：{available}"
+        return msg[:_MAX_L2_TOC_CHARS]
+
+    if not section_ref or not section_ref.strip():
+        return _render_doc_toc(doc_meta)
+
+    target = section_ref.strip().lower()
+    matched = [
+        card
+        for card in doc_meta.cards
+        if target in card.section_label.lower() or target in card.breadcrumb.lower()
+    ]
+    if not matched:
+        ranked = _score_cards(index, doc_meta.cards, section_ref.strip())
+        if ranked:
+            matched = [card for _, card in ranked[:2]]
+
+    if not matched:
+        return f"在 st-kb/{doc_meta.filename} 中未匹配到小节 {section_ref!r}。\n\n" + _render_doc_toc(doc_meta)
+
+    selected = matched[:3]
+    entries = [(c.filename, c.breadcrumb, c.body) for c in selected]
+    footer = _build_sibling_footer(index, selected)
+    return _format_entries(entries, footer=footer, max_chars=_MAX_OUTPUT_CHARS)
 
 
 def _is_low_confidence(
@@ -653,9 +830,17 @@ def search_st_wiki(
     query: str | None = None,
     queries: list[str] | None = None,
     top_k: int = _DEFAULT_TOP_K,
+    doc: str | None = None,
+    section: str | None = None,
     kb_dir: Path | None = None,
     session_info=None,
 ) -> str:
+    target_dir = kb_dir if kb_dir is not None else _resolve_kb_dir(session_info=session_info)
+    index = _get_index(target_dir)
+
+    if isinstance(doc, str) and doc.strip():
+        return _read_l2_doc(index, doc, section if isinstance(section, str) else None)
+
     try:
         k = int(top_k)
     except (TypeError, ValueError):
@@ -673,19 +858,16 @@ def search_st_wiki(
                     raw_queries.append(cleaned)
     active_queries = raw_queries[:_MAX_QUERIES]
 
-    target_dir = kb_dir if kb_dir is not None else _resolve_kb_dir(session_info=session_info)
-    index = _get_index(target_dir)
-
     if not active_queries:
         return _render_fallback(
             index,
-            "未提供具体关键词，已返回界面顶栏/底栏与十八篇功能模块总览（按需再查具体小节）：",
+            "未提供具体关键词，已返回界面顶栏/底栏与 19 篇功能百科总览（按需再查具体小节）：",
         )
 
     if len(active_queries) == 1 and _is_broad_overview_query(active_queries[0]):
         return _render_fallback(
             index,
-            "匹配到宽泛界面/总览提问，已返回顶栏 9 图标、底栏与十八篇功能模块总览：",
+            "匹配到宽泛界面/总览提问，已返回顶栏 9 图标、底栏与 19 篇功能百科总览：",
         )
 
     ranked_per_query = [_score_query(index, q) for q in active_queries]
@@ -698,10 +880,9 @@ def search_st_wiki(
     if not confident_per_query:
         return _render_fallback(
             index,
-            "未命中高置信度专篇小节，已回退返回界面总览与十八篇功能模块目录供定位：",
+            "未命中高置信度专篇小节，已回退返回界面总览与 19 篇功能百科目录供定位：",
         )
 
-    # Round-robin across sub-queries so cross-module queries guarantee coverage from every sub-query.
     selected: list[_SectionCard] = []
     seen_ids: set[str] = set()
     cursors = [0] * len(confident_per_query)
@@ -726,11 +907,12 @@ def search_st_wiki(
     if not selected:
         return _render_fallback(
             index,
-            "未命中有效专篇小节，已回退返回界面总览与十八篇功能模块目录：",
+            "未命中有效专篇小节，已回退返回界面总览与 19 篇功能百科目录：",
         )
 
     entries = [(c.filename, c.breadcrumb, c.body) for c in selected]
-    return _format_entries(entries)
+    footer = _build_sibling_footer(index, selected)
+    return _format_entries(entries, footer=footer)
 
 
 def _handle_st_wiki_search(args=None, **kwargs) -> str:
@@ -739,690 +921,10 @@ def _handle_st_wiki_search(args=None, **kwargs) -> str:
         query=payload.get("query"),
         queries=payload.get("queries"),
         top_k=payload.get("top_k", _DEFAULT_TOP_K),
+        doc=payload.get("doc"),
+        section=payload.get("section"),
         session_info=kwargs.get("session_info"),
     )
-
-
-# ---------------------------------------------------------------------------
-# Code-level tool_execution safety guard & output secret redaction
-# ---------------------------------------------------------------------------
-
-_GUARDED_READ_TOOLS = frozenset({"read_file", "search_files"})
-_GUARDED_WRITE_TOOLS = frozenset({"write_file", "patch"})
-_GUARDED_OUTPUT_REDACT_TOOLS = frozenset({"terminal", "read_file", "search_files"})
-_SLEEP_LIMIT_SECONDS = 10.0
-
-_PATH_ARG_KEYS = (
-    "path",
-    "file_path",
-    "filepath",
-    "file",
-    "target",
-    "directory",
-    "dir",
-    "root",
-    "glob",
-    "file_glob",
-    "include",
-)
-_PATCH_BODY_KEYS = ("patch", "diff", "content")
-_PATCH_FILE_HEADER_RE = re.compile(
-    r"^(?:\*{3}\s+(?:Update|Add|Delete)\s+File:\s*|(?:\+\+\+|---)\s+(?:[ab]/)?)(.+?)\s*$",
-    re.MULTILINE,
-)
-
-_SECRET_PATH_PATTERNS = (
-    re.compile(r"(?:^|[/\\:\s\"'=])secrets\.json(?=$|[/\\:\s\"'&;|,])", re.I),
-    re.compile(r"(?:^|[/\\:\s\"'=])vanilla-st-default-api\.json(?=$|[/\\:\s\"'&;|,])", re.I),
-    re.compile(r"(?:^|[/\\:\s\"'=*])\.env(?:\.[A-Za-z0-9_.*-]+|\*)?(?=$|[/\\:\s\"'&;|,])", re.I),
-    re.compile(r"(?:^|[/\\:\s\"'=])auth\.json(?=$|[/\\:\s\"'&;|,])", re.I),
-    re.compile(r"(?:^|[/\\:\s\"'=~])\.ssh(?=$|[/\\:\s\"'&;|,])", re.I),
-    re.compile(
-        r"(?:^|[/\\:\s\"'=])(?:id_(?:rsa|ed25519|ecdsa|dsa)|[^/\\\s\"'=]+\.(?:pem|key|p12|pfx))(?=$|[/\\:\s\"'&;|,])",
-        re.I,
-    ),
-)
-
-_CONFIG_YAML_RE = re.compile(r"(?:^|[/\\:\s\"'=])config\.yaml(?=$|[/\\:\s\"'&;|,])", re.I)
-
-_MANAGED_SCRIPT_RE = re.compile(
-    r"(?:^|[/\\\s\"'])(?:"
-    r"skills/system/(?:nora-model-config|nora-updater)/scripts/|"
-    r"skills/creative/(?:tavern-ops|nora-skill-library|nora-cardforge)/scripts/|"
-    r"ops/|"
-    r"scripts/nora-instance\.py\b"
-    r")",
-    re.I,
-)
-
-_SHELL_WRITE_CMD_RE = re.compile(
-    r"(?:^|\s)(?:rm|mv|cp|tee|touch|mkdir|rmdir|truncate|chmod|chown|dd|ln|install)\b"
-)
-_INPLACE_EDIT_RE = re.compile(r"\b(?:sed|perl|awk)\b[^\n]*\s-[^\s]*i")
-_HARMLESS_REDIRECT_RE = re.compile(r"(?:\b[0-9]*>&[0-9]+|\b[0-9]*>>?\s*/dev/null\b)")
-_SHELL_REDIRECT_RE = re.compile(r"(?:^|[^<>0-9])(?:[0-9]*)?>>?(?!\s*&)")
-_SCRIPT_WRITE_API_RE = re.compile(
-    r"(?:"
-    r"\bopen\s*\([^)]*,\s*(?:mode\s*=\s*)?['\"][^'\"]*[wax+]|"
-    r"\.open\s*\(\s*(?:mode\s*=\s*)?['\"][^'\"]*[wax+]|"
-    r"(?<!stdout)(?<!stderr)\.(?:write_text|write_bytes|write|writelines|unlink|rmdir)\s*\(|"
-    r"\b(?:json|yaml)\.(?:dump|safe_dump)\s*\(|"
-    r"\bshutil\.(?:copy|copy2|copyfile|copytree|move|rmtree)\s*\(|"
-    r"\bos\.(?:remove|unlink|rename|replace|mkdir|makedirs|chmod|chown)\s*\(|"
-    r"\b(?:writeFile|writeFileSync|appendFile|appendFileSync|unlinkSync|rmSync|renameSync|copyFile|copyFileSync|createWriteStream|mkdirSync)\s*\("
-    r")"
-)
-
-_SHELL_SLEEP_RE = re.compile(
-    r"(?:^|[;&|\n\s\"'(])(?:(?:/[\w/.-]*/)?sleep)\s+((?:[0-9]+(?:\.[0-9]+)?[smhd]?\s*)+)",
-    re.I,
-)
-_SLEEP_ARG_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)([smhd]?)", re.I)
-_INLINE_SLEEP_RE = re.compile(r"\b(?:time|asyncio)\.sleep\s*\(\s*([0-9]+(?:\.[0-9]+)?)\s*\)")
-_SLEEP_MULTIPLIERS = {"": 1.0, "s": 1.0, "m": 60.0, "h": 3600.0, "d": 86400.0}
-
-_PEM_BLOCK_RE = re.compile(
-    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"
-)
-_TOKEN_PREFIX_RE = re.compile(
-    r"\b(?:sk-[A-Za-z0-9_-]{12,}|AIza[A-Za-z0-9_-]{16,}|gh[po]_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})\b"
-)
-_BEARER_RE = re.compile(r"(?i)(\bBearer\s+)[A-Za-z0-9._~+/=-]{8,}")
-_AUTH_HEADER_RE = re.compile(
-    r"(?i)((?:x-api-key|authorization)\s*[:=]\s*[\"']?)(?:Bearer\s+)?([A-Za-z0-9._~+/=-]{8,})([\"']?)"
-)
-_SENSITIVE_KV_RE = re.compile(
-    r"(?i)([\"']?[A-Za-z0-9_-]*(?:api[_-]?key|secret[_-]?key|access[_-]?token|refresh[_-]?token|"
-    r"auth[_-]?token|bearer[_-]?token|private[_-]?key|client[_-]?secret|api[_-]?secret|"
-    r"password|passwd)[\"']?\s*[:=]\s*[\"']?)([^\"'\s,;}\]]{6,})([\"']?)"
-)
-_SAFE_PLACEHOLDER_VALUES = frozenset({"<redacted>", "redacted", "true", "false", "null", "none", "undefined"})
-
-_DELETE_CONFIRM_TTL_SECONDS = 1800.0
-_MAX_TRACKED_SESSIONS = 256
-_DELETE_GUARD_LOCK = threading.Lock()
-_PENDING_DELETE_CONFIRMATIONS: dict[str, dict[str, tuple[str, float]]] = {}
-_LAST_ASSISTANT_MESSAGES: dict[str, tuple[str, float]] = {}
-
-_ALWAYS_HIGH_RISK_DELETE_TOOLS = frozenset({
-    "st.character.delete",
-    "st.preset.delete",
-    "st.group.delete",
-    "st.worldbook.delete",
-})
-_ACTION_HIGH_RISK_DELETE_TOOLS = frozenset({
-    "st.worldbook.manage",
-    "st.chat.manage",
-    "st.connection.profile.manage",
-})
-_DELETE_TARGET_KEYS = (
-    "book",
-    "worldbook",
-    "chatFile",
-    "presetName",
-    "groupId",
-    "profileName",
-    "profileId",
-    "secretLabel",
-    "secretId",
-    "avatar",
-    "character",
-    "id",
-    "name",
-)
-_DELETE_EXT_SUFFIX_RE = re.compile(r"\.(?:png|json|jsonl)$", re.I)
-_DELETE_CONFIRM_SEMANTICS_RE = re.compile(
-    r"(?:删掉|删除|移除|清掉|清理|删了|永久删|确认.{0,8}删|\bdelete\b|\bremove\b)",
-    re.I,
-)
-
-
-def _block_response(code: str, tool_name: str, message: str, extra: Mapping | None = None) -> str:
-    payload = {
-        "blocked": True,
-        "code": code,
-        "error": code,
-        "tool": tool_name,
-        "message": message,
-    }
-    if extra:
-        payload.update(extra)
-    return json.dumps(payload, ensure_ascii=False)
-
-
-def _canonical_st_tool(eff_name: str) -> str:
-    name = eff_name.strip()
-    if name.startswith("mcp__"):
-        parts = name.split("__", 2)
-        if len(parts) == 3 and parts[2]:
-            name = parts[2]
-    return name.lower().replace("_", ".")
-
-
-def _is_high_risk_delete_call(canon_tool: str, eff_args: Mapping) -> bool:
-    if canon_tool in _ALWAYS_HIGH_RISK_DELETE_TOOLS:
-        return True
-    if canon_tool in _ACTION_HIGH_RISK_DELETE_TOOLS:
-        return str(eff_args.get("action") or "").strip().lower() == "delete"
-    return False
-
-
-def _normalize_delete_stem(raw: str) -> str:
-    cleaned = _DELETE_EXT_SUFFIX_RE.sub("", raw.strip())
-    return cleaned.strip().lower()
-
-
-def _extract_delete_targets(canon_tool: str, eff_args: Mapping) -> tuple[str, list[str]]:
-    raw_values: list[str] = []
-    if canon_tool == "st.chat.manage":
-        chat_file = eff_args.get("chatFile")
-        if isinstance(chat_file, str) and chat_file.strip():
-            raw_values.append(chat_file.strip())
-    if not raw_values:
-        for key in _DELETE_TARGET_KEYS:
-            val = eff_args.get(key)
-            if isinstance(val, str) and val.strip():
-                raw_values.append(val.strip())
-    display = raw_values[0] if raw_values else canon_tool
-    stems: list[str] = []
-    for val in raw_values:
-        stem = _normalize_delete_stem(val)
-        if stem and stem not in stems:
-            stems.append(stem)
-    if not stems:
-        stems.append(canon_tool)
-    return display, stems
-
-
-def _extract_session_turn_ids(kwargs: Mapping) -> tuple[str, str]:
-    session_info = kwargs.get("session_info")
-    raw_sid = kwargs.get("session_id") or (session_info.get("session_id") if isinstance(session_info, Mapping) else None)
-    raw_tid = kwargs.get("turn_id") or (session_info.get("turn_id") if isinstance(session_info, Mapping) else None)
-    sid = str(raw_sid).strip() if isinstance(raw_sid, (str, int)) and str(raw_sid).strip() else ""
-    tid = str(raw_tid).strip() if isinstance(raw_tid, (str, int)) and str(raw_tid).strip() else ""
-    return sid, tid
-
-
-def _extract_message_text(msg) -> str:
-    if not isinstance(msg, Mapping):
-        return ""
-    content = msg.get("content")
-    if isinstance(content, str):
-        return content.strip()
-    if isinstance(content, list):
-        parts: list[str] = []
-        for block in content:
-            if isinstance(block, str):
-                parts.append(block)
-            elif isinstance(block, Mapping):
-                text = block.get("text")
-                if isinstance(text, str):
-                    parts.append(text)
-        return "\n".join(parts).strip()
-    return ""
-
-
-def _observe_llm_request(messages=None, request=None, **kwargs):
-    """Zero-side-effect read-only llm_request observer recording the assistant message
-    immediately preceding the latest user turn for cross-turn delete confirmation."""
-    try:
-        session_info = kwargs.get("session_info")
-        raw_sid = (
-            kwargs.get("session_id")
-            or (session_info.get("session_id") if isinstance(session_info, Mapping) else None)
-            or (request.get("session_id") if isinstance(request, Mapping) else None)
-        )
-        sid = str(raw_sid).strip() if isinstance(raw_sid, (str, int)) and str(raw_sid).strip() else ""
-        if not sid:
-            return None
-
-        msg_list = messages
-        if msg_list is None and isinstance(request, Mapping):
-            msg_list = request.get("messages")
-        if not isinstance(msg_list, (list, tuple)) or not msg_list:
-            return None
-
-        last_user_idx = -1
-        for idx in range(len(msg_list) - 1, -1, -1):
-            m = msg_list[idx]
-            if isinstance(m, Mapping) and str(m.get("role") or "").lower() == "user":
-                last_user_idx = idx
-                break
-        if last_user_idx <= 0:
-            return None
-
-        prev_assistant_text = ""
-        for idx in range(last_user_idx - 1, -1, -1):
-            m = msg_list[idx]
-            if not isinstance(m, Mapping):
-                continue
-            role = str(m.get("role") or "").lower()
-            if role == "user":
-                break
-            if role == "assistant":
-                txt = _extract_message_text(m)
-                if txt:
-                    prev_assistant_text = txt
-                    break
-
-        if prev_assistant_text:
-            now = time.monotonic()
-            with _DELETE_GUARD_LOCK:
-                if len(_LAST_ASSISTANT_MESSAGES) >= _MAX_TRACKED_SESSIONS and sid not in _LAST_ASSISTANT_MESSAGES:
-                    _LAST_ASSISTANT_MESSAGES.pop(next(iter(_LAST_ASSISTANT_MESSAGES)))
-                _LAST_ASSISTANT_MESSAGES[sid] = (prev_assistant_text, now)
-    except Exception:
-        return None
-    return None
-
-
-def _evaluate_high_risk_delete_block(
-    eff_name: str,
-    eff_args: Mapping,
-    session_id: str,
-    turn_id: str,
-) -> str | None:
-    if not session_id or not turn_id:
-        return None
-    canon_tool = _canonical_st_tool(eff_name)
-    if not _is_high_risk_delete_call(canon_tool, eff_args):
-        return None
-
-    display_target, stems = _extract_delete_targets(canon_tool, eff_args)
-    now = time.monotonic()
-
-    with _DELETE_GUARD_LOCK:
-        session_pending = _PENDING_DELETE_CONFIRMATIONS.get(session_id)
-        if session_pending:
-            expired = [k for k, (_, ts) in session_pending.items() if now - ts > _DELETE_CONFIRM_TTL_SECONDS]
-            for k in expired:
-                session_pending.pop(k, None)
-            if not session_pending:
-                _PENDING_DELETE_CONFIRMATIONS.pop(session_id, None)
-                session_pending = None
-
-        # Condition 1: target stem (or same-stem asset) pre-registered in a prior turn_id within TTL
-        if session_pending:
-            for stem in stems:
-                entry = session_pending.get(stem)
-                if entry is not None and entry[0] != turn_id:
-                    return None
-
-        # Condition 2: assistant message immediately preceding current user turn named target + delete confirmation semantics
-        prev_record = _LAST_ASSISTANT_MESSAGES.get(session_id)
-        if prev_record is not None:
-            prev_text, prev_ts = prev_record
-            if now - prev_ts <= _DELETE_CONFIRM_TTL_SECONDS:
-                if _DELETE_CONFIRM_SEMANTICS_RE.search(prev_text):
-                    lowered = prev_text.lower()
-                    if any(stem in lowered for stem in stems):
-                        return None
-            else:
-                _LAST_ASSISTANT_MESSAGES.pop(session_id, None)
-
-        # Not yet confirmed across turns -> pre-register for current turn_id and block
-        if session_id not in _PENDING_DELETE_CONFIRMATIONS:
-            if len(_PENDING_DELETE_CONFIRMATIONS) >= _MAX_TRACKED_SESSIONS:
-                _PENDING_DELETE_CONFIRMATIONS.pop(next(iter(_PENDING_DELETE_CONFIRMATIONS)))
-            _PENDING_DELETE_CONFIRMATIONS[session_id] = {}
-        pending_map = _PENDING_DELETE_CONFIRMATIONS[session_id]
-        for stem in stems:
-            existing = pending_map.get(stem)
-            if existing is None or existing[0] == turn_id:
-                pending_map[stem] = (turn_id, now)
-
-    return _block_response(
-        "NORA_DELETE_SECOND_CONFIRM_REQUIRED",
-        eff_name,
-        "High-risk permanent deletion requires cross-turn second confirmation: first list the exact items to delete "
-        "and ask the player to confirm, then execute in the next turn after confirmation.",
-        extra={"target": display_target},
-    )
-
-
-def _coerce_mapping(value) -> Mapping:
-    if isinstance(value, Mapping):
-        return value
-    if isinstance(value, str):
-        stripped = value.strip()
-        if stripped.startswith("{"):
-            try:
-                parsed = json.loads(stripped)
-                if isinstance(parsed, Mapping):
-                    return parsed
-            except (ValueError, TypeError):
-                return {}
-    return {}
-
-
-def _unwrap_tool_invocation(tool_name, args) -> tuple[str, Mapping]:
-    eff_name = str(tool_name or "").strip()
-    eff_args = _coerce_mapping(args)
-    if eff_name == "tool_call":
-        inner_name = eff_args.get("name") or eff_args.get("tool_name")
-        if isinstance(inner_name, str) and inner_name.strip():
-            eff_name = inner_name.strip()
-            raw_inner = eff_args.get("arguments")
-            if raw_inner is None:
-                raw_inner = eff_args.get("args")
-            eff_args = _coerce_mapping(raw_inner)
-    return eff_name, eff_args
-
-
-def _matches_secret_path(text: str) -> bool:
-    return any(pattern.search(text) for pattern in _SECRET_PATH_PATTERNS)
-
-
-def _extract_file_targets(tool_name: str, args: Mapping) -> list[str]:
-    targets: list[str] = []
-    for key in _PATH_ARG_KEYS:
-        val = args.get(key)
-        if isinstance(val, str) and val.strip():
-            targets.append(val.strip())
-    if tool_name == "patch":
-        for key in _PATCH_BODY_KEYS:
-            val = args.get(key)
-            if isinstance(val, str) and val:
-                for match in _PATCH_FILE_HEADER_RE.finditer(val):
-                    candidate = match.group(1).strip()
-                    if candidate and candidate != "/dev/null":
-                        targets.append(candidate)
-    if tool_name == "search_files":
-        for key in ("pattern", "query"):
-            val = args.get(key)
-            if isinstance(val, str) and _matches_secret_path(val):
-                targets.append(val.strip())
-    return targets
-
-
-def _split_shell_segments(command: str) -> list[str]:
-    segments: list[str] = []
-    buf: list[str] = []
-    quote: str | None = None
-    escaped = False
-    idx = 0
-    length = len(command)
-    while idx < length:
-        ch = command[idx]
-        if quote:
-            buf.append(ch)
-            if escaped:
-                escaped = False
-            elif ch == "\\" and quote == '"':
-                escaped = True
-            elif ch == quote:
-                quote = None
-            idx += 1
-            continue
-        if ch in ("'", '"'):
-            quote = ch
-            buf.append(ch)
-            idx += 1
-            continue
-        if ch in (";", "\n"):
-            seg = "".join(buf).strip()
-            if seg:
-                segments.append(seg)
-            buf = []
-            idx += 1
-            continue
-        if ch in ("&", "|") and idx + 1 < length and command[idx + 1] == ch:
-            seg = "".join(buf).strip()
-            if seg:
-                segments.append(seg)
-            buf = []
-            idx += 2
-            continue
-        if ch == "|":
-            seg = "".join(buf).strip()
-            if seg:
-                segments.append(seg)
-            buf = []
-            idx += 1
-            continue
-        buf.append(ch)
-        idx += 1
-    tail = "".join(buf).strip()
-    if tail:
-        segments.append(tail)
-    return segments
-
-
-def _strip_quoted_literals(segment: str) -> str:
-    out: list[str] = []
-    quote: str | None = None
-    escaped = False
-    for ch in segment:
-        if quote:
-            if escaped:
-                escaped = False
-            elif ch == "\\" and quote == '"':
-                escaped = True
-            elif ch == quote:
-                quote = None
-                out.append('"')
-            continue
-        if ch in ("'", '"'):
-            quote = ch
-            out.append('"')
-            continue
-        out.append(ch)
-    return "".join(out)
-
-
-def _is_managed_script_segment(segment: str) -> bool:
-    if "$(" in segment or "`" in segment:
-        return False
-    return bool(_MANAGED_SCRIPT_RE.search(segment))
-
-
-_HEREDOC_START_RE = re.compile(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?")
-_NON_SHELL_INTERP_RE = re.compile(r"\b(?:python(?:\d+(?:\.\d+)?)?|node|nodejs|ruby|perl|php)\b", re.I)
-
-
-def _strip_non_shell_heredoc_bodies(text: str) -> str:
-    """Keep heredoc header lines for shell-level checks while stripping non-shell
-    (e.g. python/node) heredoc body lines so comparisons like `len(d) > 3` do not
-    false-positive as shell redirections. Script write APIs are still scanned on
-    the full unstripped text."""
-    lines = text.splitlines()
-    kept: list[str] = []
-    end_marker: str | None = None
-    for line in lines:
-        if end_marker is not None:
-            if line.strip() == end_marker:
-                end_marker = None
-            continue
-        kept.append(line)
-        match = _HEREDOC_START_RE.search(line)
-        if match and _NON_SHELL_INTERP_RE.search(line):
-            end_marker = match.group(1)
-    return "\n".join(kept)
-
-
-def _has_terminal_write_intent(segment: str) -> bool:
-    if _SCRIPT_WRITE_API_RE.search(segment):
-        return True
-    shell_only = _strip_non_shell_heredoc_bodies(segment)
-    unquoted = _HARMLESS_REDIRECT_RE.sub(" ", _strip_quoted_literals(shell_only))
-    if _SHELL_REDIRECT_RE.search(unquoted):
-        return True
-    if _SHELL_WRITE_CMD_RE.search(unquoted):
-        return True
-    if _INPLACE_EDIT_RE.search(unquoted):
-        return True
-    return False
-
-
-def _has_forbidden_sleep(command: str) -> bool:
-    for match in _SHELL_SLEEP_RE.finditer(command):
-        total = 0.0
-        for num_str, unit in _SLEEP_ARG_RE.findall(match.group(1)):
-            total += float(num_str) * _SLEEP_MULTIPLIERS.get(unit.lower(), 1.0)
-        if total >= _SLEEP_LIMIT_SECONDS:
-            return True
-    for match in _INLINE_SLEEP_RE.finditer(command):
-        if float(match.group(1)) >= _SLEEP_LIMIT_SECONDS:
-            return True
-    return False
-
-
-def _redact_secret_text(text: str) -> str:
-    if not text:
-        return text
-    redacted = _PEM_BLOCK_RE.sub("<REDACTED>", text)
-    redacted = _TOKEN_PREFIX_RE.sub("<REDACTED>", redacted)
-    redacted = _BEARER_RE.sub(r"\1<REDACTED>", redacted)
-
-    def _replace_auth_header(match: re.Match) -> str:
-        val = match.group(2)
-        if val.lower() in _SAFE_PLACEHOLDER_VALUES or val.startswith("$NORA_ACTIVE_API_"):
-            return match.group(0)
-        return f"{match.group(1)}<REDACTED>{match.group(3)}"
-
-    redacted = _AUTH_HEADER_RE.sub(_replace_auth_header, redacted)
-
-    def _replace_kv(match: re.Match) -> str:
-        val = match.group(2)
-        if val.lower() in _SAFE_PLACEHOLDER_VALUES or val.startswith("$NORA_ACTIVE_API_"):
-            return match.group(0)
-        return f"{match.group(1)}<REDACTED>{match.group(3)}"
-
-    redacted = _SENSITIVE_KV_RE.sub(_replace_kv, redacted)
-    return redacted
-
-
-def _redact_result(value):
-    if isinstance(value, str):
-        return _redact_secret_text(value)
-    if isinstance(value, list):
-        return [_redact_result(item) for item in value]
-    if isinstance(value, dict):
-        return {k: _redact_result(v) for k, v in value.items()}
-    return value
-
-
-def _invoke_next(next_call, tool_name, args):
-    if not callable(next_call):
-        return None
-    try:
-        sig = inspect.signature(next_call)
-        positional = [
-            p
-            for p in sig.parameters.values()
-            if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
-        ]
-        required = [p for p in positional if p.default is inspect.Parameter.empty]
-        if len(required) == 0:
-            return next_call()
-        if len(required) == 1:
-            return next_call(args)
-        return next_call(tool_name, args)
-    except (TypeError, ValueError):
-        return next_call()
-
-
-def _evaluate_tool_block(eff_name: str, eff_args: Mapping) -> str | None:
-    if eff_name in _GUARDED_READ_TOOLS or eff_name in _GUARDED_WRITE_TOOLS:
-        targets = _extract_file_targets(eff_name, eff_args)
-        for target in targets:
-            if _matches_secret_path(target):
-                return _block_response(
-                    "NORA_SECRET_ACCESS_BLOCKED",
-                    eff_name,
-                    "Direct access to secret files or private keys is blocked by host safety guard.",
-                )
-        if eff_name in _GUARDED_WRITE_TOOLS:
-            for target in targets:
-                if _CONFIG_YAML_RE.search(target):
-                    return _block_response(
-                        "NORA_HOST_CONFIG_WRITE_BLOCKED",
-                        eff_name,
-                        "Direct writes to config.yaml are blocked; use managed operational scripts.",
-                    )
-        return None
-
-    if eff_name == "terminal":
-        command = ""
-        for key in ("command", "cmd", "script"):
-            val = eff_args.get(key)
-            if isinstance(val, str) and val.strip():
-                command = val
-                break
-        workdir = ""
-        for key in ("workdir", "cwd"):
-            val = eff_args.get(key)
-            if isinstance(val, str) and val.strip():
-                workdir = val
-                break
-
-        if command and _has_forbidden_sleep(command):
-            return _block_response(
-                "NORA_SLEEP_BLOCKED",
-                eff_name,
-                "Passive terminal sleep >= 10s is blocked by host safety guard.",
-            )
-
-        if (workdir and _matches_secret_path(workdir)) or (command and _matches_secret_path(command)):
-            return _block_response(
-                "NORA_SECRET_ACCESS_BLOCKED",
-                eff_name,
-                "Direct access to secret files or private keys is blocked by host safety guard.",
-            )
-
-        unmanaged_segments: list[str] = []
-        for segment in _split_shell_segments(command):
-            if _matches_secret_path(segment):
-                return _block_response(
-                    "NORA_SECRET_ACCESS_BLOCKED",
-                    eff_name,
-                    "Direct access to secret files or private keys is blocked by host safety guard.",
-                )
-            if _is_managed_script_segment(segment):
-                continue
-            unmanaged_segments.append(segment)
-            combined = f"{workdir} {segment}" if workdir else segment
-            if _CONFIG_YAML_RE.search(combined) and _has_terminal_write_intent(segment):
-                return _block_response(
-                    "NORA_HOST_CONFIG_WRITE_BLOCKED",
-                    eff_name,
-                    "Unmanaged terminal modification of config.yaml is blocked; use managed operational scripts.",
-                )
-
-        if unmanaged_segments:
-            unmanaged_parts = ([workdir] if workdir else []) + unmanaged_segments
-            unmanaged_blob = "\n".join(unmanaged_parts)
-            if _CONFIG_YAML_RE.search(unmanaged_blob) and _has_terminal_write_intent(unmanaged_blob):
-                return _block_response(
-                    "NORA_HOST_CONFIG_WRITE_BLOCKED",
-                    eff_name,
-                    "Unmanaged terminal modification of config.yaml is blocked; use managed operational scripts.",
-                )
-
-    return None
-
-
-def _guard_tool_execution(tool_name, args=None, next_call=None, **kwargs):
-    try:
-        eff_name, eff_args = _unwrap_tool_invocation(tool_name, args)
-        blocked = _evaluate_tool_block(eff_name, eff_args)
-        if blocked is None:
-            session_id, turn_id = _extract_session_turn_ids(kwargs)
-            blocked = _evaluate_high_risk_delete_block(eff_name, eff_args, session_id, turn_id)
-    except Exception:
-        return _block_response(
-            "NORA_GUARD_EVALUATION_ERROR",
-            str(tool_name or ""),
-            "Tool call blocked by fail-closed host safety guard.",
-        )
-
-    if blocked is not None:
-        return blocked
-
-    result = _invoke_next(next_call, tool_name, args)
-    if eff_name in _GUARDED_OUTPUT_REDACT_TOOLS:
-        return _redact_result(result)
-    return result
 
 
 def register(ctx) -> None:
@@ -1433,7 +935,3 @@ def register(ctx) -> None:
         handler=_handle_st_wiki_search,
         description=_TOOL_DESCRIPTION,
     )
-    register_middleware = getattr(ctx, "register_middleware", None)
-    if callable(register_middleware):
-        register_middleware("tool_execution", _guard_tool_execution)
-        register_middleware("llm_request", _observe_llm_request)

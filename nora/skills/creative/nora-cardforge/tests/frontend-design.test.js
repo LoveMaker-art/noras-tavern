@@ -10,7 +10,7 @@ const { parseCardMarkdown } = require('../src/card-md/card-md');
 
 const skill = path.resolve(__dirname, '..');
 const cli = path.join(skill, 'scripts/frontend-style.js');
-const example = path.join(skill, 'resources/frontend-examples/window-reader');
+const example = path.join(skill, 'resources/frontend-examples/st-window-reader');
 
 test('style reader returns each pinned upstream reference and rejects unknown IDs', () => {
   const run = args => spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8', timeout: 10000 });
@@ -48,13 +48,12 @@ test('reader example builds from authored sources with unchanged prose and displ
   const result = buildProject(project, { profile: 'release' });
   assert.equal(result.ok, true);
   assert.equal(result.quality.passed, true);
-  const card = JSON.parse(fs.readFileSync(path.join(project, 'build/rain-bookshop-window-reader.v2.json')));
+  const card = JSON.parse(fs.readFileSync(path.join(project, result.manifest.artifacts.v2Json)));
   assert.ok(card.data.first_mes.includes(raw.data.first_mes), 'actual prose remains in stored message');
   assert.equal(card.data.first_mes.split('<StatusPlaceHolderImpl/>').length, 2, 'one authored display placeholder');
   assert.equal(card.data.first_mes.includes('<article'), false, 'UI does not replace the raw message');
   assert.equal(fs.readFileSync(path.join(project, 'features/mvu.json'), 'utf8'), variableSource);
-  const world = card.data.extensions.nora_world.story_context;
-  assert.deepEqual(world.characters.map(actor => actor.id), ['qin-yan', 'lin-yu']);
+  assert.equal(card.data.extensions.nora_world, undefined, 'ST reader card has zero 1.x nora_world metadata');
   const display = card.data.extensions.regex_scripts.find(rule => rule.id === 'rain-bookshop-story-reader');
   assert.equal(display.markdownOnly, true);
   assert.equal(display.promptOnly, false);

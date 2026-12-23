@@ -8,22 +8,21 @@ const { createMvuPatch } = require('../mvu/mvu-compiler');
 const { createStatusbarPatch } = require('../statusbar/statusbar');
 const { applyPatchSet } = require('../core/patch-engine');
 const { runQualityGate } = require('../quality/quality-gate');
-const { compileWorld } = require('./world-authoring');
 const { authoringTarget, projectTarget } = require('./target-contract');
 
 const PROJECT_FORMAT = 'nora-card-project/v1';
 
 function initProject(projectDir, options = {}) {
-  const target = authoringTarget(options.target === undefined ? 'nt' : options.target);
+  const target = authoringTarget(options.target === undefined ? 'st' : options.target);
   const root = prepareEmptyProjectDir(projectDir);
-  const name = String(options.name || '未命名世界').trim();
+  const name = String(options.name || '未命名角色').trim();
   const slug = slugify(options.slug || name);
   ensureProjectDirs(root);
   const card = normalizeCard({ name, description: '', personality: '', scenario: '', first_mes: '', mes_example: '' });
   card.data.creator = options.creator || 'Nora';
   const config = createProjectConfig({ slug, sourceType: 'new', target });
   writeJson(path.join(root, 'card.project.json'), config);
-  fs.writeFileSync(path.join(root, 'card.md'), cardToMarkdown(card, { worldCard: target === 'nt' }), 'utf8');
+  fs.writeFileSync(path.join(root, 'card.md'), cardToMarkdown(card), 'utf8');
   return { ok: true, project: root, config, files: listProjectFiles(root) };
 }
 
@@ -48,7 +47,8 @@ function ingestProject(inputPath, projectDir, options = {}) {
     slug,
     sourceType: 'imported',
     original: sourceRelative,
-    passthrough: 'source/passthrough.json', target
+    passthrough: 'source/passthrough.json',
+    target
   });
   writeJson(path.join(root, 'card.project.json'), config);
   return {
@@ -63,30 +63,25 @@ function ingestProject(inputPath, projectDir, options = {}) {
 
 function buildProject(projectDir, options = {}) {
   const root = path.resolve(projectDir);
-  // Keep previous artifacts, but never authorize their import after a failed build.
   writeJson(path.join(root, 'reports/build-manifest.json'), { format: 'nora-card-build/v1', quality: { passed: false }, reason: 'Build not yet validated' });
   const config = readProjectConfig(root);
   const target = projectTarget(config);
   const sources = sourceHashes(root);
-  if (target === 'nt' && config.source?.type === 'new' && !config.world) throw new Error('New World cards require world.persona and world.characters');
-  if (target === 'st' && config.world !== undefined) throw new Error('ST projects do not compile a Nora world; keep character content in ST fields');
+  if (config.world !== undefined) throw new Error('ST projects do not compile a Nora world; keep character content in ST fields');
   const cardMdPath = path.join(root, 'card.md');
   const baseCard = config.source?.passthrough
     ? JSON.parse(fs.readFileSync(resolveWithin(root, config.source.passthrough), 'utf8'))
     : null;
   let { card } = parseCardMarkdown(fs.readFileSync(cardMdPath, 'utf8'), { baseCard });
-  if (target === 'st' && config.source?.type === 'new' && card.data.extensions?.nora_world) throw new Error('New ST cards cannot inherit Nora world metadata');
-  if (target !== 'st') card = compileWorld(card, config.world);
-  // Score authored content after World compilation, before generated technical entries.
   const writingCard = card;
 
   const mvuPath = featurePath(root, config.features?.mvu, 'features/mvu.json');
   let compiledMvuProtocol = null;
   if (mvuPath && fs.existsSync(mvuPath)) {
-    const expected = target === 'st' ? 'legacy' : 'nora-mvu/1';
-    if (target === 'st' && config.mvu?.protocol !== undefined && config.mvu.protocol !== 'legacy') throw new Error('ST MVU cards require legacy');
-    if (config.source?.type === 'new' && config.mvu?.protocol !== undefined && config.mvu.protocol !== expected) throw new Error(`New ${target.toUpperCase()} MVU cards require ${expected}`);
-    compiledMvuProtocol = config.mvu?.protocol ?? (config.source?.type === 'new' ? expected : 'legacy');
+    if (config.mvu?.protocol !== undefined && config.mvu.protocol !== 'legacy') {
+      throw new Error('ST MVU cards only support standard ST MVU (legacy JSONPatch protocol)');
+    }
+    compiledMvuProtocol = 'legacy';
     const patch = createMvuPatch(card, JSON.parse(fs.readFileSync(mvuPath, 'utf8')), {
       ...config.mvu,
       protocol: compiledMvuProtocol,
@@ -163,9 +158,8 @@ function inspectProject(projectDir) {
     ? JSON.parse(fs.readFileSync(resolveWithin(root, config.source.passthrough), 'utf8'))
     : null;
   const parsed = parseCardMarkdown(fs.readFileSync(path.join(root, 'card.md'), 'utf8'), { baseCard });
-  if (target === 'st' && config.world !== undefined) throw new Error('ST projects do not compile a Nora world');
-  const card = target === 'st' ? parsed.card : compileWorld(parsed.card, config.world);
-  return { ok: true, project: root, target, config, card: summarizeCard(card), files: listProjectFiles(root) };
+  if (config.world !== undefined) throw new Error('ST projects do not compile a Nora world');
+  return { ok: true, project: root, target, config, card: summarizeCard(parsed.card), files: listProjectFiles(root) };
 }
 
 function createProjectConfig({ slug, sourceType, original = null, passthrough = null, target }) {
@@ -176,7 +170,6 @@ function createProjectConfig({ slug, sourceType, original = null, passthrough = 
     source: { type: sourceType, original, passthrough },
     build: { profile: 'release', target: 'v2-json+v3-png', cover: 'assets/cover.png' },
     features: { mvu: null, statusbar: null },
-    ...(sourceType === 'new' && target !== 'st' ? { world: { persona: { name: '', description: '' }, characters: [] } } : {}),
     mvu: { keepFloors: 3 },
     statusbar: { mode: 'mvu' }
   };

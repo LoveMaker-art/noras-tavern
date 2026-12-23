@@ -9,7 +9,7 @@ const base = require('../fixtures/empty-v2.json');
 const spec = variables => ({ format: 'nora-mvu-fields/v1', variables });
 const field = (field, rest = {}) => ({ group: '玩家', field, type: 'string', default: '', description: '根据本轮明确事件更新。', ...rest });
 function compile(variables) {
-  const patch = createMvuPatch(base, spec(variables), { protocol: 'nora-mvu/1' });
+  const patch = createMvuPatch(base, spec(variables));
   const script = patch.operations.find(o => o.name === 'Zod Schema').script.content;
   // Only execute locally generated code, never scripts from imported cards.
   const body = script.replace(/^import[\s\S]*?;\s*/, '').replace('export const Schema =', 'const Schema =').replace(/\$\(\(\) => \{[\s\S]*$/, '');
@@ -72,8 +72,8 @@ test('generated state, Zod and rules are checked together instead of by field co
     c => { c.data.character_book.entries.find(e => e.comment.startsWith('[initvar]')).content = '{"玩家":{"姓名":123}}'; },
     c => { c.data.extensions.tavern_helper.scripts.find(s => s.name === 'Zod Schema').content += '\n// drift'; },
     c => { c.data.extensions.cfMvuFieldContract.initial.玩家.姓名 = '不同'; },
-    c => { c.data.character_book.entries.find(e => e.comment.includes('[nora_mvu/1]')).content = '不同规则'; },
-    c => { c.data.character_book.entries.find(e => e.comment.includes('[nora_mvu_fallback/1]')).enabled = false; },
+    c => { c.data.character_book.entries.find(e => e.comment === '[mvu_update]变量更新规则').content = '不同规则'; },
+    c => { c.data.character_book.entries.find(e => e.comment === '[mvu_update]变量输出格式').enabled = false; },
     c => { c.data.extensions.tavern_helper.scripts.find(s => s.name === 'MVU 变量系统').enabled = false; },
   ]) {
     const changed = structuredClone(card); mutate(changed);

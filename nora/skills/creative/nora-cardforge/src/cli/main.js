@@ -9,7 +9,6 @@ const { runDiagnostics } = require('../diagnostics/static-checks');
 const { validateStatusbarHtml } = require('../statusbar/statusbar');
 const { createBasicStatusbar } = require('../statusbar/basic-template');
 const { initProject, ingestProject, buildProject, inspectProject } = require('../project/project-engine');
-const { prepareImport, verifyImport } = require('../install/prepare-import');
 const { editProse } = require('../core/prose-edit');
 
 function parseArgs(argv) {
@@ -90,45 +89,9 @@ async function commandProjectBuild(args) {
   writeJsonOutput(result, args.output);
 }
 
-function resolvePrepareImportUploadRoot(args, env = process.env) {
-  if (typeof args['upload-root'] === 'string' && args['upload-root'].trim()) {
-    return args['upload-root'].trim();
-  }
-  const directEnv = (env.ST_MCP_UPLOAD_ROOT || env.NORA_MCP_UPLOAD_ROOT || '').trim();
-  if (directEnv) {
-    if (path.isAbsolute(directEnv)) fs.mkdirSync(directEnv, { recursive: true });
-    return directEnv;
-  }
-  const stateRoot = (env.ST_MCP_STATE_ROOT || env.NORA_MCP_STATE_ROOT || env.TAVERN_STATE_ROOT || '').trim();
-  if (stateRoot) {
-    const importsDir = path.join(stateRoot, 'imports');
-    if (path.isAbsolute(importsDir)) fs.mkdirSync(importsDir, { recursive: true });
-    return importsDir;
-  }
-  const hermesHome = (env.HERMES_HOME || '').trim();
-  if (hermesHome) {
-    const importsDir = path.join(hermesHome, 'tavern-state', 'imports');
-    if (path.isAbsolute(importsDir)) fs.mkdirSync(importsDir, { recursive: true });
-    return importsDir;
-  }
-  throw new Error('Missing required --upload-root (or set ST_MCP_UPLOAD_ROOT / ST_MCP_STATE_ROOT / HERMES_HOME)');
-}
-
-async function commandPrepareImport(args) {
-  for (const key of ['confirm', 'world-id', 'native-cli', 'url']) {
-    if (Object.hasOwn(args, key)) throw new Error(`--${key} is not a prepare-import option; this command only stages a new-World MCP request`);
-  }
-  const result = prepareImport(requireArg(args, 'project'), {
-    dryRun: !!args['dry-run'],
-    uploadRoot: resolvePrepareImportUploadRoot(args),
-    idempotencyKey: args['idempotency-key']
-  });
-  writeJsonOutput(result, args.output);
-}
-
 async function commandDiagnose(args) {
   const loaded = readCard(requireArg(args, 'input'));
-  const report = runDiagnostics(args.target === 'st' ? loaded.rawCard : loaded.card, { profile: args.profile || (args.target === 'st' ? 'st' : 'nora'), target: args.target });
+  const report = runDiagnostics(args.target === 'st' ? loaded.rawCard : loaded.card, { profile: args.profile || 'st', target: args.target });
   writeJsonOutput({ ok: true, report }, args.output);
 }
 
@@ -147,7 +110,6 @@ async function commandStatusbarTemplate(args) {
   const result = createBasicStatusbar(spec, args.title === undefined ? {} : { title: args.title });
   const output = path.resolve(requireArg(args, 'output'));
   fs.mkdirSync(path.dirname(output), { recursive: true });
-  // Scaffolding must never replace a user's existing interface or variable file.
   fs.writeFileSync(output, result.html, { encoding: 'utf8', flag: 'wx' });
   writeJsonOutput({ ok: true, template: 'basic-readonly/v1', output,
     sha256: crypto.createHash('sha256').update(result.html).digest('hex'),
@@ -176,14 +138,12 @@ function printHelp() {
   process.stdout.write(`nora-cardforge <command> [options]
 
 Commands:
-  init --project DIR --name NAME [--target nt|st] [--slug SLUG] [--creator CREATOR]
-  ingest --input card.png|card.json --project DIR [--target nt|st] [--slug SLUG]
+  init --project DIR --name NAME [--target st] [--slug SLUG] [--creator CREATOR]
+  ingest --input card.png|card.json --project DIR [--target st] [--slug SLUG]
   project-inspect --project DIR [--output report.json]
   build --project DIR [--profile release|release-strict] [--score-writing] [--output report.json]
-  prepare-import --project DIR [--upload-root DIR] [--idempotency-key KEY (required for NT)] [--dry-run] [--output report.json]
-  verify-import --prepared handoff.json --inspection product-readback.json [--output report.json]
   inspect --input card.png|card.json [--output report.json]
-  diagnose --input card.png|card.json [--target nt|st] [--profile nora] [--output report.json]
+  diagnose --input card.png|card.json [--target st] [--profile st] [--output report.json]
   prose-edit --input card.png|card.json --edits prose.json --output NEW.png|json [--dry-run]
   statusbar-validate --input card.png|card.json --html statusbar.html [--output report.json]
   statusbar-template --vars features/mvu.json --output NEW.html [--title TITLE]
@@ -198,22 +158,11 @@ async function main() {
     printHelp();
     return;
   }
-  if (command === 'install') {
-    const error = new Error('install was retired. Use prepare-import, then the configured nora.world.import MCP tool after authorization to create a NEW World. See references/import-install.md.');
-    error.code = 'INSTALL_MOVED_TO_MCP';
-    throw error;
-  }
   const commands = {
     init: commandProjectInit,
     ingest: commandProjectIngest,
     'project-inspect': commandProjectInspect,
     build: commandProjectBuild,
-    'prepare-import': commandPrepareImport,
-    'verify-import': async args => {
-      const report = verifyImport(JSON.parse(readTextFile(requireArg(args, 'prepared'))), JSON.parse(readTextFile(requireArg(args, 'inspection'))));
-      writeJsonOutput(report, args.output);
-      if (!report.ok) process.exitCode = 1;
-    },
     inspect: commandInspect,
     diagnose: commandDiagnose,
     'prose-edit': commandProseEdit,

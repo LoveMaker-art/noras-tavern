@@ -23,7 +23,7 @@ function runDiagnostics(card, options = {}) {
 function diagnosticReport(checks, options) {
   const issues = checks.flatMap(check => check.issues.map(issue => ({ ...issue, check: check.key })));
   return {
-    profile: options.profile || (options.target === 'st' ? 'st' : 'nora'),
+    profile: options.profile || 'st',
     ...(options.target ? { target: options.target } : {}),
     passed: !issues.some(issue => issue.severity === 'error'),
     summary: {
@@ -47,8 +47,6 @@ function checkBasicInfo(card) {
     ['first_mes', '开场白', 30]
   ];
   for (const [key, label, min] of required) {
-    // New World cards own actor profiles in the array, not these legacy slots.
-    if (['nora-world-card/1', 'nora-world-card/2'].includes(d.extensions?.nora_world?.format) && ['description', 'personality'].includes(key)) continue;
     const value = String(d[key] || '').trim();
     if (!value) issues.push(issue('error', `${label}为空`, key, `${key} is required`));
     else if (value.length < min) issues.push(issue('warning', `${label}偏短`, key, `${value.length}/${min}`));

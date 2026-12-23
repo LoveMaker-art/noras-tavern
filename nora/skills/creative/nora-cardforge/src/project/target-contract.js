@@ -1,13 +1,12 @@
-// Product selection is independent of build.target (the output container).
+// Pure official SillyTavern (V2/V3) authoring contract.
 function authoringTarget(value) {
-  if (!['nt', 'st'].includes(value)) throw new Error('Authoring target must be nt or st');
-  return value;
+  if (value !== 'st') throw new Error('Authoring target must be st');
+  return 'st';
 }
 
 function projectTarget(config) {
   if (config.target !== undefined) return authoringTarget(config.target);
-  // Preserve the meaning of existing projects; do not migrate imported cards.
-  return config.source?.type === 'imported' ? 'preserve' : 'nt';
+  return config.source?.type === 'imported' ? 'preserve' : 'st';
 }
 
 function validateStCard(card) {
