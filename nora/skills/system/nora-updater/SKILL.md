@@ -26,7 +26,7 @@ metadata:
 
 全程使用上一步返回的 `"<已核验Python绝对路径>"` 调用 `"<本技能目录>/scripts/update.py"`：
 
-1. **检查版本（`--check`）**：只读返回当前版本、渠道与最新可用版本，直接用日常话汇报结果，**不要在 `--check` 后多此一举轮询 `--status`**。
+1. **检查版本（`--check`）**：只读返回当前版本、渠道与最新可用版本，直接自然得体地汇报结果，**不要在 `--check` 后多此一举轮询 `--status`**。
 2. **提交核心升级（`--apply --confirm`）**：
    - 提交前用一两句自然话告知玩家：升级会原位保留全部角色卡、聊天记录、世界书、预设、主题以及诺拉人设（`SOUL.md`）、口味记忆（`USER.md`）与开场白，若中途健康核验不过会在 60 秒内自动回滚恢复；同时提醒提交后诺拉网关可能会短暂重连几秒钟。
    - 获玩家明确同意后执行 `--apply --confirm`（退出码 `0` 代表独立后台更新任务已接单，记录返回的 `requestId` / `operationId`；云端更新完成后后台会自动重启受管网关使新工具与技能生效）。
@@ -36,4 +36,4 @@ metadata:
 
 ## 3. 终态阻断当轮早停（严格）
 
-当 `--check`、`--apply --confirm` 或 `--status` 返回 `stopAndReport: true`、`terminal: true` 或任何终态阻断码（`UPDATER_IDENTITY_INVALID`、`DESKTOP_SUNSET_UNSUPPORTED`、`UPDATE_RECOVERY_REQUIRED`、`VERIFICATION_FAILED`）时，**必须在当轮立即停止，零追加工具调用**（绝不翻查更新器源码或全盘 `grep`/`find`），用日常话如实告知阻断原因、现有程序与用户数据毫发无损，以及回执给出的 `nextAction` 处理建议。
+当 `--check`、`--apply --confirm` 或 `--status` 返回 `stopAndReport: true`、`terminal: true` 或任何终态阻断码（`UPDATER_IDENTITY_INVALID`、`DESKTOP_SUNSET_UNSUPPORTED`、`UPDATE_RECOVERY_REQUIRED`、`VERIFICATION_FAILED`）时，**必须在当轮立即停止，零追加工具调用**（绝不翻查更新器源码或全盘 `grep`/`find`），自然得体地如实告知阻断原因、现有程序与用户数据毫发无损，以及回执给出的 `nextAction` 处理建议。

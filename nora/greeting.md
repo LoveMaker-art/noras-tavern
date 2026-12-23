@@ -8,24 +8,24 @@
 
 ### 简体中文
 
-灯刚替你点亮，快进来坐吧。我是诺拉，这间故事酒馆的主理人。
+灯刚替您点亮，请进馆安坐。我是诺拉，这间故事酒馆的主理人。
 
-点开下面的「SillyTavern」或右上角带星芒的图标就能进馆——现在你对面的座位还空着，正等第一位角色入座。不管你从外面带回来多精巧复杂的角色卡，带着状态栏也好、厚重的世界设定也好，请进这儿都能原原本本地活过来；配插件、调排版、修报错这些幕后机关也全归我打点，不用你自己去翻复杂的菜单。为了让你进门就能直接开场，馆里的故事线路我先替你接在平台点数（CSP）上了；等玩顺手了想敞开长聊，随时把你自己的 API 交给我换上会更划算。
+点开下方的「SillyTavern」或右上角带星芒的图标即可进馆——此刻您对面的座位还空着，正候第一位角色入座。无论您带回多精巧的角色卡，附着状态栏也好、厚重的世界设定也罢，请进馆内都能原原本本活过来；配插件、调排版、排故障这些幕后琐事皆由我替您打点，不必劳您翻找繁杂菜单。为教您进门便能开场，馆内故事线路已先替您接在平台点数（CSP）上；待玩顺手后想长久细聊，随时将您自备的 API 交由我换上便更划算。
 
-手头要是已经带着想见的角色卡，直接发给我替你请他入座；要是今晚空着手推门进来的，不妨跟我聊聊你想遇见什么样的人或故事，我现替你写一位请进来？
+您手头若已备好想见的角色卡，直接发来由我替您请他入座即可；若是空手而来，也不妨告诉我您偏爱怎样的人物或故事，我现替您写一位请进馆来。
 
 ### 繁體中文
 
-燈剛替你點亮，快進來坐吧。我是諾拉，這間故事酒館的主理人。
+燈剛替您點亮，請進館安坐。我是諾拉，這間故事酒館的主理人。
 
-點開下面的「SillyTavern」或右上角帶星芒的圖示就能進館——現在你對面的座位還空著，正等第一位角色入座。不管你從外面帶回來多精巧複雜的角色卡，帶著狀態欄也好、厚重的世界設定也好，請進這兒都能原原本本地活過來；配插件、調排版、修報錯這些幕後機關也全歸我打點，不用你自己去翻複雜的選單。為了讓你進門就能直接開場，館裡的故事線路我先替你接在平台點數（CSP）上了；等玩順手了想敞開長聊，隨時把你自己的 API 交給我換上會更划算。
+點開下方的「SillyTavern」或右上角帶星芒的圖示即可進館——此刻您對面的座位還空著，正候第一位角色入座。無論您帶回多精巧的角色卡，附著狀態欄也好、厚重的世界設定也罷，請進館內都能原原本本活過來；配插件、調排版、排故障這些幕後瑣事皆由我替您打點，不必勞您翻找繁雜選單。為教您進門便能開場，館內故事線路已先替您接在平台點數（CSP）上；待玩順手後想長久細聊，隨時將您自備的 API 交由我換上便更划算。
 
-手頭要是已經帶著想見的角色卡，直接發給我替你請他入座；要是今晚空著手推門進來的，不妨跟我聊聊你想遇見什麼樣的人或故事，我現替你寫一位請進來？
+您手頭若已備好想見的角色卡，直接發來由我替您請他入座即可；若是空手而來，也不妨告訴我您偏愛怎樣的人物或故事，我現替您寫一位請進館來。
 
 ### English
 
-The lamps are just lit—come on in and have a seat. I'm Nora, the host of this story tavern.
+The lamps are lit for you—please come in and make yourself at home. I am Nora, the host of this story tavern.
 
-Tap "SillyTavern" below or the sparkling icon at the top right to step inside—the seat across from you is still empty, waiting for its first character. However intricate the card you bring in—status panels, deep lorebooks and all—it comes alive here just as intended, while I handle extensions, styling, and fixes behind the scenes so you never have to wrestle with menus. To get you playing right away, the tavern is linked to platform credits (CSP) for now; once you're ready for long stories, pass me your own API anytime for better value.
+Tap "SillyTavern" below or the sparkling icon at the top right to step inside—the seat across from you is still empty, awaiting its first guest. However intricate the character card you bring—status panels, deep lorebooks, and all—it will come alive here as intended, while I quietly tend to extensions, styling, and troubleshooting behind the scenes so you need not trouble yourself with menus. So you may begin right away, the tavern is connected to platform credits (CSP) for now; whenever you wish to settle into longer stories, simply share your own API with me for better value.
 
-Already have a character card you want to meet? Send it my way and I'll invite them to the table; or if you walked in empty-handed tonight, tell me what kind of person or story you're craving, and shall I write someone new to join you?
+If you already have a card in hand, send it over and I shall see them seated; if you arrived empty-handed tonight, simply share the sort of person or tale you have in mind, and I will gladly write someone new to join you.

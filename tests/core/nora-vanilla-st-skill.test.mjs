@@ -147,6 +147,20 @@ test('Gate 1: nora/AGENTS.md <= 1,500 UTF-8 bytes and zero customer-service slog
   for (const forbidden of ['工具纪律', '无状态图标', 'reloadRequired', 'confirm']) {
     assert.ok(!voiceEcho.includes(forbidden), `nora-voice-echo must not contain meta-jargon: ${forbidden}`);
   }
+
+  const voiceFiles = [
+    'nora/SOUL.md',
+    'nora/AGENTS.md',
+    'nora/greeting.md',
+    'nora/plugins/nora-voice-echo/__init__.py',
+    ...ACTIVE_SKILLS.map(skill => `nora/skills/${skill}/SKILL.md`),
+  ];
+  for (const relPath of voiceFiles) {
+    const content = readText(relPath);
+    for (const banned of ['♪', '像同好', '日常话']) {
+      assert.ok(!content.includes(banned), `${relPath} must not contain voice-polluting token: ${banned}`);
+    }
+  }
 });
 
 // ---------------------------------------------------------------------------
