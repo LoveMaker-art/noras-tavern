@@ -216,6 +216,7 @@ class VanillaStTemplateTests(unittest.TestCase):
             self.assertEqual(after["oai_settings"]["openai_max_tokens"], 2048)
             self.assertNotIn("extensions", after["oai_settings"])
             self.assertEqual(after["power_user"]["theme"], "User Custom Theme")
+            self.assertIs(after["power_user"]["auto_connect"], True)
             self.assertTrue((user_dir / "extensions/JS-Slash-Runner/manifest.json").is_file())
             self.assertTrue((user_dir / "extensions/ST-Prompt-Template/manifest.json").is_file())
             self.assertTrue((user_dir / "extensions/advanced-preset/manifest.json").is_file())
@@ -592,6 +593,7 @@ class VanillaStTemplateTests(unittest.TestCase):
             #    while preserving Default.json and upstream bias_presets / background defaults
             settings = json.loads((user_dir / "settings.json").read_text(encoding="utf-8"))
             self.assertEqual(settings["power_user"]["theme"], "Nora Mobile Comfort")
+            self.assertIs(settings["power_user"]["auto_connect"], True)
             self.assertIs(settings["extension_settings"]["autoConnect"], False)
 
             bg = settings.get("background")
@@ -671,7 +673,7 @@ class VanillaStTemplateTests(unittest.TestCase):
             legacy_settings = {
                 "username": "CustomUser",
                 "main_api": "openai",
-                "power_user": {"theme": "Dark Lite"},
+                "power_user": {"theme": "Dark Lite", "auto_connect": False},
                 "oai_settings": {
                     "preset_settings_openai": "Default",
                     "chat_completion_source": "custom",
@@ -704,6 +706,7 @@ class VanillaStTemplateTests(unittest.TestCase):
             upgraded_settings = json.loads((user_dir / "settings.json").read_text(encoding="utf-8"))
             self.assertEqual(upgraded_settings["username"], "CustomUser")
             self.assertEqual(upgraded_settings["power_user"]["theme"], "Dark Lite")
+            self.assertIs(upgraded_settings["power_user"]["auto_connect"], False)
             self.assertEqual(upgraded_settings["oai_settings"]["preset_settings_openai"], "Default")
             self.assertNotIn("extensions", upgraded_settings["oai_settings"])
             self.assertEqual(upgraded_settings["oai_settings"]["custom_url"], "https://my-proxy.example/v1")
