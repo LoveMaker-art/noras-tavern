@@ -17,7 +17,7 @@ import uuid
 RECEIPT = 'nora-update-backup.json'
 MAX_TRANSACTION_BYTES = 64 * 1024 * 1024
 RECOVERABLE_STATES = ('prepared', 'recovery-failed', 'failed')
-LEGACY_MANAGED_EXTENSIONS = ('JS-Slash-Runner', 'ST-Prompt-Template', 'nora-mvu', 'nora-ui', 'nora-ledger',
+LEGACY_MANAGED_EXTENSIONS = ('JS-Slash-Runner', 'ST-Prompt-Template', 'advanced-preset', 'nora-mvu', 'nora-ui', 'nora-ledger',
                              'nora-shell', 'nora-character-status')
 SKILLS = {'creative/tavern','creative/nora-cardforge',
           'system/nora-updater','system/nora-model-config'}

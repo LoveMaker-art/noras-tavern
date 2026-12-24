@@ -1310,3 +1310,123 @@ test('US-001 platformDefault observability and userOverridden handoff across st.
     assert.equal(connNoMarker.platformDefault?.active, false);
     assert.equal(connNoMarker.platformDefault?.seeded, false);
 });
+
+test('US-002 power_user.auto_connect default fill across configureConnection and activating manageConnectionProfile while preserving explicit false', async () => {
+    const createPlane = (initialPowerUser) => {
+        const mock = createStSecretsAndSettingsMock();
+        const s = mock.getSettings();
+        if (initialPowerUser === undefined) {
+            delete s.power_user;
+        } else {
+            s.power_user = { ...initialPowerUser };
+        }
+        const plane = new StChatGroupBgConnPlane(
+            { stateRoot: '/tmp/unused', userDataRoot: '/tmp/unused', uploadRoot: '/tmp/unused' },
+            mock.http,
+            {
+                allowLoopbackForTest: true,
+                dnsLookup: async () => [{ address: '93.184.216.34', family: 4 }],
+                probeFetch: async () => new Response(JSON.stringify({ data: [] }), { status: 200 }),
+            },
+        );
+        return { mock, plane };
+    };
+
+    // 1. configureConnection fills power_user.auto_connect = true when undefined
+    {
+        const { mock, plane } = createPlane({ theme: 'KeepMe' });
+        const res = await plane.configureConnection({
+            source: 'deepseek',
+            apiKey: 'sk-autoconnect-test-key-1',
+            model: 'deepseek-chat',
+            profileName: 'DeepSeek AutoConnect',
+            confirm: true,
+        });
+        assert.equal(res.ok, true);
+        assert.equal(mock.getSettings().power_user.auto_connect, true);
+        assert.equal(mock.getSettings().power_user.theme, 'KeepMe');
+    }
+
+    // 2. configureConnection preserves explicit power_user.auto_connect = false
+    {
+        const { mock, plane } = createPlane({ theme: 'KeepMe', auto_connect: false });
+        const res = await plane.configureConnection({
+            source: 'deepseek',
+            apiKey: 'sk-autoconnect-test-key-2',
+            model: 'deepseek-chat',
+            profileName: 'DeepSeek KeepFalse',
+            confirm: true,
+        });
+        assert.equal(res.ok, true);
+        assert.equal(mock.getSettings().power_user.auto_connect, false);
+    }
+
+    // 3. manageConnectionProfile(switch) fills true when undefined, and preserves explicit false
+    {
+        const { mock, plane } = createPlane({ theme: 'SwitchTheme' });
+        const swRes = await plane.manageConnectionProfile({
+            action: 'switch',
+            profileName: '常用 DeepSeek',
+            confirm: true,
+        });
+        assert.equal(swRes.ok, true);
+        assert.equal(mock.getSettings().power_user.auto_connect, true);
+        assert.equal(mock.getSettings().power_user.theme, 'SwitchTheme');
+    }
+    {
+        const { mock, plane } = createPlane({ theme: 'SwitchTheme', auto_connect: false });
+        const swRes = await plane.manageConnectionProfile({
+            action: 'switch',
+            profileName: '常用 DeepSeek',
+            confirm: true,
+        });
+        assert.equal(swRes.ok, true);
+        assert.equal(mock.getSettings().power_user.auto_connect, false);
+    }
+
+    // 4. manageConnectionProfile(upsert): activate:true fills true when undefined & preserves explicit false;
+    //    non-activating upsert leaves undefined untouched
+    {
+        const { mock, plane } = createPlane({ theme: 'UpsertTheme' });
+        const inactiveRes = await plane.manageConnectionProfile({
+            action: 'upsert',
+            profileName: 'DeepSeek 备用未激活',
+            source: 'deepseek',
+            model: 'deepseek-reasoner',
+            secretId: 'sec-ds-1',
+            activate: false,
+            confirm: true,
+        });
+        assert.equal(inactiveRes.ok, true);
+        assert.equal(inactiveRes.activated, false);
+        assert.equal(mock.getSettings().power_user.auto_connect, undefined);
+
+        const activeRes = await plane.manageConnectionProfile({
+            action: 'upsert',
+            profileName: 'DeepSeek 备用已激活',
+            source: 'deepseek',
+            model: 'deepseek-reasoner',
+            secretId: 'sec-ds-1',
+            activate: true,
+            confirm: true,
+        });
+        assert.equal(activeRes.ok, true);
+        assert.equal(activeRes.activated, true);
+        assert.equal(mock.getSettings().power_user.auto_connect, true);
+        assert.equal(mock.getSettings().power_user.theme, 'UpsertTheme');
+    }
+    {
+        const { mock, plane } = createPlane({ theme: 'UpsertTheme', auto_connect: false });
+        const activeFalseRes = await plane.manageConnectionProfile({
+            action: 'upsert',
+            profileName: 'DeepSeek 激活保False',
+            source: 'deepseek',
+            model: 'deepseek-reasoner',
+            secretId: 'sec-ds-1',
+            activate: true,
+            confirm: true,
+        });
+        assert.equal(activeFalseRes.ok, true);
+        assert.equal(mock.getSettings().power_user.auto_connect, false);
+    }
+});

@@ -15,6 +15,7 @@ import {
   hasPlaceholderAvatarMarker,
   hasValidImageMagic,
   sanitizeWorldbookName,
+  seedInitialCharacterChatIfEmpty,
   stampPlaceholderAvatarChunk,
   validateAndPrepareAuthoredCard,
 } from "./card-authoring.js";
@@ -34,6 +35,7 @@ import {
   ensureCardRuntimeAllowed,
   fetchCharacterCard,
   measureJsonChars,
+  RESERVED_EXTENSION_NAMES,
   resolveSnapshotStateRoot,
   stripEmptySensitivePlaceholders,
   stripSensitiveFields,
@@ -41,28 +43,6 @@ import {
 } from "./st-helpers.js";
 
 const execFileAsync = promisify(execFile);
-
-const RESERVED_EXTENSION_NAMES = new Set([
-  "nora-ui",
-  "nora-ledger",
-  "nora-mvu",
-  "nora-shell",
-  "nora-character-status",
-  "js-slash-runner",
-  "st-prompt-template",
-  "regex",
-  "memory",
-  "tts",
-  "translate",
-  "vectors",
-  "gallery",
-  "quick-reply",
-  "third-party",
-  "attachments",
-  "assets",
-  "connection-manager",
-  "token-counter",
-]);
 
 const ALLOWED_CARD_EXTENSIONS = new Set([".png", ".json", ".charx", ".yaml", ".yml", ".byaf"]);
 const ALLOWED_AVATAR_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif"]);
@@ -656,6 +636,31 @@ export class VanillaStControlPlane {
       tavernHelperGlobalScriptsEnabled = allowRes.tavernHelperGlobalScriptsEnabled;
     }
 
+    let localRawCardForSeed: Record<string, unknown> | null = null;
+    if (!hasTavernHelperScripts) {
+      const cardDataForGreeting = isRecord(cardForClassification.data) ? cardForClassification.data : cardForClassification;
+      const hasGreetingOnCard =
+        (typeof cardDataForGreeting.first_mes === "string" && cardDataForGreeting.first_mes.length > 0)
+        || (typeof cardForClassification.first_mes === "string" && cardForClassification.first_mes.length > 0)
+        || (Array.isArray(cardDataForGreeting.alternate_greetings) && cardDataForGreeting.alternate_greetings.length > 0);
+      if (!hasGreetingOnCard) {
+        const localPayload = await readCardPayload(resolved).catch(() => null);
+        if (localPayload && isRecord(localPayload.rawCard)) {
+          localRawCardForSeed = localPayload.rawCard;
+        }
+      }
+    }
+
+    const seedRes = await seedInitialCharacterChatIfEmpty({
+      http: this.http,
+      userDataRoot: this.config.userDataRoot,
+      avatar: importedAvatar,
+      characterName,
+      card: cardForClassification,
+      fallbackCard: localRawCardForSeed,
+      hasTavernHelperScripts,
+    });
+
     const livewareUrl = await resolveVerifiedLivewareUrl(this.config);
 
     return {
@@ -676,6 +681,10 @@ export class VanillaStControlPlane {
       tavernHelperScriptAllowed,
       tavernHelperRenderEnabled,
       tavernHelperGlobalScriptsEnabled,
+      chat: seedRes.chatId,
+      initialChatSeeded: seedRes.seeded,
+      initialChatFile: seedRes.chatFile,
+      ...(seedRes.skippedReason ? { initialChatSkippedReason: seedRes.skippedReason } : {}),
     };
   }
 
@@ -940,6 +949,12 @@ export class VanillaStControlPlane {
       regexAllowed: importRes.regexAllowed === true,
       statusBarEnabled: prepared.statusBarEnabled,
       customAvatarApplied: Boolean(avatarImage),
+      chat: typeof importRes.chat === "string" ? importRes.chat : null,
+      initialChatSeeded: importRes.initialChatSeeded === true,
+      initialChatFile: typeof importRes.initialChatFile === "string" ? importRes.initialChatFile : null,
+      ...(typeof importRes.initialChatSkippedReason === "string"
+        ? { initialChatSkippedReason: importRes.initialChatSkippedReason }
+        : {}),
       ...(userPersonaBound ? { userPersonaBound } : {}),
       artifactPath,
       preEditSnapshot,

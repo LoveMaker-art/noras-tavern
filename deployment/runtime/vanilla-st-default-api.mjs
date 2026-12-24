@@ -615,8 +615,23 @@ function detectCustomSecretOverride(state, secretsObj, currentKeySha256) {
   return null;
 }
 
+function needsAutoConnectFill(settingsObj) {
+  if (!isRecord(settingsObj)) return true;
+  const powerUser = isRecord(settingsObj.power_user) ? settingsObj.power_user : null;
+  return !powerUser || powerUser.auto_connect === undefined;
+}
+
+function ensureAutoConnectDefault(settingsObj) {
+  const nextPowerUser = isRecord(settingsObj.power_user) ? { ...settingsObj.power_user } : {};
+  if (nextPowerUser.auto_connect === undefined) {
+    nextPowerUser.auto_connect = true;
+  }
+  settingsObj.power_user = nextPowerUser;
+}
+
 function updateSeededSettings(settingsObj, state, clawling, seededSecretId) {
   const nextSettings = structuredClone(settingsObj);
+  ensureAutoConnectDefault(nextSettings);
   const nextOai = isRecord(nextSettings.oai_settings) ? { ...nextSettings.oai_settings } : {};
   nextOai.custom_url = clawling.api;
   nextOai.custom_model = clawling.defaultModel;
@@ -804,11 +819,13 @@ export function ensureDefaultVanillaStApi(options = {}) {
           settingsFile.data,
           activeState.seededProfileId,
         );
+        const autoConnectNeedsFill = needsAutoConnectFill(settingsFile.data);
         const settingsChanged =
           clawling.api !== activeState.apiUrl
           || clawling.defaultModel !== activeState.model
           || seededSecretId !== activeState.seededSecretId
-          || profileLabelNeedsRefresh;
+          || profileLabelNeedsRefresh
+          || autoConnectNeedsFill;
         const nextSettings = settingsChanged
           ? updateSeededSettings(settingsFile.data, activeState, clawling, seededSecretId)
           : null;
@@ -864,9 +881,10 @@ export function ensureDefaultVanillaStApi(options = {}) {
         activeState.seededProfileId,
       );
       const stateProfileNameNeedsRefresh = isLegacyDefaultProfileLabel(activeState.profileName);
+      const autoConnectNeedsFill = needsAutoConnectFill(settingsFile.data);
       const configChanged =
         clawling.api !== activeState.apiUrl || clawling.defaultModel !== activeState.model;
-      const settingsChanged = configChanged || profileLabelNeedsRefresh;
+      const settingsChanged = configChanged || profileLabelNeedsRefresh || autoConnectNeedsFill;
       const labelNeedsRefresh =
         secretLabelNeedsRefresh || profileLabelNeedsRefresh || stateProfileNameNeedsRefresh;
       const boundInstanceChanged = nextBoundInstanceHash !== existingBoundHash;
@@ -910,7 +928,9 @@ export function ensureDefaultVanillaStApi(options = {}) {
             ? "clawling_config_refreshed"
             : (secretValueChanged || keyHashChanged
               ? "clawling_key_rotated"
-              : (labelNeedsRefresh ? "profile_label_refreshed" : "instance_binding_refreshed")),
+              : (labelNeedsRefresh
+                ? "profile_label_refreshed"
+                : (autoConnectNeedsFill ? "auto_connect_refreshed" : "instance_binding_refreshed"))),
           state: nextState,
         };
       }
@@ -969,6 +989,7 @@ export function ensureDefaultVanillaStApi(options = {}) {
 
     const nextSettings = settingsFile.data ? structuredClone(settingsFile.data) : {};
     nextSettings.main_api = "openai";
+    ensureAutoConnectDefault(nextSettings);
 
     const nextOai = isRecord(nextSettings.oai_settings) ? { ...nextSettings.oai_settings } : {};
     nextOai.chat_completion_source = "custom";

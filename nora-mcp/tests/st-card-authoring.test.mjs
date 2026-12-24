@@ -14,6 +14,7 @@ import {
 import { parseCardForPreflight } from '../dist/st/card-preflight.js';
 import { isHeavyFrontendRegexScript } from '../dist/st/st-helpers.js';
 import { VanillaStControlPlane } from '../dist/st/vanilla-control-plane.js';
+import { StCharacterWorldbookPlane } from '../dist/st/character-worldbook-plane.js';
 
 function crc32(buf) {
     let c = 0xffffffff;
@@ -146,9 +147,10 @@ function stSimulateRegexEngine(scripts, rawString, placement, { isMarkdown = fal
     return finalString;
 }
 
-function createFullMockStBackend({ shallowAll = false } = {}) {
+function createFullMockStBackend({ shallowAll = false, userDataRoot = null } = {}) {
     const characters = new Map();
     const worldbooks = new Map();
+    const savedChats = [];
     let settings = {
         extension_settings: {
             disabledExtensions: [],
@@ -171,6 +173,7 @@ function createFullMockStBackend({ shallowAll = false } = {}) {
                 assert.ok(body instanceof FormData, '/api/characters/import must use FormData');
                 const file = body.get('avatar');
                 const fileType = body.get('file_type');
+                const preservedName = body.get('preserved_name');
                 const buf = Buffer.from(await file.arrayBuffer());
                 let parsed;
                 if (fileType === 'png') {
@@ -182,11 +185,13 @@ function createFullMockStBackend({ shallowAll = false } = {}) {
                 }
                 const data = parsed.data || parsed;
                 const baseName = String(data.name || parsed.name || 'Character').trim();
-                let candidate = baseName;
-                let n = 1;
-                while (characters.has(`${candidate}.png`)) {
-                    candidate = `${baseName} ${n}`;
-                    n += 1;
+                let candidate = preservedName ? String(preservedName).trim() : baseName;
+                if (!preservedName) {
+                    let n = 1;
+                    while (characters.has(`${candidate}.png`)) {
+                        candidate = `${baseName} ${n}`;
+                        n += 1;
+                    }
                 }
                 const avatar = `${candidate}.png`;
                 const stored = {
@@ -203,9 +208,28 @@ function createFullMockStBackend({ shallowAll = false } = {}) {
                 characters.set(avatar, stored);
                 return { file_name: candidate };
             }
+            if (route === '/api/characters/create') {
+                const name = String(body.ch_name || 'Character').trim();
+                const avatar = `${name}.png`;
+                const stored = {
+                    avatar,
+                    name,
+                    description: String(body.description || ''),
+                    first_mes: String(body.first_mes || ''),
+                    data: {
+                        name,
+                        description: String(body.description || ''),
+                        first_mes: String(body.first_mes || ''),
+                        alternate_greetings: Array.isArray(body.alternate_greetings) ? structuredClone(body.alternate_greetings) : [],
+                        extensions: { world: String(body.world || '') },
+                    },
+                };
+                characters.set(avatar, stored);
+                return avatar;
+            }
             if (route === '/api/characters/all') {
                 return [...characters.values()].map((c) => shallowAll
-                    ? { avatar: c.avatar, name: c.name, shallow: true }
+                    ? { avatar: c.avatar, name: c.name, chat: c.chat, shallow: true }
                     : structuredClone(c));
             }
             if (route === '/api/characters/get') {
@@ -216,6 +240,12 @@ function createFullMockStBackend({ shallowAll = false } = {}) {
             if (route === '/api/characters/merge-attributes') {
                 const found = characters.get(body.avatar);
                 assert.ok(found, `merge-attributes target missing: ${body.avatar}`);
+                if (typeof body.chat === 'string') {
+                    found.chat = body.chat;
+                }
+                if (typeof body.date_last_chat === 'number') {
+                    found.date_last_chat = body.date_last_chat;
+                }
                 if (body.data && typeof body.data === 'object') {
                     found.data = {
                         ...found.data,
@@ -227,6 +257,20 @@ function createFullMockStBackend({ shallowAll = false } = {}) {
                     };
                 }
                 return 'OK';
+            }
+            if (route === '/api/chats/save') {
+                assert.ok(Array.isArray(body.chat), '/api/chats/save body.chat must be an array');
+                savedChats.push(structuredClone(body));
+                if (userDataRoot) {
+                    const charDir = path.join(userDataRoot, 'chats', String(body.avatar_url).replace(/\.png$/i, ''));
+                    await fs.mkdir(charDir, { recursive: true });
+                    await fs.writeFile(
+                        path.join(charDir, `${body.file_name}.jsonl`),
+                        `${body.chat.map((line) => JSON.stringify(line)).join('\n')}\n`,
+                        'utf8',
+                    );
+                }
+                return { ok: true };
             }
             if (route === '/api/characters/edit-avatar') {
                 assert.ok(body instanceof FormData, '/api/characters/edit-avatar must use FormData');
@@ -263,6 +307,7 @@ function createFullMockStBackend({ shallowAll = false } = {}) {
         http,
         characters,
         worldbooks,
+        savedChats,
         getSettings: () => settings,
         editAvatarCalls,
         worldEditCalls,
@@ -826,4 +871,159 @@ test('US-002: zero-plugin native <StatusData> compiler auto-appends floor-0 bloc
     });
     const standaloneParsed = extractPngTextChunks(standalonePng);
     assert.ok(standaloneParsed.text.chara && standaloneParsed.text.ccv3);
+});
+
+test('US-003 (beta.20): st.card.create, regular st.character.import, and character.manage(create) seed floor-0 .jsonl chat with full swipes/swipe_info while strictly skipping tavern_helper cards and existing chats', async t => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'nora-floor0-seed-')));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const userDataRoot = path.join(root, 'default-user');
+    const uploadRoot = path.join(root, 'imports');
+    await fs.mkdir(userDataRoot, { recursive: true });
+    await fs.mkdir(uploadRoot, { recursive: true });
+
+    const backend = createFullMockStBackend({ shallowAll: true, userDataRoot });
+    const plane = new VanillaStControlPlane({
+        stateRoot: root,
+        stRoot: root,
+        userDataRoot,
+        uploadRoot,
+        gitTimeoutMs: 60000,
+    }, backend.http);
+    const charPlane = new StCharacterWorldbookPlane({
+        stateRoot: root,
+        userDataRoot,
+        uploadRoot,
+    }, backend.http);
+
+    // 1. st.card.create with firstMes + alternateGreetings seeds floor-0 .jsonl and binds card.chat
+    const authored = await plane.createAuthoredCard({
+        name: '温栀',
+        description: '旧书街茶馆老板娘。',
+        firstMes: '门铃响了一声，她从柜台后抬眼看来。',
+        alternateGreetings: [
+            '雨夜里她正擦着青瓷杯，顺手替你推过一盏热茶。',
+            '午后阳光落在旧书页上，她冲你轻轻挥手。',
+        ],
+        confirm: true,
+    });
+    assert.equal(authored.ok, true);
+    assert.equal(authored.initialChatSeeded, true);
+    assert.ok(typeof authored.chat === 'string' && authored.chat.length > 0, 'st.card.create must bind non-empty chat pointer');
+    assert.equal(backend.characters.get('温栀.png').chat, authored.chat);
+    const authoredChatPath = path.join(userDataRoot, 'chats', '温栀', `${authored.chat}.jsonl`);
+    const authoredLines = (await fs.readFile(authoredChatPath, 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
+    assert.equal(authoredLines.length, 2, 'Floor-0 .jsonl must have exactly header + 1 greeting line');
+    assert.ok(authoredLines[0].chat_metadata && typeof authoredLines[0].chat_metadata.integrity === 'string');
+    assert.equal(authoredLines[0].character_name, '温栀');
+    assert.equal(authoredLines[1].name, '温栀');
+    assert.equal(authoredLines[1].is_user, false);
+    assert.equal(authoredLines[1].is_system, false);
+    assert.equal(authoredLines[1].mes, '门铃响了一声，她从柜台后抬眼看来。');
+    assert.equal(authoredLines[1].swipe_id, 0);
+    assert.deepEqual(authoredLines[1].swipes, [
+        '门铃响了一声，她从柜台后抬眼看来。',
+        '雨夜里她正擦着青瓷杯，顺手替你推过一盏热茶。',
+        '午后阳光落在旧书页上，她冲你轻轻挥手。',
+    ]);
+    assert.equal(authoredLines[1].swipe_info.length, 3);
+    assert.ok(authoredLines[1].swipe_info.every((s) => typeof s.send_date === 'string' && s.extra && typeof s.extra === 'object'));
+
+    // 2. st.character.import of regular card (no tavern_helper scripts) with alternate_greetings seeds floor-0 .jsonl
+    const regularCardPath = path.join(uploadRoot, 'regular-card.png');
+    await fs.writeFile(regularCardPath, buildTestPngCard({
+        spec: 'chara_card_v2',
+        spec_version: '2.0',
+        data: {
+            name: '顾长风',
+            description: '城南旧当铺掌柜。',
+            first_mes: '柜台上的铜秤轻轻晃了晃。',
+            alternate_greetings: ['雪夜关门前，他把最后一枚怀表收进抽屉。'],
+            extensions: {},
+        },
+    }));
+    const regularRes = await plane.importCharacter({ filePath: regularCardPath, confirm: true });
+    assert.equal(regularRes.ok, true);
+    assert.equal(regularRes.initialChatSeeded, true);
+    assert.ok(typeof regularRes.chat === 'string' && regularRes.chat.length > 0);
+    assert.equal(backend.characters.get('顾长风.png').chat, regularRes.chat);
+    const regularChatPath = path.join(userDataRoot, 'chats', '顾长风', `${regularRes.chat}.jsonl`);
+    const regularLines = (await fs.readFile(regularChatPath, 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
+    assert.equal(regularLines.length, 2);
+    assert.deepEqual(regularLines[1].swipes, [
+        '柜台上的铜秤轻轻晃了晃。',
+        '雪夜关门前，他把最后一枚怀表收进抽屉。',
+    ]);
+    assert.equal(regularLines[1].swipe_info.length, 2);
+
+    // 3. st.character.import of card WITH tavern_helper scripts strictly skips seeding (0 .jsonl files)
+    const helperCardPath = path.join(uploadRoot, 'mvu-helper-card.png');
+    await fs.writeFile(helperCardPath, buildTestPngCard({
+        spec: 'chara_card_v2',
+        spec_version: '2.0',
+        data: {
+            name: '重前端学院',
+            description: '带 MVU 脚本的复杂卡。',
+            first_mes: '欢迎入学。',
+            alternate_greetings: ['第二开场白。'],
+            extensions: {
+                tavern_helper: {
+                    scripts: [{ id: 'init-1', name: 'InitVar', enabled: true, content: 'console.log(1);' }],
+                },
+            },
+        },
+    }));
+    const helperRes = await plane.importCharacter({ filePath: helperCardPath, confirm: true });
+    assert.equal(helperRes.ok, true);
+    assert.equal(helperRes.initialChatSeeded, false);
+    assert.equal(helperRes.initialChatSkippedReason, 'has_tavern_helper_scripts');
+    assert.equal(helperRes.chat, null);
+    assert.equal(backend.characters.get('重前端学院.png').chat, undefined);
+    const helperChatsExists = await fs.access(path.join(userDataRoot, 'chats', '重前端学院')).then(() => true, () => false);
+    assert.equal(helperChatsExists, false, 'Card with tavern_helper scripts must have 0 pre-seeded .jsonl chats');
+
+    // 4. Re-importing onto a character that ALREADY has a .jsonl chat strictly skips & preserves existing file untouched
+    const existingDir = path.join(userDataRoot, 'chats', '已有存档角色');
+    await fs.mkdir(existingDir, { recursive: true });
+    const existingPath = path.join(existingDir, 'keep-history.jsonl');
+    const existingContent = `${JSON.stringify({ user_name: 'User', character_name: '已有存档角色', chat_metadata: {} })}\n${JSON.stringify({ name: '已有存档角色', is_user: false, mes: '珍贵旧存档内容' })}\n`;
+    await fs.writeFile(existingPath, existingContent, 'utf8');
+
+    const existingCardPath = path.join(uploadRoot, 'existing-chat-card.png');
+    await fs.writeFile(existingCardPath, buildTestPngCard({
+        spec: 'chara_card_v2',
+        spec_version: '2.0',
+        data: {
+            name: '已有存档角色',
+            description: '已有历史存档的角色。',
+            first_mes: '新开场白不应覆盖旧存档。',
+            extensions: {},
+        },
+    }));
+    const existingRes = await plane.importCharacter({
+        filePath: existingCardPath,
+        preservedName: '已有存档角色',
+        confirm: true,
+    });
+    assert.equal(existingRes.ok, true);
+    assert.equal(existingRes.initialChatSeeded, false);
+    assert.equal(existingRes.initialChatSkippedReason, 'existing_chats');
+    assert.deepEqual(await fs.readdir(existingDir), ['keep-history.jsonl']);
+    assert.equal(await fs.readFile(existingPath, 'utf8'), existingContent);
+
+    // 5. st.character.manage(action="create") reuses shared floor-0 initial chat seeder
+    const managedCreated = await charPlane.manageCharacter({
+        action: 'create',
+        name: '林栖',
+        description: '海边灯塔看守。',
+        firstMes: '海风吹动风铃。',
+        alternateGreetings: ['潮水退去后的清晨。'],
+        confirm: true,
+    });
+    assert.equal(managedCreated.ok, true);
+    assert.equal(managedCreated.initialChatSeeded, true);
+    assert.ok(typeof managedCreated.chat === 'string' && managedCreated.chat.length > 0);
+    const managedChatPath = path.join(userDataRoot, 'chats', '林栖', `${managedCreated.chat}.jsonl`);
+    const managedLines = (await fs.readFile(managedChatPath, 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
+    assert.equal(managedLines.length, 2);
+    assert.deepEqual(managedLines[1].swipes, ['海风吹动风铃。', '潮水退去后的清晨。']);
 });

@@ -214,6 +214,14 @@ test('VanillaStControlPlane directly preflights and imports cards, presets, and 
                 characters.push({ avatar: 'mobile-card.png', name: 'Mobile Chat Card' });
                 return { file_name: 'mobile-card' };
             }
+            if (route === '/api/characters/merge-attributes') {
+                const target = characters.find((c) => c.avatar === body.avatar);
+                if (target && typeof body.chat === 'string') target.chat = body.chat;
+                return 'OK';
+            }
+            if (route === '/api/chats/save') {
+                return { ok: true };
+            }
             if (route === '/api/presets/save') {
                 await fs.writeFile(
                     path.join(userDataRoot, 'OpenAI Settings', `${body.name}.json`),

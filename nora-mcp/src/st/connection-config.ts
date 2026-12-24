@@ -1363,6 +1363,16 @@ export async function listConnectionSecrets(
   };
 }
 
+function ensurePowerUserAutoConnectDefault(nextSettings: Record<string, unknown>): void {
+  const nextPowerUser: Record<string, unknown> = isRecord(nextSettings.power_user)
+    ? { ...nextSettings.power_user }
+    : {};
+  if (nextPowerUser.auto_connect === undefined) {
+    nextPowerUser.auto_connect = true;
+  }
+  nextSettings.power_user = nextPowerUser;
+}
+
 export async function configureConnection(
   http: HttpSubset,
   request: {
@@ -1492,6 +1502,7 @@ export async function configureConnection(
     const nextOai: Record<string, unknown> = isRecord(settings.oai_settings) ? { ...settings.oai_settings } : {};
 
     nextSettings.main_api = "openai";
+    ensurePowerUserAutoConnectDefault(nextSettings);
     nextOai.chat_completion_source = sourceCfg.source;
     nextOai[sourceCfg.modelKey] = model;
     if (sourceCfg.source === "custom" && normalizedCustomUrl) {
@@ -1842,6 +1853,7 @@ export async function manageConnectionProfile(
 
     if (activate) {
       nextSettings.main_api = "openai";
+      ensurePowerUserAutoConnectDefault(nextSettings);
       nextOai.chat_completion_source = sourceCfg.source;
       nextOai[sourceCfg.modelKey] = resolvedModel;
       if (sourceCfg.source === "custom" && normalizedCustomUrl) {
@@ -1999,6 +2011,7 @@ export async function manageConnectionProfile(
       if (target.mode === "cc" || !target.mode) {
         nextSettings.main_api = "openai";
       }
+      ensurePowerUserAutoConnectDefault(nextSettings);
       const sourceCfg = CHAT_COMPLETION_SOURCE_CONFIG[targetApi];
       let expectedCustomUrl: string | null = null;
       let expectedReverseProxy: string | null = null;

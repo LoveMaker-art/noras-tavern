@@ -73,12 +73,25 @@
       "targetDirName": "ST-Prompt-Template",
       "enabledByDefault": true,
       "bundled": true
+    },
+    {
+      "id": "advanced-preset",
+      "displayName": "高级预设 (Advanced Preset · Petals v7)",
+      "sourceRelPath": "app/native-extensions/advanced-preset",
+      "targetDirName": "advanced-preset",
+      "enabledByDefault": true,
+      "bundled": true
     }
   ],
   "mobileTheme": {
     "id": "Nora Mobile Comfort",
     "filename": "Nora Mobile Comfort.json",
     "templateFile": "vanilla-st-mobile-theme.template.json"
+  },
+  "defaultPreset": {
+    "id": "AP · Petals Preset",
+    "filename": "AP · Petals Preset.json",
+    "templateFile": "vanilla-st-petals-carrier.template.json"
   },
   "settingsTemplateFile": "vanilla-st-settings.template.json"
 }

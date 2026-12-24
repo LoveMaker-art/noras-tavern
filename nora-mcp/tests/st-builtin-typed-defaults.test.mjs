@@ -560,9 +560,11 @@ test('st.card.create: worldbook.entries[].title maps to comment, default cover c
             if (route === '/api/characters/get') return structuredClone(characters.get(body.avatar_url));
             if (route === '/api/characters/merge-attributes') {
                 const cur = characters.get(body.avatar);
-                cur.data = { ...cur.data, ...body.data, extensions: { ...(cur.data.extensions || {}), ...(body.data?.extensions || {}) } };
+                if (typeof body.chat === 'string') cur.chat = body.chat;
+                if (body.data) cur.data = { ...cur.data, ...body.data, extensions: { ...(cur.data.extensions || {}), ...(body.data?.extensions || {}) } };
                 return 'OK';
             }
+            if (route === '/api/chats/save') return { ok: true };
             if (route === '/api/characters/edit-avatar') {
                 const avatarUrl = String(body.get('avatar_url'));
                 const newImgBytes = Buffer.from(await body.get('avatar').arrayBuffer());

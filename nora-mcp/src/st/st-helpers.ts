@@ -16,6 +16,7 @@ export const RESERVED_EXTENSION_NAMES = new Set([
   "nora-character-status",
   "js-slash-runner",
   "st-prompt-template",
+  "advanced-preset",
   "regex",
   "memory",
   "tts",

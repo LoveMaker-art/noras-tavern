@@ -27,7 +27,7 @@ _MIN_VALID_SCORE = 1.6
 
 _ST_KB_REL = Path("st-kb")
 _TOOL_DESCRIPTION = (
-    "检索 SillyTavern 1.19.1 与诺拉云端酒馆 19 篇权威百科（st-kb）的渐进式知识卡片。"
+    "检索 SillyTavern 1.19.1 与诺拉云端酒馆 20 篇权威百科（st-kb）的渐进式知识卡片。"
     "L1 按 query/queries 搜索精准小节原文并附同篇其余小节目录脚标；"
     "L2 传 doc（可选 section）定向查看专篇目录树或指定小节完整原文。"
 )
@@ -205,8 +205,8 @@ _SYNONYM_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
     ),
     # 19-nora-cloud-and-play.md cloud & real-play synonym rules
     (
-        ("入口", "星芒", "打不开", "找不到", "首次加载", "转圈", "加载慢", "缓存", "网络加速", "刷新提示", "旧页面", "旧标签", "覆盖", "预热"),
-        "酒馆入口 星芒 首次冷加载 缓存 海外云端 网络加速 刷新胶囊 旧标签页 覆盖",
+        ("入口", "星芒", "打不开", "找不到", "首次加载", "转圈", "加载慢", "缓存", "网络加速", "开启魔法", "魔法", "刷新提示", "旧页面", "旧标签", "覆盖", "预热"),
+        "酒馆入口 星芒 首次冷加载 缓存 海外云端 开启魔法 网络加速 刷新胶囊 旧标签页 覆盖",
     ),
     (
         ("安全区", "safe-area", "虚拟按键", "三键", "导航栏", "底部遮挡", "输入框遮挡", "垫高", "nora-safe-bottom-override"),
@@ -227,6 +227,31 @@ _SYNONYM_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
     (
         ("一直转圈", "伪流式", "整段蹦出", "function_calling", "dummy", "空回复", "0字", "八股", "凑字数", "cloudflare"),
         "玩卡异常 伪流式 整段蹦出 function_calling dummy 429 401 400 cloudflare 空回复 0字 八股",
+    ),
+    # 20-advanced-preset-and-petals.md Advanced Preset & Petals v7 synonym rules
+    (
+        ("花瓣", "花瓣预设", "petals", "ap预设", "ap · petals", "advanced preset", "小苍兰", "freesia", "互斥组", "显式置", "carrier"),
+        "advanced preset 花瓣预设 petals freesia carrier 四大互斥组 显式置 false diff.modules",
+    ),
+    (
+        ("复述我的话", "复述我说的话", "重复我的话", "扩写", "续写", "扩写后续写", "防抢话", "抢台词", "抢我台词", "替我说话", "允许抢话"),
+        "写作模式 mode-expansion 扩写 mode-continuation 续写 mode-expansion-continuation narrative-boundaries 防抢话 narrative-proactivity",
+    ),
+    (
+        ("张爱玲", "kryos", "kardia", "aisthesis", "antheia", "melos", "eros", "轻小说文风", "冰山理论", "防油腻", "去ai腔", "控制节奏", "推进剧情"),
+        "文风 style-kardia style-aisthesis style-antheia style-kryos 张爱玲 style-melos style-eros pacing-control plot-advancement banned-expressions",
+    ),
+    (
+        ("思维签名", "thoughtsignature", "sendthoughtsignature", "assumetoolsupport", "deepseek-tool", "deepseek-prefill", "claude-4-6-5", "claude-5-5-plus", "gemini-aistudio", "gemini-other", "skip-thought", "antifiltering", "原生推理"),
+        "推荐配置档 deepseek-tool deepseek-prefill claude-4-6-5 claude-5-5-plus gemini gemini-aistudio gemini-other assumeToolSupport sendThoughtSignature 400",
+    ),
+    (
+        ("五个快捷按钮", "5个快捷按钮", "快捷图标", "一排图标", "羽毛笔", "卷轴", "代写", "@freesia", "元指令", "支线", "故事线", "#if", "#@", "#!", "冻结变量", "freezevariables", "行内批注", "虚线下划线", "小苍兰评论"),
+        "输入框 五个快捷图标 @freesia 卷轴 羽毛笔 代写 支线 storylines #if #@ #! freezeVariables 冻结变量 freesia-comments always-reply",
+    ),
+    (
+        ("省token", "省 token", "tokensaving", "事件摘要", "synopsis", "粘性缓存", "我的模组", "usermodules", "插入锚点", "多模型", "multimodel", "字数策略", "叙述视角", "自定义禁词"),
+        "tokenSaving 省Token event-synopsis userInput cache 粘性缓存 userModules 我的模组 插入锚点 multiModel 多模型 params lengthMode narrativePerson",
     ),
 )
 
@@ -722,7 +747,7 @@ def _render_fallback(index: _WikiIndex, reason: str) -> str:
         entries.append(
             (
                 "README.md",
-                "SillyTavern 1.19.1 与诺拉云端酒馆 19 篇功能百科总目录",
+                "SillyTavern 1.19.1 与诺拉云端酒馆 20 篇功能百科总目录",
                 _extract_readme_module_table(index.readme_text),
             )
         )

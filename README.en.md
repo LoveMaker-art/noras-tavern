@@ -11,8 +11,8 @@ This core repository develops, packages, and maintains Nora's runtime content, `
 ## Highlights
 
 - **Focused companionship & dynamic voice anchor:** Hermes context hygiene (`hermes_context_hygiene.py`) trims unrelated coding/desktop prompts, toolsets, and built-in skills; the zero-dependency `nora-voice-echo` plugin dynamically anchors Nora's tone to live `SOUL.md`; lightweight play-card taste notes live in `USER.md` with zero background calls (see [ADR 0017](docs/adr/0017-hermes-native-context-hygiene-and-lossless-soul-upgrade.md)).
-- **Unmodified SillyTavern `1.19.1` runtime:** delivered offline via `tooling/vanilla-st-upstream.lock.json` behind `st-edge-proxy.mjs` (static boot acceleration + single `--policy private` entry), pre-installed with `JS-Slash-Runner`, `ST-Prompt-Template`, and the `Nora Mobile Comfort` theme on ST's clean built-in `Default` preset.
-- **`st-mcp` 12-domain / 94-tool control plane:** authorized loopback management for characters, world info, presets, regex, quick replies, extensions, personas, groups, backgrounds, write-only API connections, bounded read-only chat review, and rolling 5-snapshot zero-secret pre-write recovery. See [boundaries (Chinese)](docs/product/nora.md#plugins).
+- **Unmodified SillyTavern `1.19.1` runtime:** delivered offline via `tooling/vanilla-st-upstream.lock.json` behind `st-edge-proxy.mjs` (deferred post-boot SW seeding, background `/lib.js` warmup, passive reload pill, and single `--policy private` entry), pre-installed with three protected baseline extensions (`JS-Slash-Runner`, `ST-Prompt-Template`, and `Advanced Preset` with built-in `Petals Preset v7`), the `Nora Mobile Comfort` theme, and `AP · Petals Preset` active by default on blank installs while preserving upstream `Default` and leaving veteran upgrades untouched (see [ADR 0025](docs/adr/0025-builtin-petals-preset-and-center-chat-seeding.md)).
+- **`st-mcp` 53-tool orthogonal control plane:** authorized loopback management for characters (auto-seeding floor-0 initial chats with full `swipes` for authored and non-`tavern_helper` imports so new cards appear front-and-center in Recent Chats, while skipping `tavern_helper` cards to preserve `CHAT_CREATED`), world info, presets, regex, quick replies, extensions, personas, groups, backgrounds, write-only API connections, bounded read-only chat review, and rolling 5-snapshot zero-secret pre-write recovery (see [ADR 0024](docs/adr/0024-nora-five-module-architecture-overhaul-and-edge-reload-pill.md) and [boundaries (Chinese)](docs/product/nora.md#plugins)).
 - **Cloud default API with permanent user override:** blank ClawNest cloud instances seed the instance's `providers.clawling` default model before ST starts (consuming platform CSP credits), 100% skip existing veteran configs, and permanently yield (`userOverridden: true`) once the user edits or removes the connection (see [ADR 0016](docs/adr/0016-cloud-default-st-api-seeding-and-user-override.md)).
 - **Opt-out zero-content telemetry (`tavern-telemetry/1`):** numeric-only daily retention counters with clone-safe local host-bound UUID; never collects chat text, card names, paths, or credentials; disable anytime via `nora.telemetry.manage` or `NORA_TELEMETRY=0` / `DO_NOT_TRACK=1`.
 
@@ -32,14 +32,14 @@ Local installs bring their own model accounts and API keys. Services run on the 
 
 | Directory | Responsibility |
 | --- | --- |
-| `app/` | Baseline Vanilla ST extensions (`JS-Slash-Runner-vanilla`, `ST-Prompt-Template`), version marker, and Story Profile runtime snapshot |
-| `nora/` | `SOUL.md`, `AGENTS.md`, trilingual `greeting.md`, skills, hooks, and `plugins/nora-voice-echo/` |
-| `nora-mcp/` | `st-mcp` (compatible alias `nora-mcp`) 12-domain / 94-tool TypeScript MCP server |
+| `app/` | Baseline Vanilla ST extensions (`JS-Slash-Runner-vanilla`, `ST-Prompt-Template`, `advanced-preset`), version marker, and Story Profile runtime snapshot |
+| `nora/` | `SOUL.md`, `AGENTS.md`, trilingual `greeting.md`, 20-doc `st-kb/`, 4 flat skills, hooks, and plugins (`nora-voice-echo/`, `nora-st-wiki/`) |
+| `nora-mcp/` | `st-mcp` (compatible alias `nora-mcp`) 53-tool orthogonal TypeScript MCP server |
 | `deployment/` | Core install, update/1.x migration, `st-edge-proxy`, default API seeding, telemetry, and Hermes hygiene ([inventory](deployment/README.md)) |
 | `story-profile/` | Authoritative Story Profile source (retained for Wave 2 independent return) |
 | `tooling/` | Pinned upstream/maintenance inputs, layout projection, build, release, and check gates ([inventory](tooling/README.md)) |
 | `tests/` | Core contract, MCP, deployment consumer, and release tests |
-| `docs/` | Operations guides, architecture, ADRs (`0001`–`0017`), and historical index |
+| `docs/` | Operations guides, architecture, ADRs (`0001`–`0025`), and historical index |
 
 Shared maintenance executors are pinned in `tooling/maintenance-input.lock.json`, and official SillyTavern `1.19.1` is pinned in `tooling/vanilla-st-upstream.lock.json`. Never commit credentials, chats, dependencies, or runtime data.
 

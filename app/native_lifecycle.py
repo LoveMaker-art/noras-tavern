@@ -33,6 +33,7 @@ RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 MANAGED_EXTENSIONS = (
     "JS-Slash-Runner",
     "ST-Prompt-Template",
+    "advanced-preset",
     "nora-mvu",
     "nora-ui",
     "nora-ledger",

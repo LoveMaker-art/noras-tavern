@@ -19,8 +19,8 @@
 Nora Tavern 3.0 致力于打造专属的角色扮演陪伴型 Agent **Nora（诺拉）**，并将酒馆底座全面收敛为**零魔改官方原版 SillyTavern `1.19.1`**（参见 [ADR 0015](docs/adr/0015-retire-modded-tavern-and-streamline-v3-release.md)）。
 
 - **诺拉（Nora）**：运行于 **Hermes Agent**，通过 **ClawChat** 与你日常对话、陪聊读聊、找卡/写卡及授权管理酒馆。v3.0 内置原生上下文瘦身（`hermes_context_hygiene.py`）、动态语感回声插件（`nora-voice-echo`）、ST `1.19.1` Wiki 小节检索插件（`nora-st-wiki`）与 `USER.md` 轻口味记忆。
-- **原版 SillyTavern（3.0 精装底座）**：默认监听 `127.0.0.1:8000` 并经 `st-edge-proxy.mjs` 提供远程隧道静态资源加速与单一私有访问入口，预装 `JS-Slash-Runner`、`ST-Prompt-Template` 与 `Nora Mobile Comfort` 主题，保持 ST 原生干净 `Default` 预设。
-- **`st-mcp`（兼容别名 `nora-mcp`）**：面向官方原版 ST `1.19.1` 的 **12 域 96 工具**受控 MCP 控制面，支持 `st.play.snapshot` 一步四层导玩与诊断快照、全只读无损体积折叠（`<= 12,000` 字防溢出）与去 CSS 可见文本提纯、一步原子制卡入库（含零插件原生 `<StatusData>` 状态栏编译）、导卡自动提取防撞名绑主世界书、世界书、预设、正则、快捷回复、扩展、人设、群聊、背景、连接配置、含运行态的轻实时只读读聊与写前 5 份零密钥滚动快照。
+- **原版 SillyTavern（3.0 精装底座）**：默认监听 `127.0.0.1:8000` 并经 `st-edge-proxy.mjs` 提供首屏零争抢静态加速（`/lib.js` 启动后台预热、就绪后延迟缓存与切回被动刷新胶囊）与单一私有访问入口，预装 `JS-Slash-Runner`、`ST-Prompt-Template` 与 `Advanced Preset`（内置 `花瓣预设 Petals v7`，空白新机默认激活 `AP · Petals Preset` 并保留原版 `Default` 随时可切回，老实例升级零覆盖；详见 [ADR 0025](docs/adr/0025-builtin-petals-preset-and-center-chat-seeding.md)）及 `Nora Mobile Comfort` 主题。
+- **`st-mcp`（兼容别名 `nora-mcp`）**：面向官方原版 ST `1.19.1` 的 **53 个正交自描述工具**受控 MCP 控制面（参见 [ADR 0024](docs/adr/0024-nora-five-module-architecture-overhaul-and-edge-reload-pill.md)），支持 `st.play.snapshot` 一步导玩与诊断快照、全只读无损体积折叠（`<= 12,000` 字防溢出）与去 CSS 可见文本提纯、一步原子制卡入库（含零插件原生 `<StatusData>` 状态栏编译）、常规/现写新卡自动创建第 0 楼初始存档摆上首页正中央（带 `tavern_helper` 脚本的复杂卡自动豁免保护 `CHAT_CREATED`）、导卡自动提取防撞名绑主世界书、世界书、预设、正则、快捷回复、扩展、人设、群聊、背景、连接配置、含运行态的轻实时只读读聊与写前 5 份零密钥滚动快照。
 
 | 诺拉 Nora | 原版 SillyTavern |
 | :--- | :--- |
@@ -43,9 +43,9 @@ Nora Tavern 3.0 致力于打造专属的角色扮演陪伴型 Agent **Nora（诺
 Hermes 上下文瘦身自动收起与角色扮演无关的编程纪律、工具集和内置技能，同时通过受管插件 `nora-voice-echo` 读取当前 `SOUL.md` 动态锚定角色语感，并将你的玩卡口味轻记录到 `USER.md`（零后台静默调用，随时可查改删；参见 [ADR 0017](docs/adr/0017-hermes-native-context-hygiene-and-lossless-soul-upgrade.md)）。
 
 <a id="agent-可管理"></a>
-### 12 域 96 工具受控酒馆管家
+### 53 正交工具受控酒馆管家与 20 篇纯事实百科
 
-诺拉通过 `st-mcp` 与内置 18 篇「一独立功能模块一专篇」ST `1.19.1` 正交功能知识库（`st-kb/`，配合 `nora-st-wiki` 插件首轮直出的 `st_wiki_search` 小节级加权 BM25 自动检索，参见 [ADR 0018](docs/adr/0018-section-level-bm25-st-wiki-search-plugin.md)）协助完成日常玩卡操作：
+诺拉通过 `st-mcp` 与顶层独立托管的 20 篇「一独立功能模块一专篇」ST `1.19.1` 与云端/花瓣预设正交功能百科（`nora/st-kb/`，配合零中间件 `nora-st-wiki` 插件首轮直出的 `st_wiki_search` L1/L2 小节级加权 BM25 检索，参见 [ADR 0018](docs/adr/0018-section-level-bm25-st-wiki-search-plugin.md)、[ADR 0024](docs/adr/0024-nora-five-module-architecture-overhaul-and-edge-reload-pill.md) 与 [ADR 0025](docs/adr/0025-builtin-petals-preset-and-center-chat-seeding.md)）协助完成日常玩卡操作：
 
 - 导卡后一步全景导玩与站内排障（`st.play.snapshot` 一步聚合去 CSS 可见开局与备用开场、组件就绪、防剧透世界书目录与聊天/重预设运行态，配合通用 `<= 12,000` 字无损递归折叠杜绝大卡溢出，参见 [ADR 0023](docs/adr/0023-lossless-bounded-folding-and-one-call-play-snapshot.md)）；
 - 免登录公开找卡、两步快车道一步原子制卡（`st.card.create`，内置零插件原生 `<StatusData>` 状态栏与双元数据 `.png` 备份）与导卡自动防撞名绑书（参见 [ADR 0019](docs/adr/0019-atomic-st-card-authoring-and-worldbook-binding.md)）；
@@ -55,7 +55,7 @@ Hermes 上下文瘦身自动收起与角色扮演无关的编程纪律、工具�
 
 ### 完整兼容 SillyTavern 社区生态
 
-基于零魔改上游 ST `1.19.1`，预装 `JS-Slash-Runner` 与 `ST-Prompt-Template`，支持范围与安全边界见 [插件与扩展说明](docs/product/nora.md#plugins)。
+基于零魔改上游 ST `1.19.1`，预装 `JS-Slash-Runner`、`ST-Prompt-Template` 与 `Advanced Preset`（含内置 `花瓣预设 Petals v7`，原版 `Default` 保留可切），支持范围与安全边界见 [插件与扩展说明](docs/product/nora.md#plugins)。
 
 <a id="安装"></a>
 <a id="使用入口"></a>
@@ -89,7 +89,7 @@ Hermes 上下文瘦身自动收起与角色扮演无关的编程纪律、工具�
 | 全部公开文档与运行边界 | [文档入口](docs/README.md) · [运行与验证边界](docs/product/README.md) |
 | 仓库目录结构与作者归属 | [仓库导航](docs/REPOSITORY.md) · [当前架构](docs/architecture/README.md) |
 | 诺拉的人格、规则、技能与插件 | [诺拉系统](nora/README.md) · [Nora 运行边界](docs/product/nora.md) |
-| `st-mcp` 12 域工具与安全契约 | [st-mcp 接口说明](nora-mcp/README.md) |
+| `st-mcp` 53 工具与安全契约 | [st-mcp 接口说明](nora-mcp/README.md) |
 | 核心部署与工具脚本状态清册 | [部署清册](deployment/README.md) · [工具清册](tooling/README.md) |
 | 如何开发、测试和构建发布包 | [贡献指南](CONTRIBUTING.md) · [发布流程](docs/release-process.md) |
 

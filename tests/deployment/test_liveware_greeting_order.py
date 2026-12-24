@@ -400,6 +400,8 @@ class GreetingTemplateTests(unittest.TestCase):
         self.assertIn("2~3 个鲜活好选的中文故事风味方向", section3)
         self.assertIn("nora-cardforge", section3)
         self.assertIn("英文原卡居多", section3)
+        for no_ticket_style in ("①", "②", "③", "轻量状态栏"):
+            self.assertNotIn(no_ticket_style, section3)
         for banned in ("♪", "像同好", "日常话", "去吧，慢看。"):
             self.assertNotIn(banned, skill)
 

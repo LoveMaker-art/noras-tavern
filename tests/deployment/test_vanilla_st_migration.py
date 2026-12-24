@@ -104,7 +104,11 @@ class VanillaStMigrationTests(unittest.TestCase):
         vanilla_data = install_root / "tavern-state/vanilla-st"
 
         # Seed source extensions & offline vanilla ST bundle
-        for rel in ("app/native-extensions/JS-Slash-Runner-vanilla", "app/native-extensions/ST-Prompt-Template"):
+        for rel in (
+            "app/native-extensions/JS-Slash-Runner-vanilla",
+            "app/native-extensions/ST-Prompt-Template",
+            "app/native-extensions/advanced-preset",
+        ):
             (source_root / rel).mkdir(parents=True, exist_ok=True)
             (source_root / rel / "manifest.json").write_text(
                 json.dumps({"display_name": Path(rel).name, "js": "index.js"}), encoding="utf-8"
@@ -322,6 +326,8 @@ class VanillaStMigrationTests(unittest.TestCase):
             self.assertEqual(new_settings["power_user"]["theme"], "Nora Mobile Comfort")
             self.assertNotIn("nora_ui", new_settings.get("extension_settings", {}))
             self.assertNotIn("third-party/JS-Slash-Runner", new_settings["extension_settings"]["disabledExtensions"])
+            self.assertTrue((target_user / "extensions/advanced-preset/manifest.json").is_file())
+            self.assertNotIn("third-party/advanced-preset", new_settings["extension_settings"]["disabledExtensions"])
 
             # 4. secrets.json union merge keeps existing target key, adds missing legacy key, strips nora_mvu, mode 0600
             secrets_path = target_user / "secrets.json"

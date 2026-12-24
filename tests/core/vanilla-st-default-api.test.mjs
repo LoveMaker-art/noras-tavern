@@ -1436,3 +1436,163 @@ test("US-002 self-explanatory profile label: exports new+legacy labels, re-seeds
     assert.equal(JSON.parse(fs.readFileSync(fx.statePath, "utf8")).userOverridden, true);
   }
 });
+
+test("US-002 power_user.auto_connect default fill: seeds true when undefined, backfills managed legacy instances once then stays steady 0 writes, and always respects explicit false", (t) => {
+  const INSTANCE_ID = "clawnest-inst-autoconnect-001";
+
+  // 1. Fresh blank seed without power_user.auto_connect -> fills true, second run unchanged with 0 writes
+  {
+    const fx = makeFixture(t, {
+      hermesConfig: VALID_CLAWLING_YAML,
+      settings: {
+        main_api: "openai",
+        power_user: { theme: "Nora Mobile Comfort" },
+        oai_settings: { preset_settings_openai: "AP · Petals Preset", chat_completion_source: "custom" },
+      },
+    });
+    const res1 = ensureDefaultVanillaStApi({
+      configPath: fx.configPath,
+      dataRoot: fx.dataRoot,
+      hermesHome: fx.hermesHome,
+      env: { CLAWNEST_INSTANCE_ID: INSTANCE_ID },
+    });
+    assert.equal(res1.status, "seeded");
+    const settings = JSON.parse(fs.readFileSync(fx.settingsPath, "utf8"));
+    assert.equal(settings.power_user.auto_connect, true);
+    assert.equal(settings.power_user.theme, "Nora Mobile Comfort");
+
+    const sIno = fs.statSync(fx.secretsPath).ino;
+    const cfgIno = fs.statSync(fx.settingsPath).ino;
+    const stIno = fs.statSync(fx.statePath).ino;
+    const res2 = ensureDefaultVanillaStApi({
+      configPath: fx.configPath,
+      dataRoot: fx.dataRoot,
+      hermesHome: fx.hermesHome,
+      env: { CLAWNEST_INSTANCE_ID: INSTANCE_ID },
+    });
+    assert.equal(res2.status, "unchanged");
+    assert.equal(fs.statSync(fx.secretsPath).ino, sIno);
+    assert.equal(fs.statSync(fx.settingsPath).ino, cfgIno);
+    assert.equal(fs.statSync(fx.statePath).ino, stIno);
+  }
+
+  // 2. Fresh blank seed with explicit power_user.auto_connect: false -> preserves false and stays steady 0 writes
+  {
+    const fx = makeFixture(t, {
+      hermesConfig: VALID_CLAWLING_YAML,
+      settings: {
+        main_api: "openai",
+        power_user: { theme: "Nora Mobile Comfort", auto_connect: false },
+        oai_settings: { chat_completion_source: "custom" },
+      },
+    });
+    const res1 = ensureDefaultVanillaStApi({
+      configPath: fx.configPath,
+      dataRoot: fx.dataRoot,
+      hermesHome: fx.hermesHome,
+      env: { CLAWNEST_INSTANCE_ID: INSTANCE_ID },
+    });
+    assert.equal(res1.status, "seeded");
+    assert.equal(JSON.parse(fs.readFileSync(fx.settingsPath, "utf8")).power_user.auto_connect, false);
+
+    const cfgIno = fs.statSync(fx.settingsPath).ino;
+    const stIno = fs.statSync(fx.statePath).ino;
+    const res2 = ensureDefaultVanillaStApi({
+      configPath: fx.configPath,
+      dataRoot: fx.dataRoot,
+      hermesHome: fx.hermesHome,
+      env: { CLAWNEST_INSTANCE_ID: INSTANCE_ID },
+    });
+    assert.equal(res2.status, "unchanged");
+    assert.equal(fs.statSync(fx.settingsPath).ino, cfgIno);
+    assert.equal(fs.statSync(fx.statePath).ino, stIno);
+  }
+
+  // 3. Managed legacy beta.18/beta.19 instance missing power_user.auto_connect -> backfills true once, then steady 0 writes
+  {
+    const fx = makeFixture(t, {
+      hermesConfig: VALID_CLAWLING_YAML,
+      secrets: {
+        _migrated: [],
+        api_key_custom: [{ id: "sec-b19", value: "clw-test-instance-alpha-9988", label: DEFAULT_PROFILE_LABEL, active: true }],
+      },
+      settings: {
+        main_api: "openai",
+        power_user: { theme: "UserTheme" },
+        oai_settings: {
+          chat_completion_source: "custom",
+          custom_url: "https://api.clawling.io/v1",
+          custom_model: "deepseek-v4.1-flash",
+        },
+        extension_settings: {
+          connectionManager: {
+            selectedProfile: "prof-b19",
+            profiles: [
+              {
+                id: "prof-b19",
+                name: DEFAULT_PROFILE_LABEL,
+                mode: "cc",
+                api: "custom",
+                model: "deepseek-v4.1-flash",
+                "api-url": "https://api.clawling.io/v1",
+                "secret-id": "sec-b19",
+                exclude: [],
+              },
+            ],
+          },
+        },
+      },
+    });
+    fs.writeFileSync(
+      fx.statePath,
+      JSON.stringify(
+        {
+          schema: "nora-vanilla-st-default-api/1",
+          seededBy: "clawling-platform-default",
+          provider: "clawling",
+          apiUrl: "https://api.clawling.io/v1",
+          model: "deepseek-v4.1-flash",
+          seededSecretId: "sec-b19",
+          seededProfileId: "prof-b19",
+          profileName: DEFAULT_PROFILE_LABEL,
+          keySha256: sha256("clw-test-instance-alpha-9988"),
+          boundInstanceHash: sha256(`nora-default-api-instance/1:${INSTANCE_ID}`),
+          userOverridden: false,
+          overriddenReason: null,
+          billingScope: "clawnest_csp",
+          seededAt: "2026-12-20T00:00:00.000Z",
+          updatedAt: "2026-12-20T00:00:00.000Z",
+        },
+        null,
+        2,
+      ),
+      { encoding: "utf8", mode: 0o600 },
+    );
+
+    const secInoBefore = fs.statSync(fx.secretsPath).ino;
+    const res1 = ensureDefaultVanillaStApi({
+      configPath: fx.configPath,
+      dataRoot: fx.dataRoot,
+      hermesHome: fx.hermesHome,
+      env: { CLAWNEST_INSTANCE_ID: INSTANCE_ID },
+    });
+    assert.equal(res1.status, "refreshed");
+    assert.equal(fs.statSync(fx.secretsPath).ino, secInoBefore, "secrets.json must not be rewritten when only filling auto_connect");
+    const settingsAfter = JSON.parse(fs.readFileSync(fx.settingsPath, "utf8"));
+    assert.equal(settingsAfter.power_user.auto_connect, true);
+    assert.equal(settingsAfter.power_user.theme, "UserTheme");
+
+    const cfgIno = fs.statSync(fx.settingsPath).ino;
+    const stIno = fs.statSync(fx.statePath).ino;
+    const res2 = ensureDefaultVanillaStApi({
+      configPath: fx.configPath,
+      dataRoot: fx.dataRoot,
+      hermesHome: fx.hermesHome,
+      env: { CLAWNEST_INSTANCE_ID: INSTANCE_ID },
+    });
+    assert.equal(res2.status, "unchanged");
+    assert.equal(fs.statSync(fx.secretsPath).ino, secInoBefore);
+    assert.equal(fs.statSync(fx.settingsPath).ino, cfgIno);
+    assert.equal(fs.statSync(fx.statePath).ino, stIno);
+  }
+});

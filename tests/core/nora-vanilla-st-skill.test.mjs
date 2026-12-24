@@ -280,15 +280,16 @@ test('Gate 3: st-mcp registers exact 53 orthogonal tools with <=80 char summarie
 });
 
 // ---------------------------------------------------------------------------
-// Gate 4: Standalone 19-doc nora/st-kb, zero-middleware nora-st-wiki, 4 flat skills & hygiene
+// Gate 4: Standalone 20-doc nora/st-kb, zero-middleware nora-st-wiki, 4 flat skills & hygiene
 // ---------------------------------------------------------------------------
-test('Gate 4: standalone 19-doc nora/st-kb, 4 orthogonal flat skills, zero-middleware wiki, and host hygiene disables', () => {
+test('Gate 4: standalone 20-doc nora/st-kb, 4 orthogonal flat skills, zero-middleware wiki, and host hygiene disables', () => {
   const stKbDir = path.join(ROOT, 'nora/st-kb');
   assert.ok(fs.existsSync(stKbDir), 'nora/st-kb/ must exist at top level');
   const kbFiles = fs.readdirSync(stKbDir).filter(name => name.endsWith('.md')).sort();
-  assert.equal(kbFiles.length, 20, `nora/st-kb/ must have 19 numbered docs + README.md, got ${kbFiles.length}`);
+  assert.equal(kbFiles.length, 21, `nora/st-kb/ must have 20 numbered docs + README.md, got ${kbFiles.length}`);
   assert.ok(kbFiles.includes('README.md'));
   assert.ok(kbFiles.includes('19-nora-cloud-and-play.md'));
+  assert.ok(kbFiles.includes('20-advanced-preset-and-petals.md'));
 
   for (const name of kbFiles) {
     const content = fs.readFileSync(path.join(stKbDir, name), 'utf8');
@@ -346,5 +347,24 @@ test('Gate 4: standalone 19-doc nora/st-kb, 4 orthogonal flat skills, zero-middl
   assert.ok(
     layout.rules.some(([src, dst]) => src === 'nora/st-kb/' && dst === 'ops/st-kb/'),
     'tooling/source-layout.json must map nora/st-kb/ -> ops/st-kb/',
+  );
+
+  // Beta.20 skill alignment: Chinese no-card/preset triggers, SOUL-first handoff, Petals coordination & CardForge status-bar restraint
+  const tavernSkill = readText('nora/skills/creative/tavern/SKILL.md');
+  const tavernFrontmatter = tavernSkill.match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1] || '';
+  assert.ok(tavernFrontmatter.includes('还没卡'), 'tavern/SKILL.md description must include Chinese trigger 还没卡');
+  assert.ok(tavernFrontmatter.includes('.json'), 'tavern/SKILL.md description must include .json preset trigger');
+  assert.ok(tavernSkill.includes('AP · Petals Preset'), 'tavern/SKILL.md must coordinate AP · Petals Preset on API switch / dual status-bar check');
+  assert.ok(tavernSkill.includes('assumeToolSupport'), 'tavern/SKILL.md must guard assumeToolSupport for custom tool-single proxies');
+  assert.ok(tavernSkill.includes('tavern_helper'), 'tavern/SKILL.md must distinguish tavern_helper cards without floor-0 pre-seeded chats');
+
+  const cardforgeSkill = readText('nora/skills/creative/nora-cardforge/SKILL.md');
+  assert.ok(
+    !cardforgeSkill.includes('是否加轻量状态栏或绑定玩家自报的扮演姓名/身份'),
+    'nora-cardforge/SKILL.md step 1 must no longer routinely ask whether to add a lightweight status bar',
+  );
+  assert.ok(
+    cardforgeSkill.includes('status-bar'),
+    'nora-cardforge/SKILL.md must turn off Petals status-bar when authoring a custom card statusBar',
   );
 });

@@ -158,7 +158,7 @@ class FirstInstallJournal:
               'tavern-updates/installed.json',
               'tavern-updates/installed-manifest.json', 'tavern-updates/nora-system.json'}
     TAVERN |= {'tavern-state/native/default-user/extensions/' + name for name in
-        ('JS-Slash-Runner', 'ST-Prompt-Template', 'nora-mvu', 'nora-ui', 'nora-ledger', 'nora-shell', 'nora-character-status')}
+        ('JS-Slash-Runner', 'ST-Prompt-Template', 'advanced-preset', 'nora-mvu', 'nora-ui', 'nora-ledger', 'nora-shell', 'nora-character-status')}
     VANILLA_STATE = {'vanilla-st', 'vanilla-st-runtime', 'vanilla-st-mode.json'}
     STATE = {name.removeprefix('tavern-state/') for name in TAVERN if name.startswith('tavern-state/')}
     LEGACY_STATE = STATE - VANILLA_STATE

@@ -60,6 +60,7 @@ def build_first_install_release(release_dir: Path, *, include_vanilla_st: bool =
         "app/story_profile_runtime/manifest.json": b'{"schema":1}\n',
         "app/native-extensions/JS-Slash-Runner-vanilla/manifest.json": json.dumps({"display_name": "JS-Slash-Runner", "js": "index.js"}).encode("utf-8"),
         "app/native-extensions/ST-Prompt-Template/manifest.json": json.dumps({"display_name": "ST-Prompt-Template", "js": "index.js"}).encode("utf-8"),
+        "app/native-extensions/advanced-preset/manifest.json": json.dumps({"display_name": "Advanced Preset", "js": "dist/index.js", "auto_update": False}).encode("utf-8"),
     }
     ops_files = {}
     for top_file in sorted((ROOT / "ops").iterdir()):
@@ -203,8 +204,19 @@ class VanillaStFirstInstallTests(unittest.TestCase):
             user_dir = home / "tavern-state/vanilla-st/default-user"
             self.assertTrue((user_dir / "extensions/JS-Slash-Runner/manifest.json").is_file())
             self.assertTrue((user_dir / "extensions/ST-Prompt-Template/manifest.json").is_file())
+            self.assertTrue((user_dir / "extensions/advanced-preset/manifest.json").is_file())
             self.assertTrue((user_dir / "themes/Nora Mobile Comfort.json").is_file())
+            self.assertTrue((user_dir / "OpenAI Settings/AP · Petals Preset.json").is_file())
             self.assertFalse((user_dir / "OpenAI Settings/Nora-CN-RP-Default.json").exists())
+            st_settings = json.loads((user_dir / "settings.json").read_text(encoding="utf-8"))
+            self.assertEqual(st_settings["oai_settings"]["preset_settings_openai"], "AP · Petals Preset")
+            self.assertEqual(
+                st_settings["extension_settings"]["advancedPreset"]["presets"]["petals"]["active"],
+                {
+                    "ref": {"kind": "recommended", "id": "deepseek-tool"},
+                    "diff": {"connection": {"assumeToolSupport": True}},
+                },
+            )
             st_cfg = yaml.safe_load((home / "tavern-state/vanilla-st-runtime/config.yaml").read_text(encoding="utf-8"))
             self.assertEqual(st_cfg["port"], 8000)
             self.assertFalse(st_cfg["extensions"]["autoUpdate"])

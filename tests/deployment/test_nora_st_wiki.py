@@ -1,4 +1,4 @@
-"""TDD tests for nora-st-wiki: zero iron-gate middleware, 19-doc standalone nora/st-kb, and L1/L2 progressive disclosure."""
+"""TDD tests for nora-st-wiki: zero iron-gate middleware, 20-doc standalone nora/st-kb, and L1/L2 progressive disclosure."""
 from __future__ import annotations
 
 import ast
@@ -67,12 +67,22 @@ REAL_PLAYER_BENCHMARK = (
 
 # 6 cloud & real-play queries that must hit 19-nora-cloud-and-play.md in 1 hop.
 CLOUD_AND_PLAY_BENCHMARK = (
-    ("酒馆网页首次打开加载慢 转圈 缓存 网络加速", ("19-nora-cloud-and-play.md",)),
+    ("酒馆网页首次打开加载慢 转圈 缓存 网络加速 开启魔法", ("19-nora-cloud-and-play.md",)),
     ("手机安全区 safe-area 虚拟按键 底部遮挡 nora-safe-bottom-override", ("19-nora-cloud-and-play.md",)),
     ("默认模型 csp 扣费 换更细腻的模型 推荐国内api milo", ("19-nora-cloud-and-play.md",)),
     ("手机发原图防压缩 重前端立绘不动 画面静止 怎么推进时间快进", ("19-nora-cloud-and-play.md",)),
     ("角色同名预设 自动切换 autoSelectPreset 连接档绑预设 选项框", ("19-nora-cloud-and-play.md",)),
     ("发消息一直转圈 整段蹦出 function_calling 伪流式 429 空回复", ("19-nora-cloud-and-play.md",)),
+)
+
+# 6 Advanced Preset & Petals v7 queries that must hit 20-advanced-preset-and-petals.md in 1 hop.
+PETALS_BENCHMARK = (
+    ("花瓣预设复述我的话 扩写改续写 防抢话", ("20-advanced-preset-and-petals.md",)),
+    ("花瓣文风 张爱玲 Kryos Eros", ("20-advanced-preset-and-petals.md",)),
+    ("花瓣切换 Claude Gemini 思维签名 400 assumeToolSupport", ("20-advanced-preset-and-petals.md",)),
+    ("输入框上方五个快捷按钮 小苍兰 @Freesia 支线 #if 冻结变量", ("20-advanced-preset-and-petals.md",)),
+    ("花瓣省 Token 事件摘要 我的模组", ("20-advanced-preset-and-petals.md",)),
+    ("花瓣预设 互斥组 显式置 false 状态栏 选项框 行内批注", ("20-advanced-preset-and-petals.md",)),
 )
 
 
@@ -202,16 +212,17 @@ class NoraStWikiPluginTests(unittest.TestCase):
         self.assertEqual(props["doc"].get("type"), "string")
         self.assertEqual(props["section"].get("type"), "string")
 
-    def test_standalone_19_doc_st_kb_slicing_and_zero_patch_tails(self):
+    def test_standalone_20_doc_st_kb_slicing_and_zero_patch_tails(self):
         self.assertTrue(self.real_st_kb.is_dir(), f"Standalone st-kb dir missing: {self.real_st_kb}")
         plugin, _, _ = self._register_handler("test_nora_st_wiki_slice")
         index = plugin._get_index(self.real_st_kb)
-        # 19 orthogonal docs slice into 100+ section cards; README.md stays out of regular cards
-        self.assertGreaterEqual(len(index.cards), 95)
+        # 20 orthogonal docs slice into 100+ section cards; README.md stays out of regular cards
+        self.assertGreaterEqual(len(index.cards), 100)
         files_indexed = {card.filename for card in index.cards}
         self.assertNotIn("README.md", files_indexed)
-        self.assertEqual(len(files_indexed), 19)
+        self.assertEqual(len(files_indexed), 20)
         self.assertIn("19-nora-cloud-and-play.md", files_indexed)
+        self.assertIn("20-advanced-preset-and-petals.md", files_indexed)
         for card in index.cards:
             self.assertTrue(card.breadcrumb.strip())
             self.assertTrue(card.body.strip())
@@ -228,10 +239,30 @@ class NoraStWikiPluginTests(unittest.TestCase):
         doc19 = (self.real_st_kb / "19-nora-cloud-and-play.md").read_text(encoding="utf-8")
         self.assertIn("默认原生开启", doc19)
         self.assertIn("无需", doc19)
+        self.assertIn("开启魔法", doc19)
         for jargon in ("写入覆写变量", "伪流式", "工具占位"):
             self.assertNotIn(jargon, doc19, f"19-nora-cloud-and-play.md must smooth engineering jargon {jargon!r}")
         for keyword in ("function_calling", "dummy", "--nora-safe-bottom-override"):
             self.assertIn(keyword, doc19, f"19-nora-cloud-and-play.md must keep BM25 retrieval keyword {keyword!r}")
+
+        doc20 = (self.real_st_kb / "20-advanced-preset-and-petals.md").read_text(encoding="utf-8")
+        for token in (
+            "AP · Petals Preset",
+            "deepseek-tool",
+            "assumeToolSupport",
+            "mode-expansion",
+            "mode-continuation",
+            "narrative-boundaries",
+            "style-kryos",
+            "style-eros",
+            "status-bar",
+            "freesia-comments",
+            "freezeVariables",
+            "event-synopsis",
+            "userModules",
+            "multiModel",
+        ):
+            self.assertIn(token, doc20, f"20-advanced-preset-and-petals.md must document {token!r}")
 
     def test_field_weighting_title_3x_bold_code_2_5x_over_body_1x(self):
         _, tool, _ = self._register_handler("test_nora_st_wiki_weights")
@@ -303,11 +334,11 @@ class NoraStWikiPluginTests(unittest.TestCase):
             self.assertNotIn("st-kb/99-test.md", after_del)
             self.assertIn("st-kb/01-ui.md", after_del)
 
-    def test_real_player_25_query_and_cloud_6_query_benchmarks_top3_accuracy(self):
+    def test_real_player_25_query_cloud_6_query_and_petals_6_query_benchmarks_top3_accuracy(self):
         _, tool, _ = self._register_handler("test_nora_st_wiki_benchmark")
         with mock.patch.dict(os.environ, {"NORA_ST_WIKI_DIR": str(self.real_st_kb)}):
             tool["handler"]({"query": "世界书"})
-            for query, expected_files in REAL_PLAYER_BENCHMARK + CLOUD_AND_PLAY_BENCHMARK:
+            for query, expected_files in REAL_PLAYER_BENCHMARK + CLOUD_AND_PLAY_BENCHMARK + PETALS_BENCHMARK:
                 with self.subTest(query=query, expected=expected_files):
                     t0 = time.perf_counter()
                     result = tool["handler"]({"query": query, "top_k": 3})
@@ -319,6 +350,10 @@ class NoraStWikiPluginTests(unittest.TestCase):
                         f"Expected one of {expected_files} in Top 3 for {query!r}, got:\n{result[:600]}",
                     )
                     self.assertLess(elapsed_ms, 200.0, f"Query {query!r} unexpectedly slow: {elapsed_ms:.1f}ms")
+
+            slow_boot = tool["handler"]({"query": "首次进馆打开慢 转圈 开启魔法", "top_k": 2})
+            self.assertIn("st-kb/19-nora-cloud-and-play.md", slow_boot)
+            self.assertIn("开启魔法", slow_boot)
 
     def test_l1_sibling_section_footer_and_l2_doc_section_progressive_disclosure(self):
         _, tool, _ = self._register_handler("test_nora_st_wiki_l1_l2")
@@ -341,15 +376,26 @@ class NoraStWikiPluginTests(unittest.TestCase):
             self.assertIn("插入位置", l2_sec)
             self.assertLessEqual(len(l2_sec), 4500)
 
-            # L2 works on 19-nora-cloud-and-play too
+            # L2 works on 19-nora-cloud-and-play and 20-advanced-preset-and-petals too
             l2_cloud = tool["handler"]({"doc": "19-nora-cloud-and-play", "section": "安全区"})
             self.assertIn("st-kb/19-nora-cloud-and-play.md", l2_cloud)
             self.assertIn("--nora-safe-bottom-override", l2_cloud)
             self.assertLessEqual(len(l2_cloud), 4500)
 
+            l2_petals_toc = tool["handler"]({"doc": "20-advanced-preset-and-petals"})
+            self.assertIn("20-advanced-preset-and-petals.md", l2_petals_toc)
+            self.assertIn("互斥组", l2_petals_toc)
+            self.assertLessEqual(len(l2_petals_toc), 1500)
+
+            l2_petals_sec = tool["handler"]({"doc": "20-advanced-preset-and-petals", "section": "互斥组"})
+            self.assertIn("st-kb/20-advanced-preset-and-petals.md", l2_petals_sec)
+            self.assertIn("mode-expansion", l2_petals_sec)
+            self.assertLessEqual(len(l2_petals_sec), 4500)
+
             # Unknown doc falls back gracefully with directory list
             l2_missing = tool["handler"]({"doc": "99-does-not-exist"})
             self.assertIn("19-nora-cloud-and-play", l2_missing)
+            self.assertIn("20-advanced-preset-and-petals", l2_missing)
 
     def test_summarize_beginner_pitfall_queries_hit_11_memory_section_1(self):
         _, tool, _ = self._register_handler("test_nora_st_wiki_summarize_pitfalls")
@@ -449,6 +495,7 @@ class NoraStWikiDeploymentIntegrationTests(unittest.TestCase):
         self.assertIn("ops/plugins/nora-st-wiki/__init__.py", release_src)
         self.assertIn("ops/plugins/nora-st-wiki/", release_src)
         self.assertIn("ops/st-kb/", release_src)
+        self.assertIn("ops/st-kb/20-advanced-preset-and-petals.md", release_src)
 
         recovery = _load_module(
             "test_st_wiki_recovery",

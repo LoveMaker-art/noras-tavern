@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import zlib from "node:zlib";
 
@@ -1409,12 +1412,13 @@ function runBootTelemetrySandbox(scriptJs, opts = {}) {
   };
 }
 
-test("two-stage progressive boot hint: 0~4.9s silent, 5s line 1, 12s line 2, migrates into late #loader, destroys permanently on ready, trilingual & zero banned words", () => {
+test("two-stage progressive boot hint: 0~3.9s silent, 4s line 1, 8s line 2 (0.82 alpha), migrates into late #loader, destroys permanently on ready, trilingual & zero banned words", () => {
   const { html, preStyleCss, telemetryJs } = extractBootTelemetryAssets();
   assert.ok(preStyleCss, "preloader style must exist");
   assert.ok(telemetryJs, "boot telemetry script must exist");
   assert.match(preStyleCss, /#nora-edge-boot-hint/);
   assert.match(preStyleCss, /pointer-events:\s*none/);
+  assert.match(preStyleCss, /\.nora-edge-hint-l2\{color:rgba\(255,255,255,0\.82\)\}/);
   assert.ok(!preStyleCss.includes(".mes_text"), "preloader style must never touch .mes_text");
   assert.ok(!telemetryJs.includes(".mes_text"), "boot script must never touch .mes_text");
   assert.doesNotMatch(html, /全局|梯子|VPN|翻墙|科学上网/i, "accelerated HTML must never contain banned network wording");
@@ -1425,21 +1429,21 @@ test("two-stage progressive boot hint: 0~4.9s silent, 5s line 1, 12s line 2, mig
       search: "?lang=zh",
       navigatorLanguage: "zh-CN",
       line1: "首次进馆正在缓存界面组件，完成后下次打开即秒进…",
-      line2: "酒馆位于海外云端，直连较慢时，建议开启海外网络加速后刷新",
+      line2: "酒馆位于海外云端，国内直连较慢时，建议开启魔法后刷新",
     },
     {
       label: "zh-TW",
       search: "?lang=zh-tw",
       navigatorLanguage: "zh-TW",
       line1: "首次進館正在快取介面組件，完成後下次打開即秒進…",
-      line2: "酒館位於海外雲端，直連較慢時，建議開啟海外網路加速後重新整理",
+      line2: "酒館位於海外雲端，直連較慢時，建議開啟魔法或切換網路後重新整理",
     },
     {
       label: "en",
       search: "?lang=en",
       navigatorLanguage: "en-US",
       line1: "Caching tavern assets on first visit — subsequent opens will load in seconds…",
-      line2: "Hosted on overseas cloud; if direct connection is slow, try a network accelerator and refresh",
+      line2: "Hosted on overseas cloud; if direct connection is slow, enable your proxy and refresh",
     },
   ];
 
@@ -1449,28 +1453,32 @@ test("two-stage progressive boot hint: 0~4.9s silent, 5s line 1, 12s line 2, mig
       navigatorLanguage: tc.navigatorLanguage,
     });
 
-    // 0~4.9s: zero intrusion
-    env.advance(4900);
-    assert.equal(env.document.getElementById("nora-edge-boot-hint"), null, `${tc.label}: no hint before 5s`);
+    // 0~3.9s: zero intrusion
+    env.advance(3900);
+    assert.equal(env.document.getElementById("nora-edge-boot-hint"), null, `${tc.label}: no hint before 4s`);
 
-    // >=5s: line 1 appears inside #preloader
+    // >=4s: line 1 appears inside #preloader
     env.advance(100);
-    const hint5 = env.document.getElementById("nora-edge-boot-hint");
-    assert.ok(hint5, `${tc.label}: #nora-edge-boot-hint must mount at 5s`);
-    assert.equal(hint5.parentNode, env.preloader, `${tc.label}: hint initially mounts inside #preloader`);
-    assert.equal(hint5.children.length, 1);
-    assert.equal(hint5.children[0].textContent, tc.line1);
+    const hint4 = env.document.getElementById("nora-edge-boot-hint");
+    assert.ok(hint4, `${tc.label}: #nora-edge-boot-hint must mount at 4s`);
+    assert.equal(hint4.parentNode, env.preloader, `${tc.label}: hint initially mounts inside #preloader`);
+    assert.equal(hint4.children.length, 1);
+    assert.equal(hint4.children[0].textContent, tc.line1);
 
     // Late <dialog id="loader"> mount: single hint node migrates seamlessly into #loader
-    env.advance(2000);
+    env.advance(1500);
     const loader = env.mountLoader();
     const hintAfterLoader = env.document.getElementById("nora-edge-boot-hint");
-    assert.equal(hintAfterLoader, hint5, `${tc.label}: must reuse single #nora-edge-boot-hint node`);
+    assert.equal(hintAfterLoader, hint4, `${tc.label}: must reuse single #nora-edge-boot-hint node`);
     assert.equal(hintAfterLoader.parentNode, loader, `${tc.label}: hint must migrate into late #loader`);
-    assert.ok(!env.preloader.children.includes(hint5), `${tc.label}: hint must no longer stay under #preloader`);
+    assert.ok(!env.preloader.children.includes(hint4), `${tc.label}: hint must no longer stay under #preloader`);
 
-    // >=12s: line 2 appends to the same hint node inside #loader
-    env.advance(5000);
+    // 7.9s: line 2 still not mounted
+    env.advance(2400);
+    assert.equal(hintAfterLoader.children.length, 1, `${tc.label}: line 2 must not appear before 8s`);
+
+    // >=8s: line 2 appends to the same hint node inside #loader
+    env.advance(100);
     assert.equal(hintAfterLoader.children.length, 2);
     assert.equal(hintAfterLoader.children[0].textContent, tc.line1);
     assert.equal(hintAfterLoader.children[1].textContent, tc.line2);
@@ -1487,23 +1495,23 @@ test("two-stage progressive boot hint: 0~4.9s silent, 5s line 1, 12s line 2, mig
     assert.equal(gameplayLoader.children.length, 0);
   }
 
-  // Fast boot (<5s): ready cancels 5s/12s timers so hint never appears
+  // Fast boot (<4s): ready cancels 4s/8s timers so hint never appears
   const fastEnv = runBootTelemetrySandbox(telemetryJs, { search: "?lang=zh" });
   fastEnv.advance(2000);
   fastEnv.hidePreloader();
   fastEnv.advance(20000);
   assert.equal(fastEnv.document.getElementById("nora-edge-boot-hint"), null, "fast boot must cancel boot hint timers permanently");
 
-  // Early #loader (<5s): still silent at 4.9s, then mounts directly inside #loader at 5s
+  // Early #loader (<4s): still silent at 3.9s, then mounts directly inside #loader at 4s
   const earlyLoaderEnv = runBootTelemetrySandbox(telemetryJs, { search: "?lang=zh" });
-  earlyLoaderEnv.advance(2500);
+  earlyLoaderEnv.advance(2000);
   const earlyLoader = earlyLoaderEnv.mountLoader();
-  earlyLoaderEnv.advance(2400);
-  assert.equal(earlyLoaderEnv.document.getElementById("nora-edge-boot-hint"), null, "no hint at 4.9s even with #loader mounted");
+  earlyLoaderEnv.advance(1900);
+  assert.equal(earlyLoaderEnv.document.getElementById("nora-edge-boot-hint"), null, "no hint at 3.9s even with #loader mounted");
   earlyLoaderEnv.advance(100);
   const hintDirect = earlyLoaderEnv.document.getElementById("nora-edge-boot-hint");
   assert.ok(hintDirect);
-  assert.equal(hintDirect.parentNode, earlyLoader, "hint mounts directly inside existing #loader at 5s");
+  assert.equal(hintDirect.parentNode, earlyLoader, "hint mounts directly inside existing #loader at 4s");
 });
 
 test("/lib.js edge precompressed cache: single-flight upstream gzip decode, immutable strong ETag, 304, and passthrough on query/auth/error", async () => {
@@ -1725,43 +1733,79 @@ test("third-party extension non-manifest assets hit mtime-fingerprinted ext-cach
   }
 });
 
-test("early idempotent SW registration triggers 300ms after window load (and stays once if ready fires too), and seedStaticCache skips duplicate /lib.js fetch when cached", async () => {
+test("SW registration at load+300ms sends zero SEED_STATIC, SEED_STATIC fires strictly 2000ms after #preloader hides, and seedStaticCache skips already-cached entries", async () => {
   const { telemetryJs, swJs, bundle } = extractBootTelemetryAssets();
   assert.ok(telemetryJs && swJs);
 
-  // Case A: window load fires while #preloader is still visible -> registers after 300ms, then ready fires -> still only 1 register call
+  const flushMicrotasks = async () => {
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+  };
+
+  // Case A: window load fires while #preloader is still visible -> registers SW at +300ms WITHOUT sending SEED_STATIC;
+  // SEED_STATIC fires ONLY 2000ms after #preloader hides (done === true).
   const envA = runBootTelemetrySandbox(telemetryJs, { search: "?lang=zh" });
   envA.dispatchWindowLoad();
   envA.advance(299);
   assert.equal(envA.swRegisterCalls.length, 0, "SW should wait 300ms after window load");
   envA.advance(1);
+  await flushMicrotasks();
   assert.equal(envA.swRegisterCalls.length, 1, "SW must register 300ms after window load even before preloader hides");
   assert.equal(envA.swRegisterCalls[0].swPath, "/nora-edge-sw.js");
-  envA.hidePreloader();
-  envA.advance(5000);
-  assert.equal(envA.swRegisterCalls.length, 1, "registerStaticSw must be strictly idempotent across load + ready");
+  assert.equal(envA.swPostMessages.length, 0, "window.load+300ms must NEVER send SEED_STATIC while #preloader is visible");
 
-  // Case B: ready fires BEFORE window load -> registers once and subsequent window load is a no-op
+  // Even after waiting 6s while #preloader is still visible, ZERO SEED_STATIC messages are posted
+  envA.advance(6000);
+  await flushMicrotasks();
+  assert.equal(envA.swPostMessages.length, 0, "SEED_STATIC must stay deferred until #preloader hides");
+
+  // Hide preloader -> done === true: still 0 at +1999ms, fires exactly once at +2000ms
+  envA.hidePreloader();
+  envA.advance(1999);
+  await flushMicrotasks();
+  assert.equal(envA.swRegisterCalls.length, 1, "registerStaticSw must be strictly idempotent across load + ready");
+  assert.equal(envA.swPostMessages.length, 0, "SEED_STATIC must wait full 2000ms after #preloader hides");
+
+  envA.advance(1);
+  await flushMicrotasks();
+  assert.equal(envA.swPostMessages.length, 1, "SEED_STATIC must fire at done + 2000ms");
+  assert.equal(envA.swPostMessages[0]?.type, "SEED_STATIC");
+
+  envA.advance(5000);
+  await flushMicrotasks();
+  assert.equal(envA.swPostMessages.length, 1, "SEED_STATIC must be sent only once");
+
+  // Case B: ready fires BEFORE window load -> registers once and sends SEED_STATIC at done + 2000ms; subsequent load is a no-op
   const envB = runBootTelemetrySandbox(telemetryJs, { search: "?lang=zh" });
   envB.hidePreloader();
   envB.advance(1500);
+  await flushMicrotasks();
   assert.equal(envB.swRegisterCalls.length, 1, "ready path must still register SW if load has not fired");
+  assert.equal(envB.swPostMessages.length, 0, "SEED_STATIC must not fire before done + 2000ms");
+  envB.advance(500);
+  await flushMicrotasks();
+  assert.equal(envB.swPostMessages.length, 1, "SEED_STATIC must fire at done + 2000ms");
   envB.dispatchWindowLoad();
-  envB.advance(1000);
+  envB.advance(3000);
+  await flushMicrotasks();
   assert.equal(envB.swRegisterCalls.length, 1, "subsequent window load must not re-register SW");
+  assert.equal(envB.swPostMessages.length, 1, "subsequent window load must not re-send SEED_STATIC");
 
-  // Case C: SW seedStaticCache skips fetch('/lib.js') when cache already contains '/lib.js'
-  async function runSwSeed({ preCachedLib }) {
+  // Case C: SW seedStaticCache skips BOTH already-cached sw-seed entries AND already-cached '/lib.js'
+  async function runSwSeed({ preCachedLib, preCachedScript = false }) {
     const store = new Map();
+    const putKeys = [];
     if (preCachedLib) {
       store.set("/lib.js", { ok: true, status: 200, cached: true });
+    }
+    if (preCachedScript) {
+      store.set("/script.js", { ok: true, status: 200, cached: true, original: true });
     }
     const fetchedUrls = [];
     const listeners = new Map();
     const waitPromises = [];
     const mockCache = {
       async match(key) { return store.has(key) ? store.get(key) : undefined; },
-      async put(key, val) { store.set(key, val); },
+      async put(key, val) { putKeys.push(key); store.set(key, val); },
     };
     const swSandbox = {
       URL,
@@ -1779,7 +1823,12 @@ test("early idempotent SW registration triggers 300ms after window load (and sta
           return {
             ok: true,
             status: 200,
-            json: async () => ({ entries: { "/script.js": { ct: "application/javascript", body: "console.log(1);" } } }),
+            json: async () => ({
+              entries: {
+                "/script.js": { ct: "application/javascript", body: "console.log('seeded');" },
+                "/scripts/utils.js": { ct: "application/javascript", body: "export const ok = true;" },
+              },
+            }),
           };
         }
         return { ok: true, status: 200 };
@@ -1799,17 +1848,130 @@ test("early idempotent SW registration triggers 300ms after window load (and sta
       waitUntil(p) { waitPromises.push(p); },
     });
     await Promise.all(waitPromises);
-    return { fetchedUrls, store };
+    return { fetchedUrls, store, putKeys };
   }
 
-  const preHit = await runSwSeed({ preCachedLib: true });
+  const preHit = await runSwSeed({ preCachedLib: true, preCachedScript: true });
   assert.ok(preHit.fetchedUrls.includes(bundle.swSeedPath));
   assert.ok(!preHit.fetchedUrls.includes("/lib.js"), "seedStaticCache must skip duplicate fetch('/lib.js') when already cached");
+  assert.ok(!preHit.putKeys.includes("/script.js"), "seedStaticCache must skip putting entries already cached during initial boot");
+  assert.equal(preHit.store.get("/script.js").original, true, "existing cached /script.js must be preserved");
+  assert.ok(preHit.putKeys.includes("/scripts/utils.js"), "seedStaticCache must still seed uncached entries");
   assert.ok(preHit.store.has("/__nora_edge/sw-seeded"));
 
-  const coldMiss = await runSwSeed({ preCachedLib: false });
+  const coldMiss = await runSwSeed({ preCachedLib: false, preCachedScript: false });
   assert.ok(coldMiss.fetchedUrls.includes("/lib.js"), "seedStaticCache must fetch '/lib.js' when not yet cached");
+  assert.ok(coldMiss.putKeys.includes("/script.js"));
   assert.ok(coldMiss.store.has("/lib.js"));
+});
+
+test("US-001 startup background /lib.js prewarm populates RAM cache and silently degrades on failure", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "st-edge-prewarm-lib-"));
+  let libHits = 0;
+  let shouldFail = true;
+  const libBody = `/* compiled lib.js */\nexport const ready = true;\n${"// lib-prewarm\n".repeat(120)}`;
+  const upstream = http.createServer((req, res) => {
+    if (req.url === "/lib.js") {
+      libHits += 1;
+      if (shouldFail) {
+        res.writeHead(503, { "Content-Type": "text/plain" });
+        res.end("warming");
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8" });
+      res.end(libBody);
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "text/plain" });
+    res.end("ok");
+  });
+  await new Promise((r) => upstream.listen(0, "127.0.0.1", r));
+  const upstreamPort = upstream.address().port;
+
+  let edgeServer;
+  try {
+    const { stRoot } = createFakeStTree(tmp, { version: "1.19.1" });
+    const edge = createEdgeProxyServer({ stRoot, upstreamPort, telemetry: false });
+    assert.equal(typeof edge.prewarmLibJs, "function", "createEdgeProxyServer must expose prewarmLibJs()");
+    edgeServer = edge.server;
+    await new Promise((r) => edgeServer.listen(0, "127.0.0.1", r));
+    const edgePort = edgeServer.address().port;
+
+    // 1. Failed prewarm degrades silently (returns null) without throwing or poisoning cache
+    const failedRes = await edge.prewarmLibJs();
+    assert.equal(failedRes, null);
+    assert.equal(libHits, 1);
+
+    // 2. Successful prewarm caches /lib.js in memory BEFORE any browser hits GET /lib.js
+    shouldFail = false;
+    const warmEntry = await edge.prewarmLibJs();
+    assert.ok(warmEntry && warmEntry.etag, "prewarmLibJs must return cached lib entry on 200");
+    assert.equal(libHits, 2);
+
+    // 3. First client GET /lib.js hits RAM cache directly with zero extra upstream requests
+    const clientRes = await httpRequest({ port: edgePort, reqPath: "/lib.js", headers: { "Accept-Encoding": "br" } });
+    assert.equal(clientRes.status, 200);
+    assert.equal(clientRes.headers["x-nora-edge"], "lib-cache");
+    assert.equal(clientRes.headers["content-encoding"], "br");
+    assert.equal(zlib.brotliDecompressSync(clientRes.body).toString("utf8"), libBody);
+    assert.equal(libHits, 2, "client request after prewarm must not hit upstream again");
+
+    // 4. End-to-end CLI startup: after waitForUpstreamReady(), proxy prewarms /lib.js automatically before any client connects
+    const cliRoot = path.join(tmp, "cli-st");
+    const { stRoot: cliStRoot } = createFakeStTree(cliRoot, { version: "1.19.1" });
+    const hitsFile = path.join(tmp, "cli-lib-hits.txt");
+    fs.writeFileSync(
+      path.join(cliStRoot, "server.js"),
+      [
+        "const fs = require('node:fs');",
+        "const http = require('node:http');",
+        "const args = process.argv.slice(2);",
+        "const port = Number(args[args.indexOf('--port') + 1]);",
+        `const hitsFile = ${JSON.stringify(hitsFile)};`,
+        "const body = '/* cli-lib */\\n' + 'x'.repeat(2048);",
+        "const srv = http.createServer((req, res) => {",
+        "  if (req.url === '/version') { res.writeHead(200); res.end('1.19.1'); return; }",
+        "  if (req.url === '/lib.js') { fs.appendFileSync(hitsFile, '1\\n'); res.writeHead(200, { 'Content-Type': 'application/javascript' }); res.end(body); return; }",
+        "  res.writeHead(200); res.end('ok');",
+        "});",
+        "srv.listen(port, '127.0.0.1');",
+        "process.on('SIGTERM', () => srv.close(() => process.exit(0)));",
+      ].join("\n"),
+    );
+    const cliPort = await new Promise((resolve, reject) => {
+      const s = net.createServer();
+      s.listen(0, "127.0.0.1", () => {
+        const p = s.address().port;
+        s.close(() => resolve(p));
+      });
+      s.on("error", reject);
+    });
+    const proxyScript = fileURLToPath(new URL("../../deployment/runtime/st-edge-proxy.mjs", import.meta.url));
+    const proc = spawn(
+      process.execPath,
+      [proxyScript, "--st-entry", path.join(cliStRoot, "server.js"), "--port", String(cliPort)],
+      { env: { ...process.env, NORA_TELEMETRY: "0", NORA_SKIP_DEFAULT_ST_API: "1" }, stdio: ["ignore", "pipe", "pipe"] },
+    );
+    try {
+      const deadline = Date.now() + 8000;
+      while (Date.now() < deadline && !fs.existsSync(hitsFile)) {
+        await new Promise((r) => setTimeout(r, 40));
+      }
+      assert.equal(fs.existsSync(hitsFile), true, "CLI startup must prewarm /lib.js in background after waitForUpstreamReady()");
+      const firstHit = await httpRequest({ port: cliPort, reqPath: "/lib.js", headers: { "Accept-Encoding": "br" } });
+      assert.equal(firstHit.status, 200);
+      assert.equal(firstHit.headers["x-nora-edge"], "lib-cache");
+      const totalUpstreamLibHits = fs.readFileSync(hitsFile, "utf8").trim().split("\n").filter(Boolean).length;
+      assert.equal(totalUpstreamLibHits, 1, "first browser /lib.js request should be served from startup prewarm cache");
+    } finally {
+      if (!proc.killed) proc.kill("SIGTERM");
+      await new Promise((resolve) => proc.once("exit", resolve));
+    }
+  } finally {
+    if (edgeServer) await new Promise((r) => edgeServer.close(r));
+    await new Promise((r) => upstream.close(r));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 test("Stage 1.1 passive reload pill: /__nora_edge/rev endpoint, Set-Cookie nora_mcp_rev, zero-polling cookieless iframe anchor, visibilitychange/focus pill & authEnabled passthrough", async () => {

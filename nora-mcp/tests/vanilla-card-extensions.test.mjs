@@ -193,6 +193,10 @@ test('US-003 Scene 3.2: st.extension.install stages in isolation, writes disable
         { code: 'NORA_EXTENSION_RESERVED_NAME' },
     );
     await assert.rejects(
+        plane.installExtension({ url: 'https://github.com/example/advanced-preset.git' }),
+        { code: 'NORA_EXTENSION_RESERVED_NAME' },
+    );
+    await assert.rejects(
         plane.installExtension({ url: 'https://github.com/example/nora-ui.git', confirm: true }),
         { code: 'NORA_EXTENSION_RESERVED_NAME' },
     );
