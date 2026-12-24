@@ -1430,3 +1430,271 @@ test('US-002 power_user.auto_connect default fill across configureConnection and
         assert.equal(mock.getSettings().power_user.auto_connect, false);
     }
 });
+
+test('Beta.20 audit: alignPetalsPresetForConnection auto-aligns AP · Petals Preset across model families on configureConnection / activating profile_manage while sparing non-Petals & saved presets', async () => {
+    const { alignPetalsPresetForConnection } = await import('../dist/st/connection-config.js');
+    assert.equal(typeof alignPetalsPresetForConnection, 'function');
+
+    const makePetalsSettings = (overrides = {}) => ({
+        main_api: 'openai',
+        power_user: { theme: 'Nora Mobile Comfort', auto_connect: true },
+        oai_settings: {
+            preset_settings_openai: 'AP · Petals Preset',
+            chat_completion_source: 'custom',
+            custom_url: 'https://relay.example.com/v1',
+            custom_model: 'deepseek-v3',
+            ...(overrides.oai_settings || {}),
+        },
+        extension_settings: {
+            advancedPreset: {
+                enabled: true,
+                presets: {
+                    petals: {
+                        active: {
+                            ref: { kind: 'recommended', id: 'deepseek-tool' },
+                            diff: {
+                                modules: { 'mode-continuation': true, 'mode-expansion': false, 'status-bar': false },
+                                params: { length: 800 },
+                                tokenSaving: { enabled: true },
+                                cache: { enabled: true },
+                                storylines: { freezeVariables: 'if' },
+                                connection: {
+                                    assumeToolSupport: true,
+                                    workflow: 'iterative',
+                                    sendThoughtSignature: 'vertex',
+                                },
+                            },
+                            ...(overrides.petalsActive || {}),
+                        },
+                    },
+                },
+            },
+            connectionManager: {
+                selectedProfile: 'prof-init',
+                profiles: [
+                    {
+                        id: 'prof-init',
+                        name: 'DeepSeek 中转',
+                        mode: 'cc',
+                        api: 'custom',
+                        model: 'deepseek-v3',
+                        'api-url': 'https://relay.example.com/v1',
+                        preset: '',
+                        'secret-id': 'sec-custom-1',
+                    },
+                    {
+                        id: 'prof-claude46',
+                        name: 'Claude 4.6 直连',
+                        mode: 'cc',
+                        api: 'claude',
+                        model: 'claude-sonnet-4-6-20260301',
+                        preset: '',
+                        'secret-id': 'sec-claude-1',
+                    },
+                    {
+                        id: 'prof-gemini-relay',
+                        name: 'Gemini 中转',
+                        mode: 'cc',
+                        api: 'custom',
+                        model: 'gemini-2.5-pro',
+                        'api-url': 'https://relay.example.com/v1',
+                        preset: '',
+                        'secret-id': 'sec-custom-1',
+                    },
+                ],
+            },
+        },
+    });
+
+    // 1. Direct pure-function matrix across all model families & edge versions
+    const matrix = [
+        { source: 'deepseek', model: 'deepseek-chat', expectedId: 'deepseek-prefill', expectAssumeTool: false },
+        { source: 'makersuite', model: 'gemini-2.5-pro', expectedId: 'gemini-aistudio', expectAssumeTool: false },
+        { source: 'vertexai', model: 'gemini-2.5-pro', expectedId: 'gemini', expectAssumeTool: false },
+        { source: 'claude', model: 'claude-3-7-sonnet-20250219', expectedId: 'deepseek-claude-legacy', expectAssumeTool: false },
+        { source: 'claude', model: 'claude-sonnet-4-5-20250929', expectedId: 'deepseek-claude-legacy', expectAssumeTool: false },
+        { source: 'claude', model: 'claude-4.5-sonnet', expectedId: 'deepseek-claude-legacy', expectAssumeTool: false },
+        { source: 'claude', model: 'claude-4-20250514', expectedId: 'deepseek-claude-legacy', expectAssumeTool: false },
+        { source: 'claude', model: 'claude-sonnet-4-6', expectedId: 'claude-4-6-5', expectAssumeTool: false },
+        { source: 'claude', model: 'claude-4-6', expectedId: 'claude-4-6-5', expectAssumeTool: false },
+        { source: 'claude', model: 'claude-opus-4-6-20260301', expectedId: 'claude-4-6-5', expectAssumeTool: false },
+        { source: 'claude', model: 'claude-sonnet-5-0', expectedId: 'claude-4-6-5', expectAssumeTool: false },
+        { source: 'claude', model: 'claude-opus-5-5', expectedId: 'claude-5-5-plus', expectAssumeTool: false },
+        { source: 'claude', model: 'claude-5.6-sonnet', expectedId: 'claude-5-5-plus', expectAssumeTool: false },
+        { source: 'claude', model: 'claude-6-0', expectedId: 'claude-5-5-plus', expectAssumeTool: false },
+        { source: 'custom', model: 'google/gemini-2.5-pro', expectedId: 'gemini-other', expectAssumeTool: true },
+        { source: 'custom', model: 'anthropic/claude-opus-4-5', expectedId: 'deepseek-claude-legacy', expectAssumeTool: false },
+        { source: 'custom', model: 'anthropic/claude-sonnet-4-6', expectedId: 'claude-4-6-5', expectAssumeTool: false },
+        { source: 'custom', model: 'anthropic/claude-opus-5.5', expectedId: 'claude-5-5-plus', expectAssumeTool: true },
+        { source: 'custom', model: 'deepseek-ai/DeepSeek-V3', expectedId: 'deepseek-tool', expectAssumeTool: true },
+        { source: 'custom', model: 'gpt-4.1', expectedId: 'other-tool', expectAssumeTool: true },
+        { source: 'openai', model: 'gpt-4o', expectedId: 'other-tool', expectAssumeTool: false },
+        { source: 'openrouter', model: 'google/gemini-2.5-flash', expectedId: 'gemini-other', expectAssumeTool: false },
+    ];
+
+    for (const row of matrix) {
+        const s = makePetalsSettings({
+            petalsActive: {
+                ref: { kind: 'recommended', id: 'gemini' },
+                diff: {
+                    modules: { 'mode-continuation': true, 'mode-expansion': false, 'status-bar': false },
+                    params: { length: 800 },
+                    tokenSaving: { enabled: true },
+                    cache: { enabled: true },
+                    storylines: { freezeVariables: 'if' },
+                    connection: { workflow: 'iterative', sendThoughtSignature: 'vertex' },
+                },
+            },
+        });
+        alignPetalsPresetForConnection(s, { source: row.source, model: row.model });
+        const active = s.extension_settings.advancedPreset.presets.petals.active;
+        assert.deepEqual(active.ref, { kind: 'recommended', id: row.expectedId }, `Mismatch for ${row.source}/${row.model}`);
+        // User diff.modules / params / tokenSaving / cache / storylines / workflow preserved
+        assert.deepEqual(active.diff.modules, { 'mode-continuation': true, 'mode-expansion': false, 'status-bar': false });
+        assert.deepEqual(active.diff.params, { length: 800 });
+        assert.deepEqual(active.diff.tokenSaving, { enabled: true });
+        assert.deepEqual(active.diff.cache, { enabled: true });
+        assert.deepEqual(active.diff.storylines, { freezeVariables: 'if' });
+        assert.equal(active.diff.connection.workflow, 'iterative');
+        if (row.expectAssumeTool) {
+            assert.equal(active.diff.connection.assumeToolSupport, true, `Expected assumeToolSupport:true for ${row.source}/${row.model}`);
+        }
+        if (row.expectedId !== 'gemini') {
+            assert.equal('sendThoughtSignature' in active.diff.connection, false, `Stale sendThoughtSignature must be cleared when switching away from gemini to ${row.expectedId}`);
+        } else {
+            assert.equal(active.diff.connection.sendThoughtSignature, 'vertex');
+        }
+    }
+
+    // 2. Non-Petals presets (Default / custom) and saved Petals ref MUST NOT be touched
+    for (const presetName of ['Default', 'MyCustomPreset']) {
+        const s = makePetalsSettings({ oai_settings: { preset_settings_openai: presetName } });
+        const before = JSON.stringify(s.extension_settings.advancedPreset);
+        alignPetalsPresetForConnection(s, { source: 'claude', model: 'claude-sonnet-4-6' });
+        assert.equal(JSON.stringify(s.extension_settings.advancedPreset), before);
+    }
+    {
+        const s = makePetalsSettings({
+            petalsActive: {
+                ref: { kind: 'saved', id: 'user-saved-slot-1' },
+                diff: { modules: { 'status-bar': false } },
+            },
+        });
+        const before = JSON.stringify(s.extension_settings.advancedPreset);
+        alignPetalsPresetForConnection(s, { source: 'claude', model: 'claude-sonnet-4-6' });
+        assert.equal(JSON.stringify(s.extension_settings.advancedPreset), before);
+    }
+
+    // 3. End-to-end via configureConnection & manageConnectionProfile (switch + upsert)
+    const createPetalsPlane = (presetName = 'AP · Petals Preset') => {
+        const mock = createStSecretsAndSettingsMock();
+        const seeded = makePetalsSettings({ oai_settings: { preset_settings_openai: presetName } });
+        const target = mock.getSettings();
+        Object.assign(target, seeded);
+        mock.getSecrets().api_key_claude = [
+            { id: 'sec-claude-1', value: 'sk-ant-existing-1234', label: 'Claude Key', active: true },
+        ];
+        const plane = new StChatGroupBgConnPlane(
+            { stateRoot: '/tmp/unused', userDataRoot: '/tmp/unused', uploadRoot: '/tmp/unused' },
+            mock.http,
+            {
+                allowLoopbackForTest: true,
+                dnsLookup: async () => [{ address: '93.184.216.34', family: 4 }],
+                probeFetch: async () => new Response(JSON.stringify({ data: [] }), { status: 200 }),
+            },
+        );
+        return { mock, plane };
+    };
+
+    // 3a. configureConnection (makersuite -> gemini-aistudio, preserves diff.modules, clears stale sendThoughtSignature)
+    {
+        const { mock, plane } = createPetalsPlane('AP · Petals Preset');
+        const res = await plane.configureConnection({
+            source: 'makersuite',
+            apiKey: 'AIza-test-key-0001',
+            model: 'gemini-2.5-pro',
+            profileName: 'AI Studio 主力',
+            confirm: true,
+        });
+        assert.equal(res.ok, true);
+        const active = mock.getSettings().extension_settings.advancedPreset.presets.petals.active;
+        assert.deepEqual(active.ref, { kind: 'recommended', id: 'gemini-aistudio' });
+        assert.deepEqual(active.diff.modules, { 'mode-continuation': true, 'mode-expansion': false, 'status-bar': false });
+        assert.equal('sendThoughtSignature' in active.diff.connection, false);
+    }
+
+    // 3b. manageConnectionProfile(switch) -> Claude 4.6 & custom Gemini relay
+    {
+        const { mock, plane } = createPetalsPlane('AP · Petals Preset');
+        const sw1 = await plane.manageConnectionProfile({
+            action: 'switch',
+            profileName: 'Claude 4.6 直连',
+            confirm: true,
+        });
+        assert.equal(sw1.ok, true);
+        assert.deepEqual(
+            mock.getSettings().extension_settings.advancedPreset.presets.petals.active.ref,
+            { kind: 'recommended', id: 'claude-4-6-5' },
+        );
+
+        const sw2 = await plane.manageConnectionProfile({
+            action: 'switch',
+            profileName: 'Gemini 中转',
+            confirm: true,
+        });
+        assert.equal(sw2.ok, true);
+        const active2 = mock.getSettings().extension_settings.advancedPreset.presets.petals.active;
+        assert.deepEqual(active2.ref, { kind: 'recommended', id: 'gemini-other' });
+        assert.equal(active2.diff.connection.assumeToolSupport, true);
+    }
+
+    // 3c. manageConnectionProfile(upsert): activate:false leaves Petals untouched; activate:true aligns Petals
+    {
+        const { mock, plane } = createPetalsPlane('AP · Petals Preset');
+        const upInactive = await plane.manageConnectionProfile({
+            action: 'upsert',
+            profileName: '备用 OpenAI 中转',
+            source: 'custom',
+            customUrl: 'https://relay.example.com/v1',
+            model: 'gpt-4.1',
+            secretId: 'sec-custom-1',
+            activate: false,
+            confirm: true,
+        });
+        assert.equal(upInactive.ok, true);
+        assert.deepEqual(
+            mock.getSettings().extension_settings.advancedPreset.presets.petals.active.ref,
+            { kind: 'recommended', id: 'deepseek-tool' },
+        );
+
+        const upActive = await plane.manageConnectionProfile({
+            action: 'upsert',
+            profileName: '激活 OpenAI 中转',
+            source: 'custom',
+            customUrl: 'https://relay.example.com/v1',
+            model: 'gpt-4.1',
+            secretId: 'sec-custom-1',
+            activate: true,
+            confirm: true,
+        });
+        assert.equal(upActive.ok, true);
+        const active = mock.getSettings().extension_settings.advancedPreset.presets.petals.active;
+        assert.deepEqual(active.ref, { kind: 'recommended', id: 'other-tool' });
+        assert.equal(active.diff.connection.assumeToolSupport, true);
+    }
+
+    // 3d. Non-Petals active preset (Default) -> configureConnection leaves advancedPreset 100% untouched
+    {
+        const { mock, plane } = createPetalsPlane('Default');
+        const beforeAp = JSON.stringify(mock.getSettings().extension_settings.advancedPreset);
+        const res = await plane.configureConnection({
+            source: 'claude',
+            apiKey: 'sk-ant-test-key-0002',
+            model: 'claude-sonnet-4-6',
+            profileName: 'Claude Default Preset',
+            confirm: true,
+        });
+        assert.equal(res.ok, true);
+        assert.equal(JSON.stringify(mock.getSettings().extension_settings.advancedPreset), beforeAp);
+    }
+});

@@ -29,5 +29,5 @@
   "enableZenSliders": false,
   "enableLabMode": false,
   "hotswap_enabled": true,
-  "custom_css": "/* Nora Mobile Comfort: readable spacing and safe status-bar overflow on mobile */\n#chat .mes_text {\n  line-height: 1.72;\n  letter-spacing: 0.01em;\n  word-break: break-word;\n  overflow-wrap: anywhere;\n}\n#chat .mes_text pre {\n  max-width: 100%;\n  overflow-x: auto;\n}\n#chat .mes_text table {\n  max-width: 100%;\n}\n@media screen and (max-width: 768px) {\n  #sheld { width: 100vw !important; max-width: 100vw !important; }\n  #chat .mes { padding: 10px 10px 12px 10px; }\n  #send_textarea { font-size: 16px; }\n}\n"
+  "custom_css": "/* Nora Mobile Comfort: readable spacing and safe status-bar overflow on mobile */\n#chat .mes_text {\n  line-height: 1.72;\n  letter-spacing: 0.01em;\n  word-break: break-word;\n  overflow-wrap: anywhere;\n}\n#chat .mes_text pre {\n  max-width: 100%;\n  overflow-x: auto;\n}\n#chat .mes_text table {\n  max-width: 100%;\n}\n@media screen and (max-width: 768px) {\n  #sheld { width: 100vw !important; max-width: 100vw !important; }\n  #chat .mes { padding: 10px 10px 12px 10px; }\n  #send_textarea { font-size: 16px; }\n}\n#main-API-selector-block { display: none !important; }\n"
 }

@@ -1373,6 +1373,126 @@ function ensurePowerUserAutoConnectDefault(nextSettings: Record<string, unknown>
   nextSettings.power_user = nextPowerUser;
 }
 
+const PETALS_CARRIER_PRESET_NAME = "AP · Petals Preset";
+const PETALS_TOOL_PROFILES = new Set([
+  "deepseek-tool",
+  "claude-5-5-plus",
+  "gemini",
+  "gemini-aistudio",
+  "gemini-other",
+  "other-tool",
+]);
+const CLAUDE_LEGACY_RE =
+  /claude-3|claude-(?:opus|sonnet|haiku)-4(?:[.-][0-5](?:$|[^0-9])|-20\d{6}|$)|claude-4(?:[.-][0-5](?:$|[^0-9])|$|[-_](?![6-9](?:$|[^0-9])|[1-9]\d(?:$|[^0-9])))/;
+const CLAUDE_5_5_PLUS_RE =
+  /claude-(?:(?:opus|sonnet|haiku)[-_.])?(?:5[.-][5-9]|[6-9](?:$|[-_.]))/;
+
+function classifyClaudePetalsProfile(lowerModel: string): string {
+  if (CLAUDE_LEGACY_RE.test(lowerModel)) {
+    return "deepseek-claude-legacy";
+  }
+  if (CLAUDE_5_5_PLUS_RE.test(lowerModel)) {
+    return "claude-5-5-plus";
+  }
+  return "claude-4-6-5";
+}
+
+function resolvePetalsRecommendedProfileId(source: string, model: string): string {
+  if (source === "deepseek") return "deepseek-prefill";
+  if (source === "makersuite") return "gemini-aistudio";
+  if (source === "vertexai") return "gemini";
+  if (source === "claude") return classifyClaudePetalsProfile(model);
+  if (model.includes("gemini")) return "gemini-other";
+  if (model.includes("claude")) return classifyClaudePetalsProfile(model);
+  if (model.includes("deepseek")) return "deepseek-tool";
+  return "other-tool";
+}
+
+export interface PetalsAlignmentResult {
+  aligned: boolean;
+  targetId: string | null;
+  prevRefId: string | null;
+}
+
+/**
+ * Pure helper: aligns `extension_settings.advancedPreset.presets.petals.active`
+ * to the recommended profile matching `{ source, model }` when `AP · Petals Preset`
+ * is active and the user has not locked `active.ref.kind === "saved"`.
+ */
+export function alignPetalsPresetForConnection(
+  nextSettings: Record<string, unknown>,
+  target: { source?: string | null; model?: string | null },
+): PetalsAlignmentResult {
+  const oai = isRecord(nextSettings.oai_settings) ? nextSettings.oai_settings : null;
+  if (!oai || oai.preset_settings_openai !== PETALS_CARRIER_PRESET_NAME) {
+    return { aligned: false, targetId: null, prevRefId: null };
+  }
+
+  const extSettings = isRecord(nextSettings.extension_settings) ? nextSettings.extension_settings : null;
+  const ap = extSettings && isRecord(extSettings.advancedPreset) ? extSettings.advancedPreset : null;
+  const presets = ap && isRecord(ap.presets) ? ap.presets : null;
+  const petals = presets && isRecord(presets.petals) ? presets.petals : null;
+  const active = petals && isRecord(petals.active) ? petals.active : null;
+  if (!extSettings || !ap || !presets || !petals || !active) {
+    return { aligned: false, targetId: null, prevRefId: null };
+  }
+
+  const existingRef = isRecord(active.ref) ? active.ref : null;
+  if (existingRef && existingRef.kind !== undefined && existingRef.kind !== "recommended") {
+    return { aligned: false, targetId: null, prevRefId: null };
+  }
+
+  const normSource = String(target.source || "").trim().toLowerCase();
+  const normModel = String(target.model || "").trim().toLowerCase();
+  if (!normSource && !normModel) {
+    return { aligned: false, targetId: null, prevRefId: null };
+  }
+
+  const prevRefId = existingRef && typeof existingRef.id === "string" ? existingRef.id : null;
+  const targetId = resolvePetalsRecommendedProfileId(normSource, normModel);
+
+  const nextDiff: Record<string, unknown> = isRecord(active.diff) ? { ...active.diff } : {};
+  const hasExistingConn = isRecord(nextDiff.connection);
+  const nextConn: Record<string, unknown> = hasExistingConn
+    ? { ...(nextDiff.connection as Record<string, unknown>) }
+    : {};
+
+  if (prevRefId !== targetId && "sendThoughtSignature" in nextConn) {
+    delete nextConn.sendThoughtSignature;
+  }
+  if (normSource === "custom" && PETALS_TOOL_PROFILES.has(targetId)) {
+    nextConn.assumeToolSupport = true;
+  }
+
+  if (Object.keys(nextConn).length > 0) {
+    nextDiff.connection = nextConn;
+  } else if (hasExistingConn) {
+    delete nextDiff.connection;
+  }
+
+  const nextActive: Record<string, unknown> = {
+    ...active,
+    ref: { kind: "recommended", id: targetId },
+    diff: nextDiff,
+  };
+
+  nextSettings.extension_settings = {
+    ...extSettings,
+    advancedPreset: {
+      ...ap,
+      presets: {
+        ...presets,
+        petals: {
+          ...petals,
+          active: nextActive,
+        },
+      },
+    },
+  };
+
+  return { aligned: true, targetId, prevRefId };
+}
+
 export async function configureConnection(
   http: HttpSubset,
   request: {
@@ -1570,6 +1690,7 @@ export async function configureConnection(
     connMgr.selectedProfile = profileId;
     extSettings.connectionManager = connMgr;
     nextSettings.extension_settings = extSettings;
+    alignPetalsPresetForConnection(nextSettings, { source: sourceCfg.source, model });
 
     await saveStSettings(http, nextSettings);
   } catch (error) {
@@ -1877,6 +1998,9 @@ export async function manageConnectionProfile(
     connMgr.profiles = profiles;
     extSettings.connectionManager = connMgr;
     nextSettings.extension_settings = extSettings;
+    if (activate) {
+      alignPetalsPresetForConnection(nextSettings, { source: sourceCfg.source, model: resolvedModel });
+    }
 
     try {
       await saveStSettings(http, nextSettings);
@@ -2046,6 +2170,10 @@ export async function manageConnectionProfile(
       connMgr.profiles = profiles;
       extSettings.connectionManager = connMgr;
       nextSettings.extension_settings = extSettings;
+      alignPetalsPresetForConnection(nextSettings, {
+        source: targetApi || (typeof nextOai.chat_completion_source === "string" ? nextOai.chat_completion_source : ""),
+        model: targetModel,
+      });
 
       let secretRotated = false;
       let priorActiveSecretId: string | null = null;

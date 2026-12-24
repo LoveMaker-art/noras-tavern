@@ -83,6 +83,8 @@ PETALS_BENCHMARK = (
     ("输入框上方五个快捷按钮 小苍兰 @Freesia 支线 #if 冻结变量", ("20-advanced-preset-and-petals.md",)),
     ("花瓣省 Token 事件摘要 我的模组", ("20-advanced-preset-and-petals.md",)),
     ("花瓣预设 互斥组 显式置 false 状态栏 选项框 行内批注", ("20-advanced-preset-and-petals.md",)),
+    ("花瓣预设 MVU 变量不更新 UpdateVariable", ("20-advanced-preset-and-petals.md",)),
+    ("花瓣预设玩 MVU 变量卡数值不更新 UpdateVariable", ("20-advanced-preset-and-petals.md",)),
 )
 
 
@@ -261,6 +263,10 @@ class NoraStWikiPluginTests(unittest.TestCase):
             "event-synopsis",
             "userModules",
             "multiModel",
+            "UpdateVariable",
+            "JSONPatch",
+            "plaintext",
+            "output-structure",
         ):
             self.assertIn(token, doc20, f"20-advanced-preset-and-petals.md must document {token!r}")
 
@@ -354,6 +360,11 @@ class NoraStWikiPluginTests(unittest.TestCase):
             slow_boot = tool["handler"]({"query": "首次进馆打开慢 转圈 开启魔法", "top_k": 2})
             self.assertIn("st-kb/19-nora-cloud-and-play.md", slow_boot)
             self.assertIn("开启魔法", slow_boot)
+
+            petals_mvu = tool["handler"]({"query": "花瓣预设 MVU 变量不更新 UpdateVariable", "top_k": 3})
+            self.assertIn("st-kb/20-advanced-preset-and-petals.md", petals_mvu)
+            self.assertIn("plaintext", petals_mvu)
+            self.assertIn("output-structure", petals_mvu)
 
     def test_l1_sibling_section_footer_and_l2_doc_section_progressive_disclosure(self):
         _, tool, _ = self._register_handler("test_nora_st_wiki_l1_l2")

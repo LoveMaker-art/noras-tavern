@@ -357,6 +357,8 @@ test('Gate 4: standalone 20-doc nora/st-kb, 4 orthogonal flat skills, zero-middl
   assert.ok(tavernSkill.includes('AP · Petals Preset'), 'tavern/SKILL.md must coordinate AP · Petals Preset on API switch / dual status-bar check');
   assert.ok(tavernSkill.includes('assumeToolSupport'), 'tavern/SKILL.md must guard assumeToolSupport for custom tool-single proxies');
   assert.ok(tavernSkill.includes('tavern_helper'), 'tavern/SKILL.md must distinguish tavern_helper cards without floor-0 pre-seeded chats');
+  assert.ok(tavernSkill.includes('UpdateVariable'), 'tavern/SKILL.md must cover MVU <UpdateVariable> compatibility under AP · Petals Preset');
+  assert.ok(tavernSkill.includes('plaintext') && tavernSkill.includes('output-structure'), 'tavern/SKILL.md must guide plaintext + output-structure for MVU UpdateVariable cards');
 
   const cardforgeSkill = readText('nora/skills/creative/nora-cardforge/SKILL.md');
   assert.ok(

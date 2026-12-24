@@ -253,6 +253,10 @@ _SYNONYM_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
         ("省token", "省 token", "tokensaving", "事件摘要", "synopsis", "粘性缓存", "我的模组", "usermodules", "插入锚点", "多模型", "multimodel", "字数策略", "叙述视角", "自定义禁词"),
         "tokenSaving 省Token event-synopsis userInput cache 粘性缓存 userModules 我的模组 插入锚点 multiModel 多模型 params lengthMode narrativePerson",
     ),
+    (
+        ("updatevariable", "jsonpatch", "变量不更新", "票数不更新"),
+        "advanced preset 花瓣预设 petals mvu magvarupdate updatevariable jsonpatch plaintext output-structure submit_workflow status-bar options",
+    ),
 )
 
 

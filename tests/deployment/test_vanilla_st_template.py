@@ -838,6 +838,90 @@ class VanillaStTemplateTests(unittest.TestCase):
         self.assertIs(carrier["show_thoughts"], False)
         self.assertIs(carrier["function_calling"], True)
 
+    def test_beta20_audit_context_tts_and_hide_legacy_main_api_selector(self):
+        """Beta.20 strict audit polish: Default context, System TTS (disabled), hide legacy #main-API-selector-block, zero overwrite on veteran custom_css."""
+        mod = load_template_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            st_src = self._extract_upstream_content_tree(root / "upstream")
+            src = root / "src"
+            for rel in (
+                "app/native-extensions/JS-Slash-Runner-vanilla",
+                "app/native-extensions/ST-Prompt-Template",
+                "app/native-extensions/advanced-preset",
+            ):
+                (src / rel).mkdir(parents=True, exist_ok=True)
+                (src / rel / "manifest.json").write_text('{"display_name":"ext","js":"index.js"}', encoding="utf-8")
+
+            # 1. Fresh blank install checks
+            fresh_data = root / "fresh-data"
+            report = mod.provision_vanilla_st_data(
+                fresh_data,
+                source_root=src,
+                st_source_dir=st_src,
+                port=8000,
+                config_path=root / "fresh-config.yaml",
+            )
+            self.assertTrue(report["ok"])
+            fresh_user = fresh_data / "default-user"
+            settings = json.loads((fresh_user / "settings.json").read_text(encoding="utf-8"))
+
+            upstream_ctx = json.loads(
+                (st_src / "default/content/presets/context/Default.json").read_text(encoding="utf-8")
+            )
+            ctx = settings["power_user"].get("context")
+            self.assertIsInstance(ctx, dict)
+            self.assertEqual(ctx.get("preset"), "Default")
+            self.assertIn("{{wiBefore}}", ctx.get("story_string", ""))
+            self.assertIn("{{wiAfter}}", ctx.get("story_string", ""))
+            for key, expected_val in upstream_ctx.items():
+                if key == "name":
+                    continue
+                self.assertEqual(ctx.get(key), expected_val, f"power_user.context.{key} must match upstream Default.json 1:1")
+
+            self.assertEqual(
+                settings["extension_settings"].get("tts"),
+                {"ttsEnabled": False, "currentProvider": "System"},
+            )
+            hide_rule = "#main-API-selector-block { display: none !important; }"
+            self.assertIn(hide_rule, settings["power_user"].get("custom_css", ""))
+
+            theme_data = json.loads((fresh_user / "themes/Nora Mobile Comfort.json").read_text(encoding="utf-8"))
+            self.assertIn(hide_rule, theme_data.get("custom_css", ""))
+
+            # 2. Veteran incremental upgrade must NEVER overwrite existing custom_css or theme file
+            vet_data = root / "veteran-data"
+            vet_user = vet_data / "default-user"
+            (vet_user / "themes").mkdir(parents=True, exist_ok=True)
+            vet_custom_css = "/* veteran user custom css */\n#chat { font-size: 18px; }\n"
+            vet_theme_content = json.dumps({"name": "Nora Mobile Comfort", "custom_css": "/* vet theme */\n"})
+            (vet_user / "themes/Nora Mobile Comfort.json").write_text(vet_theme_content, encoding="utf-8")
+            (vet_user / "settings.json").write_text(
+                json.dumps({
+                    "main_api": "openai",
+                    "power_user": {
+                        "theme": "Nora Mobile Comfort",
+                        "custom_css": vet_custom_css,
+                    },
+                    "oai_settings": {
+                        "preset_settings_openai": "Default",
+                    },
+                }),
+                encoding="utf-8",
+            )
+            vet_report = mod.provision_vanilla_st_data(
+                vet_data,
+                source_root=src,
+                st_source_dir=st_src,
+                port=8000,
+                config_path=root / "vet-config.yaml",
+                existing_mode="incremental",
+            )
+            self.assertTrue(vet_report["ok"])
+            vet_after = json.loads((vet_user / "settings.json").read_text(encoding="utf-8"))
+            self.assertEqual(vet_after["power_user"]["custom_css"], vet_custom_css)
+            self.assertEqual((vet_user / "themes/Nora Mobile Comfort.json").read_text(encoding="utf-8"), vet_theme_content)
+
 
 if __name__ == "__main__":
     unittest.main()

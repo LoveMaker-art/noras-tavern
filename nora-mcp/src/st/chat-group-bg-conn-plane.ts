@@ -25,6 +25,7 @@ import {
 } from "./st-helpers.js";
 import { extractTavernHelperVariables } from "./card-guide-extractor.js";
 import {
+  alignPetalsPresetForConnection,
   CHAT_COMPLETION_SOURCE_CONFIG,
   type ConnectionProbeOptions,
   configureConnection as configureStConnection,
@@ -1578,6 +1579,9 @@ export class StChatGroupBgConnPlane {
     }
 
     nextSettings.oai_settings = nextOai;
+    const activeModelKey = SOURCE_MODEL_KEY_MAP[effectiveSource] || "custom_model";
+    const activeModel = typeof nextOai[activeModelKey] === "string" ? String(nextOai[activeModelKey]) : "";
+    alignPetalsPresetForConnection(nextSettings, { source: effectiveSource, model: activeModel });
     await saveStSettings(this.http, nextSettings);
 
     const after = await this.getConnection();
