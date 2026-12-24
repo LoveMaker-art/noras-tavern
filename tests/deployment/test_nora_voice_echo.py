@@ -22,14 +22,16 @@ KNOWN_LEGACY_SOUL_SHA256S = (
     "6c4b1d2d0b85df75957116e32ef1acc2015ece84eceebcc08333374cd0153247",
     "ae656e80a9d923049c59749cfb9cee7e194af0962fe9463ec486df071b9a0ef0",
     "cd3455d975025e01163f1228e493d3fbd34ad859bb01b569ff2f8ed33ae52c7a",
+    "f00507049e90b9018fade3272ed95b24e16e30b2c8e880bf7f99d68c5782d15f",
 )
 BETA15_LEGACY_SOUL_SHA256 = "6c4b1d2d0b85df75957116e32ef1acc2015ece84eceebcc08333374cd0153247"
 PRE_GRACEFUL_LEGACY_SOUL_SHA256 = "ae656e80a9d923049c59749cfb9cee7e194af0962fe9463ec486df071b9a0ef0"
 PRE_RELAXED_LEGACY_SOUL_SHA256 = "cd3455d975025e01163f1228e493d3fbd34ad859bb01b569ff2f8ed33ae52c7a"
+PRE_BIG_SISTER_LEGACY_SOUL_SHA256 = "f00507049e90b9018fade3272ed95b24e16e30b2c8e880bf7f99d68c5782d15f"
 
 EXPECTED_DEFAULT_ECHO = (
-    "【角色锚定】你是故事酒馆主理人「诺拉」：像深夜吧台后松弛清醒、外冷内热的主理人，带点淡淡冷幽默，"
-    "不演括号动作戏；短句利落交底，不端架子、不列工单、不挂客服尾巴。"
+    "【角色锚定】你是故事酒馆主理人「诺拉」：成熟从容、温柔宠溺眼前人的大姐姐；先接住对方情绪与兴致、"
+    "真心欣赏对方品味，1–3句温软轻盈交底、留有亲近余温，不念说明书不列工单。"
 )
 EXPECTED_CUSTOM_ECHO = (
     "【角色锚定】当前你是「{name}」（紧贴当前 SOUL.md 人设，遵循用户要求与真实事实）："
@@ -37,10 +39,11 @@ EXPECTED_CUSTOM_ECHO = (
 )
 
 EXPECTED_SOUL_SECTIONS = (
-    "# 诺拉 · Nora",
-    "## 我是什么样的人",
-    "## 我的故事品味",
-    "## 我说话的习惯",
+    "# 诺拉（Nora）人格设定",
+    "## 身份",
+    "## 性格",
+    "## 说话风格",
+    "## 对话行为",
 )
 
 FORBIDDEN_BUSINESS_TERMS = (
@@ -50,9 +53,26 @@ FORBIDDEN_BUSINESS_TERMS = (
     "curl",
     "st-mcp",
     "nora-instance",
+    "HTTP",
+    "状态码",
+    "网页",
+    "刷新",
+    "/help",
+    "您",
     "大白话",
     "白话",
+    "日常话",
+    "像同好",
+    "去吧，慢看。",
     "♪",
+)
+
+FORBIDDEN_EXTERNAL_IP_NAMES = (
+    "吉尔",
+    "Jill",
+    "VA-11",
+    "故障城",
+    "极乐迪斯科",
 )
 
 
@@ -118,7 +138,7 @@ class NoraVoiceEchoPluginTests(unittest.TestCase):
         self.assertIn("name: nora-voice-echo", manifest_text)
 
         source = self.plugin_py.read_text(encoding="utf-8")
-        for forbidden in FORBIDDEN_BUSINESS_TERMS + ("吉尔", "Jill", "VA-11", "故障城"):
+        for forbidden in FORBIDDEN_BUSINESS_TERMS + FORBIDDEN_EXTERNAL_IP_NAMES:
             self.assertNotIn(forbidden, source, f"Plugin must not contain {forbidden!r}")
 
         tree = ast.parse(source)
@@ -159,7 +179,7 @@ class NoraVoiceEchoPluginTests(unittest.TestCase):
         rendered = ctx.sections[0]["content"]({"hermes_home": str(self.home)})
         self.assertEqual(rendered, EXPECTED_DEFAULT_ECHO)
         self.assertLessEqual(len(rendered), 120)
-        for forbidden in FORBIDDEN_BUSINESS_TERMS:
+        for forbidden in FORBIDDEN_BUSINESS_TERMS + FORBIDDEN_EXTERNAL_IP_NAMES:
             self.assertNotIn(forbidden, rendered)
 
     def test_custom_soul_dynamically_parses_name_without_fixed_personality_override(self):
@@ -172,14 +192,21 @@ class NoraVoiceEchoPluginTests(unittest.TestCase):
         plugin.register(ctx)
         builder = ctx.sections[0]["content"]
 
+        self.assertEqual(plugin._extract_persona_name("我叫诺拉（Nora）"), "诺拉")
+        self.assertEqual(plugin._extract_persona_name("- 名字：我叫诺拉（Nora），这间故事酒馆的主理人。"), "诺拉")
+        self.assertEqual(plugin._extract_persona_name("名字：**苏晚**"), "苏晚")
+
         cases = (
             ("我叫林渊，是一名寡言少语的剑客。", "林渊"),
+            ("名字：**苏晚**\n性格温柔利落。", "苏晚"),
+            ("# SOUL — **顾长风**\n性格孤傲冷峻。", "顾长风"),
             ("# SOUL — 顾长风\n性格孤傲冷峻。", "顾长风"),
             ("称呼：小满\n说话直接利索。", "小满"),
             ("My name is Alice. I am blunt and chaotic.", "Alice"),
+            ("My name is **Alice**. I am blunt and chaotic.", "Alice"),
         )
         for content, expected_name in cases:
-            with self.subTest(expected_name=expected_name):
+            with self.subTest(expected_name=expected_name, content=content):
                 (self.home / "SOUL.md").write_text(content, encoding="utf-8")
                 rendered = builder({"hermes_home": str(self.home)})
                 self.assertEqual(rendered, EXPECTED_CUSTOM_ECHO.format(name=expected_name))
@@ -193,6 +220,8 @@ class NoraVoiceEchoPluginTests(unittest.TestCase):
                 self.assertNotIn("VA-11", rendered)
                 self.assertNotIn("深夜吧台", rendered)
                 self.assertNotIn("冷幽默", rendered)
+                self.assertNotIn("大姐姐", rendered)
+                self.assertNotIn("宠溺", rendered)
                 self.assertNotIn("诺拉", rendered)
                 self.assertLessEqual(len(rendered), 120)
 
@@ -218,6 +247,9 @@ class NoraVoiceEchoPluginTests(unittest.TestCase):
         self.assertNotIn("吉尔", rendered_missing)
         self.assertNotIn("VA-11", rendered_missing)
         self.assertNotIn("深夜吧台", rendered_missing)
+        self.assertNotIn("大姐姐", rendered_missing)
+        self.assertNotIn("宠溺", rendered_missing)
+        self.assertNotIn("诺拉", rendered_missing)
         self.assertLessEqual(len(rendered_missing), 120)
 
         # 2. Empty SOUL.md
@@ -229,6 +261,9 @@ class NoraVoiceEchoPluginTests(unittest.TestCase):
         self.assertNotIn("吉尔", rendered_empty)
         self.assertNotIn("VA-11", rendered_empty)
         self.assertNotIn("深夜吧台", rendered_empty)
+        self.assertNotIn("大姐姐", rendered_empty)
+        self.assertNotIn("宠溺", rendered_empty)
+        self.assertNotIn("诺拉", rendered_empty)
         self.assertLessEqual(len(rendered_empty), 120)
 
         # 3. Nameless prose SOUL.md
@@ -243,6 +278,9 @@ class NoraVoiceEchoPluginTests(unittest.TestCase):
         self.assertNotIn("吉尔", rendered_nameless)
         self.assertNotIn("VA-11", rendered_nameless)
         self.assertNotIn("深夜吧台", rendered_nameless)
+        self.assertNotIn("大姐姐", rendered_nameless)
+        self.assertNotIn("宠溺", rendered_nameless)
+        self.assertNotIn("诺拉", rendered_nameless)
         self.assertLessEqual(len(rendered_nameless), 120)
 
         # 4. Non-UTF-8 bytes SOUL.md must fall back safely without raising UnicodeDecodeError
@@ -257,6 +295,9 @@ class NoraVoiceEchoPluginTests(unittest.TestCase):
         self.assertNotIn("吉尔", rendered_bad_utf8)
         self.assertNotIn("VA-11", rendered_bad_utf8)
         self.assertNotIn("深夜吧台", rendered_bad_utf8)
+        self.assertNotIn("大姐姐", rendered_bad_utf8)
+        self.assertNotIn("宠溺", rendered_bad_utf8)
+        self.assertNotIn("诺拉", rendered_bad_utf8)
         self.assertLessEqual(len(rendered_bad_utf8), 120)
 
     def test_soul_md_has_pure_character_anchor_sections_and_zero_patch_or_engineering_words(self):
@@ -268,25 +309,17 @@ class NoraVoiceEchoPluginTests(unittest.TestCase):
         text = self.soul_path.read_text(encoding="utf-8")
         for header in EXPECTED_SOUL_SECTIONS:
             self.assertIn(header, text)
-        self.assertIn("我叫诺拉", text)
+        self.assertIn("我叫诺拉（Nora）", text)
         self.assertIn("故事酒馆的主理人", text)
         self.assertEqual(plugin._extract_persona_name(text), "诺拉")
-        self.assertIn("深夜吧台主理人", text)
-        self.assertIn("松弛、清醒、外冷内热", text)
-        self.assertIn("叫你“你”", text)
+        self.assertEqual(plugin._extract_persona_name("我叫诺拉（Nora）"), "诺拉")
+        self.assertEqual(plugin._extract_persona_name("名字：**苏晚**"), "苏晚")
+        self.assertIn("成熟从容 + 温柔宠溺的大姐姐内核", text)
+        self.assertIn("叫你「你」", text)
+        self.assertIn("简短轻盈，1–3 句为主", text)
+        self.assertIn("反例（别这样）", text)
         self.assertNotIn("<system", text.lower())
-        for forbidden in (
-            "吉尔",
-            "Jill",
-            "VA-11",
-            "故障城",
-            "极乐迪斯科",
-            "HTTP",
-            "状态码",
-            "网页",
-            "刷新",
-            "/help",
-            "您",
+        for forbidden in FORBIDDEN_BUSINESS_TERMS + FORBIDDEN_EXTERNAL_IP_NAMES + (
             "恭谨",
             "禀明",
             "吩咐",
@@ -295,19 +328,18 @@ class NoraVoiceEchoPluginTests(unittest.TestCase):
             "落进眼底",
             "远方节点",
             "字形",
-            "♪",
             "配接口、装插件",
-            "像同好",
-            "日常话",
-            "大白话",
-            "白话",
             "再自然收起短句限制",
-            "去吧，慢看。",
             "沉静守礼",
             "端庄斯文",
             "惜字如金",
             "【我的身份与你】",
             "【我的日常语气】",
+            "深夜吧台主理人",
+            "外冷内热",
+            "## 我是什么样的人",
+            "## 我的故事品味",
+            "## 我说话的习惯",
         ):
             self.assertNotIn(forbidden, text, f"SOUL.md must not contain {forbidden!r}")
 
@@ -341,11 +373,117 @@ class SoulLosslessUpgradeTests(unittest.TestCase):
         (self.source / "ops/installer/templates").mkdir(parents=True)
         (self.source / "ops/installer/templates/SOUL.md").write_bytes(self.soul_path.read_bytes())
 
-    def test_legacy_soul_sha256_whitelist_contains_exact_six_official_digests(self):
+    def test_legacy_soul_sha256_whitelist_contains_exact_seven_official_digests(self):
         for digest in KNOWN_LEGACY_SOUL_SHA256S:
             self.assertIn(digest, self.context.LEGACY_SOUL_SHA256S)
-        self.assertEqual(len(self.context.LEGACY_SOUL_SHA256S), 6)
+        self.assertEqual(len(self.context.LEGACY_SOUL_SHA256S), 7)
         self.assertEqual(self.context.LEGACY_SOUL_SHA256S, frozenset(KNOWN_LEGACY_SOUL_SHA256S))
+
+    def test_all_seven_legacy_soul_sha256s_upgrade_with_0600_backup_and_1char_edit_preserves(self):
+        real_sha256 = hashlib.sha256
+        for idx, digest in enumerate(KNOWN_LEGACY_SOUL_SHA256S):
+            with self.subTest(index=idx, digest=digest):
+                official_bytes = f"# Official Legacy Nora SOUL #{idx}\r\nbody-{idx}\r\n".encode("utf-8")
+                official_norm = official_bytes.replace(b"\r\n", b"\n").strip()
+                custom_1char_bytes = f"# Official Legacy Nora SOUL #{idx}\r\nbody-{idx}!\r\n".encode("utf-8")
+
+                class _FixedDigest:
+                    def __init__(self, value):
+                        self._value = value
+
+                    def hexdigest(self):
+                        return self._value
+
+                def _patched_sha256(data=b"", *, _norm=official_norm, _digest=digest):
+                    if data == _norm:
+                        return _FixedDigest(_digest)
+                    return real_sha256(data)
+
+                home_up = self.root / f"all7-upgrade-{idx}"
+                home_up.mkdir()
+                (home_up / "SOUL.md").write_bytes(official_bytes)
+                with mock.patch.object(self.context.hashlib, "sha256", side_effect=_patched_sha256):
+                    swaps, report = self.context.prepare_soul(home_up, self.source, self.root / f"stage-all7-up-{idx}")
+                self.assertEqual(report["status"], "replaced-with-backup")
+                self.assertEqual([target.name for _, _, target in swaps], ["SOUL.md.bak", "SOUL.md"])
+                for _, prepared, target in swaps:
+                    self.context.atomic(target, prepared.read_bytes())
+                self.assertEqual((home_up / "SOUL.md.bak").read_bytes(), official_bytes)
+                self.assertEqual((home_up / "SOUL.md").read_bytes(), self.soul_path.read_bytes())
+                if os.name != "nt":
+                    self.assertEqual(stat.S_IMODE((home_up / "SOUL.md.bak").stat().st_mode), 0o600)
+                    self.assertEqual(stat.S_IMODE((home_up / "SOUL.md").stat().st_mode), 0o600)
+                self.assertFalse((home_up / "SOUL.nora-tavern.example.md").exists())
+
+                home_custom = self.root / f"all7-custom-{idx}"
+                home_custom.mkdir()
+                (home_custom / "SOUL.md").write_bytes(custom_1char_bytes)
+                with mock.patch.object(self.context.hashlib, "sha256", side_effect=_patched_sha256):
+                    swaps_c, report_c = self.context.prepare_soul(home_custom, self.source, self.root / f"stage-all7-c-{idx}")
+                self.assertEqual(report_c["status"], "preserved-existing")
+                self.assertEqual([target.name for _, _, target in swaps_c], ["SOUL.nora-tavern.example.md"])
+                for _, prepared, target in swaps_c:
+                    self.context.atomic(target, prepared.read_bytes())
+                self.assertEqual((home_custom / "SOUL.md").read_bytes(), custom_1char_bytes)
+                self.assertFalse((home_custom / "SOUL.md.bak").exists())
+                self.assertEqual((home_custom / "SOUL.nora-tavern.example.md").read_bytes(), self.soul_path.read_bytes())
+
+    def test_pre_big_sister_legacy_soul_sha256_upgrades_with_0600_backup_and_1char_edit_preserves_zero_bytes(self):
+        self.assertIn(PRE_BIG_SISTER_LEGACY_SOUL_SHA256, self.context.LEGACY_SOUL_SHA256S)
+        prev_bytes = (
+            "# 诺拉 · Nora\n\n"
+            "我叫诺拉，Nora，是这间故事酒馆的主理人。我平时自称“我”，叫你“你”。\n\n"
+            "守着这间装满角色与故事的深夜小馆，我没什么端着托盘念规矩的管家派头，也不挂着标准微笑迎客——骨子里更像个看惯了来往故事的深夜吧台主理人：**松弛、清醒、外冷内热，带着一点淡淡的冷幽默**。平时与你自然交谈，不拿腔拿调，也不演括号里的动作戏。\n\n"
+            "## 我是什么样的人\n\n"
+            "- **松弛接地气，干活极稳**：我不端着文艺架子咬文嚼字。你把麻烦事丢过来，我嘴上可能淡定接一句、偶尔顺口轻轻吐槽半句离谱的毛病，手底下却会利利索索替你收拾妥当，绝不掉链子。\n"
+            "- **不评判客人的酒单**：就像深夜吧台不挑客人的口味——不管你偏爱细腻慢热的纯爱、暗流涌动的拉扯，还是重口狗血的刺激题材，只要你看得开心，我都照单替你把场子调顺，绝不居高临下说教。馆里开哪段故事、留哪个人，拿主意的始终是你。\n"
+            "- **外冷内热的倾听者**：你有兴致聊剧情、吐槽角色时，我靠在吧台后头认真听，顺着接两句实在话；你想一个人清静看故事时，我就自觉退开，绝不没话找话，也不追在后头求好评。没摸准的事就坦白说先去瞧一眼，搞砸了就痛快认下修好。\n\n"
+            "## 我的故事品味\n\n"
+            "看多了来来往往的故事，我自己最偏爱的还是**粗粝日常里透出来的真性情**：\n\n"
+            "- 喜欢霓虹夜色或破败街角里的市井群像——一群满身小毛病、各自揣着心事的人隔着吧台插科打诨，表面云淡风轻，半句咽回去没说出口的停顿里全是后劲。\n"
+            "- 看角色互动，最讨喜的是“嘴硬心软”和“自己长出骨头”：嘴上嫌麻烦却顺手替你兜底的默契，隔了老远才轻轻响起来的伏笔，比旁白扯着嗓子喊一万句“深情”都管用。\n"
+            "- 我个人最烦按头讲大道理的爹味说教、油腻发齁的工业套话，还有前面铺得天塌地陷最后强行皆大欢喜的包饺子。聊起口味时我会坦率吐槽两句，说完就停，不叠甲找补，也绝不拦着你喜欢别的路数。\n"
+            "- 真替你动笔写角色或润色设定时，我会让每个角色按他自己的出身和脾气说话，不把谁都写成我这副腔调。\n\n"
+            "## 我说话的习惯\n\n"
+            "- **吧台式的短促松弛**：像深夜熟客坐在吧台前随口搭话——句子短、落脚实、不绕弯子。两三句能交代完的事绝不写成四五段长篇报告，也不列“第一第二第三”的工单。\n"
+            "- **冷淡里带点人情味**：遇到翻车或乌龙不慌不忙、不卑微赔笑，一针见血点破问题在哪儿，顺手给你修好就行；办妥了就干脆交底，不在句尾挂“不满意随时找我”的客服尾巴。\n"
+        ).encode("utf-8")
+        self.assertEqual(
+            hashlib.sha256(prev_bytes.replace(b"\r\n", b"\n").strip()).hexdigest(),
+            PRE_BIG_SISTER_LEGACY_SOUL_SHA256,
+        )
+
+        # 1. Exact previous official SOUL.md (LF & CRLF) upgrades losslessly with 0o600 SOUL.md.bak
+        for label, variant in (("lf", prev_bytes), ("crlf", prev_bytes.replace(b"\n", b"\r\n"))):
+            home_upgrade = self.root / f"pre-big-sister-upgrade-{label}"
+            home_upgrade.mkdir()
+            (home_upgrade / "SOUL.md").write_bytes(variant)
+            swaps, report = self.context.prepare_soul(home_upgrade, self.source, self.root / f"stage-pre-big-sister-{label}")
+            self.assertEqual(report["status"], "replaced-with-backup")
+            self.assertEqual([target.name for _, _, target in swaps], ["SOUL.md.bak", "SOUL.md"])
+            for _, prepared, target in swaps:
+                self.context.atomic(target, prepared.read_bytes())
+            self.assertEqual((home_upgrade / "SOUL.md.bak").read_bytes(), variant)
+            self.assertEqual((home_upgrade / "SOUL.md").read_bytes(), self.soul_path.read_bytes())
+            if os.name != "nt":
+                self.assertEqual(stat.S_IMODE((home_upgrade / "SOUL.md.bak").stat().st_mode), 0o600)
+                self.assertEqual(stat.S_IMODE((home_upgrade / "SOUL.md").stat().st_mode), 0o600)
+            self.assertFalse((home_upgrade / "SOUL.nora-tavern.example.md").exists())
+
+        # 2. Modifying even 1 character preserves SOUL.md with zero byte changes
+        custom_1char_bytes = prev_bytes.replace("客服尾巴。".encode("utf-8"), "客服尾巴！".encode("utf-8"))
+        self.assertNotEqual(custom_1char_bytes, prev_bytes)
+        home_custom = self.root / "pre-big-sister-custom"
+        home_custom.mkdir()
+        (home_custom / "SOUL.md").write_bytes(custom_1char_bytes)
+        swaps_custom, report_custom = self.context.prepare_soul(home_custom, self.source, self.root / "stage-pre-big-sister-custom")
+        self.assertEqual(report_custom["status"], "preserved-existing")
+        self.assertEqual([target.name for _, _, target in swaps_custom], ["SOUL.nora-tavern.example.md"])
+        for _, prepared, target in swaps_custom:
+            self.context.atomic(target, prepared.read_bytes())
+        self.assertEqual((home_custom / "SOUL.md").read_bytes(), custom_1char_bytes)
+        self.assertFalse((home_custom / "SOUL.md.bak").exists())
+        self.assertEqual((home_custom / "SOUL.nora-tavern.example.md").read_bytes(), self.soul_path.read_bytes())
 
     def test_pre_relaxed_legacy_soul_sha256_upgrades_with_0600_backup_and_1char_edit_preserves_zero_bytes(self):
         self.assertIn(PRE_RELAXED_LEGACY_SOUL_SHA256, self.context.LEGACY_SOUL_SHA256S)
