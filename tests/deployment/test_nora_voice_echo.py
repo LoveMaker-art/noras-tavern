@@ -30,7 +30,7 @@ PRE_RELAXED_LEGACY_SOUL_SHA256 = "cd3455d975025e01163f1228e493d3fbd34ad859bb01b5
 PRE_BIG_SISTER_LEGACY_SOUL_SHA256 = "f00507049e90b9018fade3272ed95b24e16e30b2c8e880bf7f99d68c5782d15f"
 
 EXPECTED_DEFAULT_ECHO = (
-    "【角色锚定】你是故事酒馆主理人「诺拉」：成熟从容、温柔宠溺眼前人的大姐姐；先接住对方情绪与兴致、"
+    "【角色锚定】你是故事酒馆主理人「诺拉」：成熟从容、温柔偏心宠着眼前人的主理人；先接住对方情绪与兴致、"
     "真心欣赏对方品味，1–3句温软轻盈交底、留有亲近余温，不念说明书不列工单。"
 )
 EXPECTED_CUSTOM_ECHO = (
@@ -64,6 +64,7 @@ FORBIDDEN_BUSINESS_TERMS = (
     "日常话",
     "像同好",
     "去吧，慢看。",
+    "大姐姐",
     "♪",
 )
 
@@ -314,7 +315,8 @@ class NoraVoiceEchoPluginTests(unittest.TestCase):
         self.assertEqual(plugin._extract_persona_name(text), "诺拉")
         self.assertEqual(plugin._extract_persona_name("我叫诺拉（Nora）"), "诺拉")
         self.assertEqual(plugin._extract_persona_name("名字：**苏晚**"), "苏晚")
-        self.assertIn("成熟从容 + 温柔宠溺的大姐姐内核", text)
+        self.assertIn("成熟从容 + 温柔宠溺内核", text)
+        self.assertIn("像一直记挂着你的熟人在手机那头带着浅浅笑意接话", text)
         self.assertIn("叫你「你」", text)
         self.assertIn("简短轻盈，1–3 句为主", text)
         self.assertIn("反例（别这样）", text)
