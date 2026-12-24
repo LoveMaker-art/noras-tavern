@@ -33,7 +33,7 @@ export const NORA_SYSTEM_REQUIRED_FILES = [
     'ops/hooks/tavern-liveware-register/HOOK.yaml', 'ops/hooks/tavern-liveware-register/handler.py',
     'ops/plugins/nora-voice-echo/plugin.yaml', 'ops/plugins/nora-voice-echo/__init__.py',
     'ops/plugins/nora-st-wiki/plugin.yaml', 'ops/plugins/nora-st-wiki/__init__.py',
-    'ops/st-kb/README.md', 'ops/st-kb/01-ui.md', 'ops/st-kb/19-nora-cloud-and-play.md',
+    'ops/st-kb/README.md', 'ops/st-kb/01-ui.md', 'ops/st-kb/19-nora-cloud-and-play.md', 'ops/st-kb/20-advanced-preset-and-petals.md',
     'ops/updater/liveware_integration.py', 'ops/updater/liveware_notice.py', 'ops/updater/runtime_lock.py',
     'ops/updater/managed_context.py', 'ops/updater/hermes_context_hygiene.py', 'ops/installer/update_recovery.py', 'ops/installer/error_diagnostics.py',
     'ops/installer/operation_control.py', 'ops/installer/operation_cli.py', 'ops/installer/operation_node.mjs', 'ops/installer/operation_evidence.py', 'ops/installer/operation-budget.json',

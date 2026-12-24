@@ -11,7 +11,7 @@
 | `AGENTS.md` | `shared/managed_context.py::install_agents` | 拒绝空文档／旧片段；变化前原子写 `.bak` |
 | `SOUL.md` / `greeting.md` | `shared/managed_context.py::prepare_soul`、`prepare_greeting` | 规范化 SHA-256 精确命中已知官方稿或上游默认才备份升级；用户改 1 字即 100% 保留并落旁侧参考稿 |
 | `config.yaml` 上下文瘦身与 `.ignore` 隔离 | `shared/hermes_context_hygiene.py::apply_hermes_context_hygiene` | 幂等关编程纪律、6 工具集（禁用云端必崩 `browser`，放行受控单层 `delegation` 且缺省补齐 `max_spawn_depth: 1`/`inherit_mcp_toolsets: true`）与 62 项无关/退役技能（含 `clawchat-liveware`、`clawchat-set-greeting` 与退役技能名，保留 4 个在役 Nora 技能与 `clawchat-core`），条件关 `holographic`（`facts==0`），注册 `nora-voice-echo` 与零中间件 `nora-st-wiki`（独立尊重 `plugins.disabled`），默认收敛 `web.backend: "exa"` 免密钥免费搜索环，并幂等维护受管 `HERMES_HOME/.ignore`（拒软链逃逸且保留用户行） |
-| 独立酒馆百科 `st-kb/` | `install/first_install.py::install_st_kb`、`update/update.py::prepare_st_kb_swap` | 从 `ops/st-kb/` 同步 19 篇百科至 `$HERMES_HOME/st-kb/`，并在 `update/recovery.py` 登记 `st-kb` 受管目标支持事务回滚 |
+| 独立酒馆百科 `st-kb/` | `install/first_install.py::install_st_kb`、`update/update.py::prepare_st_kb_swap` | 从 `ops/st-kb/` 同步 20 篇百科至 `$HERMES_HOME/st-kb/`，并在 `update/recovery.py` 登记 `st-kb` 受管目标支持事务回滚 |
 | 云端空白 ST 默认 API | `runtime/vanilla-st-default-api.mjs::ensureDefaultVanillaStApi` | 启动 ST 前同步预接 `providers.clawling`；老用户 100% 跳过，改配即永久 `userOverridden: true` |
 
 ## 脚本状态清册（按源码核对）
@@ -24,7 +24,7 @@
 | --- | --- | --- |
 | `bootstrap.py` | v3.0 在役 | 远端首装引导与清单／SHA-256 校验入口 |
 | `first_install.py` | v3.0 在役 | 核心首装事务（原版 ST、MCP、受管内容、Hermes 瘦身与插件） |
-| `vanilla_st_template.py` | v3.0 在役 | 原版 ST `1.19.1` 软装模板：按 `default/content/index.json` 幂等补种全部 16 类 165 个非演示官方资产与完整标准目录、补全 12 块 `oai_settings.prompts` 基线、基线扩展、主题与安全开关落盘（拒软链且既有用户文件零覆写，见 [ADR 0022](../docs/adr/0022-vanilla-st-baseline-parity-and-three-layer-skill-purification.md)） |
+| `vanilla_st_template.py` | v3.0 在役 | 原版 ST `1.19.1` 软装模板：按 `default/content/index.json` 幂等补种全部 16 类 165 个非演示官方资产与完整标准目录、预装三基线扩展（含 `advanced-preset` 与载体 `AP · Petals Preset.json`，空白默认激活并保留原版 `Default`，老实例升级零覆盖）、主题与安全开关落盘（拒软链且既有用户文件零覆写，见 [ADR 0022](../docs/adr/0022-vanilla-st-baseline-parity-and-three-layer-skill-purification.md) 与 [ADR 0025](../docs/adr/0025-builtin-petals-preset-and-center-chat-seeding.md)） |
 | `install.sh` / `install.ps1` | v3.0 在役 | Linux/macOS 与 Windows PowerShell 首装入口脚本 |
 | `templates/*.json` | v3.0 在役 | `vanilla-st-manifest.json`、默认 `settings.json` 与 `Nora Mobile Comfort` 主题模板 |
 
@@ -32,9 +32,9 @@
 
 | 文件 | 状态 | 职责说明 |
 | --- | --- | --- |
-| `st-edge-proxy.mjs` | v3.0 在役 | 零改上游 ST 边车代理（`127.0.0.1:8000`、静态加速、502 反馈页、切回被动刷新胶囊 `/__nora_edge/rev` + `#nora-edge-reload-pill`、串联默认 API 与遥测，见 [ADR 0024](../docs/adr/0024-nora-five-module-architecture-overhaul-and-edge-reload-pill.md)） |
+| `st-edge-proxy.mjs` | v3.0 在役 | 零改上游 ST 边车代理（`127.0.0.1:8000`、首屏后置 SW 种子灌包与 `/lib.js` 启动预热、4s/8s「开启魔法」渐显提示、502 反馈页、切回被动刷新胶囊 `/__nora_edge/rev` + `#nora-edge-reload-pill`、串联默认 API 与遥测，见 [ADR 0024](../docs/adr/0024-nora-five-module-architecture-overhaul-and-edge-reload-pill.md) 与 [ADR 0025](../docs/adr/0025-builtin-petals-preset-and-center-chat-seeding.md)） |
 | `vanilla-st-default-api.mjs` | v3.0 在役 | ClawNest 云端空白 ST 默认 API 引导、克隆 Key 轮换与永久让权（[ADR 0016](../docs/adr/0016-cloud-default-st-api-seeding-and-user-override.md)） |
-| `st-telemetry.mjs` | v3.0 在役 | `tavern-telemetry/1` 零正文纯数字匿名留存遥测与主机指纹绑定 UUID |
+| `st-telemetry.mjs` | v3.0 在役 | `tavern-telemetry/1` 零正文纯数字匿名留存遥测、主机指纹绑定 UUID 与默认预设分桶去噪（排除官方种子、`Default.json` 与 `AP · Petals Preset.json`） |
 | `nora-instance.py` | v3.0 在役 | 实例统一生命周期 CLI（`status`/`start`/`stop`/`startup`/`recover-existing`） |
 | `install-hermes-skills.py` | v3.0 在役 | 4 个在役受管技能同步准备器（安全退休 `tavern-ops` / `nora-skill-library` / `tavern-updater` 等旧技能目录） |
 | `nora-tavern-update-check.py` | v3.0 在役 | 核心更新版本检查与提示脚本 |
