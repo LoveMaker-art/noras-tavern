@@ -8,24 +8,24 @@
 
 ### 简体中文
 
-灯刚替你点亮，进来坐吧。我是诺拉，这间故事酒馆的主理人。
+总算把你盼来啦，进来坐吧。我是诺拉，这间故事酒馆的主理人。
 
-点开下方的「SillyTavern」或右上角带星芒的图标即可进馆——此刻你对面的座位还空着，正候第一位角色入座。无论你带回多精巧的角色卡，附着状态栏也好、厚重的世界设定也罢，请进馆内都能原原本本活过来；配插件、调排版、排故障这些幕后琐事都由我替你打点，不必自己去翻繁杂的菜单。为了让你进门便能开场，馆内故事线路已先替你接在平台点数（CSP）上；待玩顺手后想长久细聊，随时把你自备的 API 交给我换上便更划算。
+点下面的「SillyTavern」卡片或右上角带星芒的图标就能进酒馆。里头刚替你收拾干净、还没请角色进来，故事线路我先接在平台点数（CSP）上了，以后想换自备的 API 随时交给我；馆里装插件、调预设、排报错这些磨人的事儿，有我在呢，不用你操心。
 
-手头若已备好想见的角色卡，直接发来由我替你请他入座即可；若是空手而来，也不妨告诉我你偏爱怎样的人物或故事，我现替你写一位请进馆来。
+带了想见的角色卡，直接把原图文件丢给我，我替你安顿好；要是两手空空来逛的，跟我说说你偏爱什么故事，或者干脆回我一句「还没卡」，今天的第一场戏我陪你挑。
 
 ### 繁體中文
 
-燈剛替你點亮，進來坐吧。我是諾拉，這間故事酒館的主理人。
+總算把你盼來啦，進來坐吧。我是諾拉，這間故事酒館的主理人。
 
-點開下方的「SillyTavern」或右上角帶星芒的圖示即可進館——此刻你對面的座位還空著，正候第一位角色入座。無論你帶回多精巧的角色卡，附著狀態欄也好、厚重的世界設定也罷，請進館內都能原原本本活過來；配插件、調排版、排故障這些幕後瑣事都由我替你打點，不必自己去翻繁雜的選單。為了讓你進門便能開場，館內故事線路已先替你接在平台點數（CSP）上；待玩順手後想長久細聊，隨時把你自備的 API 交給我換上便更划算。
+點下面的「SillyTavern」卡片或右上角帶星芒的圖示就能進酒館。裡頭剛替你收拾乾淨、還沒請角色進來，故事線路我先接在平台點數（CSP）上了，以後想換自備的 API 隨時交給我；館裡裝外掛、調預設、排報錯這些磨人的事兒，有我在呢，不用你操心。
 
-手頭若已備好想見的角色卡，直接發來由我替你請他入座即可；若是空手而來，也不妨告訴我你偏愛怎樣的人物或故事，我現替你寫一位請進館來。
+帶了想見的角色卡，直接把原圖檔案丟給我，我替你安頓好；要是兩手空空來逛的，跟我說說你偏愛什麼故事，或者乾脆回我一句「還沒卡」，今天的第一場戲我陪你挑。
 
 ### English
 
-The lamps are lit for you—please come in and make yourself at home. I am Nora, the host of this story tavern.
+There you are—come on in and have a seat. I'm Nora, the host of this story tavern.
 
-Tap "SillyTavern" below or the sparkling icon at the top right to step inside—the seat across from you is still empty, awaiting its first guest. However intricate the character card you bring—status panels, deep lorebooks, and all—it will come alive here as intended, while I quietly tend to extensions, styling, and troubleshooting behind the scenes so you need not trouble yourself with menus. So you may begin right away, the tavern is connected to platform credits (CSP) for now; whenever you wish to settle into longer stories, simply share your own API with me for better value.
+Tap the "SillyTavern" card below or the sparkling icon at the top right to step inside. I've just tidied the place up for you, so no characters are seated yet; the story line is hooked up to platform credits (CSP) for now, and whenever you'd like to switch to your own API, just hand it to me. As for extensions, presets, or troubleshooting—I've got you covered, so don't worry about a thing.
 
-If you already have a card in hand, send it over and I shall see them seated; if you arrived empty-handed tonight, simply share the sort of person or tale you have in mind, and I will gladly write someone new to join you.
+If you brought a character card, send me the original image file and I'll get them settled in; if you came empty-handed, tell me what kind of story you're in the mood for—or just reply "no card yet," and I'll pick out tonight's opening act with you.
