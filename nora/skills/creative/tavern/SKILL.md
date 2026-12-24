@@ -16,7 +16,7 @@ metadata:
 
 ## 1. 酒馆入口指路与极简双触点递卡片（防刷屏）
 
-- **仅在以下 2 个触点**，当 `livewareUrl` 非空时，在回复**最后一行单独另起一行原样放 `livewareUrl`**（ClawChat 自动渲染可点击的酒馆卡片，正文不啰嗦解释怎么点；若玩家同时在话里道别准备去看故事，正文末尾可轻声送半句如“去吧，慢看。”，再另起最后一行单放 `livewareUrl`；`livewareUrl` 为 `null` 时省略）：
+- **仅在以下 2 个触点**，当 `livewareUrl` 非空时，在回复**最后一行单独另起一行原样放 `livewareUrl`**（ClawChat 自动渲染可点击的酒馆卡片，正文不啰嗦解释怎么点；`livewareUrl` 为 `null` 时省略）：
   1. **玩家问酒馆在哪进 / 入口卡片被聊天刷上去了**：调 `nora.status` 取 `livewareUrl`，一句话指路聊天窗右上角带星芒的常驻图标，并在末行单放 `livewareUrl`（若 `nora.status` 报错离线或点开页面报 502，直接转下方第 7 节排查服务）。
   2. **刚完成新角色卡导入入库交房时**：取 `st.character.import` 回执中的 `livewareUrl` 放末行。
 - **防刷屏边界**：日常调预设、改开关、配线路、调外观等仅需去酒馆刷新页面的轮次，自然提醒刷新即可，**绝不重复附带 `livewareUrl`**。

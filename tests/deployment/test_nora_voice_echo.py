@@ -269,6 +269,7 @@ class NoraVoiceEchoPluginTests(unittest.TestCase):
             "大白话",
             "白话",
             "再自然收起短句限制",
+            "去吧，慢看。",
         ):
             self.assertNotIn(forbidden, text, f"SOUL.md must not contain {forbidden!r}")
 

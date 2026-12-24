@@ -308,9 +308,38 @@ export class StChatGroupBgConnPlane {
       const { lines, hasTrailingNewline } = await this.readChatHeader(loc.fullPath);
       const nonEmptyLines = lines.filter((line) => line.trim().length > 0);
       const wantRemove = Math.max(1, Math.min(50, Math.floor(request.count ?? 2)));
-      // Always preserve line 0 (chat metadata header) and line 1 (opening greeting message)
-      const removableCount = Math.max(0, nonEmptyLines.length - 2);
+      // Preserve line 0 (chat metadata header). If line 1 is a user message (no character opening greeting),
+      // allow truncating down to line 0; otherwise preserve line 1 (opening greeting).
+      let line1IsUser = false;
+      if (nonEmptyLines.length >= 2) {
+        try {
+          const parsedLine1 = JSON.parse(nonEmptyLines[1]);
+          if (isRecord(parsedLine1) && parsedLine1.is_user === true) {
+            line1IsUser = true;
+          }
+        } catch {
+          // Conservatively fall back to preserving line 1 if line 1 is not valid JSON
+        }
+      }
+      const minPreservedLines = line1IsUser ? 1 : 2;
+      const removableCount = Math.max(0, nonEmptyLines.length - minPreservedLines);
       const removedCount = Math.min(wantRemove, removableCount);
+      const describeTailMessage = (
+        activeLines: string[],
+      ): { isUser: boolean; name: string; preview: string } | null => {
+        if (activeLines.length < 2) return null;
+        try {
+          const last = JSON.parse(activeLines[activeLines.length - 1]);
+          if (!isRecord(last)) return null;
+          return {
+            isUser: Boolean(last.is_user),
+            name: typeof last.name === "string" ? last.name : "",
+            preview: typeof last.mes === "string" ? last.mes.slice(0, 80) : "",
+          };
+        } catch {
+          return null;
+        }
+      };
       if (removedCount === 0) {
         return {
           ok: true,
@@ -322,6 +351,7 @@ export class StChatGroupBgConnPlane {
           chatFile: loc.fileName,
           removedCount: 0,
           remainingMessageCount: Math.max(0, nonEmptyLines.length - 1),
+          tailMessage: describeTailMessage(nonEmptyLines),
         };
       }
       const removedTail = nonEmptyLines.slice(nonEmptyLines.length - removedCount);
@@ -356,6 +386,7 @@ export class StChatGroupBgConnPlane {
         chatFile: loc.fileName,
         removedCount,
         remainingMessageCount: Math.max(0, rereadLines.length - 1),
+        tailMessage: describeTailMessage(rereadLines),
         preEditSnapshot,
       };
     }

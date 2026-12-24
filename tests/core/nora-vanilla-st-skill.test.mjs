@@ -161,6 +161,11 @@ test('Gate 1: nora/AGENTS.md <= 1,500 UTF-8 bytes and zero customer-service slog
       assert.ok(!content.includes(banned), `${relPath} must not contain voice-polluting token: ${banned}`);
     }
   }
+
+  for (const relPath of ['nora/SOUL.md', 'nora/skills/creative/tavern/SKILL.md']) {
+    const content = readText(relPath);
+    assert.ok(!content.includes('去吧，慢看。'), `${relPath} must not hardcode literal farewell catchphrase: 去吧，慢看。`);
+  }
 });
 
 // ---------------------------------------------------------------------------
