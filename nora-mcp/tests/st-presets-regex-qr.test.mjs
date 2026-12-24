@@ -802,3 +802,49 @@ test('inspectPreset reports accurate promptContentChars/enabled stats and summar
     assert.equal(emptyOrderRes.enabledPromptContentChars, 'ImplicitOn'.length);
     assert.deepEqual(emptyOrderRes.preset.prompt_order, []);
 });
+
+test('st.preset.save returns appliedPromptOrder receipt for explicit promptOrder and promptPatches.enabled toggles (including already-false no-op blocks)', async t => {
+    const mock = await createPresetMock(t);
+    const plane = new StPresetsRegexQrPlane({ userDataRoot: mock.userDataRoot }, mock.http);
+
+    // 1. promptOrder containing one already-false block (nsfw) and one flipped block (main: true -> false)
+    const savedOrder = await plane.savePreset({
+        name: 'Nora-CN-RP-Default',
+        apiId: 'openai',
+        promptOrder: [
+            { identifier: 'nsfw', enabled: false },
+            { identifier: 'main', enabled: false },
+            { identifier: 'nsfw', enabled: false },
+        ],
+        confirm: true,
+    });
+    assert.equal(savedOrder.ok, true);
+    assert.deepEqual(savedOrder.appliedPromptOrder, [
+        { identifier: 'nsfw', name: 'Auxiliary', beforeEnabled: false, enabled: false },
+        { identifier: 'main', name: 'Main Prompt', beforeEnabled: true, enabled: false },
+    ]);
+
+    // 2. promptPatches with enabled override also populates appliedPromptOrder
+    const savedPatch = await plane.savePreset({
+        name: 'Nora-CN-RP-Default',
+        apiId: 'openai',
+        promptPatches: [
+            { identifier: 'nsfw', enabled: true },
+        ],
+        confirm: true,
+    });
+    assert.equal(savedPatch.ok, true);
+    assert.deepEqual(savedPatch.appliedPromptOrder, [
+        { identifier: 'nsfw', name: 'Auxiliary', beforeEnabled: false, enabled: true },
+    ]);
+
+    // 3. Sampling-only save without promptOrder or promptPatches.enabled omits appliedPromptOrder
+    const savedSampling = await plane.savePreset({
+        name: 'Nora-CN-RP-Default',
+        apiId: 'openai',
+        sampling: { temperature: 0.85 },
+        confirm: true,
+    });
+    assert.equal(savedSampling.ok, true);
+    assert.equal('appliedPromptOrder' in savedSampling, false);
+});

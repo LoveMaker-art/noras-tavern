@@ -2220,6 +2220,66 @@ export class StPresetsRegexQrPlane {
       }
     }
 
+    let appliedPromptOrder: Array<{
+      identifier: string;
+      name: string | null;
+      beforeEnabled: boolean | null;
+      enabled: boolean | null;
+    }> | undefined;
+    const hasExplicitPromptOrder = (Array.isArray(request.promptOrder) && request.promptOrder.length > 0)
+      || patchEnabledOverrides.size > 0;
+    if (hasExplicitPromptOrder) {
+      const explicitOrderIds: string[] = [];
+      const seenExplicitOrderIds = new Set<string>();
+      if (Array.isArray(request.promptOrder)) {
+        for (const entry of request.promptOrder) {
+          const id = typeof entry.identifier === "string" ? entry.identifier : "";
+          if (id && !seenExplicitOrderIds.has(id)) {
+            seenExplicitOrderIds.add(id);
+            explicitOrderIds.push(id);
+          }
+        }
+      }
+      for (const id of patchEnabledOverrides.keys()) {
+        if (id && !seenExplicitOrderIds.has(id)) {
+          seenExplicitOrderIds.add(id);
+          explicitOrderIds.push(id);
+        }
+      }
+      if (explicitOrderIds.length > 0) {
+        const beforeActiveGroup = selectActivePromptOrderGroup(extractPromptOrderGroups(beforeBaseline.prompt_order));
+        const afterActiveGroup = selectActivePromptOrderGroup(extractPromptOrderGroups(verifyParsed.prompt_order));
+        const beforeEnabledMap = new Map<string, boolean>();
+        if (beforeActiveGroup) {
+          for (const entry of beforeActiveGroup.order) {
+            if (typeof entry.identifier === "string" && entry.identifier.length > 0) {
+              beforeEnabledMap.set(entry.identifier, entry.enabled === true);
+            }
+          }
+        }
+        const afterEnabledMap = new Map<string, boolean>();
+        if (afterActiveGroup) {
+          for (const entry of afterActiveGroup.order) {
+            if (typeof entry.identifier === "string" && entry.identifier.length > 0) {
+              afterEnabledMap.set(entry.identifier, entry.enabled === true);
+            }
+          }
+        }
+        const verifiedPromptNameMap = new Map<string, string>();
+        for (const p of verifiedPrompts) {
+          if (typeof p.identifier === "string" && p.identifier.length > 0 && typeof p.name === "string" && p.name.length > 0) {
+            verifiedPromptNameMap.set(p.identifier, p.name);
+          }
+        }
+        appliedPromptOrder = explicitOrderIds.map((identifier) => ({
+          identifier,
+          name: verifiedPromptNameMap.get(identifier) ?? null,
+          beforeEnabled: beforeEnabledMap.has(identifier) ? beforeEnabledMap.get(identifier)! : null,
+          enabled: afterEnabledMap.has(identifier) ? afterEnabledMap.get(identifier)! : null,
+        }));
+      }
+    }
+
     return {
       ok: true,
       saved: true,
@@ -2231,6 +2291,7 @@ export class StPresetsRegexQrPlane {
       ...(inheritedAllowlists ? { inheritedAllowlists } : {}),
       ...(presetRuntimeAllowed ? { presetRuntimeAllowed } : {}),
       ...(patchedPromptIds.length > 0 ? { promptPatchesApplied: patchedPromptIds } : {}),
+      ...(appliedPromptOrder ? { appliedPromptOrder } : {}),
       ...(presetRegexPatched ? { presetRegexPatched } : {}),
       ...(presetScriptPatched ? { presetScriptPatched } : {}),
       ...(removedExtensionKeys.length > 0 ? { removedExtensionKeys } : {}),

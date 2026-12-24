@@ -420,3 +420,109 @@ test('Regression: st.chat.manage rename and export with isGroup=true use group c
     assert.equal(mock.groups.get('1001').chat_id, '1001-renamed');
     assert.deepEqual(mock.groups.get('1001').chats, ['1001-renamed', '1001-older']);
 });
+
+test('st.chat.manage delete_tail preserves character greeting, allows clearing user-first chats to 0, and returns tailMessage receipt', async t => {
+    const mock = await createDomainMock(t);
+    const plane = new StChatGroupBgConnPlane(
+        { stateRoot: mock.root, userDataRoot: mock.userDataRoot, uploadRoot: mock.uploadRoot },
+        mock.http,
+    );
+
+    // (a) Line 1 is character opening greeting (is_user: false): truncates at most down to line 1
+    const greetingChat = path.join(mock.userDataRoot, 'chats', 'Alice', 'with-greeting.jsonl');
+    await fs.writeFile(greetingChat, [
+        JSON.stringify({ user_name: 'Player', character_name: 'Alice' }),
+        JSON.stringify({ name: 'Alice', is_user: false, mes: 'Welcome to the manor.' }),
+        JSON.stringify({ name: 'Player', is_user: true, mes: 'I step inside.' }),
+        JSON.stringify({ name: 'Alice', is_user: false, mes: 'The candles flicker.' }),
+    ].join('\n') + '\n');
+
+    const delGreetingTail = await plane.manageChat({
+        action: 'delete_tail',
+        avatar: 'Alice.png',
+        chatFile: 'with-greeting.jsonl',
+        count: 10,
+        confirm: true,
+    });
+    assert.equal(delGreetingTail.ok, true);
+    assert.equal(delGreetingTail.saved, true);
+    assert.equal(delGreetingTail.removedCount, 2);
+    assert.equal(delGreetingTail.remainingMessageCount, 1);
+    assert.deepEqual(delGreetingTail.tailMessage, {
+        isUser: false,
+        name: 'Alice',
+        preview: 'Welcome to the manor.',
+    });
+
+    // Calling delete_tail again when only opening greeting remains -> removedCount: 0 with tailMessage
+    const delGreetingNoop = await plane.manageChat({
+        action: 'delete_tail',
+        avatar: 'Alice.png',
+        chatFile: 'with-greeting.jsonl',
+        count: 2,
+        confirm: true,
+    });
+    assert.equal(delGreetingNoop.ok, true);
+    assert.equal(delGreetingNoop.saved, false);
+    assert.equal(delGreetingNoop.removedCount, 0);
+    assert.equal(delGreetingNoop.remainingMessageCount, 1);
+    assert.deepEqual(delGreetingNoop.tailMessage, {
+        isUser: false,
+        name: 'Alice',
+        preview: 'Welcome to the manor.',
+    });
+
+    // (b) Line 1 is a user message (is_user: true, no character opening greeting):
+    // partial delete returns tailMessage (isUser: true); full delete clears to remainingMessageCount === 0 & tailMessage === null
+    const userFirstChat = path.join(mock.userDataRoot, 'chats', 'Alice', 'user-first.jsonl');
+    const longUserMsg = 'U'.repeat(100);
+    await fs.writeFile(userFirstChat, [
+        JSON.stringify({ user_name: 'Player', character_name: 'Alice' }),
+        JSON.stringify({ name: 'Player', is_user: true, mes: longUserMsg }),
+        JSON.stringify({ name: 'Alice', is_user: false, mes: 'First reply.' }),
+    ].join('\n') + '\n');
+
+    const delPartial = await plane.manageChat({
+        action: 'delete_tail',
+        avatar: 'Alice.png',
+        chatFile: 'user-first.jsonl',
+        count: 1,
+        confirm: true,
+    });
+    assert.equal(delPartial.ok, true);
+    assert.equal(delPartial.saved, true);
+    assert.equal(delPartial.removedCount, 1);
+    assert.equal(delPartial.remainingMessageCount, 1);
+    assert.deepEqual(delPartial.tailMessage, {
+        isUser: true,
+        name: 'Player',
+        preview: longUserMsg.slice(0, 80),
+    });
+
+    const delAllUserFirst = await plane.manageChat({
+        action: 'delete_tail',
+        avatar: 'Alice.png',
+        chatFile: 'user-first.jsonl',
+        count: 2,
+        confirm: true,
+    });
+    assert.equal(delAllUserFirst.ok, true);
+    assert.equal(delAllUserFirst.saved, true);
+    assert.equal(delAllUserFirst.removedCount, 1);
+    assert.equal(delAllUserFirst.remainingMessageCount, 0);
+    assert.equal(delAllUserFirst.tailMessage, null);
+
+    // Calling delete_tail again on header-only chat -> removedCount: 0 & tailMessage: null
+    const delEmptyNoop = await plane.manageChat({
+        action: 'delete_tail',
+        avatar: 'Alice.png',
+        chatFile: 'user-first.jsonl',
+        count: 1,
+        confirm: true,
+    });
+    assert.equal(delEmptyNoop.ok, true);
+    assert.equal(delEmptyNoop.saved, false);
+    assert.equal(delEmptyNoop.removedCount, 0);
+    assert.equal(delEmptyNoop.remainingMessageCount, 0);
+    assert.equal(delEmptyNoop.tailMessage, null);
+});

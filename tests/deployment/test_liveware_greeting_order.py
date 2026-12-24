@@ -336,29 +336,37 @@ class GreetingTemplateTests(unittest.TestCase):
             body = prompt.split(heading, 1)[1].split("### ", 1)[0].strip()
             self.assertIn("SillyTavern", body)
             self.assertNotIn("Story Profile", body)
+            self.assertNotIn("♪", body)
             for forbidden_coord in ("最右名片", "左二插头", "左二插頭", "四格图标", "四格圖示", "top-right card icon", "2nd-left plug icon", "four-square"):
                 self.assertNotIn(forbidden_coord.lower(), body.lower())
             if language == "简体中文":
                 self.assertLessEqual(len(body), 330)
+                self.assertIn("右上角带星芒的图标", body)
                 self.assertIn("故事酒馆的主理人", body)
                 self.assertIn("对面的座位还空着", body)
                 self.assertIn("平台点数（CSP）", body)
                 self.assertIn("API", body)
-                self.assertTrue(body.endswith("？"))
+                self.assertIn("你", body)
+                self.assertNotIn("您", body)
+                self.assertTrue(body.endswith("。"))
             elif language == "繁體中文":
                 self.assertLessEqual(len(body), 330)
+                self.assertIn("右上角帶星芒的圖示", body)
                 self.assertIn("故事酒館的主理人", body)
                 self.assertIn("對面的座位還空著", body)
                 self.assertIn("平台點數（CSP）", body)
                 self.assertIn("API", body)
-                self.assertTrue(body.endswith("？"))
+                self.assertIn("你", body)
+                self.assertNotIn("您", body)
+                self.assertTrue(body.endswith("。"))
             else:
                 self.assertLessEqual(len(body), 920)
+                self.assertIn("sparkling icon", body.lower())
                 self.assertIn("story tavern", body.lower())
                 self.assertIn("empty", body.lower())
                 self.assertIn("CSP", body)
                 self.assertIn("API", body)
-                self.assertTrue(body.endswith("?"))
+                self.assertTrue(body.endswith("."))
         for retired in (
             "陈屿的苏州雨巷",
             "许清禾的厦门海风",
