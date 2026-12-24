@@ -1741,3 +1741,53 @@ test("regression(g): CLAWNEST_INSTANCE_ID deterministically derives RFC4122 UUID
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("US-004: scanAssetBuckets excludes official seed presets, Default.json, and AP · Petals Preset.json so blank installs report preset_bucket '0'", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "st-tel-preset-denoise-"));
+  try {
+    const userRoot = path.join(tmp, "default-user");
+    const stRoot = path.join(tmp, "sillytavern-vanilla");
+    for (const dir of ["OpenAI Settings", "TextGen Settings", "KoboldAI Settings", "NovelAI Settings", "presets"]) {
+      fs.mkdirSync(path.join(userRoot, dir), { recursive: true });
+    }
+    fs.mkdirSync(path.join(stRoot, "default", "content"), { recursive: true });
+
+    // Seed official ST 1.19.1 default presets + AP · Petals Preset.json
+    fs.writeFileSync(path.join(userRoot, "OpenAI Settings", "Default.json"), "{}");
+    fs.writeFileSync(path.join(userRoot, "OpenAI Settings", "AP · Petals Preset.json"), "{}");
+    fs.writeFileSync(path.join(userRoot, "TextGen Settings", "Default.json"), "{}");
+    fs.writeFileSync(path.join(userRoot, "TextGen Settings", "Deterministic.json"), "{}");
+    fs.writeFileSync(path.join(userRoot, "TextGen Settings", "Universal-Creative.json"), "{}");
+    fs.writeFileSync(path.join(userRoot, "KoboldAI Settings", "RecoveredRuins.json"), "{}");
+    fs.writeFileSync(path.join(userRoot, "NovelAI Settings", "Asper-Kayra.json"), "{}");
+    fs.writeFileSync(path.join(userRoot, "NovelAI Settings", "Erato-Golden Arrow.json"), "{}");
+
+    // 1. Even without stRoot, built-in official ST 1.19.1 seed presets + Default + AP · Petals Preset yield preset_bucket: "0"
+    const blankNoStRoot = await scanAssetBuckets(userRoot);
+    assert.deepEqual(blankNoStRoot, {
+      char_bucket: "0",
+      worldbook_bucket: "0",
+      preset_bucket: "0",
+      max_turns_bucket: "0",
+    });
+
+    // 2. Dynamic stRoot/default/content/index.json seed preset exclusion also suppresses future upstream seed files
+    fs.writeFileSync(
+      path.join(stRoot, "default", "content", "index.json"),
+      JSON.stringify([
+        { filename: "presets/openai/Default.json", type: "openai_preset" },
+        { filename: "presets/textgen/Upstream-Extra-Seed.json", type: "textgen_preset" },
+      ]),
+    );
+    fs.writeFileSync(path.join(userRoot, "TextGen Settings", "Upstream-Extra-Seed.json"), "{}");
+    const blankWithStRoot = await scanAssetBuckets(userRoot, { stRoot });
+    assert.equal(blankWithStRoot.preset_bucket, "0");
+
+    // 3. Adding any player-authored custom .json preset immediately flips preset_bucket to "1+"
+    fs.writeFileSync(path.join(userRoot, "OpenAI Settings", "My-Custom-RP.json"), "{}");
+    const withCustom = await scanAssetBuckets(userRoot, { stRoot });
+    assert.equal(withCustom.preset_bucket, "1+");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

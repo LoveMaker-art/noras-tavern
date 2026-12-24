@@ -285,6 +285,91 @@ def _fill_missing_defaults(existing: dict, defaults: dict) -> dict:
     return merged
 
 
+# Preset-bound oai_settings keys from the fresh-install Petals template that must NEVER be
+# injected into an already-initialized veteran settings.json whose active preset is not Petals.
+_PETALS_PRESET_BOUND_OAI_KEYS = frozenset({
+    "preset_settings_openai",
+    "extensions",
+    "prompts",
+    "prompt_order",
+    "temp_openai",
+    "freq_pen_openai",
+    "pres_pen_openai",
+    "top_p_openai",
+    "top_k_openai",
+    "top_a_openai",
+    "min_p_openai",
+    "repetition_penalty_openai",
+    "openai_max_context",
+    "openai_max_tokens",
+    "max_context_unlocked",
+    "stream_openai",
+    "names_behavior",
+    "send_if_empty",
+    "impersonation_prompt",
+    "new_chat_prompt",
+    "new_group_chat_prompt",
+    "new_example_chat_prompt",
+    "continue_nudge_prompt",
+    "wi_format",
+    "scenario_format",
+    "personality_format",
+    "group_nudge_prompt",
+    "assistant_prefill",
+    "assistant_impersonation",
+    "use_sysprompt",
+    "squash_system_messages",
+    "media_inlining",
+    "inline_image_quality",
+    "continue_prefill",
+    "continue_postfix",
+    "function_calling",
+    "tool_call_recurse_limit",
+    "show_thoughts",
+    "reasoning_effort",
+    "verbosity",
+    "enable_web_search",
+    "seed",
+    "n",
+})
+
+
+def _supplement_defaults_for_existing_settings(
+    template_settings: dict,
+    existing_settings: dict,
+    st_source_dir: str | Path | None = None,
+) -> dict:
+    """Build a non-destructive supplement template for an already-initialized veteran instance.
+
+    Never overwrites or hijacks a veteran user's active ``preset_settings_openai``, custom
+    sampling parameters, or ``oai_settings.extensions``. When upgrading a legacy minimal
+    ``settings.json`` lacking ``prompts``/``prompt_order``, fills upstream ST ``Default.json``
+    prompts if ``st_source_dir`` is available rather than injecting Petals carrier blocks.
+    """
+    safe_template = copy.deepcopy(template_settings)
+    existing_oai = existing_settings.get("oai_settings")
+    existing_preset = existing_oai.get("preset_settings_openai") if isinstance(existing_oai, dict) else None
+    template_preset = (template_settings.get("oai_settings") or {}).get("preset_settings_openai")
+    if existing_preset != template_preset:
+        tpl_oai = safe_template.get("oai_settings")
+        if isinstance(tpl_oai, dict):
+            for key in _PETALS_PRESET_BOUND_OAI_KEYS:
+                tpl_oai.pop(key, None)
+            if st_source_dir:
+                upstream_default = Path(st_source_dir).expanduser().resolve() / "default/content/presets/openai/Default.json"
+                if upstream_default.is_file() and not upstream_default.is_symlink():
+                    try:
+                        default_data = json.loads(upstream_default.read_text(encoding="utf-8"))
+                        if isinstance(default_data, dict):
+                            if isinstance(default_data.get("prompts"), list):
+                                tpl_oai["prompts"] = default_data["prompts"]
+                            if isinstance(default_data.get("prompt_order"), list):
+                                tpl_oai["prompt_order"] = default_data["prompt_order"]
+                    except Exception:
+                        pass
+    return safe_template
+
+
 def _has_legacy_nora_module_import(ext_dir: Path) -> bool:
     """Return True if an installed extension contains legacy 1.x `nora-module/` bare specifiers."""
     candidates: list[Path] = []
@@ -692,7 +777,12 @@ def provision_vanilla_st_data(
         existing_settings = json.loads(settings_path.read_text(encoding="utf-8"))
         if not isinstance(existing_settings, dict):
             raise RuntimeError(f"Existing settings.json is not a JSON object: {settings_path}")
-        final_settings = _fill_missing_defaults(existing_settings, template_settings)
+        supplement_template = _supplement_defaults_for_existing_settings(
+            template_settings,
+            existing_settings,
+            st_source_dir=st_source_dir,
+        )
+        final_settings = _fill_missing_defaults(existing_settings, supplement_template)
         settings_action = "supplemented"
     else:
         final_settings = copy.deepcopy(template_settings)

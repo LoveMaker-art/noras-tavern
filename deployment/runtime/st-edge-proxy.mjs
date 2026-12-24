@@ -81,7 +81,7 @@ body>#preloader::after{content:var(--nora-loading-label,"正在连接 SillyTaver
 body:has(#loader)>#preloader::before,body>#preloader.nora-st-loader-active::before,body:has(#loader)>#preloader::after,body>#preloader.nora-st-loader-active::after{display:none!important;animation:none!important}
 #nora-edge-boot-hint{position:fixed;left:50%;transform:translateX(-50%);bottom:max(16vh,calc(48px + env(safe-area-inset-bottom,0px)));width:min(340px,calc(100vw - 40px));display:flex;flex-direction:column;align-items:center;gap:6px;text-align:center;pointer-events:none;z-index:1000000;box-sizing:border-box}
 #nora-edge-boot-hint .nora-edge-hint-line{color:rgba(255,255,255,0.62);font:400 12px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;letter-spacing:0.01em;animation:noraEdgeHintIn .4s ease-out both}
-#nora-edge-boot-hint .nora-edge-hint-line.nora-edge-hint-l2{color:rgba(255,255,255,0.5)}
+#nora-edge-boot-hint .nora-edge-hint-line.nora-edge-hint-l2{color:rgba(255,255,255,0.82)}
 </style>`;
 
 // Lift SillyTavern mobile bottom safe-area support beyond upstream iOS-only (-webkit-touch-callout + body.PWA) rules
@@ -445,7 +445,7 @@ if(window.__noraEdgeTelemetryLoaded)return;window.__noraEdgeTelemetryLoaded=1;
 try{if(performance&&typeof performance.setResourceTimingBufferSize==="function")performance.setResourceTimingBufferSize(1000);}catch(e){}
 var sid=Math.random().toString(36).slice(2,10),t0=Date.now(),sent={},done=false,longTasks=[],apis=[],inflight={},errs=[];
 var bootCache={},bootExp=Date.now()+120000,bootActive=true;
-var bootHints=["首次进馆正在缓存界面组件，完成后下次打开即秒进…","酒馆位于海外云端，直连较慢时，建议开启海外网络加速后刷新"];
+var bootHints=["首次进馆正在缓存界面组件，完成后下次打开即秒进…","酒馆位于海外云端，国内直连较慢时，建议开启魔法后刷新"];
 var packPath=${packLiteral},cacheTag=${tagLiteral},packFiles=null,packMeta=null,packP=null,packHits=0,extPreloadsAdded=false,dclFired=false,preloadedSet={};
 var swInfo={supported:Boolean(navigator&&navigator.serviceWorker),controlled:Boolean(navigator&&navigator.serviceWorker&&navigator.serviceWorker.controller),registered:false,err:null};
 var READ_ONLY_POSTS={"/api/settings/get":1,"/api/secrets/read":1,"/api/characters/all":1,"/api/groups/all":1,"/api/backgrounds/all":1,"/api/backgrounds/folders":1,"/api/image-metadata/all":1,"/api/avatars/get":1,"/api/sd/comfy/workflows":1,"/api/speech/elevenlabs/voices":1,"/api/characters/get":1,"/api/chats/get":1,"/api/worldinfo/get":1,"/api/quick-replies/save":1,"/_liveware/usage":1,"/cdn-cgi/rum":1};
@@ -532,7 +532,7 @@ try{
       var isZhHant=effLang.indexOf("zh-tw")===0||effLang.indexOf("zh-hk")===0||effLang.indexOf("zh-mo")===0||effLang.indexOf("zh-hant")===0;
       var isZhHans=!isZhHant&&effLang.indexOf("zh")===0;
       var loadLbl=isZhHant?'"正在連接 SillyTavern…"':(isZhHans?'"正在连接 SillyTavern…"':'"Connecting to SillyTavern…"');
-      bootHints=isZhHant?["首次進館正在快取介面組件，完成後下次打開即秒進…","酒館位於海外雲端，直連較慢時，建議開啟海外網路加速後重新整理"]:(isZhHans?["首次进馆正在缓存界面组件，完成后下次打开即秒进…","酒馆位于海外云端，直连较慢时，建议开启海外网络加速后刷新"]:["Caching tavern assets on first visit — subsequent opens will load in seconds…","Hosted on overseas cloud; if direct connection is slow, try a network accelerator and refresh"]);
+      bootHints=isZhHant?["首次進館正在快取介面組件，完成後下次打開即秒進…","酒館位於海外雲端，直連較慢時，建議開啟魔法或切換網路後重新整理"]:(isZhHans?["首次进馆正在缓存界面组件，完成后下次打开即秒进…","酒馆位于海外云端，国内直连较慢时，建议开启魔法后刷新"]:["Caching tavern assets on first visit — subsequent opens will load in seconds…","Hosted on overseas cloud; if direct connection is slow, enable your proxy and refresh"]);
       document.documentElement.style.setProperty("--nora-loading-label",loadLbl);
       var rawLang=(localStorage.getItem("language")||navigator.language||"").toLowerCase().replace("_","-");
       if(rawLang&&rawLang!=="en"&&/^[a-z]{2}(?:-[a-z]{2,4})?$/.test(rawLang)){prefetchEntry("GET","/locales/"+rawLang+".json",null,{},true);}
@@ -693,7 +693,7 @@ function send(stage,readyMs){
   try{if(typeof ofetch==="function")ofetch("/__nora_edge/telemetry",{method:"POST",headers:{"Content-Type":"application/json"},body:body,keepalive:true});}catch(e){}
 }
 function isHidden(){var el=document.getElementById("preloader");if(!el)return true;if(el.style.display==="none"||el.hidden)return true;try{var cs=getComputedStyle(el);return cs.display==="none"||cs.visibility==="hidden"||parseFloat(cs.opacity)===0;}catch(e){return false;}}
-var seenPre=false,timer=null,obs=null,swRegisterStarted=false;
+var seenPre=false,timer=null,obs=null,swRegisterStarted=false,swSeedScheduled=false,swSeedSent=false;
 var hintStage=0,hintDone=Boolean(window.__noraEdgeBootHintDone),hintEl=null,hintT1=null,hintT2=null;
 function getBootHintHost(){
   var ldr=document.getElementById("loader");
@@ -755,22 +755,34 @@ function registerStaticSw(){
   swRegisterStarted=true;
   try{
     if(!navigator||!navigator.serviceWorker||typeof navigator.serviceWorker.register!=="function")return;
-    navigator.serviceWorker.register("${SW_PATH}",{scope:"/"}).then(function(reg){
+    navigator.serviceWorker.register("${SW_PATH}",{scope:"/"}).then(function(){
       swInfo.registered=true;
-      navigator.serviceWorker.ready.then(function(readyReg){
-        try{if(readyReg&&readyReg.active)readyReg.active.postMessage({type:"SEED_STATIC"});}catch(e){}
-      }).catch(function(){});
     },function(err){swInfo.err=String((err&&err.message)||err||"").slice(0,120);});
   }catch(e){swInfo.err=String((e&&e.message)||e||"").slice(0,120);}
 }
+function triggerStaticSeed(){
+  if(swSeedSent||!done)return;
+  swSeedSent=true;
+  try{
+    if(!navigator||!navigator.serviceWorker||!navigator.serviceWorker.ready)return;
+    navigator.serviceWorker.ready.then(function(readyReg){
+      try{if(readyReg&&readyReg.active)readyReg.active.postMessage({type:"SEED_STATIC"});}catch(e){}
+    }).catch(function(){});
+  }catch(e){}
+}
+function scheduleStaticSeed(){
+  if(swSeedScheduled)return;
+  swSeedScheduled=true;
+  setTimeout(triggerStaticSeed,2000);
+}
 function scheduleEarlySw(){setTimeout(registerStaticSw,300);}
 function syncLoaderClass(){var pre=document.getElementById("preloader");if(pre&&document.getElementById("loader")&&!pre.classList.contains("nora-st-loader-active"))pre.classList.add("nora-st-loader-active");}
-function check(){if(done)return;syncLoaderClass();var el=document.getElementById("preloader");if(el)seenPre=true;if(seenPre&&isHidden()){done=true;destroyBootHint();clearBootCache();var ms=r(performance.now());if(timer)clearInterval(timer);if(obs)try{obs.disconnect();}catch(e){}setTimeout(function(){send("ready",ms);},200);setTimeout(registerStaticSw,300);return;}if(hintStage>0&&!hintDone)syncBootHintHost();}
+function check(){if(done)return;syncLoaderClass();var el=document.getElementById("preloader");if(el)seenPre=true;if(seenPre&&isHidden()){done=true;destroyBootHint();clearBootCache();var ms=r(performance.now());if(timer)clearInterval(timer);if(obs)try{obs.disconnect();}catch(e){}setTimeout(function(){send("ready",ms);},200);setTimeout(registerStaticSw,300);scheduleStaticSeed();return;}if(hintStage>0&&!hintDone)syncBootHintHost();}
 document.addEventListener("DOMContentLoaded",function(){dclFired=true;injectExtPreloads();check();try{var el=document.getElementById("preloader");if(el&&typeof MutationObserver==="function"){obs=new MutationObserver(check);obs.observe(el,{attributes:true,attributeFilter:["style","hidden"]});if(el.parentNode)obs.observe(el.parentNode,{childList:true});}}catch(e){}});
 if(document.readyState==="complete"){scheduleEarlySw();}else{window.addEventListener("load",scheduleEarlySw,{once:true});}
 if(!hintDone){
-  hintT1=setTimeout(function(){hintT1=null;check();if(done||hintDone||window.__noraEdgeBootHintDone)return;hintStage=1;syncBootHintHost();},5000);
-  hintT2=setTimeout(function(){hintT2=null;check();if(done||hintDone||window.__noraEdgeBootHintDone)return;hintStage=2;syncBootHintHost();},12000);
+  hintT1=setTimeout(function(){hintT1=null;check();if(done||hintDone||window.__noraEdgeBootHintDone)return;hintStage=1;syncBootHintHost();},4000);
+  hintT2=setTimeout(function(){hintT2=null;check();if(done||hintDone||window.__noraEdgeBootHintDone)return;hintStage=2;syncBootHintHost();},8000);
 }
 timer=setInterval(check,150);
 setTimeout(function(){if(!done)send("checkpoint_10s",null);},10000);
@@ -1179,10 +1191,11 @@ async function seedStaticCache(){
   const entries=(data&&data.entries&&typeof data.entries==="object")?data.entries:{};
   const keys=Object.keys(entries);
   for(let i=0;i<keys.length;i+=25){
-    await Promise.all(keys.slice(i,i+25).map(function(urlPath){
+    await Promise.all(keys.slice(i,i+25).map(async function(urlPath){
       const item=entries[urlPath];
-      if(!item||typeof item.body!=="string")return Promise.resolve();
-      return cache.put(urlPath,new Response(item.body,{
+      if(!item||typeof item.body!=="string")return;
+      if(await cache.match(urlPath))return;
+      await cache.put(urlPath,new Response(item.body,{
         status:200,
         headers:{"Content-Type":item.ct||"application/javascript; charset=utf-8","X-Nora-Edge-SW":"seed"}
       })).catch(function(){});
@@ -1641,6 +1654,7 @@ export function createEdgeProxyServer({
         configPath,
         dataRoot,
         installRoot: resolvedInstallRoot,
+        stRoot,
         stVersion: bundle.stVersion,
         ...(telemetryOptions && typeof telemetryOptions === "object" ? telemetryOptions : {}),
       });
@@ -1819,17 +1833,21 @@ export function createEdgeProxyServer({
     });
   }
 
+  function prewarmLibJs() {
+    if (bundle.authEnabled || libCacheEntry) {
+      return Promise.resolve(libCacheEntry);
+    }
+    if (!libCacheInflight) {
+      libCacheInflight = fetchUpstreamLibJs().finally(() => {
+        libCacheInflight = null;
+      });
+    }
+    return libCacheInflight.catch(() => null);
+  }
+
   async function tryServeLibJs(req, res, urlPath, hasQuery) {
     if (bundle.authEnabled || hasQuery || urlPath !== "/lib.js") return false;
-    let entry = libCacheEntry;
-    if (!entry) {
-      if (!libCacheInflight) {
-        libCacheInflight = fetchUpstreamLibJs().finally(() => {
-          libCacheInflight = null;
-        });
-      }
-      entry = await libCacheInflight;
-    }
+    const entry = libCacheEntry || await prewarmLibJs();
     if (!entry) return false;
 
     if (matchesIfNoneMatch(req.headers["if-none-match"], entry.etag)) {
@@ -2414,7 +2432,7 @@ export function createEdgeProxyServer({
     }
   });
 
-  return { server, bundle, telemetry: telemetryCollector };
+  return { server, bundle, telemetry: telemetryCollector, prewarmLibJs };
 }
 
 function findFreePort(startPort) {
@@ -2559,7 +2577,7 @@ async function main() {
     }
   }
 
-  const { server, bundle, telemetry } = createEdgeProxyServer({
+  const { server, bundle, telemetry, prewarmLibJs } = createEdgeProxyServer({
     stRoot,
     upstreamHost: "127.0.0.1",
     upstreamPort,
@@ -2574,6 +2592,10 @@ async function main() {
       + `(st=${bundle.stVersion}, bundledCss=${bundle.bundledCssCount}, bundledLibs=${bundle.bundledLibsCount}, `
       + `bootPackFiles=${bundle.bootPackFileCount}, extMods=${bundle.bootPackExtModuleCount}, preloads=${bundle.modulePreloadCount})`,
     );
+    // Warm webpack-compiled /lib.js asynchronously right after upstream is ready so first visit skips cold compression.
+    if (!args.noSpawn) {
+      void prewarmLibJs();
+    }
   });
 }
 

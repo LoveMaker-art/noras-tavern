@@ -56,6 +56,84 @@ const PRESET_DIRS = [
   "presets",
 ];
 
+const UPSTREAM_PRESET_CONTENT_TYPES = new Set([
+  "openai_preset",
+  "textgen_preset",
+  "novel_preset",
+  "kobold_preset",
+]);
+
+const BUILTIN_EXCLUDED_PRESET_FILES = new Set([
+  "default.json",
+  "ap · petals preset.json",
+  // Official SillyTavern 1.19.1 default/content/index.json seeded presets
+  "deterministic.json",
+  "neutral.json",
+  "recoveredruins.json",
+  "universal-creative.json",
+  "universal-light.json",
+  "universal-super-creative.json",
+  "asper-kayra.json",
+  "blended-coffee-kayra.json",
+  "blook-kayra.json",
+  "carefree-kayra.json",
+  "cosmiccube-kayra.json",
+  "edgewise-clio.json",
+  "fresh-coffee-clio.json",
+  "fresh-coffee-kayra.json",
+  "green-active-writer-kayra.json",
+  "keelback-clio.json",
+  "long-press-clio.json",
+  "pilotfish-kayra.json",
+  "pro_writer-kayra.json",
+  "stelenes-kayra.json",
+  "talker-chat-clio.json",
+  "tea_time-kayra.json",
+  "tesseract-kayra.json",
+  "vingt-un-clio.json",
+  "writers-daemon-kayra.json",
+  "erato-dragonfruit.json",
+  "erato-golden arrow.json",
+  "erato-shosetsu.json",
+  "erato-wilder.json",
+  "erato-zany scribe.json",
+]);
+
+const seededPresetNamesCache = new Map();
+
+function getExcludedPresetLowerNames(stRoot) {
+  if (!stRoot || typeof stRoot !== "string") return BUILTIN_EXCLUDED_PRESET_FILES;
+  const resolved = path.resolve(stRoot);
+  if (seededPresetNamesCache.has(resolved)) {
+    return seededPresetNamesCache.get(resolved);
+  }
+  const excluded = new Set(BUILTIN_EXCLUDED_PRESET_FILES);
+  const indexPath = path.join(resolved, "default", "content", "index.json");
+  try {
+    const stat = fs.lstatSync(indexPath);
+    if (stat.isFile() && !stat.isSymbolicLink()) {
+      const items = JSON.parse(fs.readFileSync(indexPath, "utf8"));
+      if (Array.isArray(items)) {
+        for (const item of items) {
+          if (!item || typeof item !== "object") continue;
+          if (!UPSTREAM_PRESET_CONTENT_TYPES.has(item.type)) continue;
+          if (typeof item.filename !== "string" || !item.filename.trim()) continue;
+          const base = path.posix.basename(item.filename.replace(/\\/g, "/")).trim().toLowerCase();
+          if (base.endsWith(".json")) excluded.add(base);
+        }
+      }
+    }
+  } catch {
+    // fallback cleanly to BUILTIN_EXCLUDED_PRESET_FILES
+  }
+  if (seededPresetNamesCache.size >= 16) {
+    const firstKey = seededPresetNamesCache.keys().next().value;
+    if (firstKey !== undefined) seededPresetNamesCache.delete(firstKey);
+  }
+  seededPresetNamesCache.set(resolved, excluded);
+  return excluded;
+}
+
 const TRACKED_POST_PATHS = new Set([
   "/api/secrets/write",
   "/api/characters/import",
@@ -687,7 +765,7 @@ function bucketTurns(turns) {
   return "50+";
 }
 
-async function countRegularFiles(dirPath, { ext = null, stopAt = Infinity } = {}) {
+async function countRegularFiles(dirPath, { ext = null, stopAt = Infinity, excludeLowerNames = null } = {}) {
   let entries;
   try {
     entries = await fsp.readdir(dirPath, { withFileTypes: true });
@@ -697,7 +775,9 @@ async function countRegularFiles(dirPath, { ext = null, stopAt = Infinity } = {}
   let count = 0;
   for (const ent of entries) {
     if (ent.name.startsWith(".") || ent.isSymbolicLink() || !ent.isFile()) continue;
-    if (ext && !ent.name.toLowerCase().endsWith(ext)) continue;
+    const lowerName = ent.name.toLowerCase();
+    if (ext && !lowerName.endsWith(ext)) continue;
+    if (excludeLowerNames && excludeLowerNames.has(lowerName)) continue;
     count += 1;
     if (count >= stopAt) break;
   }
@@ -915,9 +995,14 @@ export async function scanAssetBuckets(userDataRoot, options = {}) {
   const charCount = await countRegularFiles(path.join(userDataRoot, "characters"), { stopAt: 6 });
   const worldCount = await countRegularFiles(path.join(userDataRoot, "worlds"), { ext: ".json", stopAt: 1 });
 
+  const excludedPresets = getExcludedPresetLowerNames(options?.stRoot);
   let presetCount = 0;
   for (const dirName of PRESET_DIRS) {
-    presetCount += await countRegularFiles(path.join(userDataRoot, dirName), { ext: ".json", stopAt: 1 });
+    presetCount += await countRegularFiles(path.join(userDataRoot, dirName), {
+      ext: ".json",
+      stopAt: 1,
+      excludeLowerNames: excludedPresets,
+    });
     if (presetCount >= 1) break;
   }
 
@@ -1071,6 +1156,9 @@ export function createTelemetryCollector(options = {}) {
   const installRoot = options.installRoot
     ? path.resolve(options.installRoot)
     : (stateRoot && path.basename(stateRoot) === "tavern-state" ? path.dirname(stateRoot) : null);
+  const stRoot = options.stRoot
+    ? path.resolve(options.stRoot)
+    : (installRoot ? path.join(installRoot, "apps", "sillytavern-vanilla") : null);
   const hermesHome = options.hermesHome ? path.resolve(options.hermesHome) : null;
 
   const runtimeLogsDir = options.logsDir
@@ -1525,7 +1613,10 @@ export function createTelemetryCollector(options = {}) {
     }
     const seqBeforeScan = currentSeq;
     try {
-      const snapshot = sanitizeAssetSnapshot(await assetScanner(userDataRoot));
+      const scanResult = assetScanner === scanAssetBuckets
+        ? await assetScanner(userDataRoot, { stRoot })
+        : await assetScanner(userDataRoot);
+      const snapshot = sanitizeAssetSnapshot(scanResult);
       state.lastAssetScanDay = today;
       state.lastAssetScanAt = currentMs;
       if (snapshot) {

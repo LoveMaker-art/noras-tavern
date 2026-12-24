@@ -41,6 +41,7 @@ class VanillaStTemplateTests(unittest.TestCase):
         ext_ids = [item["id"] for item in manifest["extensions"]]
         self.assertIn("JS-Slash-Runner", ext_ids)
         self.assertIn("ST-Prompt-Template", ext_ids)
+        self.assertIn("advanced-preset", ext_ids)
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -66,10 +67,14 @@ class VanillaStTemplateTests(unittest.TestCase):
             manifest_file.write_text(json.dumps(custom_manifest), encoding="utf-8")
 
             # Seed baseline extension sources into fake source_root
-            for rel in ("app/native-extensions/JS-Slash-Runner-vanilla", "app/native-extensions/ST-Prompt-Template"):
+            for rel in (
+                "app/native-extensions/JS-Slash-Runner-vanilla",
+                "app/native-extensions/ST-Prompt-Template",
+                "app/native-extensions/advanced-preset",
+            ):
                 target = root / "src" / rel
                 target.mkdir(parents=True, exist_ok=True)
-                (target / "manifest.json").write_text(json.dumps({"display_name": target.name, "js": "index.js"}), encoding="utf-8")
+                (target / "manifest.json").write_text(json.dumps({"display_name": target.name, "js": "index.js", "auto_update": False}), encoding="utf-8")
 
             data_root = root / "vanilla-data"
             config_path = root / "vanilla-runtime/config.yaml"
@@ -84,18 +89,40 @@ class VanillaStTemplateTests(unittest.TestCase):
             self.assertIn("Community-StatusBar", report["installedExtensions"])
             self.assertTrue((data_root / "default-user/extensions/JS-Slash-Runner/manifest.json").is_file())
             self.assertTrue((data_root / "default-user/extensions/ST-Prompt-Template/manifest.json").is_file())
+            self.assertTrue((data_root / "default-user/extensions/advanced-preset/manifest.json").is_file())
             self.assertTrue((data_root / "default-user/extensions/Community-StatusBar/manifest.json").is_file())
 
             settings = json.loads((data_root / "default-user/settings.json").read_text(encoding="utf-8"))
             self.assertIn("third-party/Community-StatusBar", settings["extension_settings"]["disabledExtensions"])
             self.assertNotIn("third-party/JS-Slash-Runner", settings["extension_settings"]["disabledExtensions"])
             self.assertNotIn("third-party/ST-Prompt-Template", settings["extension_settings"]["disabledExtensions"])
+            self.assertNotIn("third-party/advanced-preset", settings["extension_settings"]["disabledExtensions"])
 
-            # Mobile theme installed; no leftover Nora preset bundled by default
+            # Mobile theme and Petals carrier preset installed; no leftover Nora-CN-RP-Default preset
             theme_file = data_root / "default-user/themes" / manifest["mobileTheme"]["filename"]
             self.assertTrue(theme_file.is_file())
-            self.assertNotIn("defaultPreset", manifest)
-            self.assertEqual(settings["oai_settings"]["preset_settings_openai"], "Default")
+            self.assertIn("defaultPreset", manifest)
+            self.assertEqual(manifest["defaultPreset"]["filename"], "AP · Petals Preset.json")
+            carrier_file = data_root / "default-user/OpenAI Settings/AP · Petals Preset.json"
+            self.assertTrue(carrier_file.is_file())
+            carrier = json.loads(carrier_file.read_text(encoding="utf-8"))
+            self.assertEqual(
+                carrier["extensions"]["advanced_preset"],
+                {"presetId": "petals", "version": "7.13.0", "hash": "bdc3402ddededa80"},
+            )
+            self.assertEqual(settings["oai_settings"]["preset_settings_openai"], "AP · Petals Preset")
+            self.assertEqual(
+                settings["oai_settings"]["extensions"]["advanced_preset"],
+                {"presetId": "petals", "version": "7.13.0", "hash": "bdc3402ddededa80"},
+            )
+            ap_petals = settings["extension_settings"]["advancedPreset"]["presets"]["petals"]
+            self.assertEqual(
+                ap_petals["active"],
+                {
+                    "ref": {"kind": "recommended", "id": "deepseek-tool"},
+                    "diff": {"connection": {"assumeToolSupport": True}},
+                },
+            )
             self.assertFalse((data_root / "default-user/OpenAI Settings/Nora-CN-RP-Default.json").exists())
 
     def test_generated_config_yaml_enforces_resource_guards(self):
@@ -105,7 +132,11 @@ class VanillaStTemplateTests(unittest.TestCase):
             data_root = root / "vanilla-data"
             config_path = root / "vanilla-runtime/config.yaml"
             src = root / "src"
-            for rel in ("app/native-extensions/JS-Slash-Runner-vanilla", "app/native-extensions/ST-Prompt-Template"):
+            for rel in (
+                "app/native-extensions/JS-Slash-Runner-vanilla",
+                "app/native-extensions/ST-Prompt-Template",
+                "app/native-extensions/advanced-preset",
+            ):
                 (src / rel).mkdir(parents=True, exist_ok=True)
                 (src / rel / "manifest.json").write_text('{"display_name":"ext","js":"index.js"}', encoding="utf-8")
 
@@ -145,9 +176,12 @@ class VanillaStTemplateTests(unittest.TestCase):
             custom_settings = {
                 "main_api": "openai",
                 "oai_settings": {
+                    "preset_settings_openai": "MyCustomPreset",
                     "chat_completion_source": "custom",
                     "custom_url": "https://user.example/v1",
                     "custom_model": "user-model",
+                    "temp_openai": 0.65,
+                    "openai_max_tokens": 2048,
                 },
                 "power_user": {
                     "theme": "User Custom Theme",
@@ -156,7 +190,11 @@ class VanillaStTemplateTests(unittest.TestCase):
             (user_dir / "settings.json").write_text(json.dumps(custom_settings), encoding="utf-8")
 
             src = root / "src"
-            for rel in ("app/native-extensions/JS-Slash-Runner-vanilla", "app/native-extensions/ST-Prompt-Template"):
+            for rel in (
+                "app/native-extensions/JS-Slash-Runner-vanilla",
+                "app/native-extensions/ST-Prompt-Template",
+                "app/native-extensions/advanced-preset",
+            ):
                 (src / rel).mkdir(parents=True, exist_ok=True)
                 (src / rel / "manifest.json").write_text('{"display_name":"ext","js":"index.js"}', encoding="utf-8")
 
@@ -172,10 +210,16 @@ class VanillaStTemplateTests(unittest.TestCase):
             self.assertEqual(existing_card.read_bytes(), b"\x89PNG-user-card-bytes")
             self.assertEqual(existing_chat.read_text(encoding="utf-8"), '{"name":"Alice","mes":"hello"}\n')
             after = json.loads((user_dir / "settings.json").read_text(encoding="utf-8"))
+            self.assertEqual(after["oai_settings"]["preset_settings_openai"], "MyCustomPreset")
             self.assertEqual(after["oai_settings"]["custom_url"], "https://user.example/v1")
+            self.assertEqual(after["oai_settings"]["temp_openai"], 0.65)
+            self.assertEqual(after["oai_settings"]["openai_max_tokens"], 2048)
+            self.assertNotIn("extensions", after["oai_settings"])
             self.assertEqual(after["power_user"]["theme"], "User Custom Theme")
             self.assertTrue((user_dir / "extensions/JS-Slash-Runner/manifest.json").is_file())
             self.assertTrue((user_dir / "extensions/ST-Prompt-Template/manifest.json").is_file())
+            self.assertTrue((user_dir / "extensions/advanced-preset/manifest.json").is_file())
+            self.assertTrue((user_dir / "OpenAI Settings/AP · Petals Preset.json").is_file())
 
     def test_port_conflict_aborts_without_killing_unknown_listener(self):
         mod = load_template_module()
@@ -336,6 +380,7 @@ class VanillaStTemplateTests(unittest.TestCase):
             for rel, body in (
                 ("app/native-extensions/JS-Slash-Runner-vanilla", "import { delay } from '../../../../../scripts/utils.js';\n"),
                 ("app/native-extensions/ST-Prompt-Template", "// shipped\n"),
+                ("app/native-extensions/advanced-preset", "// shipped-ap\n"),
             ):
                 (src / rel / "dist").mkdir(parents=True, exist_ok=True)
                 (src / rel / "manifest.json").write_text(json.dumps({"display_name": Path(rel).name, "js": "dist/index.js"}), encoding="utf-8")
@@ -431,7 +476,11 @@ class VanillaStTemplateTests(unittest.TestCase):
 
             # Seed fake extension sources
             src = root / "src"
-            for rel in ("app/native-extensions/JS-Slash-Runner-vanilla", "app/native-extensions/ST-Prompt-Template"):
+            for rel in (
+                "app/native-extensions/JS-Slash-Runner-vanilla",
+                "app/native-extensions/ST-Prompt-Template",
+                "app/native-extensions/advanced-preset",
+            ):
                 (src / rel).mkdir(parents=True, exist_ok=True)
                 (src / rel / "manifest.json").write_text('{"display_name":"ext","js":"index.js"}', encoding="utf-8")
 
@@ -525,8 +574,9 @@ class VanillaStTemplateTests(unittest.TestCase):
             self.assertEqual(reconciled_count, 165)
             self.assertEqual(report["seededAssets"]["filesAdded"], 165)
 
-            # Spot-check key official files explicitly referenced by US-001
+            # Spot-check key official files explicitly referenced by US-001 + bundled Petals carrier
             self.assertTrue((user_dir / "OpenAI Settings/Default.json").is_file())
+            self.assertTrue((user_dir / "OpenAI Settings/AP · Petals Preset.json").is_file())
             self.assertTrue((user_dir / "reasoning/DeepSeek.json").is_file())
             self.assertTrue((user_dir / "themes/Dark Lite.json").is_file())
             self.assertTrue((user_dir / "QuickReplies/Default.json").is_file())
@@ -538,8 +588,8 @@ class VanillaStTemplateTests(unittest.TestCase):
             self.assertEqual(list((user_dir / "characters").iterdir()), [])
             self.assertEqual(list((user_dir / "worlds").iterdir()), [])
 
-            # 4. settings.json carries full 12-block prompts, prompt_order, auxiliary format prompts,
-            #    bias_presets (Default (none) + Anti-bond), background defaults, and Nora cloud comfort params
+            # 4. Blank fresh install activates AP · Petals Preset (deepseek-tool + assumeToolSupport: true),
+            #    while preserving Default.json and upstream bias_presets / background defaults
             settings = json.loads((user_dir / "settings.json").read_text(encoding="utf-8"))
             self.assertEqual(settings["power_user"]["theme"], "Nora Mobile Comfort")
             self.assertIs(settings["extension_settings"]["autoConnect"], False)
@@ -550,44 +600,38 @@ class VanillaStTemplateTests(unittest.TestCase):
             self.assertEqual(bg.get("fitting"), "classic")
 
             oai = settings["oai_settings"]
-            self.assertEqual(oai["preset_settings_openai"], "Default")
-            self.assertEqual(oai["openai_max_context"], 32768)
-            self.assertEqual(oai["openai_max_tokens"], 4096)
-
-            upstream_default_oai = json.loads(
-                (st_src / "default/content/presets/openai/Default.json").read_text(encoding="utf-8")
+            self.assertEqual(oai["preset_settings_openai"], "AP · Petals Preset")
+            self.assertEqual(
+                oai["extensions"]["advanced_preset"],
+                {"presetId": "petals", "version": "7.13.0", "hash": "bdc3402ddededa80"},
             )
+            self.assertEqual(oai["openai_max_context"], 1000000)
+            self.assertEqual(oai["openai_max_tokens"], 16384)
+            self.assertIs(oai["function_calling"], True)
+            self.assertIs(oai["show_thoughts"], False)
+            self.assertEqual(oai["reasoning_effort"], "auto")
+
+            petals_carrier = json.loads((user_dir / "OpenAI Settings/AP · Petals Preset.json").read_text(encoding="utf-8"))
             upstream_settings = json.loads(
                 (st_src / "default/content/settings.json").read_text(encoding="utf-8")
             )
-            self.assertEqual(len(oai.get("prompts", [])), 12)
-            self.assertEqual(
-                [p["identifier"] for p in oai["prompts"]],
-                [p["identifier"] for p in upstream_default_oai["prompts"]],
-            )
-            self.assertEqual(oai.get("prompt_order"), upstream_default_oai["prompt_order"])
-            for aux_key in (
-                "send_if_empty",
-                "impersonation_prompt",
-                "new_chat_prompt",
-                "new_group_chat_prompt",
-                "new_example_chat_prompt",
-                "continue_nudge_prompt",
-                "wi_format",
-                "assistant_prefill",
-                "assistant_impersonation",
-                "use_sysprompt",
-                "squash_system_messages",
-            ):
-                self.assertEqual(oai.get(aux_key), upstream_settings["oai_settings"][aux_key])
-            for fmt_key in ("scenario_format", "personality_format", "group_nudge_prompt"):
-                self.assertEqual(oai.get(fmt_key), upstream_default_oai[fmt_key])
+            self.assertEqual(len(oai.get("prompts", [])), 23)
+            self.assertEqual(oai["prompts"], petals_carrier["prompts"])
+            self.assertEqual(oai.get("prompt_order"), petals_carrier["prompt_order"])
             self.assertEqual(oai.get("bias_preset_selected"), "Default (none)")
             self.assertIn("Default (none)", oai.get("bias_presets", {}))
             self.assertIn("Anti-bond", oai.get("bias_presets", {}))
             self.assertEqual(
                 oai["bias_presets"]["Anti-bond"],
                 upstream_settings["oai_settings"]["bias_presets"]["Anti-bond"],
+            )
+            ap_state = settings["extension_settings"]["advancedPreset"]
+            self.assertEqual(
+                ap_state["presets"]["petals"]["active"],
+                {
+                    "ref": {"kind": "recommended", "id": "deepseek-tool"},
+                    "diff": {"connection": {"assumeToolSupport": True}},
+                },
             )
 
     def test_us001_incremental_rerun_preserves_user_modified_official_files_byte_for_byte(self):
@@ -597,7 +641,11 @@ class VanillaStTemplateTests(unittest.TestCase):
             root = Path(tmp)
             st_src = self._extract_upstream_content_tree(root / "upstream")
             src = root / "src"
-            for rel in ("app/native-extensions/JS-Slash-Runner-vanilla", "app/native-extensions/ST-Prompt-Template"):
+            for rel in (
+                "app/native-extensions/JS-Slash-Runner-vanilla",
+                "app/native-extensions/ST-Prompt-Template",
+                "app/native-extensions/advanced-preset",
+            ):
                 (src / rel).mkdir(parents=True, exist_ok=True)
                 (src / rel / "manifest.json").write_text('{"display_name":"ext","js":"index.js"}', encoding="utf-8")
 
@@ -651,15 +699,20 @@ class VanillaStTemplateTests(unittest.TestCase):
             self.assertTrue((user_dir / "reasoning/DeepSeek.json").is_file())
             self.assertTrue((user_dir / "QuickReplies/Default.json").is_file())
             self.assertTrue((data_root / "_errors/unauthorized.html").is_file())
-            # Legacy settings supplemented with 12-block prompts/background while keeping user overrides
+            # Legacy settings supplemented with 12-block upstream prompts/background while keeping user overrides
+            # and NEVER switching veteran user's active preset to AP · Petals Preset or injecting advanced_preset
             upgraded_settings = json.loads((user_dir / "settings.json").read_text(encoding="utf-8"))
             self.assertEqual(upgraded_settings["username"], "CustomUser")
             self.assertEqual(upgraded_settings["power_user"]["theme"], "Dark Lite")
+            self.assertEqual(upgraded_settings["oai_settings"]["preset_settings_openai"], "Default")
+            self.assertNotIn("extensions", upgraded_settings["oai_settings"])
             self.assertEqual(upgraded_settings["oai_settings"]["custom_url"], "https://my-proxy.example/v1")
             self.assertEqual(upgraded_settings["oai_settings"]["openai_max_context"], 65536)
             self.assertEqual(upgraded_settings["oai_settings"]["temp_openai"], 0.72)
             self.assertEqual(len(upgraded_settings["oai_settings"]["prompts"]), 12)
             self.assertEqual(upgraded_settings["background"]["name"], "__transparent.png")
+            self.assertTrue((user_dir / "extensions/advanced-preset/manifest.json").is_file())
+            self.assertTrue((user_dir / "OpenAI Settings/AP · Petals Preset.json").is_file())
 
             # Second incremental run adds 0 files
             report2 = mod.provision_vanilla_st_data(
@@ -730,6 +783,57 @@ class VanillaStTemplateTests(unittest.TestCase):
             self.assertEqual(res4["filesAdded"], 0)
             self.assertTrue((data4_user / "themes/Dark Lite.json").is_symlink())
             self.assertFalse(dangling_target.exists())
+
+    def test_us002_bundled_advanced_preset_artifact_and_petals_carrier_integrity(self):
+        """US-002: bundled advanced-preset has clean runtime-only artifacts (auto_update:false) and 1:1 Petals carrier."""
+        mod = load_template_module()
+        manifest = mod.load_manifest()
+        entries = {item["id"]: item for item in manifest["extensions"]}
+        self.assertIn("advanced-preset", entries)
+        ext_dir = ROOT / entries["advanced-preset"]["sourceRelPath"]
+        self.assertTrue(ext_dir.is_dir(), f"Missing bundled advanced-preset at {ext_dir}")
+
+        required_files = (
+            "manifest.json",
+            "LICENSE",
+            "README.md",
+            "dist/build.json",
+            "dist/index.js",
+            "dist/style.css",
+            "dist/presets/index.json",
+            "dist/presets/petals.apreset.json",
+        )
+        for rel in required_files:
+            self.assertTrue((ext_dir / rel).is_file(), f"Missing runtime artifact: {rel}")
+        for forbidden in (".git", "src", "packages", "e2e", "node_modules", "test"):
+            self.assertFalse((ext_dir / forbidden).exists(), f"Forbidden dev artifact in bundle: {forbidden}")
+
+        ext_mf = json.loads((ext_dir / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(ext_mf["version"], "1.13.0")
+        self.assertIs(ext_mf["auto_update"], False)
+
+        petals = json.loads((ext_dir / "dist/presets/petals.apreset.json").read_text(encoding="utf-8"))
+        self.assertEqual(petals["id"], "petals")
+        self.assertEqual(petals["version"], "7.13.0")
+        self.assertEqual(petals["hash"], "bdc3402ddededa80")
+
+        carrier_path = mod._template_path(manifest["defaultPreset"]["templateFile"])
+        carrier = json.loads(carrier_path.read_text(encoding="utf-8"))
+        self.assertEqual(
+            carrier["extensions"]["advanced_preset"],
+            {"presetId": "petals", "version": petals["version"], "hash": petals["hash"]},
+        )
+        self.assertEqual(carrier["prompts"], petals["carrier"]["prompts"])
+        self.assertEqual(
+            carrier["prompt_order"],
+            [
+                {"character_id": 100000, "order": petals["carrier"]["prompt_order"]},
+                {"character_id": 100001, "order": petals["carrier"]["prompt_order"]},
+            ],
+        )
+        self.assertEqual(carrier["reasoning_effort"], "auto")
+        self.assertIs(carrier["show_thoughts"], False)
+        self.assertIs(carrier["function_calling"], True)
 
 
 if __name__ == "__main__":

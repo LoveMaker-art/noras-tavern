@@ -1,0 +1,18 @@
+{
+  "display_name": "Advanced Preset",
+  "loading_order": 100,
+  "requires": [],
+  "optional": [],
+  "js": "dist/index.js",
+  "css": "dist/style.css",
+  "author": "mirrorange",
+  "version": "1.13.0",
+  "homePage": "https://github.com/mirrorange/advanced-preset",
+  "auto_update": false,
+  "generate_interceptor": "advancedPresetInterceptor",
+  "i18n": {},
+  "hooks": {
+    "update": "advancedPresetOnUpdate",
+    "chatSurface": "advancedPresetRegisterChatSurface"
+  }
+}

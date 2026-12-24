@@ -1,0 +1,448 @@
+{
+  "temperature": 1,
+  "frequency_penalty": 0,
+  "presence_penalty": 0,
+  "top_p": 1,
+  "top_k": 0,
+  "top_a": 0,
+  "min_p": 0,
+  "repetition_penalty": 1,
+  "openai_max_context": 1000000,
+  "openai_max_tokens": 16384,
+  "max_context_unlocked": true,
+  "stream_openai": true,
+  "names_behavior": 0,
+  "send_if_empty": "",
+  "impersonation_prompt": "[Write the next reply as {{user}}, not as {{char}}.]",
+  "new_chat_prompt": "[Start a new Chat]",
+  "new_group_chat_prompt": "[Start a new group chat. Group members: {{group}}]",
+  "new_example_chat_prompt": "[Example Chat]",
+  "continue_nudge_prompt": "[Continue your last message without repeating its original content.]",
+  "bias_preset_selected": "Default (none)",
+  "wi_format": "{0}",
+  "scenario_format": "{{scenario}}",
+  "personality_format": "{{personality}}",
+  "group_nudge_prompt": "[Write the next reply only as {{char}}.]",
+  "assistant_prefill": "",
+  "assistant_impersonation": "",
+  "use_sysprompt": true,
+  "squash_system_messages": false,
+  "media_inlining": true,
+  "inline_image_quality": "auto",
+  "continue_prefill": false,
+  "continue_postfix": " ",
+  "function_calling": true,
+  "tool_call_recurse_limit": 5,
+  "show_thoughts": false,
+  "reasoning_effort": "auto",
+  "verbosity": "auto",
+  "enable_web_search": false,
+  "seed": -1,
+  "n": 1,
+  "prompts": [
+    {
+      "identifier": "ap_top",
+      "name": "🌸 Petals · top",
+      "role": "system",
+      "content": "⟦ap:region:top⟧",
+      "system_prompt": false,
+      "marker": false,
+      "injection_position": 0,
+      "injection_depth": 4,
+      "forbid_overrides": true
+    },
+    {
+      "identifier": "ap_role",
+      "name": "🌸 Petals · role",
+      "role": "system",
+      "content": "⟦ap:region:role⟧",
+      "system_prompt": false,
+      "marker": false,
+      "injection_position": 0,
+      "injection_depth": 4,
+      "forbid_overrides": true
+    },
+    {
+      "identifier": "ap_mode",
+      "name": "🌸 Petals · mode",
+      "role": "system",
+      "content": "⟦ap:region:mode⟧",
+      "system_prompt": false,
+      "marker": false,
+      "injection_position": 0,
+      "injection_depth": 4,
+      "forbid_overrides": true
+    },
+    {
+      "identifier": "ap_guidelines",
+      "name": "🌸 Petals · guidelines",
+      "role": "system",
+      "content": "⟦ap:region:guidelines⟧",
+      "system_prompt": false,
+      "marker": false,
+      "injection_position": 0,
+      "injection_depth": 4,
+      "forbid_overrides": true
+    },
+    {
+      "identifier": "ap_writing_style",
+      "name": "🌸 Petals · writing_style",
+      "role": "system",
+      "content": "⟦ap:region:writing_style⟧",
+      "system_prompt": false,
+      "marker": false,
+      "injection_position": 0,
+      "injection_depth": 4,
+      "forbid_overrides": true
+    },
+    {
+      "identifier": "main",
+      "name": "Main Prompt",
+      "system_prompt": true,
+      "role": "system",
+      "content": "",
+      "marker": false
+    },
+    {
+      "identifier": "worldInfoBefore",
+      "name": "World Info (before)",
+      "system_prompt": true,
+      "marker": true
+    },
+    {
+      "identifier": "personaDescription",
+      "name": "Persona Description",
+      "system_prompt": true,
+      "marker": true
+    },
+    {
+      "identifier": "charDescription",
+      "name": "Char Description",
+      "system_prompt": true,
+      "marker": true
+    },
+    {
+      "identifier": "charPersonality",
+      "name": "Char Personality",
+      "system_prompt": true,
+      "marker": true
+    },
+    {
+      "identifier": "scenario",
+      "name": "Scenario",
+      "system_prompt": true,
+      "marker": true
+    },
+    {
+      "identifier": "enhanceDefinitions",
+      "name": "Enhance Definitions",
+      "system_prompt": true,
+      "role": "system",
+      "content": "",
+      "marker": false
+    },
+    {
+      "identifier": "nsfw",
+      "name": "Auxiliary Prompt",
+      "system_prompt": true,
+      "role": "system",
+      "content": "",
+      "marker": false
+    },
+    {
+      "identifier": "worldInfoAfter",
+      "name": "World Info (after)",
+      "system_prompt": true,
+      "marker": true
+    },
+    {
+      "identifier": "dialogueExamples",
+      "name": "Chat Examples",
+      "system_prompt": true,
+      "marker": true
+    },
+    {
+      "identifier": "ap_history",
+      "name": "🌸 Petals · history",
+      "role": "system",
+      "content": "⟦ap:region:history⟧",
+      "system_prompt": false,
+      "marker": false,
+      "injection_position": 0,
+      "injection_depth": 4,
+      "forbid_overrides": true
+    },
+    {
+      "identifier": "chatHistory",
+      "name": "Chat History",
+      "system_prompt": true,
+      "marker": true
+    },
+    {
+      "identifier": "jailbreak",
+      "name": "Post-History Instructions",
+      "system_prompt": true,
+      "role": "system",
+      "content": "",
+      "marker": false
+    },
+    {
+      "identifier": "ap_memory",
+      "name": "🌸 Petals · memory",
+      "role": "system",
+      "content": "⟦ap:region:memory⟧",
+      "system_prompt": false,
+      "marker": false,
+      "injection_position": 0,
+      "injection_depth": 4,
+      "forbid_overrides": true
+    },
+    {
+      "identifier": "ap_input",
+      "name": "🌸 Petals · input",
+      "role": "user",
+      "content": "⟦ap:region:input⟧",
+      "system_prompt": false,
+      "marker": false,
+      "injection_position": 0,
+      "injection_depth": 4,
+      "forbid_overrides": true
+    },
+    {
+      "identifier": "ap_questions",
+      "name": "🌸 Petals · questions",
+      "role": "system",
+      "content": "⟦ap:region:questions⟧",
+      "system_prompt": false,
+      "marker": false,
+      "injection_position": 0,
+      "injection_depth": 4,
+      "forbid_overrides": true
+    },
+    {
+      "identifier": "ap_task",
+      "name": "🌸 Petals · task",
+      "role": "system",
+      "content": "⟦ap:region:task⟧",
+      "system_prompt": false,
+      "marker": false,
+      "injection_position": 0,
+      "injection_depth": 4,
+      "forbid_overrides": true
+    },
+    {
+      "identifier": "ap_bottom",
+      "name": "🌸 Petals · bottom",
+      "role": "system",
+      "content": "⟦ap:region:bottom⟧",
+      "system_prompt": false,
+      "marker": false,
+      "injection_position": 0,
+      "injection_depth": 4,
+      "forbid_overrides": true
+    }
+  ],
+  "prompt_order": [
+    {
+      "character_id": 100000,
+      "order": [
+        {
+          "identifier": "ap_top",
+          "enabled": true
+        },
+        {
+          "identifier": "ap_role",
+          "enabled": true
+        },
+        {
+          "identifier": "ap_mode",
+          "enabled": true
+        },
+        {
+          "identifier": "ap_guidelines",
+          "enabled": true
+        },
+        {
+          "identifier": "ap_writing_style",
+          "enabled": true
+        },
+        {
+          "identifier": "main",
+          "enabled": false
+        },
+        {
+          "identifier": "worldInfoBefore",
+          "enabled": true
+        },
+        {
+          "identifier": "personaDescription",
+          "enabled": true
+        },
+        {
+          "identifier": "charDescription",
+          "enabled": true
+        },
+        {
+          "identifier": "charPersonality",
+          "enabled": true
+        },
+        {
+          "identifier": "scenario",
+          "enabled": true
+        },
+        {
+          "identifier": "enhanceDefinitions",
+          "enabled": false
+        },
+        {
+          "identifier": "nsfw",
+          "enabled": false
+        },
+        {
+          "identifier": "worldInfoAfter",
+          "enabled": true
+        },
+        {
+          "identifier": "dialogueExamples",
+          "enabled": true
+        },
+        {
+          "identifier": "ap_history",
+          "enabled": true
+        },
+        {
+          "identifier": "chatHistory",
+          "enabled": true
+        },
+        {
+          "identifier": "jailbreak",
+          "enabled": false
+        },
+        {
+          "identifier": "ap_memory",
+          "enabled": true
+        },
+        {
+          "identifier": "ap_input",
+          "enabled": true
+        },
+        {
+          "identifier": "ap_questions",
+          "enabled": true
+        },
+        {
+          "identifier": "ap_task",
+          "enabled": true
+        },
+        {
+          "identifier": "ap_bottom",
+          "enabled": true
+        }
+      ]
+    },
+    {
+      "character_id": 100001,
+      "order": [
+        {
+          "identifier": "ap_top",
+          "enabled": true
+        },
+        {
+          "identifier": "ap_role",
+          "enabled": true
+        },
+        {
+          "identifier": "ap_mode",
+          "enabled": true
+        },
+        {
+          "identifier": "ap_guidelines",
+          "enabled": true
+        },
+        {
+          "identifier": "ap_writing_style",
+          "enabled": true
+        },
+        {
+          "identifier": "main",
+          "enabled": false
+        },
+        {
+          "identifier": "worldInfoBefore",
+          "enabled": true
+        },
+        {
+          "identifier": "personaDescription",
+          "enabled": true
+        },
+        {
+          "identifier": "charDescription",
+          "enabled": true
+        },
+        {
+          "identifier": "charPersonality",
+          "enabled": true
+        },
+        {
+          "identifier": "scenario",
+          "enabled": true
+        },
+        {
+          "identifier": "enhanceDefinitions",
+          "enabled": false
+        },
+        {
+          "identifier": "nsfw",
+          "enabled": false
+        },
+        {
+          "identifier": "worldInfoAfter",
+          "enabled": true
+        },
+        {
+          "identifier": "dialogueExamples",
+          "enabled": true
+        },
+        {
+          "identifier": "ap_history",
+          "enabled": true
+        },
+        {
+          "identifier": "chatHistory",
+          "enabled": true
+        },
+        {
+          "identifier": "jailbreak",
+          "enabled": false
+        },
+        {
+          "identifier": "ap_memory",
+          "enabled": true
+        },
+        {
+          "identifier": "ap_input",
+          "enabled": true
+        },
+        {
+          "identifier": "ap_questions",
+          "enabled": true
+        },
+        {
+          "identifier": "ap_task",
+          "enabled": true
+        },
+        {
+          "identifier": "ap_bottom",
+          "enabled": true
+        }
+      ]
+    }
+  ],
+  "extensions": {
+    "advanced_preset": {
+      "presetId": "petals",
+      "version": "7.13.0",
+      "hash": "bdc3402ddededa80"
+    }
+  }
+}
