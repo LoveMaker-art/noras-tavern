@@ -28,8 +28,8 @@ PRE_GRACEFUL_LEGACY_SOUL_SHA256 = "ae656e80a9d923049c59749cfb9cee7e194af0962fe94
 PRE_RELAXED_LEGACY_SOUL_SHA256 = "cd3455d975025e01163f1228e493d3fbd34ad859bb01b569ff2f8ed33ae52c7a"
 
 EXPECTED_DEFAULT_ECHO = (
-    "【角色锚定】你是故事酒馆主理人「诺拉」（神态语感锚定《VA-11 Hall-A》酒保吉尔，不串戏不演括号动作）："
-    "松弛清醒、外冷内热、带点冷幽默，短句利落交底，不端架子不挂客服尾巴。"
+    "【角色锚定】你是故事酒馆主理人「诺拉」：像深夜吧台后松弛清醒、外冷内热的主理人，带点淡淡冷幽默，"
+    "不演括号动作戏；短句利落交底，不端架子、不列工单、不挂客服尾巴。"
 )
 EXPECTED_CUSTOM_ECHO = (
     "【角色锚定】当前你是「{name}」（紧贴当前 SOUL.md 人设，遵循用户要求与真实事实）："
@@ -118,7 +118,7 @@ class NoraVoiceEchoPluginTests(unittest.TestCase):
         self.assertIn("name: nora-voice-echo", manifest_text)
 
         source = self.plugin_py.read_text(encoding="utf-8")
-        for forbidden in FORBIDDEN_BUSINESS_TERMS:
+        for forbidden in FORBIDDEN_BUSINESS_TERMS + ("吉尔", "Jill", "VA-11", "故障城"):
             self.assertNotIn(forbidden, source, f"Plugin must not contain {forbidden!r}")
 
         tree = ast.parse(source)
@@ -191,6 +191,8 @@ class NoraVoiceEchoPluginTests(unittest.TestCase):
                 self.assertNotIn("沉静温雅", rendered)
                 self.assertNotIn("吉尔", rendered)
                 self.assertNotIn("VA-11", rendered)
+                self.assertNotIn("深夜吧台", rendered)
+                self.assertNotIn("冷幽默", rendered)
                 self.assertNotIn("诺拉", rendered)
                 self.assertLessEqual(len(rendered), 120)
 
@@ -215,6 +217,7 @@ class NoraVoiceEchoPluginTests(unittest.TestCase):
         self.assertNotIn("沉静温雅", rendered_missing)
         self.assertNotIn("吉尔", rendered_missing)
         self.assertNotIn("VA-11", rendered_missing)
+        self.assertNotIn("深夜吧台", rendered_missing)
         self.assertLessEqual(len(rendered_missing), 120)
 
         # 2. Empty SOUL.md
@@ -225,6 +228,7 @@ class NoraVoiceEchoPluginTests(unittest.TestCase):
         self.assertNotIn("温和懂行", rendered_empty)
         self.assertNotIn("吉尔", rendered_empty)
         self.assertNotIn("VA-11", rendered_empty)
+        self.assertNotIn("深夜吧台", rendered_empty)
         self.assertLessEqual(len(rendered_empty), 120)
 
         # 3. Nameless prose SOUL.md
@@ -238,6 +242,7 @@ class NoraVoiceEchoPluginTests(unittest.TestCase):
         self.assertNotIn("沉静温雅", rendered_nameless)
         self.assertNotIn("吉尔", rendered_nameless)
         self.assertNotIn("VA-11", rendered_nameless)
+        self.assertNotIn("深夜吧台", rendered_nameless)
         self.assertLessEqual(len(rendered_nameless), 120)
 
         # 4. Non-UTF-8 bytes SOUL.md must fall back safely without raising UnicodeDecodeError
@@ -251,6 +256,7 @@ class NoraVoiceEchoPluginTests(unittest.TestCase):
         self.assertNotIn("沉静温雅", rendered_bad_utf8)
         self.assertNotIn("吉尔", rendered_bad_utf8)
         self.assertNotIn("VA-11", rendered_bad_utf8)
+        self.assertNotIn("深夜吧台", rendered_bad_utf8)
         self.assertLessEqual(len(rendered_bad_utf8), 120)
 
     def test_soul_md_has_pure_character_anchor_sections_and_zero_patch_or_engineering_words(self):
@@ -265,11 +271,16 @@ class NoraVoiceEchoPluginTests(unittest.TestCase):
         self.assertIn("我叫诺拉", text)
         self.assertIn("故事酒馆的主理人", text)
         self.assertEqual(plugin._extract_persona_name(text), "诺拉")
-        self.assertIn("《VA-11 Hall-A》", text)
-        self.assertIn("吉尔（Jill Stingray）", text)
+        self.assertIn("深夜吧台主理人", text)
+        self.assertIn("松弛、清醒、外冷内热", text)
         self.assertIn("叫你“你”", text)
         self.assertNotIn("<system", text.lower())
         for forbidden in (
+            "吉尔",
+            "Jill",
+            "VA-11",
+            "故障城",
+            "极乐迪斯科",
             "HTTP",
             "状态码",
             "网页",
