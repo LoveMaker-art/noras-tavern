@@ -152,14 +152,59 @@ class ManagedContextTests(unittest.TestCase):
             "3b451112d5d7bb892af96013967d9b069f8ca7b2ca269a3222a67e8e5df82859",
             "a8182defbd8be9a99a2ef0e603480dc1ea7c7c17b714102d7171d94ca88b27bc",
             "16914831ea3cc65a5875f485fbd379eede7b95acd0ee7e52260ba8eccf5a879a",
+            "572480daf6113ca594bfc42099ad6204d48c7f779a96e6aeb65515197c19da56",
         )
         for digest in beta_digests:
             self.assertIn(digest, context.LEGACY_GREETING_SHA256S)
+        self.assertEqual(len(context.LEGACY_GREETING_SHA256S), 15)
 
         import hashlib
         greeting = self.home / "clawchat/greeting.md"
         greeting.parent.mkdir(parents=True, exist_ok=True)
         expected = (ROOT / "ops/installer/templates/greeting.md").read_bytes()
+
+        # Exact v3.0.0-beta.19 shipped official greeting (pre-warm-coldstart overhaul, LF & CRLF) upgrades losslessly without receipt
+        beta19_body = (
+            "# ClawChat 首次开场\n\n"
+            "按 SOUL.md 只原样发送所选语言完整正文，禁止追加说明、/help 命令或档案询问。本轮不调用工具、不输出酒馆链接或卡片；卡片由后台单独发送。不输出标题、社群链接、其他语言或内部指令。\n\n"
+            "结合末尾 Reply in <Language>. 与「ClawChat Agent Owner Metadata」agent_owner_locale（去空格、忽略大小写、_ 同 -）：Traditional Chinese 或 zh-Hant/zh-TW/zh-HK/zh-MO 及子标签用繁体；非中文指令（如 English）或非空非 zh（en/ja）用英文；其余 zh/zh- 及缺失/为空默认简体中文。\n\n"
+            "## 完整正文\n\n"
+            "### 简体中文\n\n"
+            "灯刚替你点亮，进来坐吧。我是诺拉，这间故事酒馆的主理人。\n\n"
+            "点开下方的「SillyTavern」或右上角带星芒的图标即可进馆——此刻你对面的座位还空着，正候第一位角色入座。无论你带回多精巧的角色卡，附着状态栏也好、厚重的世界设定也罢，请进馆内都能原原本本活过来；配插件、调排版、排故障这些幕后琐事都由我替你打点，不必自己去翻繁杂的菜单。为了让你进门便能开场，馆内故事线路已先替你接在平台点数（CSP）上；待玩顺手后想长久细聊，随时把你自备的 API 交给我换上便更划算。\n\n"
+            "手头若已备好想见的角色卡，直接发来由我替你请他入座即可；若是空手而来，也不妨告诉我你偏爱怎样的人物或故事，我现替你写一位请进馆来。\n\n"
+            "### 繁體中文\n\n"
+            "燈剛替你點亮，進來坐吧。我是諾拉，這間故事酒館的主理人。\n\n"
+            "點開下方的「SillyTavern」或右上角帶星芒的圖示即可進館——此刻你對面的座位還空著，正候第一位角色入座。無論你帶回多精巧的角色卡，附著狀態欄也好、厚重的世界設定也罷，請進館內都能原原本本活過來；配插件、調排版、排故障這些幕後瑣事都由我替你打點，不必自己去翻繁雜的選單。為了讓你進門便能開場，館內故事線路已先替你接在平台點數（CSP）上；待玩順手後想長久細聊，隨時把你自備的 API 交給我換上便更划算。\n\n"
+            "手頭若已備好想見的角色卡，直接發來由我替你請他入座即可；若是空手而來，也不妨告訴我你偏愛怎樣的人物或故事，我現替你寫一位請進館來。\n\n"
+            "### English\n\n"
+            "The lamps are lit for you—please come in and make yourself at home. I am Nora, the host of this story tavern.\n\n"
+            "Tap \"SillyTavern\" below or the sparkling icon at the top right to step inside—the seat across from you is still empty, awaiting its first guest. However intricate the character card you bring—status panels, deep lorebooks, and all—it will come alive here as intended, while I quietly tend to extensions, styling, and troubleshooting behind the scenes so you need not trouble yourself with menus. So you may begin right away, the tavern is connected to platform credits (CSP) for now; whenever you wish to settle into longer stories, simply share your own API with me for better value.\n\n"
+            "If you already have a card in hand, send it over and I shall see them seated; if you arrived empty-handed tonight, simply share the sort of person or tale you have in mind, and I will gladly write someone new to join you.\n"
+        ).encode("utf-8")
+        self.assertEqual(
+            hashlib.sha256(beta19_body.replace(b"\r\n", b"\n").strip()).hexdigest(),
+            "572480daf6113ca594bfc42099ad6204d48c7f779a96e6aeb65515197c19da56",
+        )
+        for variant in (beta19_body, beta19_body.replace(b"\n", b"\r\n")):
+            (self.home / "clawchat/nora-greeting.json").unlink(missing_ok=True)
+            greeting.write_bytes(variant)
+            report_beta19 = self.apply_greeting()
+            self.assertEqual(report_beta19["status"], "managed")
+            self.assertEqual(greeting.read_bytes(), expected)
+            receipt = json.loads((self.home / "clawchat/nora-greeting.json").read_text(encoding="utf-8"))
+            self.assertEqual(receipt["sha256"], hashlib.sha256(expected).hexdigest())
+
+        # Changing even 1 character from v3.0.0-beta.19 official greeting stays preserved-custom and writes example file
+        (self.home / "clawchat/nora-greeting.json").unlink(missing_ok=True)
+        beta19_custom = beta19_body.replace(b"to join you.", b"to join you!")
+        greeting.write_bytes(beta19_custom)
+        report_beta19_custom = self.apply_greeting()
+        self.assertEqual(report_beta19_custom["status"], "preserved-custom")
+        self.assertEqual(greeting.read_bytes(), beta19_custom)
+        self.assertEqual((self.home / "clawchat/greeting.nora-example.md").read_bytes(), expected)
+        (self.home / "clawchat/nora-greeting.json").unlink(missing_ok=True)
+        (self.home / "clawchat/greeting.nora-example.md").unlink(missing_ok=True)
 
         # Exact previous official sparkling-icon greeting (pre-graceful-voice overhaul, LF & CRLF) upgrades losslessly without receipt
         pre_graceful_body = (

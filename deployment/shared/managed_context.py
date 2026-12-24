@@ -62,6 +62,8 @@ LEGACY_GREETING_SHA256S = frozenset({
     "a8182defbd8be9a99a2ef0e603480dc1ea7c7c17b714102d7171d94ca88b27bc",
     # Previous official sparkling-icon greeting prior to graceful "您" period-ending overhaul
     "16914831ea3cc65a5875f485fbd379eede7b95acd0ee7e52260ba8eccf5a879a",
+    # v3.0.0-beta.19 shipped official greeting prior to warm host cold-start greeting overhaul
+    "572480daf6113ca594bfc42099ad6204d48c7f779a96e6aeb65515197c19da56",
 })
 
 

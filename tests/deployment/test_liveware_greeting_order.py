@@ -341,31 +341,44 @@ class GreetingTemplateTests(unittest.TestCase):
                 self.assertNotIn(forbidden_coord.lower(), body.lower())
             if language == "简体中文":
                 self.assertLessEqual(len(body), 330)
-                self.assertIn("右上角带星芒的图标", body)
+                self.assertIn("总算把你盼来啦", body)
                 self.assertIn("故事酒馆的主理人", body)
-                self.assertIn("对面的座位还空着", body)
+                self.assertIn("右上角带星芒的图标", body)
+                self.assertIn("还没请角色进来", body)
                 self.assertIn("平台点数（CSP）", body)
                 self.assertIn("API", body)
+                self.assertIn("原图文件", body)
+                self.assertIn("还没卡", body)
                 self.assertIn("你", body)
                 self.assertNotIn("您", body)
+                self.assertNotIn("♪", body)
+                self.assertNotIn("对面的座位还空着", body)
                 self.assertTrue(body.endswith("。"))
             elif language == "繁體中文":
                 self.assertLessEqual(len(body), 330)
-                self.assertIn("右上角帶星芒的圖示", body)
+                self.assertIn("總算把你盼來啦", body)
                 self.assertIn("故事酒館的主理人", body)
-                self.assertIn("對面的座位還空著", body)
+                self.assertIn("右上角帶星芒的圖示", body)
+                self.assertIn("還沒請角色進來", body)
                 self.assertIn("平台點數（CSP）", body)
                 self.assertIn("API", body)
+                self.assertIn("原圖檔案", body)
+                self.assertIn("還沒卡", body)
                 self.assertIn("你", body)
                 self.assertNotIn("您", body)
+                self.assertNotIn("♪", body)
+                self.assertNotIn("對面的座位還空著", body)
                 self.assertTrue(body.endswith("。"))
             else:
                 self.assertLessEqual(len(body), 920)
-                self.assertIn("sparkling icon", body.lower())
+                self.assertIn("there you are", body.lower())
                 self.assertIn("story tavern", body.lower())
-                self.assertIn("empty", body.lower())
+                self.assertIn("sparkling icon", body.lower())
+                self.assertIn("no characters are seated yet", body.lower())
                 self.assertIn("CSP", body)
                 self.assertIn("API", body)
+                self.assertIn("original image file", body.lower())
+                self.assertIn("no card yet", body.lower())
                 self.assertTrue(body.endswith("."))
         for retired in (
             "陈屿的苏州雨巷",
@@ -378,6 +391,17 @@ class GreetingTemplateTests(unittest.TestCase):
             "Sophie",
         ):
             self.assertNotIn(retired, prompt)
+
+    def test_tavern_skill_section3_catches_no_card_yet_hook_with_flavor_choices(self):
+        skill = (ROOT / "ops/skills/creative/tavern/SKILL.md").read_text(encoding="utf-8")
+        section3 = skill.split("## 3. 中文无卡新人起手与公开卡库止损", 1)[1].split("## 4.", 1)[0]
+        self.assertIn("还没卡", section3)
+        self.assertIn("绝不机械复读", section3)
+        self.assertIn("2~3 个鲜活好选的中文故事风味方向", section3)
+        self.assertIn("nora-cardforge", section3)
+        self.assertIn("英文原卡居多", section3)
+        for banned in ("♪", "像同好", "日常话", "去吧，慢看。"):
+            self.assertNotIn(banned, skill)
 
 
 if __name__ == "__main__":
