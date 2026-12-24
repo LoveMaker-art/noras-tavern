@@ -133,6 +133,9 @@ test('Stdio integration: st.card.create enforces read-only hiding, CONFIRMATION_
         }
         if (req.url === '/api/characters/merge-attributes') {
             const found = characters.get(body.avatar);
+            if (found && typeof body.chat === 'string') {
+                found.chat = body.chat;
+            }
             if (found && body.data) {
                 found.data = {
                     ...found.data,
@@ -145,6 +148,17 @@ test('Stdio integration: st.card.create enforces read-only hiding, CONFIRMATION_
             }
             res.setHeader('content-type', 'text/plain');
             res.end('OK');
+            return;
+        }
+        if (req.url === '/api/chats/save') {
+            const charDir = path.join(userDataRoot, 'chats', String(body.avatar_url || '').replace(/\.png$/i, ''));
+            await fs.mkdir(charDir, { recursive: true });
+            await fs.writeFile(
+                path.join(charDir, `${body.file_name}.jsonl`),
+                `${(body.chat || []).map((line) => JSON.stringify(line)).join('\n')}\n`,
+                'utf8',
+            );
+            res.end(JSON.stringify({ ok: true }));
             return;
         }
         if (req.url === '/api/worldinfo/list') {

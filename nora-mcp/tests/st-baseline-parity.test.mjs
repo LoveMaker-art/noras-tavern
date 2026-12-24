@@ -543,9 +543,11 @@ test('US-002 (4): character & worldbook rename cascades, chatWorldbook 0o644+new
             if (route === '/api/characters/get') return structuredClone(characters.get(body.avatar_url) || null);
             if (route === '/api/characters/merge-attributes') {
                 const cur = characters.get(body.avatar);
-                cur.data = { ...cur.data, ...body.data, extensions: { ...(cur.data.extensions || {}), ...(body.data?.extensions || {}) } };
+                if (typeof body.chat === 'string') cur.chat = body.chat;
+                if (body.data) cur.data = { ...cur.data, ...body.data, extensions: { ...(cur.data.extensions || {}), ...(body.data?.extensions || {}) } };
                 return 'OK';
             }
+            if (route === '/api/chats/save') return { ok: true };
             if (route === '/api/characters/rename') {
                 const cur = characters.get(body.avatar_url);
                 const nextAvatar = `${body.new_name}.png`;
@@ -668,9 +670,11 @@ test('US-003 & metadata: st.card.create(userPersona) binds exclusive character p
             if (route === '/api/characters/get') return characters.get(body.avatar_url) || null;
             if (route === '/api/characters/merge-attributes') {
                 const cur = characters.get(body.avatar);
-                cur.data = { ...cur.data, ...body.data, extensions: { ...(cur.data.extensions || {}), ...(body.data?.extensions || {}) } };
+                if (typeof body.chat === 'string') cur.chat = body.chat;
+                if (body.data) cur.data = { ...cur.data, ...body.data, extensions: { ...(cur.data.extensions || {}), ...(body.data?.extensions || {}) } };
                 return 'OK';
             }
+            if (route === '/api/chats/save') return { ok: true };
             if (route === '/api/worldinfo/list') return [...worldbooks.keys()].map((name) => ({ file_id: name, name }));
             if (route === '/api/worldinfo/get') return worldbooks.get(body.name) || { entries: {} };
             if (route === '/api/worldinfo/edit') { worldbooks.set(body.name, body.data); return { ok: true }; }

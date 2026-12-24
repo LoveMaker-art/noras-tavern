@@ -170,8 +170,8 @@ test('Extension update, uninstall (protects reserved built-ins), and credential-
     assert.equal(mock.getSettings().extension_settings.community_widget.token_budget, 4096);
     assert.equal(mock.getSettings().extension_settings.community_widget.hotkey, 'Alt+K');
 
-    // uninstall MUST hard-block reserved built-in extensions
-    for (const reserved of ['JS-Slash-Runner', 'third-party/JS-Slash-Runner', 'ST-Prompt-Template', 'regex']) {
+    // uninstall MUST hard-block reserved built-in extensions (including advanced-preset)
+    for (const reserved of ['JS-Slash-Runner', 'third-party/JS-Slash-Runner', 'ST-Prompt-Template', 'advanced-preset', 'third-party/advanced-preset', 'regex']) {
         await assert.rejects(
             plane.uninstallExtension({ extensionName: reserved, confirm: true }),
             { code: 'NORA_EXTENSION_RESERVED_NAME' },

@@ -88,6 +88,7 @@ function createFakeVanillaPlane(root) {
             }
             if (route === '/api/characters/all') return importedChars;
             if (route === '/api/characters/merge-attributes') return 'OK';
+            if (route === '/api/chats/save') return { ok: true };
             if (route === '/api/worldinfo/list') {
                 return [...worldbooks.keys()].map((name) => ({ file_id: name, name, extensions: {} }));
             }

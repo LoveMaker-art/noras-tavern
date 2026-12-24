@@ -186,12 +186,35 @@ provision_vanilla_st_data(
     };
 
     // === A. Blank-instance read-only hydration (zero browser ever opened) ===
+    const extRegistry = await call('st.extension.registry');
+    assert.equal(extRegistry.isError, false, JSON.stringify(extRegistry.data));
+    const apExt = extRegistry.data.extensions?.find((e) => e.name === 'third-party/advanced-preset' || e.name === 'advanced-preset');
+    assert.ok(apExt, `Blank baseline must include advanced-preset extension: ${JSON.stringify(extRegistry.data.extensions)}`);
+    assert.equal(apExt.enabled, true, 'advanced-preset must be enabled by default on blank baseline');
+
+    const apUninstallBlocked = await call('st.extension.manage', {
+        action: 'uninstall',
+        extensionName: 'advanced-preset',
+        confirm: true,
+    });
+    assert.equal(apUninstallBlocked.isError, true, 'Uninstalling built-in advanced-preset must be blocked');
+    assert.equal(apUninstallBlocked.data.code, 'NORA_EXTENSION_RESERVED_NAME');
+
+    const apSettings = await call('st.extension.manage', { action: 'settings_get', extensionKey: 'advancedPreset' });
+    assert.equal(apSettings.isError, false, JSON.stringify(apSettings.data));
+    assert.deepEqual(apSettings.data.settings?.presets?.petals?.active?.ref, {
+        kind: 'recommended',
+        id: 'deepseek-tool',
+    });
+    assert.equal(apSettings.data.settings?.presets?.petals?.active?.diff?.connection?.assumeToolSupport, true);
+
     const presetList = await call('st.preset.list');
     assert.equal(presetList.isError, false, JSON.stringify(presetList.data));
-    assert.equal(presetList.data.activeChatPreset, 'Default');
-    assert.equal(presetList.data.activeSettings?.openai_max_context, 32768);
-    assert.equal(presetList.data.activeSettings?.openai_max_tokens, 4096);
+    assert.equal(presetList.data.activeChatPreset, 'AP · Petals Preset');
+    assert.equal(presetList.data.activeSettings?.openai_max_context, 1000000);
+    assert.equal(presetList.data.activeSettings?.openai_max_tokens, 16384);
     assert.ok(presetList.data.activeSettings?.promptCount >= 12);
+    assert.ok(presetList.data.presetsByApi.openai.includes('AP · Petals Preset'));
     assert.ok(presetList.data.presetsByApi.openai.includes('Default'));
     assert.ok(presetList.data.presetsByApi.reasoning.includes('DeepSeek'));
 
@@ -225,7 +248,7 @@ provision_vanilla_st_data(
     assert.equal(derived.isError, false, JSON.stringify(derived.data));
     assert.ok(derived.data.promptCount >= 12, 'derived preset must not be promptCount: 0 shell');
     assert.equal(derived.data.activeSummary?.temperature, 0.85);
-    assert.equal(derived.data.activeSummary?.openai_max_context, 32768);
+    assert.equal(derived.data.activeSummary?.openai_max_context, 1000000);
 
     const appliedDefault = await call('st.preset.manage', { action: 'apply', presetName: 'Default' });
     assert.equal(appliedDefault.isError, false, JSON.stringify(appliedDefault.data));
@@ -241,11 +264,12 @@ provision_vanilla_st_data(
     const darkLiteApply = await call('st.theme.manage', { action: 'apply', name: 'Dark Lite', confirm: true });
     assert.equal(darkLiteApply.isError, false, JSON.stringify(darkLiteApply.data));
 
-    // === D. Card creation with worldbook + userPersona (exclusive binding, defaultPersona untouched) ===
+    // === D. Card creation with worldbook + userPersona + automatic floor-0 initial chat seeding ===
     const createdCard = await call('st.card.create', {
         name: '沈明澜',
         description: '旧港灯塔守望者，沉静寡言。',
         firstMes: '海雾漫过石阶，她点亮了煤油灯。',
+        alternateGreetings: ['午夜钟声响起，她推开灯塔顶层的铁门。'],
         worldbook: {
             name: '旧港灯塔档案',
             entries: [
@@ -263,6 +287,146 @@ provision_vanilla_st_data(
     assert.equal(createdCard.data.worldbook, '旧港灯塔档案');
     assert.equal(createdCard.data.userPersonaBound?.name, '周叙白');
     assert.equal(createdCard.data.userPersonaBound?.boundCharacter, '沈明澜.png');
+    assert.equal(createdCard.data.initialChatSeeded, true, `st.card.create must seed floor-0 chat: ${JSON.stringify(createdCard.data)}`);
+    assert.ok(typeof createdCard.data.chat === 'string' && createdCard.data.chat.length > 0);
+
+    const createdInspect = await call('st.character.inspect', { avatar: '沈明澜' });
+    assert.equal(createdInspect.isError, false, JSON.stringify(createdInspect.data));
+    assert.equal(createdInspect.data.card.chat, createdCard.data.chat, 'Real ST character card must persist bound chat pointer');
+
+    const seededJsonlPath = path.join(userDataRoot, 'chats', '沈明澜', `${createdCard.data.chat}.jsonl`);
+    const seededLines = (await fs.readFile(seededJsonlPath, 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
+    assert.equal(seededLines.length, 2, 'Seeded floor-0 chat must have metadata header + floor-0 greeting');
+    assert.ok(seededLines[0].chat_metadata && typeof seededLines[0].chat_metadata.integrity === 'string');
+    assert.equal(seededLines[1].name, '沈明澜');
+    assert.equal(seededLines[1].is_user, false);
+    assert.equal(seededLines[1].mes, '海雾漫过石阶，她点亮了煤油灯。');
+    assert.equal(seededLines[1].swipe_id, 0);
+    assert.deepEqual(seededLines[1].swipes, [
+        '海雾漫过石阶，她点亮了煤油灯。',
+        '午夜钟声响起，她推开灯塔顶层的铁门。',
+    ]);
+    assert.equal(seededLines[1].swipe_info.length, 2);
+
+    const recentAfterCreate = await call('st.chat.manage', { action: 'recent', limit: 5 });
+    assert.equal(recentAfterCreate.isError, false, JSON.stringify(recentAfterCreate.data));
+    assert.equal(recentAfterCreate.data.chats?.[0]?.avatar, '沈明澜.png', 'Newly created card must appear #1 in Recent Chats');
+
+    // === D2. Regular st.character.import seeds floor-0 chat; tavern_helper card skips (0 chats); existing chat preserved ===
+    const regularImportPath = path.join(uploadRoot, 'regular-import.json');
+    await fs.writeFile(regularImportPath, JSON.stringify({
+        spec: 'chara_card_v2',
+        spec_version: '2.0',
+        data: {
+            name: '白露茶客',
+            description: '常在雨天来喝茶的说书人。',
+            personality: '',
+            scenario: '',
+            first_mes: '茶香刚起，他放下折扇。',
+            mes_example: '',
+            creator_notes: '',
+            system_prompt: '',
+            post_history_instructions: '',
+            alternate_greetings: ['临窗听雨时，他递来一本旧笔记。', '霜降清晨，他在门檐下抖落斗篷。'],
+            tags: [],
+            creator: 'test',
+            character_version: '1.0',
+            extensions: {},
+        },
+    }));
+    const regularImported = await call('st.character.import', { filePath: regularImportPath, confirm: true });
+    assert.equal(regularImported.isError, false, JSON.stringify(regularImported.data));
+    assert.equal(regularImported.data.initialChatSeeded, true);
+    assert.ok(typeof regularImported.data.chat === 'string' && regularImported.data.chat.length > 0);
+    const regularSeededPath = path.join(
+        userDataRoot,
+        'chats',
+        regularImported.data.avatar.replace(/\.png$/i, ''),
+        `${regularImported.data.chat}.jsonl`,
+    );
+    const regularSeededLines = (await fs.readFile(regularSeededPath, 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
+    assert.equal(regularSeededLines.length, 2);
+    assert.deepEqual(regularSeededLines[1].swipes, [
+        '茶香刚起，他放下折扇。',
+        '临窗听雨时，他递来一本旧笔记。',
+        '霜降清晨，他在门檐下抖落斗篷。',
+    ]);
+    assert.equal(regularSeededLines[1].swipe_info.length, 3);
+
+    const helperImportPath = path.join(uploadRoot, 'helper-script-card.json');
+    await fs.writeFile(helperImportPath, JSON.stringify({
+        spec: 'chara_card_v2',
+        spec_version: '2.0',
+        data: {
+            name: '脚本学园',
+            description: '携带 tavern_helper 脚本的复杂卡。',
+            personality: '',
+            scenario: '',
+            first_mes: '学园钟声响起。',
+            mes_example: '',
+            creator_notes: '',
+            system_prompt: '',
+            post_history_instructions: '',
+            alternate_greetings: [],
+            tags: [],
+            creator: 'test',
+            character_version: '1.0',
+            extensions: {
+                tavern_helper: {
+                    scripts: [{ id: 'th-init', name: 'InitVars', enabled: true, content: 'console.log("init");' }],
+                },
+            },
+        },
+    }));
+    const helperImported = await call('st.character.import', { filePath: helperImportPath, confirm: true });
+    assert.equal(helperImported.isError, false, JSON.stringify(helperImported.data));
+    assert.equal(helperImported.data.initialChatSeeded, false);
+    assert.equal(helperImported.data.initialChatSkippedReason, 'has_tavern_helper_scripts');
+    const helperDirName = helperImported.data.avatar.replace(/\.png$/i, '');
+    const helperChatFiles = await fs.readdir(path.join(userDataRoot, 'chats', helperDirName)).catch(() => []);
+    assert.deepEqual(
+        helperChatFiles.filter((f) => f.endsWith('.jsonl')),
+        [],
+        'Card with tavern_helper scripts must keep 0 pre-seeded .jsonl files on real ST',
+    );
+
+    // Pre-existing chat under preserved target name must NEVER be overwritten or duplicated
+    const preserveDir = path.join(userDataRoot, 'chats', '既有存档测试');
+    await fs.mkdir(preserveDir, { recursive: true });
+    const preserveChatFile = path.join(preserveDir, 'legacy-session.jsonl');
+    const preserveContent = `${JSON.stringify({ user_name: 'User', character_name: '既有存档测试', chat_metadata: {} })}\n${JSON.stringify({ name: '既有存档测试', is_user: false, mes: '旧聊天记录不可覆盖' })}\n`;
+    await fs.writeFile(preserveChatFile, preserveContent, 'utf8');
+    const preserveCardPath = path.join(uploadRoot, 'preserve-chat.json');
+    await fs.writeFile(preserveCardPath, JSON.stringify({
+        spec: 'chara_card_v2',
+        spec_version: '2.0',
+        data: {
+            name: '既有存档测试',
+            description: '已有聊天存档。',
+            personality: '',
+            scenario: '',
+            first_mes: '不应覆盖既有存档。',
+            mes_example: '',
+            creator_notes: '',
+            system_prompt: '',
+            post_history_instructions: '',
+            alternate_greetings: [],
+            tags: [],
+            creator: 'test',
+            character_version: '1.0',
+            extensions: {},
+        },
+    }));
+    const preserveImported = await call('st.character.import', {
+        filePath: preserveCardPath,
+        preservedName: '既有存档测试',
+        confirm: true,
+    });
+    assert.equal(preserveImported.isError, false, JSON.stringify(preserveImported.data));
+    assert.equal(preserveImported.data.initialChatSeeded, false);
+    assert.equal(preserveImported.data.initialChatSkippedReason, 'existing_chats');
+    assert.deepEqual(await fs.readdir(preserveDir), ['legacy-session.jsonl']);
+    assert.equal(await fs.readFile(preserveChatFile, 'utf8'), preserveContent);
 
     // === E. Default Quick Reply edit + characterConfigs bind_character (omitted .png) ===
     const qrAdd = await call('st.quick_reply.manage', {

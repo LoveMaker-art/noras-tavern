@@ -5,6 +5,7 @@ import type { NoraMcpConfig } from "../config.js";
 import { NoraRequestError } from "../errors.js";
 import { assertNotCredentialPath, assertSafeRelativeSegment, buildAllowedImportRoots, resolveInsideAllowedRoots, resolveInsideRoot } from "./path-guard.js";
 import { extractVisibleText, runWithConcurrency } from "./bounded-fold.js";
+import { seedInitialCharacterChatIfEmpty } from "./card-authoring.js";
 import {
   asStringArray,
   assertConfirmed,
@@ -1763,6 +1764,16 @@ export class StCharacterWorldbookPlane {
         throw new NoraRequestError(`Created character '${createdAvatar}' failed readback verification.`, "NORA_CHARACTER_VERIFY_FAILED");
       }
 
+      const resolvedCharName = typeof verify.name === "string" && verify.name.trim() ? verify.name.trim() : safeName;
+      const seedRes = await seedInitialCharacterChatIfEmpty({
+        http: this.http,
+        userDataRoot: this.config.userDataRoot,
+        avatar: createdAvatar,
+        characterName: resolvedCharName,
+        card: verify,
+        hasTavernHelperScripts: false,
+      });
+
       return {
         ok: true,
         saved: true,
@@ -1770,7 +1781,11 @@ export class StCharacterWorldbookPlane {
         reloadRequired: true,
         action: "create",
         avatar: createdAvatar,
-        characterName: typeof verify.name === "string" ? verify.name : safeName,
+        characterName: resolvedCharName,
+        chat: seedRes.chatId,
+        initialChatSeeded: seedRes.seeded,
+        initialChatFile: seedRes.chatFile,
+        ...(seedRes.skippedReason ? { initialChatSkippedReason: seedRes.skippedReason } : {}),
         preEditSnapshot,
       };
     }

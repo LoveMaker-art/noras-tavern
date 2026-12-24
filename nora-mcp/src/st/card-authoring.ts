@@ -1,8 +1,11 @@
 import crypto from "node:crypto";
+import fs from "node:fs/promises";
+import path from "node:path";
 import zlib from "node:zlib";
 import { NoraRequestError } from "../errors.js";
-import { assertSafeRelativeSegment } from "./path-guard.js";
-import { asStringArray, assertNoSensitiveFields, isRecord, isSensitiveKeyName } from "./st-helpers.js";
+import type { NoraHttpClient } from "../http.js";
+import { assertSafeRelativeSegment, resolveInsideRoot } from "./path-guard.js";
+import { asStringArray, assertNoSensitiveFields, classifyCardProfile, isRecord, isSensitiveKeyName } from "./st-helpers.js";
 
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 export const NORA_PLACEHOLDER_AVATAR_KEYWORD = "nora_placeholder_avatar";
@@ -1234,5 +1237,266 @@ export function validateAndPrepareAuthoredCard(request: CreateAuthoredCardReques
     statusBarEnabled: Boolean(compiledStatus),
     userPersona,
     cardV2,
+  };
+}
+
+export interface InitialFloor0ChatPayload {
+  chatId: string;
+  chatFile: string;
+  timestamp: number;
+  swipeCount: number;
+  chatLines: [Record<string, unknown>, Record<string, unknown>];
+}
+
+export type InitialChatSkippedReason =
+  | "has_tavern_helper_scripts"
+  | "existing_chats"
+  | "empty_greeting";
+
+export interface SeedInitialChatOptions {
+  http: Pick<NoraHttpClient, "post">;
+  userDataRoot: string;
+  avatar: string;
+  characterName: string;
+  card: Record<string, unknown>;
+  fallbackCard?: Record<string, unknown> | null;
+  hasTavernHelperScripts: boolean;
+  userName?: string;
+  timestamp?: number;
+}
+
+export interface SeedInitialChatResult {
+  seeded: boolean;
+  skippedReason?: InitialChatSkippedReason;
+  chatId: string | null;
+  chatFile: string | null;
+  swipeCount: number;
+}
+
+/**
+ * 1:1 port of SillyTavern 1.19.1 `humanizedDateTime(timestamp)` used for default chat IDs and create_date.
+ */
+export function formatStHumanizedDateTime(timestamp = Date.now()): string {
+  const date = new Date(timestamp);
+  const pad2 = (n: number) => String(n).padStart(2, "0");
+  const pad3 = (n: number) => String(n).padStart(3, "0");
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}@${pad2(date.getHours())}h${pad2(date.getMinutes())}m${pad2(date.getSeconds())}s${pad3(date.getMilliseconds())}ms`;
+}
+
+/**
+ * Build a sanitized ST-compatible initial chat base filename (`<characterName> - <humanizedDateTime>`).
+ */
+export function buildInitialChatFileBaseName(characterName: string, timestamp = Date.now()): string {
+  const safeLabel = String(characterName || "")
+    .replace(/[\x00-\x1f<>:"/\\|?*]+/g, "_")
+    .replace(/\.\.+/g, "_")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 80) || "Character";
+  const base = `${safeLabel} - ${formatStHumanizedDateTime(timestamp)}`;
+  return assertSafeRelativeSegment(base, "initial chat file name");
+}
+
+/**
+ * Construct official SillyTavern 1.19.1 floor-0 `.jsonl` lines:
+ * - Line 1: standard `chat_metadata` header with integrity UUID
+ * - Line 2: floor-0 character greeting with complete `swipes` & `swipe_info` covering `first_mes` + `alternate_greetings`
+ */
+export function buildInitialFloor0ChatLines(options: {
+  characterName: string;
+  firstMes: string;
+  alternateGreetings?: string[];
+  userName?: string;
+  timestamp?: number;
+}): InitialFloor0ChatPayload | null {
+  const rawFirstMes = typeof options.firstMes === "string" ? options.firstMes : "";
+  const altGreetings = Array.isArray(options.alternateGreetings)
+    ? options.alternateGreetings.filter((item): item is string => typeof item === "string" && item.length > 0)
+    : [];
+
+  const swipes: string[] = [];
+  if (rawFirstMes.length > 0) {
+    swipes.push(rawFirstMes);
+  }
+  for (const alt of altGreetings) {
+    swipes.push(alt);
+  }
+  if (swipes.length === 0) {
+    return null;
+  }
+
+  const timestamp = options.timestamp ?? Date.now();
+  const createDate = formatStHumanizedDateTime(timestamp);
+  const sendDate = new Date(timestamp).toISOString();
+  const chatId = buildInitialChatFileBaseName(options.characterName, timestamp);
+
+  const header: Record<string, unknown> = {
+    user_name: options.userName?.trim() || "User",
+    character_name: options.characterName,
+    create_date: createDate,
+    chat_metadata: {
+      integrity: crypto.randomUUID(),
+    },
+  };
+
+  const floor0Message: Record<string, unknown> = {
+    name: options.characterName,
+    is_user: false,
+    is_system: false,
+    send_date: sendDate,
+    mes: swipes[0],
+    extra: {},
+    swipe_id: 0,
+    swipes,
+    swipe_info: swipes.map(() => ({
+      send_date: sendDate,
+      extra: {},
+    })),
+  };
+
+  return {
+    chatId,
+    chatFile: `${chatId}.jsonl`,
+    timestamp,
+    swipeCount: swipes.length,
+    chatLines: [header, floor0Message],
+  };
+}
+
+function extractGreetingsFromCard(card: Record<string, unknown> | null | undefined): {
+  firstMes: string;
+  alternateGreetings: string[];
+} {
+  if (!card || !isRecord(card)) return { firstMes: "", alternateGreetings: [] };
+  const data = isRecord(card.data) ? card.data : card;
+  const firstMes = typeof data.first_mes === "string" && data.first_mes.length > 0
+    ? data.first_mes
+    : (typeof card.first_mes === "string" ? card.first_mes : "");
+  const alternateGreetings = Array.isArray(data.alternate_greetings) && data.alternate_greetings.length > 0
+    ? asStringArray(data.alternate_greetings)
+    : (Array.isArray(card.alternate_greetings) ? asStringArray(card.alternate_greetings) : []);
+  return { firstMes, alternateGreetings };
+}
+
+/**
+ * Shared floor-0 initial `.jsonl` chat seeder for `st.card.create`, `st.character.import`,
+ * and `st.character.manage(action="create")`:
+ * - Strictly skips cards with `tavern_helper` scripts so browser `CHAT_CREATED` runs natively on first open
+ * - Strictly skips characters that already have any `.jsonl` chat under `chats/<character>/`
+ * - Persists via official ST `/api/chats/save`, binds character `chat` pointer via `/api/characters/merge-attributes`,
+ *   and verifies `.jsonl` readback on disk.
+ */
+export async function seedInitialCharacterChatIfEmpty(
+  options: SeedInitialChatOptions,
+): Promise<SeedInitialChatResult> {
+  const cardProfile = classifyCardProfile(options.card);
+  const fallbackProfile = options.fallbackCard ? classifyCardProfile(options.fallbackCard) : null;
+  if (
+    options.hasTavernHelperScripts
+    || cardProfile.hasTavernHelperScripts
+    || Boolean(fallbackProfile?.hasTavernHelperScripts)
+  ) {
+    return {
+      seeded: false,
+      skippedReason: "has_tavern_helper_scripts",
+      chatId: null,
+      chatFile: null,
+      swipeCount: 0,
+    };
+  }
+
+  const primaryGreetings = extractGreetingsFromCard(options.card);
+  const fallbackGreetings = extractGreetingsFromCard(options.fallbackCard);
+  const firstMes = primaryGreetings.firstMes || fallbackGreetings.firstMes;
+  const alternateGreetings = primaryGreetings.alternateGreetings.length > 0
+    ? primaryGreetings.alternateGreetings
+    : fallbackGreetings.alternateGreetings;
+
+  const built = buildInitialFloor0ChatLines({
+    characterName: options.characterName,
+    firstMes,
+    alternateGreetings,
+    userName: options.userName,
+    timestamp: options.timestamp,
+  });
+  if (!built) {
+    return {
+      seeded: false,
+      skippedReason: "empty_greeting",
+      chatId: null,
+      chatFile: null,
+      swipeCount: 0,
+    };
+  }
+
+  const safeAvatar = assertSafeRelativeSegment(options.avatar.trim(), "avatar");
+  const charDirName = assertSafeRelativeSegment(safeAvatar.replace(/\.png$/i, ""), "character folder");
+  const chatsRoot = path.join(options.userDataRoot, "chats");
+  const charChatsDir = path.join(chatsRoot, charDirName);
+
+  const existingEntries = await fs.readdir(charChatsDir, { withFileTypes: true }).catch(() => []);
+  if (existingEntries.some((entry) => entry.isFile() && entry.name.toLowerCase().endsWith(".jsonl"))) {
+    return {
+      seeded: false,
+      skippedReason: "existing_chats",
+      chatId: null,
+      chatFile: null,
+      swipeCount: 0,
+    };
+  }
+
+  const saveResp = await options.http.post("/api/chats/save", {
+    ch_name: options.characterName,
+    file_name: built.chatId,
+    chat: built.chatLines,
+    avatar_url: safeAvatar,
+  });
+  if (isRecord(saveResp) && saveResp.error) {
+    throw new NoraRequestError(
+      `Failed to seed initial floor-0 chat for '${safeAvatar}'.`,
+      "NORA_CHAT_SEED_FAILED",
+    );
+  }
+
+  await options.http.post(
+    "/api/characters/merge-attributes",
+    {
+      avatar: safeAvatar,
+      chat: built.chatId,
+      date_last_chat: built.timestamp,
+    },
+    { acceptTextOk: true },
+  );
+
+  // Verify persisted .jsonl structure on disk when ST wrote the chat directory
+  const charDirExists = await fs.access(charChatsDir).then(() => true, () => false);
+  if (charDirExists) {
+    const seededFilePath = await resolveInsideRoot(charChatsDir, built.chatFile, {
+      mustExist: true,
+      rejectSymlinkLeaf: true,
+    });
+    const persistedRaw = await fs.readFile(seededFilePath, "utf8");
+    const lines = persistedRaw.split(/\r?\n/).filter((line) => line.trim().length > 0);
+    if (lines.length < 2) {
+      throw new NoraRequestError(
+        `Seeded initial chat '${built.chatFile}' failed readback verification (incomplete JSONL).`,
+        "NORA_CHAT_SEED_VERIFY_FAILED",
+      );
+    }
+    const header = JSON.parse(lines[0]);
+    const floor0 = JSON.parse(lines[1]);
+    if (!isRecord(header) || !isRecord(header.chat_metadata) || !isRecord(floor0) || typeof floor0.mes !== "string") {
+      throw new NoraRequestError(
+        `Seeded initial chat '${built.chatFile}' failed readback verification (invalid schema).`,
+        "NORA_CHAT_SEED_VERIFY_FAILED",
+      );
+    }
+  }
+
+  return {
+    seeded: true,
+    chatId: built.chatId,
+    chatFile: built.chatFile,
+    swipeCount: built.swipeCount,
   };
 }
