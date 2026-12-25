@@ -19,7 +19,7 @@
 Nora Tavern 3.0 致力于打造专属的角色扮演陪伴型 Agent **Nora（诺拉）**，并将酒馆底座全面收敛为**零魔改官方原版 SillyTavern `1.19.1`**（参见 [ADR 0015](docs/adr/0015-retire-modded-tavern-and-streamline-v3-release.md)）。
 
 - **诺拉（Nora）**：运行于 **Hermes Agent**，通过 **ClawChat** 与你日常对话、陪聊读聊、找卡/写卡及授权管理酒馆。v3.0 内置原生上下文瘦身（`hermes_context_hygiene.py`）、动态语感回声插件（`nora-voice-echo`）、ST `1.19.1` Wiki 小节检索插件（`nora-st-wiki`）与 `USER.md` 轻口味记忆。
-- **原版 SillyTavern（3.0 精装底座）**：默认监听 `127.0.0.1:8000` 并经 `st-edge-proxy.mjs` 提供首屏零争抢静态加速（`/lib.js` 启动后台预热、就绪后延迟缓存与切回被动刷新胶囊）与单一私有访问入口，预装 `JS-Slash-Runner`、`ST-Prompt-Template` 与 `Advanced Preset`（内置 `花瓣预设 Petals v7`，空白新机默认激活 `AP · Petals Preset` 并保留原版 `Default` 随时可切回，老实例升级零覆盖；详见 [ADR 0025](docs/adr/0025-builtin-petals-preset-and-center-chat-seeding.md)）及 `Nora Mobile Comfort` 主题。
+- **原版 SillyTavern（3.0 精装底座）**：默认监听 `127.0.0.1:8000` 并经 `st-edge-proxy.mjs` 提供首屏零争抢静态加速（`/lib.js` 启动后台预热、就绪后延迟缓存与切回被动刷新胶囊）与单一私有访问入口；出厂保持 **0 张内置角色卡**（已剔除上游英文演示卡，需先导入或由诺拉现写角色卡后开玩），预装 `JS-Slash-Runner`、`ST-Prompt-Template` 与 `Advanced Preset`（内置 `花瓣预设 Petals v7`，空白新机默认激活 `AP · Petals Preset` 并保留原版 `Default` 随时可切回，老实例升级零覆盖；详见 [ADR 0025](docs/adr/0025-builtin-petals-preset-and-center-chat-seeding.md)）及 `Nora Mobile Comfort` 主题。
 - **`st-mcp`（兼容别名 `nora-mcp`）**：面向官方原版 ST `1.19.1` 的 **53 个正交自描述工具**受控 MCP 控制面（参见 [ADR 0024](docs/adr/0024-nora-five-module-architecture-overhaul-and-edge-reload-pill.md)），支持 `st.play.snapshot` 一步导玩与诊断快照、全只读无损体积折叠（`<= 12,000` 字防溢出）与去 CSS 可见文本提纯、一步原子制卡入库（含零插件原生 `<StatusData>` 状态栏编译）、常规/现写新卡自动创建第 0 楼初始存档摆上首页正中央（带 `tavern_helper` 脚本的复杂卡自动豁免保护 `CHAT_CREATED`）、导卡自动提取防撞名绑主世界书、世界书、预设、正则、快捷回复、扩展、人设、群聊、背景、连接配置、含运行态的轻实时只读读聊与写前 5 份零密钥滚动快照。
 
 | 诺拉 Nora | 原版 SillyTavern |

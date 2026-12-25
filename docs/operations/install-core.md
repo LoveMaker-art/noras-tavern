@@ -1,6 +1,6 @@
 # 首次安装 Hermes 与诺拉酒馆核心（v3.0）
 
-本页用于新建完整核心实例：准备 Hermes，安装官方原版 SillyTavern `1.19.1` 精装底座、诺拉运行内容（含 `nora-voice-echo` 与上下文瘦身）和 `st-mcp`，然后配置模型并配对 ClawChat。
+本页用于新建完整核心实例：准备 Hermes，安装官方原版 SillyTavern `1.19.1` 精装底座、诺拉运行内容（含 `nora-voice-echo`、`nora-st-wiki`、20 篇 `st-kb/` 百科与上下文瘦身）和 `st-mcp`，然后配置模型并配对 ClawChat。
 
 - 已有实例升级（含 1.x → 3.0 替换）或排查，请看 [核心维护指南](maintain-core.md)。
 - 仅想体验官方原版 SillyTavern（不含诺拉），请直接前往 [SillyTavern 上游仓库](https://github.com/SillyTavern/SillyTavern)。
@@ -17,7 +17,7 @@
 | 已有诺拉、酒馆和故事数据 | 改走 [核心更新指南](maintain-core.md#update-route)，避免覆盖原数据 |
 
 - v3.0 核心默认监听端口为 **`8000`**（经 `st-edge-proxy.mjs` 托管官方原版 SillyTavern `1.19.1`），程序根目录部署 `apps/sillytavern-vanilla`、`apps/tavern-ops`、`apps/nora-mcp`，数据默认位于 `<stateRoot>/vanilla-st`。
-- 首装同时自动执行 Hermes 上下文瘦身（`hermes_context_hygiene.py`）并注册 `nora-voice-echo` 插件；本机直装不预填云端平台默认 API，需自备模型凭据。
+- 首装同时自动执行 Hermes 上下文瘦身（`hermes_context_hygiene.py`）、同步 20 篇 `st-kb/` 百科并注册 `nora-voice-echo` 与 `nora-st-wiki` 插件；本机直装不预填云端平台默认 API，需自备模型凭据。
 - 下方固定命令以已发布并校验过的稳定版本 **v2.6.5** 为示例模板（安装 v3.0 正式/测试版时，请将版本号、清单链接与 bootstrap SHA-256 替换为对应 GitHub Release 发布的 `first-install-manifest.json` 校验值，且勿对更高版本实例降级）。
 
 <a id="prerequisites"></a>
@@ -159,4 +159,4 @@ Windows PowerShell：
 <a id="installation-acceptance"></a>
 ## 安装完成后
 
-确认诺拉对话、酒馆模型配置与单一 `SillyTavern` 入口均正常即可开始使用。日常启停、日志排查与后续更新见 [核心维护指南](maintain-core.md#runtime-services)。
+确认诺拉对话、酒馆模型配置与单一 `SillyTavern` 入口均正常后即可开玩——全新实例出厂为 **0 张内置角色卡**的干净空馆（已剔除上游英文演示卡），把现成角色卡原文件发给诺拉代导，或在对话里让诺拉现写一张原创角色卡后即可进入故事。日常启停、日志排查与后续更新见 [核心维护指南](maintain-core.md#runtime-services)。

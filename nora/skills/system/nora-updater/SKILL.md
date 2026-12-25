@@ -36,4 +36,4 @@ metadata:
 
 ## 3. 终态阻断当轮早停（严格）
 
-当 `--check`、`--apply --confirm` 或 `--status` 返回 `stopAndReport: true`、`terminal: true` 或任何终态阻断码（`UPDATER_IDENTITY_INVALID`、`DESKTOP_SUNSET_UNSUPPORTED`、`UPDATE_RECOVERY_REQUIRED`、`VERIFICATION_FAILED`）时，**必须在当轮立即停止，零追加工具调用**（绝不翻查更新器源码或全盘 `grep`/`find`），自然得体地如实告知阻断原因、现有程序与用户数据毫发无损，以及回执给出的 `nextAction` 处理建议。
+当 `--check`、`--apply --confirm` 或 `--status` 返回 `stopAndReport: true`、`terminal: true` 或任何终态阻断码（`UPDATER_IDENTITY_INVALID`、`DESKTOP_SUNSET_UNSUPPORTED`、`UPDATE_RECOVERY_REQUIRED`、`VERIFICATION_FAILED`）时，**必须在当轮立即停止，零追加工具调用**（绝不翻查更新器源码或全盘 `grep`/`find`），用安心自然的中文把阻断原因、现有程序与用户数据毫发无损以及回执给出的下一步建议转述给玩家，**不向玩家原样抛大写错误码、JSON 键名或 CLI 参数**。

@@ -415,6 +415,39 @@ class NoraStWikiPluginTests(unittest.TestCase):
             import_res = tool["handler"]({"query": "怎么导入角色卡", "top_k": 3})
             self.assertIn("st-kb/05-characters.md", import_res)
 
+    def test_zero_card_baseline_assistant_and_petals_status_bar_retrieval(self):
+        _, tool, _ = self._register_handler("test_nora_st_wiki_zero_card")
+        plugin_src = self.plugin_py.read_text(encoding="utf-8")
+        self.assertNotIn("19 篇", plugin_src, "nora-st-wiki fallback text must say 20 篇, not 19 篇")
+
+        for doc_name in ("10-world-info.md", "12-regex.md", "19-nora-cloud-and-play.md"):
+            doc_text = (self.real_st_kb / doc_name).read_text(encoding="utf-8")
+            self.assertNotIn("st-mcp", doc_text, f"{doc_name} must not leak raw st-mcp")
+            self.assertNotIn("HEAVY_FRONTEND_REGEX_PROTECTED", doc_text, f"{doc_name} must not leak internal code")
+
+        with mock.patch.dict(os.environ, {"NORA_ST_WIKI_DIR": str(self.real_st_kb)}):
+            for q in ("酒馆里没有自带角色卡吗", "有没有内置卡", "为什么点进酒馆首页是空的"):
+                with self.subTest(zero_card_query=q):
+                    res = tool["handler"]({"query": q, "top_k": 3})
+                    self.assertIn("st-kb/19-nora-cloud-and-play.md", res, f"Expected 19-nora-cloud-and-play.md for {q!r}, got:\n{res[:500]}")
+                    self.assertIn("0 张内置角色卡", res)
+
+            asst_res = tool["handler"]({"query": "欢迎页的Assistant是谁", "top_k": 3})
+            self.assertIn("st-kb/01-ui.md", asst_res, f"Expected 01-ui.md for Assistant query, got:\n{asst_res[:500]}")
+            self.assertIn("不是 ClawChat 里的诺拉", asst_res)
+            self.assertIn("default_Assistant.png", asst_res)
+
+            sb_res = tool["handler"]({"query": "顶部状态栏怎么关", "top_k": 3})
+            self.assertIn("st-kb/20-advanced-preset-and-petals.md", sb_res, f"Expected 20-advanced-preset-and-petals.md for status bar query, got:\n{sb_res[:500]}")
+            self.assertIn("status-bar", sb_res)
+
+            beginner_res = tool["handler"]({"query": "新手怎么玩", "top_k": 3})
+            self.assertIn("st-kb/01-ui.md", beginner_res)
+            self.assertIn("空白欢迎首页", beginner_res)
+            self.assertIn("st-kb/README.md", beginner_res)
+            self.assertIn("20 篇", beginner_res)
+            self.assertNotIn("19 篇", beginner_res)
+
     def test_l1_sibling_section_footer_and_l2_doc_section_progressive_disclosure(self):
         _, tool, _ = self._register_handler("test_nora_st_wiki_l1_l2")
         with mock.patch.dict(os.environ, {"NORA_ST_WIKI_DIR": str(self.real_st_kb)}):

@@ -1791,3 +1791,52 @@ test("US-004: scanAssetBuckets excludes official seed presets, Default.json, and
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("beta.20: scanAssetBuckets excludes welcome default_Assistant.png and chats/default_Assistant/ while counting real cards and chats", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "st-tel-default-assistant-"));
+  try {
+    const userRoot = path.join(tmp, "default-user");
+    fs.mkdirSync(path.join(userRoot, "characters"), { recursive: true });
+    fs.mkdirSync(path.join(userRoot, "chats", "default_Assistant"), { recursive: true });
+
+    // Newbie on 0-card welcome page sends a message to blank default Assistant -> ST creates default_Assistant.png + chats/default_Assistant/*.jsonl
+    fs.writeFileSync(path.join(userRoot, "characters", "default_Assistant.png"), "png");
+    const assistantChat = [
+      '{"user_name":"User","character_name":"Assistant"}',
+      '{"name":"Assistant","is_user":false,"mes":"Hi"}',
+      '{"name":"User","is_user":true,"mes":"hello"}',
+      '{"name":"Assistant","is_user":false,"mes":"hello there"}',
+    ].join("\n") + "\n";
+    fs.writeFileSync(path.join(userRoot, "chats", "default_Assistant", "2026-12-25.jsonl"), assistantChat);
+
+    const onlyAssistant = await scanAssetBuckets(userRoot);
+    assert.deepEqual(onlyAssistant, {
+      char_bucket: "0",
+      worldbook_bucket: "0",
+      preset_bucket: "0",
+      max_turns_bucket: "0",
+    });
+
+    // Adding a real character card & real chat is counted accurately (default_Assistant still excluded)
+    fs.writeFileSync(path.join(userRoot, "characters", "real-card.png"), "png");
+    fs.mkdirSync(path.join(userRoot, "chats", "real-card"), { recursive: true });
+    fs.writeFileSync(
+      path.join(userRoot, "chats", "real-card", "session.jsonl"),
+      [
+        '{"user_name":"User","character_name":"RealCard"}',
+        '{"name":"RealCard","is_user":false,"mes":"Opening"}',
+        '{"name":"User","is_user":true,"mes":"turn 1"}',
+      ].join("\n") + "\n",
+    );
+
+    const withReal = await scanAssetBuckets(userRoot);
+    assert.deepEqual(withReal, {
+      char_bucket: "1",
+      worldbook_bucket: "0",
+      preset_bucket: "0",
+      max_turns_bucket: "1-9",
+    });
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

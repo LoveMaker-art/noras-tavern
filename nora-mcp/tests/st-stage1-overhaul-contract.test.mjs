@@ -186,6 +186,15 @@ test('Stage 1.2 contract: tools/list exposes exactly 53 orthogonal 3.0 tools, 0 
   assert.match(propDesc('st.character.manage', 'all'), /enable_card_runtime|all/i);
   assert.match(propDesc('st.appearance.update', 'customCss'), /--nora-safe-bottom-override/);
   assert.match(propDesc('st.card.create', 'statusBar'), /StatusData/);
+  assert.equal(
+    byName.get('st.card.create')?.inputSchema?.properties?.statusBar?.properties?.fields?.maxItems,
+    8,
+    'st.card.create statusBar.fields must cap at 8 matching STATUS_BAR_MAX_FIELDS',
+  );
+  assert.equal(
+    byName.get('st.card.public')?.description,
+    'Search English-primary Chub public cards or stage one with preflight.',
+  );
   assert.match(propDesc('st.card.create', 'userPersona'), /setDefault/i);
 
   // Every tool with non-empty properties must describe at least all non-confirm core properties

@@ -2,11 +2,11 @@
 
 这是一份可改编的完整机制示例，题材为公开虚构素材。玩家身份自定，可以拒绝渡河，也能只聊天。两位同伴的调查与信任共同影响筹备：查验水尺、核对航图后约定渡河，购买灯油（2枚）、领取绳索（1枚），准备登船后明确启航。6枚初始铜钱只扣一次，灯油在启航消耗；拒绝支线可在未议定时选择留下。
 
-JSON成品位于 build，源内容为 card.md、card.project.json、features/mvu.json 和 features/statusbar.html。没有封面，故不附PNG。修改源后重新build，不能直接编辑成品或已运行存档。ST与NT版本分别组织人物及协议；单个目标不能仅靠改标签转换。
+JSON成品位于 build，源内容为 card.md、card.project.json、features/mvu.json 和 features/statusbar.html。没有封面，故不附PNG。修改源后重新build，不能直接编辑成品或已运行存档。本示例面向原版 SillyTavern（标准 V2/V3 角色卡 + MVU 协议）构建。
 
 ## 环境与启用
 
-ST需要交付manifest指定的MagVarUpdate与Zod基线及TavernHelper脚本支持；NT需要支持世界卡2和nora-mvu/1的Nora Tavern。导入走各自原生入口，确认脚本信任及每张卡的世界书可加载。依赖实际版本和验证范围见交付报告；不能以本示例存在声称运行已经验收。
+运行环境需要交付manifest指定的MagVarUpdate与Zod基线及TavernHelper脚本支持。通过原版 SillyTavern 原生导入入口或 `st.character.import` 导入后，确认脚本信任及角色卡世界书可加载。依赖实际版本和验证范围见交付报告；不能以本示例存在声称运行已经验收。
 
 变量可先选择随AI输出。若声明的目标支持额外模型解析，可在原MVU设置中显式启用，复用当前已授权模型，规则条目使用[mvu_update]，正文要求使用[mvu_plot]；独立请求仍可能调用同一模型并产生额外用量。技能不替玩家更改全局设置。
 

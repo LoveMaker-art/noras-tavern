@@ -297,3 +297,60 @@ test('Stage 1.8 (3): server.ts registers avatars and all on st.play.snapshot', a
     assert.match(block, /\bavatars\b/);
     assert.match(block, /\ball\b/);
 });
+
+test('beta.20: st.play.snapshot(all:true) handles 0-card blank room and orphan chat folders without NORA_CHARACTER_NOT_FOUND', async (t) => {
+    const { buildPlaySnapshot } = await import('../dist/st/play-snapshot.js');
+
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'st-snap-orphan-')));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const userDataRoot = path.join(root, 'default-user');
+    await fs.mkdir(path.join(userDataRoot, 'chats', 'DeletedOrphan'), { recursive: true });
+    await fs.writeFile(
+        path.join(userDataRoot, 'chats', 'DeletedOrphan', '2026-12-25.jsonl'),
+        '{"user_name":"User","character_name":"DeletedOrphan"}\n{"name":"DeletedOrphan","is_user":false,"mes":"Old opening"}\n',
+        'utf8',
+    );
+
+    const cards = [];
+    const fakeHttp = {
+        async get() { return []; },
+        async post(route, body) {
+            if (route === '/api/characters/all') return structuredClone(cards);
+            if (route === '/api/characters/get') {
+                const hit = cards.find((c) => c.avatar === body.avatar_url);
+                if (!hit) {
+                    const err = new Error(`Character '${body.avatar_url}' not found.`);
+                    err.code = 'NORA_CHARACTER_NOT_FOUND';
+                    throw err;
+                }
+                return structuredClone(hit);
+            }
+            if (route === '/api/settings/get') {
+                return { settings: JSON.stringify({ main_api: 'openai', oai_settings: { preset_settings_openai: 'Default' }, extension_settings: {} }) };
+            }
+            if (route === '/api/worldinfo/list') return [];
+            throw new Error(`Unexpected POST ${route}`);
+        },
+    };
+
+    // 1. 0 cards + orphan chat folder: all:true must return status="no-characters" without throwing
+    const emptyAll = await buildPlaySnapshot({ userDataRoot }, fakeHttp, { all: true });
+    assert.equal(emptyAll.ok, true);
+    assert.equal(emptyAll.mode, 'multi-card');
+    assert.equal(emptyAll.status, 'no-characters');
+    assert.equal(emptyAll.totalCharacters, 0);
+    assert.equal(emptyAll.returnedCount, 0);
+    assert.deepEqual(emptyAll.cards, []);
+    assert.deepEqual(emptyAll.recentCandidates, []);
+
+    // 2. 1 real card + orphan chat folder: all:true returns status="ok" with only the real card
+    const realCard = makeCoverShellCard(1, { name: '林栖', first_mes: '窗外下着细雨，她把热茶推到桌边，安静看着你。' });
+    cards.push(realCard);
+    const oneCardAll = await buildPlaySnapshot({ userDataRoot }, fakeHttp, { all: true });
+    assert.equal(oneCardAll.ok, true);
+    assert.equal(oneCardAll.status, 'ok');
+    assert.equal(oneCardAll.totalCharacters, 1);
+    assert.equal(oneCardAll.returnedCount, 1);
+    assert.deepEqual(oneCardAll.cards.map((c) => c.avatar), ['林栖.png']);
+    assert.deepEqual(oneCardAll.recentCandidates.map((c) => c.avatar), ['林栖.png']);
+});

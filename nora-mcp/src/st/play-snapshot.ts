@@ -845,6 +845,7 @@ async function buildMultiCardPlaySnapshot(
     schema: "st-play-snapshot/v1",
     mode: "multi-card",
     readOnly: true,
+    status: cardSummaries.length === 0 ? "no-characters" : "ok",
     totalCharacters,
     returnedCount: cardSummaries.length,
     omittedCount,
@@ -894,16 +895,17 @@ export async function buildPlaySnapshot(
   const candidateMap = new Map<string, CandidateSummary>();
   for (const chat of activeChats) {
     const matched = matchCharacterEntryForChatFolder(characters, chat.characterFolder);
-    const av = matched && typeof matched.avatar === "string" ? matched.avatar : `${chat.characterFolder}.png`;
-    const data = matched && isRecord(matched.data) ? matched.data : {};
+    if (!matched || typeof matched.avatar !== "string" || !matched.avatar.trim()) continue;
+    const av = matched.avatar.trim();
+    const data = isRecord(matched.data) ? matched.data : {};
     const exts = isRecord(data.extensions) ? data.extensions : {};
     if (!candidateMap.has(av)) {
       candidateMap.set(av, {
         avatar: av,
-        name: (matched && typeof matched.name === "string" && matched.name) || chat.characterName,
+        name: (typeof matched.name === "string" && matched.name) || chat.characterName,
         worldbook: typeof exts.world === "string" ? exts.world : "",
         lastActiveAt: chat.lastActiveAt,
-        dateAdded: matched?.date_added ?? null,
+        dateAdded: matched.date_added ?? null,
         source: "active-chat",
       });
     }

@@ -75,7 +75,7 @@ _SLASH_RE = re.compile(r"(?<![A-Za-z0-9_])(/[a-zA-Z][a-zA-Z0-9_-]*)")
 _ASCII_TOKEN_RE = re.compile(r"[A-Za-z0-9_]+(?:[.\-_][A-Za-z0-9_]+)*")
 _CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]+")
 _QUERY_CJK_SPLIT_RE = re.compile(
-    r"(?:为什么|怎么办|在哪里|是什么|干嘛的|做什么|怎么样|怎么|如何|请问|帮我|一下|哪里|在哪|这个|那个|我的|你的|可以|应该|需要|的|了|吗|呢|啊|吧|呀|和|与|跟)+"
+    r"(?:为什么|怎么办|在哪里|是什么|干嘛的|做什么|怎么样|有没有|是不是|点进去|点进|打开|怎么|如何|请问|帮我|一下|哪里|在哪|这个|那个|我的|你的|可以|应该|需要|的|了|吗|呢|啊|吧|呀|和|与|跟)+"
 )
 
 _ASCII_STOPWORDS = frozenset({
@@ -93,7 +93,7 @@ _SINGLE_CJK_STOPWORDS = frozenset({
 # Broad beginner / overview queries that should return 01-ui.md + README.md overview directly.
 _BROAD_OVERVIEW_PATTERNS = (
     re.compile(r"(?:顶上|顶部|上面|顶栏).{0,6}(?:一排|几个|全部|那些|这些).{0,6}(?:图标|按钮).{0,6}(?:干嘛|干什么|是什么|用途|作用|意思)?"),
-    re.compile(r"^(?:酒馆|界面|功能|菜单|设置)?(?:总览|概览|目录|大全|导航|新手入门|入门指南|怎么用|怎么玩|有什么功能|有哪些功能|都有什么功能)$"),
+    re.compile(r"^(?:新手|萌新|新人|第一次|刚开始)?(?:酒馆|界面|功能|菜单|设置)?(?:总览|概览|目录|大全|导航|新手入门|入门指南|怎么用|怎么玩|开始玩|开局|上手|有什么功能|有哪些功能|都有什么功能)$"),
     re.compile(r"^(?:help|overview|guide|menu|icons|ui)$", re.I),
 )
 
@@ -188,7 +188,7 @@ _SYNONYM_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
         "群聊 群聊发言顺序 临时禁言 群聊生成处理模式 自动模式",
     ),
     (
-        ("找卡", "导入角色", "标签", "文件夹"),
+        ("找卡", "导卡", "导入角色", "标签", "文件夹"),
         "角色管理 外部url 导入 标签管理 高级定义 批量编辑角色",
     ),
     (
@@ -202,6 +202,19 @@ _SYNONYM_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
     (
         ("快捷键", "热键", "手机竖屏", "收起抽屉"),
         "快捷键 hotkeys 手机竖屏 抽屉 顶栏",
+    ),
+    # 0-card empty room, built-in cards, welcome Assistant & sample cards
+    (
+        ("内置卡", "内置角色卡", "自带角色卡", "自带卡", "没有卡", "没卡", "空馆", "首页是空的", "空的", "无最近聊天", "seraphina", "eldoria"),
+        "出厂 0 张内置角色卡 空馆基线 空酒馆 无最近聊天 空白欢迎首页 最近的聊天 seraphina eldoria",
+    ),
+    (
+        ("assistant", "欢迎页助理", "默认助手", "default_assistant", "示例角色", "下载扩展程序和资源"),
+        "空白欢迎首页 Assistant 默认占位助手 不是 ClawChat 里的诺拉 default_Assistant.png 欢迎页面助理 示例角色 下载扩展程序和资源 raw.githubusercontent.com",
+    ),
+    (
+        ("顶部状态栏", "双状态栏", "两条状态栏", "两个状态栏", "花瓣状态栏", "行动选项", "默认预设"),
+        "AP · Petals Preset Advanced Preset status-bar 顶部状态栏 双状态栏避让 options 行动选项 花瓣预设",
     ),
     # 19-nora-cloud-and-play.md cloud & real-play synonym rules
     (
@@ -513,7 +526,7 @@ def _build_index(kb_dir: Path) -> _WikiIndex:
 
     ui_cards = [c for c in cards if c.filename == "01-ui.md"]
     preferred_ui = [
-        c for c in ui_cards if ("顶栏" in c.breadcrumb or "底部输入栏" in c.breadcrumb)
+        c for c in ui_cards if ("空白欢迎首页" in c.breadcrumb or "顶栏" in c.breadcrumb)
     ]
     ui_overview = tuple(preferred_ui[:2] if preferred_ui else ui_cards[:2])
 
@@ -898,13 +911,13 @@ def search_st_wiki(
     if not active_queries:
         return _render_fallback(
             index,
-            "未提供具体关键词，已返回界面顶栏/底栏与 19 篇功能百科总览（按需再查具体小节）：",
+            "未提供具体关键词，已返回界面顶栏/底栏与 20 篇功能百科总览（按需再查具体小节）：",
         )
 
     if len(active_queries) == 1 and _is_broad_overview_query(active_queries[0]):
         return _render_fallback(
             index,
-            "匹配到宽泛界面/总览提问，已返回顶栏 9 图标、底栏与 19 篇功能百科总览：",
+            "匹配到宽泛界面/总览提问，已返回顶栏 9 图标、底栏与 20 篇功能百科总览：",
         )
 
     ranked_per_query = [_score_query(index, q) for q in active_queries]
@@ -917,7 +930,7 @@ def search_st_wiki(
     if not confident_per_query:
         return _render_fallback(
             index,
-            "未命中高置信度专篇小节，已回退返回界面总览与 19 篇功能百科目录供定位：",
+            "未命中高置信度专篇小节，已回退返回界面总览与 20 篇功能百科目录供定位：",
         )
 
     selected: list[_SectionCard] = []
@@ -944,7 +957,7 @@ def search_st_wiki(
     if not selected:
         return _render_fallback(
             index,
-            "未命中有效专篇小节，已回退返回界面总览与 19 篇功能百科目录：",
+            "未命中有效专篇小节，已回退返回界面总览与 20 篇功能百科目录：",
         )
 
     entries = [(c.filename, c.breadcrumb, c.body) for c in selected]

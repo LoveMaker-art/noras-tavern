@@ -5,7 +5,7 @@
 | 路径 | 本仓维护职责 |
 | --- | --- |
 | `app/` | 原版 ST 预装三基线扩展（`JS-Slash-Runner-vanilla`、`ST-Prompt-Template`、`advanced-preset` 含内置花瓣预设 Petals v7）、发布版本标识（`.tavern-release-version`）、核心生命周期与 Story Profile 运行快照（旧 v2.x 魔改酒馆引擎已按 [ADR 0015](adr/0015-retire-modded-tavern-and-streamline-v3-release.md) 归档于 `archive/v2-modded-tavern-final`） |
-| `nora/` | 诺拉人格（`SOUL.md`）、13 行运行指引（`AGENTS.md`）、三语问候（`greeting.md`）、独立 20 篇酒馆百科（`st-kb/`）、4 个在役扁平技能（`skills/`）、Hook（`hooks/`）与零中间件插件（`plugins/nora-voice-echo/`、`plugins/nora-st-wiki/`）；详见 [nora/README.md](../nora/README.md) |
+| `nora/` | 诺拉人格（`SOUL.md`）、15 行运行指引（`AGENTS.md`）、三语问候（`greeting.md`）、独立 20 篇酒馆百科（`st-kb/`）、4 个在役正交技能（`skills/`）、Hook（`hooks/`）与两受管插件（`plugins/nora-voice-echo/`、`plugins/nora-st-wiki/`）；详见 [nora/README.md](../nora/README.md) |
 | `nora-mcp/` | 面向官方原版 ST `1.19.1` 的 53 工具正交自描述受控 MCP 控制面（逻辑身份 `st-mcp`，100% 首句 `<= 80` 字与核心参数 `.describe()`、常规/现写新卡第 0 楼初始存档播种、1.x 零残留、写前 5 份零密钥滚动快照与 `mcp-reload-rev.json` 刷新账本，保留 `nora-mcp` 兼容别名）；详见 [nora-mcp/README.md](../nora-mcp/README.md) |
 | `deployment/` | 首装模板与事务（空白默认 `AP · Petals Preset` 且保留原版 `Default`、老实例升级零覆盖）、核心升级与 1.x→3.0 迁移、边车代理（`st-edge-proxy.mjs` 含首屏后置 SW 种子、`/lib.js` 预热与切回被动刷新胶囊）、云端默认 API（`vanilla-st-default-api.mjs`）、匿名遥测（`st-telemetry.mjs` 排除出厂默认预设）、Hermes 上下文瘦身（`hermes_context_hygiene.py`）及受管上下文与 `st-kb/` 同步写入；详见 [deployment/README.md](../deployment/README.md) |
 | `story-profile/` | Story Profile 唯一手写源码与测试（v3.0 灰度期停用旧网页与后台静默复盘，源码留存待 Wave 2 独立回归）；详见 [story-profile/README.md](../story-profile/README.md) |

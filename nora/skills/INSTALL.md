@@ -14,7 +14,7 @@ depends on the current instance and actual tools; they do not filter hosts by OS
 The instance resolver reads existing MCP/installation bindings and explicit
 `nora_tavern` paths; no desktop application or fixed venv directory is required.
 
-The release replaces the entire `AGENTS.md` with the concise 13-line project
+The release replaces the entire `AGENTS.md` with the concise 15-line project
 document (`<= 1,500` UTF-8 bytes), keeping only the previous revision in
 `AGENTS.md.bak`. Existing extra rules are not merged. Identical content is a
 no-op; a failed transaction restores both the document and its previous backup.

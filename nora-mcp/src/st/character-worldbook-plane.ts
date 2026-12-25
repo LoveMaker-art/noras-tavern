@@ -1904,9 +1904,9 @@ export class StCharacterWorldbookPlane {
 
         return {
           ok: true,
-          saved: true,
+          saved: batchRes.changed,
           verified: true,
-          reloadRequired: true,
+          reloadRequired: batchRes.changed,
           action: "enable_card_runtime",
           mode: isBatchAll ? "all" : "batch",
           scannedCount,
@@ -1934,9 +1934,9 @@ export class StCharacterWorldbookPlane {
       const characterName = typeof existing.name === "string" ? existing.name : safeAvatar;
       return {
         ok: true,
-        saved: true,
+        saved: allowRes.changed,
         verified: true,
-        reloadRequired: true,
+        reloadRequired: allowRes.changed,
         action: "enable_card_runtime",
         avatar: safeAvatar,
         characterName,

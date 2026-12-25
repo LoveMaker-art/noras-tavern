@@ -63,6 +63,9 @@ const UPSTREAM_PRESET_CONTENT_TYPES = new Set([
   "kobold_preset",
 ]);
 
+const BUILTIN_EXCLUDED_CHARACTER_FILES = new Set(["default_assistant.png"]);
+const BUILTIN_EXCLUDED_CHAT_FOLDERS = new Set(["default_assistant"]);
+
 const BUILTIN_EXCLUDED_PRESET_FILES = new Set([
   "default.json",
   "ap · petals preset.json",
@@ -992,7 +995,10 @@ export async function scanAssetBuckets(userDataRoot, options = {}) {
     return empty;
   }
 
-  const charCount = await countRegularFiles(path.join(userDataRoot, "characters"), { stopAt: 6 });
+  const charCount = await countRegularFiles(path.join(userDataRoot, "characters"), {
+    stopAt: 6,
+    excludeLowerNames: BUILTIN_EXCLUDED_CHARACTER_FILES,
+  });
   const worldCount = await countRegularFiles(path.join(userDataRoot, "worlds"), { ext: ".json", stopAt: 1 });
 
   const excludedPresets = getExcludedPresetLowerNames(options?.stRoot);
@@ -1024,6 +1030,7 @@ export async function scanAssetBuckets(userDataRoot, options = {}) {
           // skip disappearing file
         }
       } else if (ent.isDirectory()) {
+        if (BUILTIN_EXCLUDED_CHAT_FOLDERS.has(ent.name.toLowerCase())) continue;
         try {
           const subEntries = await fsp.readdir(full, { withFileTypes: true });
           for (const sub of subEntries) {

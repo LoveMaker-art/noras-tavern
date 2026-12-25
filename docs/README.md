@@ -21,7 +21,7 @@
 | 维护执行者与固定输入合同 | [维护工程合同](core-maintenance.md) |
 | Linux 云端核心构建与发布流程 | [发布流程](release-process.md) |
 | v3.0 模块架构与组件边界 | [当前架构](architecture/README.md) |
-| 长期架构决策记录（ADR 0001–0017） | [ADR 索引](adr/README.md) |
+| 长期架构决策记录（ADR 0001–0025） | [ADR 索引](adr/README.md) |
 | 公开运行边界与 Nora 能力边界 | [运行边界说明](product/README.md) · [Nora 运行边界](product/nora.md) |
 | 部署脚本与工具脚本状态清册 | [部署清册](../deployment/README.md) · [工具清册](../tooling/README.md) |
 
