@@ -1,6 +1,6 @@
 ---
 name: nora-model-config
-description: "Configure, log in to, or switch Nora's own Hermes main conversation model/provider (native services, OpenCode Go, OAuth/subscriptions, cloud credentials, or custom relays) with candidate verification before saving. Do NOT trigger on an ambiguous API key meant for SillyTavern—confirm whether the user wants Tavern, Nora, or both first."
+description: "配置、登录或切换诺拉自身Hermes主对话模型与供应商(酒馆API归属未明先确认)"
 version: 4.4.0
 author: Nora Tavern
 metadata:

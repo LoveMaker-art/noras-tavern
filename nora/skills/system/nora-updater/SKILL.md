@@ -1,6 +1,6 @@
 ---
 name: nora-updater
-description: "Check or upgrade the unified Nora + official SillyTavern 3.0 core release and inspect update task status. Do NOT use for SillyTavern webpage extensions or service restarts (use tavern), or Nora main model changes (use nora-model-config)."
+description: "检查或升级诺拉+官方SillyTavern 3.0核心版本与更新状态(非网页扩展或重启)"
 version: 4.1.0
 author: Nora Tavern
 license: AGPL-3.0-only

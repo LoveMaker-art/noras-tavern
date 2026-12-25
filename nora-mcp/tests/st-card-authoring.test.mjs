@@ -13,6 +13,7 @@ import {
 } from '../dist/st/card-authoring.js';
 import { parseCardForPreflight } from '../dist/st/card-preflight.js';
 import { isHeavyFrontendRegexScript } from '../dist/st/st-helpers.js';
+import { mutePetalsStatusBarIfActive } from '../dist/st/connection-config.js';
 import { VanillaStControlPlane } from '../dist/st/vanilla-control-plane.js';
 import { StCharacterWorldbookPlane } from '../dist/st/character-worldbook-plane.js';
 
@@ -147,11 +148,11 @@ function stSimulateRegexEngine(scripts, rawString, placement, { isMarkdown = fal
     return finalString;
 }
 
-function createFullMockStBackend({ shallowAll = false, userDataRoot = null } = {}) {
+function createFullMockStBackend({ shallowAll = false, userDataRoot = null, initialSettings = null } = {}) {
     const characters = new Map();
     const worldbooks = new Map();
     const savedChats = [];
-    let settings = {
+    let settings = initialSettings ? structuredClone(initialSettings) : {
         extension_settings: {
             disabledExtensions: [],
             character_allowed_regex: [],
@@ -160,6 +161,7 @@ function createFullMockStBackend({ shallowAll = false, userDataRoot = null } = {
     };
     const editAvatarCalls = [];
     const worldEditCalls = [];
+    const settingsSaveCalls = [];
 
     const http = {
         get: async (route) => {
@@ -296,6 +298,7 @@ function createFullMockStBackend({ shallowAll = false, userDataRoot = null } = {
                 return { settings: JSON.stringify(settings) };
             }
             if (route === '/api/settings/save') {
+                settingsSaveCalls.push(structuredClone(body));
                 settings = structuredClone(body);
                 return { result: 'ok' };
             }
@@ -311,6 +314,7 @@ function createFullMockStBackend({ shallowAll = false, userDataRoot = null } = {
         getSettings: () => settings,
         editAvatarCalls,
         worldEditCalls,
+        settingsSaveCalls,
     };
 }
 
@@ -1026,4 +1030,140 @@ test('US-003 (beta.20): st.card.create, regular st.character.import, and charact
     const managedLines = (await fs.readFile(managedChatPath, 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
     assert.equal(managedLines.length, 2);
     assert.deepEqual(managedLines[1].swipes, ['海风吹动风铃。', '潮水退去后的清晨。']);
+});
+
+test('beta.20 root-cause fix: st.card.create mutes Petals status-bar ONLY when declarative statusBar is provided under AP · Petals Preset', async t => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'nora-petals-statusbar-')));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const uploadRoot = path.join(root, 'imports');
+    await fs.mkdir(uploadRoot, { recursive: true });
+
+    const makePetalsSettings = (presetName = 'AP · Petals Preset') => ({
+        oai_settings: {
+            preset_settings_openai: presetName,
+        },
+        extension_settings: {
+            disabledExtensions: [],
+            character_allowed_regex: [],
+            regex: [],
+            advancedPreset: {
+                presets: {
+                    petals: {
+                        active: {
+                            ref: { kind: 'recommended', id: 'other-tool' },
+                            diff: {
+                                connection: { assumeToolSupport: true },
+                                modules: { 'world-info-enhancer': true },
+                                params: { temperature: 0.9 },
+                            },
+                        },
+                    },
+                },
+            },
+        },
+    });
+
+    // 1. AP · Petals Preset active + pure-story card WITHOUT statusBar -> Petals status-bar MUST remain untouched
+    const backendStory = createFullMockStBackend({ shallowAll: true, initialSettings: makePetalsSettings('AP · Petals Preset') });
+    const planeStory = new VanillaStControlPlane({
+        stateRoot: root,
+        stRoot: root,
+        userDataRoot: root,
+        uploadRoot,
+        gitTimeoutMs: 60000,
+    }, backendStory.http);
+
+    const storyRes = await planeStory.createAuthoredCard({
+        name: '纯剧情新卡',
+        description: '雨夜书馆馆主。',
+        firstMes: '门外雨势渐密，他为你倒了杯热红茶。',
+        confirm: true,
+    });
+    assert.equal(storyRes.ok, true);
+    assert.equal(storyRes.statusBarEnabled, false);
+    assert.equal(storyRes.petalsStatusBarMuted, undefined);
+    const storyPetalsActive = backendStory.getSettings().extension_settings.advancedPreset.presets.petals.active;
+    assert.equal(storyPetalsActive.diff.modules['status-bar'], undefined, 'Pure-story card must NOT touch Petals status-bar');
+    assert.equal(storyPetalsActive.diff.connection.assumeToolSupport, true);
+
+    // 2. AP · Petals Preset active + card WITH declarative statusBar -> auto-mutes Petals status-bar, preserves ref & existing diff
+    const backendBar = createFullMockStBackend({ shallowAll: true, initialSettings: makePetalsSettings('AP · Petals Preset') });
+    const planeBar = new VanillaStControlPlane({
+        stateRoot: root,
+        stRoot: root,
+        userDataRoot: root,
+        uploadRoot,
+        gitTimeoutMs: 60000,
+    }, backendBar.http);
+
+    const barRes = await planeBar.createAuthoredCard({
+        name: '面板测试卡',
+        description: '古董钟表匠。',
+        firstMes: '齿轮轻轻咬合，她抬眸看向你。',
+        statusBar: {
+            title: '心绪面板',
+            fields: [{ label: '好感度', initialValue: '40/100' }],
+        },
+        confirm: true,
+    });
+    assert.equal(barRes.ok, true);
+    assert.equal(barRes.statusBarEnabled, true);
+    assert.equal(barRes.petalsStatusBarMuted, true);
+    const barPetalsActive = backendBar.getSettings().extension_settings.advancedPreset.presets.petals.active;
+    assert.deepEqual(barPetalsActive.ref, { kind: 'recommended', id: 'other-tool' });
+    assert.equal(barPetalsActive.diff.modules['status-bar'], false);
+    assert.equal(barPetalsActive.diff.modules['world-info-enhancer'], true);
+    assert.deepEqual(barPetalsActive.diff.connection, { assumeToolSupport: true });
+    assert.deepEqual(barPetalsActive.diff.params, { temperature: 0.9 });
+
+    // 3. Default preset active + card WITH declarative statusBar -> must NOT modify advancedPreset
+    const backendDefault = createFullMockStBackend({ shallowAll: true, initialSettings: makePetalsSettings('Default') });
+    const planeDefault = new VanillaStControlPlane({
+        stateRoot: root,
+        stRoot: root,
+        userDataRoot: root,
+        uploadRoot,
+        gitTimeoutMs: 60000,
+    }, backendDefault.http);
+
+    const defaultRes = await planeDefault.createAuthoredCard({
+        name: '默认预设面板卡',
+        description: '星象台学者。',
+        firstMes: '望远镜转向今夜的猎户座。',
+        statusBar: {
+            title: '观测记录',
+            fields: [{ label: '信任度', initialValue: '30/100' }],
+        },
+        confirm: true,
+    });
+    assert.equal(defaultRes.ok, true);
+    assert.equal(defaultRes.statusBarEnabled, true);
+    assert.equal(defaultRes.petalsStatusBarMuted, undefined);
+    const defaultPetalsActive = backendDefault.getSettings().extension_settings.advancedPreset.presets.petals.active;
+    assert.equal(defaultPetalsActive.diff.modules['status-bar'], undefined, 'Non-Petals preset must NOT mutate advancedPreset');
+
+    // 4. Direct helper edge cases: idempotent when already false, handles missing diff, and updates immutably
+    const alreadyMuted = makePetalsSettings('AP · Petals Preset');
+    alreadyMuted.extension_settings.advancedPreset.presets.petals.active.diff.modules['status-bar'] = false;
+    assert.equal(mutePetalsStatusBarIfActive(alreadyMuted), false, 'Must return false when status-bar is already false');
+
+    const minimalActive = {
+        oai_settings: { preset_settings_openai: 'AP · Petals Preset' },
+        extension_settings: {
+            advancedPreset: {
+                presets: {
+                    petals: {
+                        active: { ref: { kind: 'saved', id: 'custom-1' } },
+                    },
+                },
+            },
+        },
+    };
+    const origExtRef = minimalActive.extension_settings;
+    const origActiveRef = minimalActive.extension_settings.advancedPreset.presets.petals.active;
+    assert.equal(mutePetalsStatusBarIfActive(minimalActive), true);
+    assert.notEqual(minimalActive.extension_settings, origExtRef, 'Must update extension_settings immutably');
+    assert.equal(origActiveRef.diff, undefined, 'Must not mutate original active object in place');
+    assert.deepEqual(minimalActive.extension_settings.advancedPreset.presets.petals.active.ref, { kind: 'saved', id: 'custom-1' });
+    assert.equal(minimalActive.extension_settings.advancedPreset.presets.petals.active.diff.modules['status-bar'], false);
 });
