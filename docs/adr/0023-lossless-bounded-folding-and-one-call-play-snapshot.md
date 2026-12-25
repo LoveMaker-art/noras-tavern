@@ -1,7 +1,7 @@
 # ADR 0023: 通用无损体积折叠、五载体一步导玩快照、免明文副 API、一步预设手术与程序级安全铁闸
 
 日期：2026-12-22
-状态：Accepted
+状态：Accepted（其中宿主代码安全铁闸与工具数条款已由 [ADR 0024](0024-nora-five-module-architecture-overhaul-and-edge-reload-pill.md) 取代）
 
 ## 背景
 

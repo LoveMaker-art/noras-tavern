@@ -9,7 +9,7 @@
 ### 1.1 Freesia / Petals 双角色内核与 Carrier 载体
 - **扩展与预设授权**：`Advanced Preset`（扩展目录 `advanced-preset`，预装禁用自动更新且受防卸载保护）以数据驱动管线接管 SillyTavern Chat Completion 请求；内置花瓣预设 `Petals Preset v7.13.0` 以两位内置协作者驱动回合——文学妖精 **`Freesia`（小苍兰，`narrator`）** 负责执笔写故事与元指令回复，小精灵 **`Petals`（`editor`）** 负责策划审稿与创作建议。
 - **Carrier 载体预设**：云端空白新机默认预置并激活对话补全预设 **`AP · Petals Preset`**（文件 `OpenAI Settings/AP · Petals Preset.json`，其 `extensions.advanced_preset` 声明 `presetId: "petals"`、`version: "7.13.0"`、`hash: "bdc3402ddededa80"`），采样参数与 Carrier 双向同步。原版 `Default` 预设完好保留，随时可在左 1 对话补全预设下拉切回，或导入自定义传统 `.json` 预设。
-- **面板入口**：选中 `AP · Petals Preset` 后，左 1 预设下拉下方出现「当前预设使用 Advanced Preset」横幅，点击 **`打开面板`**（或从左 7 扩展设置进入）即可可视化操作。
+- **面板入口**：选中 `AP · Petals Preset` 后，左 1 预设下拉下方出现「当前预设使用 Advanced Preset」横幅，点击 **`打开面板`**（或从左 7 扩展设置进入）即可可视化操作；面板顶部分为 **`连接`** / **`模组`** / **`参数`** / **`记忆`** / **`媒体`** 五大分页。
 
 ### 1.2 配置合并公式与四大互斥组显式置 `false` 硬规则
 - **稀疏差异存储路径**：花瓣预设运行时生效配置按 **`configurationDefaults ⊕ layer(ref) ⊕ active.diff`** 三层合并，持久化于 `settings.json` 的 **`extension_settings.advancedPreset.presets.petals.active`**，核心结构为 `{ ref: { kind: "recommended", id: "<配置档ID>" }, diff: { connection?, modules?, params?, sampling?, tokenSaving?, cache?, storylines?, multiModel? } }`。
@@ -77,7 +77,7 @@
   1. **`custom` 源 / 反代配合 `*-tool` 报不支持工具或退化**：SillyTavern 默认依据官方模型列表元数据检测源是否支持工具调用，`custom` 自定义端点或中转站常被误判不支持；必须在 `diff.connection` 中显式保持 **`assumeToolSupport: true`**（云端新机已默认锁定该项）。
   2. **Gemini 报 `400` 思维签名错误**：若请求经中转站落地渠道与所选签名模式不匹配（Vertex AI vs AI Studio），切换至对应渠道档位或回退到 **`gemini-other`**（不发思维签名）；如需在 OpenAI 兼容反代传签名可核对 `openAiSignatures`；此外 `antifiltering`（Gemini 反过滤）会塞入超长情书极耗 Token，默认关闭仅确有需要时再开。
   3. **MVU（`MagVarUpdate`）变量卡 `<UpdateVariable>` 标签不更新排障**：在单步工具通道（`deepseek-tool` / `*-tool`，JSON 工具参数 `submit_workflow`）下，部分模型（如 `deepseek-v4.1-flash`）会在填写 `story` JSON 字符串参数时自动省略末尾嵌套的 `<UpdateVariable><JSONPatch>[...]</JSONPatch></UpdateVariable>` XML 块，导致变量数值冻结不跳变；遇到此类随正文输出 `<UpdateVariable>` 的 MVU 变量卡时，将连接传输方式（`diff.connection.transport`）切为纯文本输出模式（**`"plaintext"`**）并开启输出结构开关（**`diff.modules["output-structure"] = true`**；若该卡已自带交互状态面板或行动按钮，同步关闭花瓣默认的顶部状态栏 `status-bar: false` 与行动选项 `options: false` 避免双栏重叠），即可单轮稳定解析更新变量。
-- **切换模型家族注意点**：在左 2 更换跨家族酒馆 API（如从 DeepSeek 换 Claude 或 Gemini）且当前仍使用 `AP · Petals Preset` 时，同步把 `active.ref.id` 切至对应推荐档，并留意清除旧 `diff.connection` 中不再适用的字段覆盖（使用 `custom` 反代走 `*-tool` 档时继续保留 `assumeToolSupport: true`）。
+- **切换模型家族注意点**：经诺拉配置或切换酒馆连接档时，后台已自动将当前激活的 `AP · Petals Preset` `active.ref.id` 对齐到匹配的推荐配置档（`custom` 源走 `*-tool` 档同步保留 `assumeToolSupport: true`）。若玩家从网页左 2 手动跨家族换 API，或手动经 `settings_update` 修改曾覆盖过 `diff.connection.transport` 的配置，注意默认深度合并无法靠省略字段删掉旧键——需显式写入目标 `transport`（或完整回读后传 `replace: true` 整体写回）。
 
 ---
 

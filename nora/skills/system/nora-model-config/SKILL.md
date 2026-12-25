@@ -30,7 +30,7 @@ metadata:
 
 ## 2. 执行规程与字段准则
 
-1. **先读现状再确认验证计费**：先跑 `catalog` / `inspect` 核清目标服务、模型 ID 与所需认证（仅给 Key 未说厂商时先问清；OpenCode Go 与 Zen 不混用）。修改前自然得体地说明“会发一次极短的诊断请求核验模型可用性，可能产生少量调用额度”，经玩家同意后再传 `verify_authorized: true`。
+1. **先确权读现状再确认验证计费**：收到未指明归属的 Key 时先保持零写入，问清是配给酒馆故事模型、诺拉自身主对话模型还是两边都配；确认归属诺拉后再跑 `catalog` / `inspect` 核清目标服务、模型 ID 与所需认证（仅给 Key 未说厂商时先问清；OpenCode Go 与 Zen 不混用）。修改前自然得体地说明“会发一次极短的诊断请求核验模型可用性，可能产生少量调用额度”，经玩家同意后再传 `verify_authorized: true`。
 2. **保留原生自动路由**：
    - 原生服务在玩家未显式指定地址时**不要传 `base_url`**（交由 Hermes 按账号/地区自动解析，DeepSeek 未指定模型时默认 `deepseek-chat`）；
    - OpenAI 兼容第三方中转传 `provider: "custom"` + `base_url` + `api_key` + `model`（仅明确免认证本地端点传 `auth_mode: "none"`）；

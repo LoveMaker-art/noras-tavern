@@ -186,6 +186,20 @@ provision_vanilla_st_data(
     };
 
     // === A. Blank-instance read-only hydration (zero browser ever opened) ===
+    const blankSnapshotSingle = await call('st.play.snapshot', {});
+    assert.equal(blankSnapshotSingle.isError, false, JSON.stringify(blankSnapshotSingle.data));
+    assert.equal(blankSnapshotSingle.data.status, 'no-characters');
+    assert.equal(blankSnapshotSingle.data.target, null);
+    assert.deepEqual(blankSnapshotSingle.data.recentCandidates, []);
+
+    const blankSnapshotAll = await call('st.play.snapshot', { all: true });
+    assert.equal(blankSnapshotAll.isError, false, JSON.stringify(blankSnapshotAll.data));
+    assert.equal(blankSnapshotAll.data.mode, 'multi-card');
+    assert.equal(blankSnapshotAll.data.status, 'no-characters');
+    assert.equal(blankSnapshotAll.data.totalCharacters, 0);
+    assert.equal(blankSnapshotAll.data.returnedCount, 0);
+    assert.deepEqual(blankSnapshotAll.data.cards, []);
+
     const extRegistry = await call('st.extension.registry');
     assert.equal(extRegistry.isError, false, JSON.stringify(extRegistry.data));
     const apExt = extRegistry.data.extensions?.find((e) => e.name === 'third-party/advanced-preset' || e.name === 'advanced-preset');

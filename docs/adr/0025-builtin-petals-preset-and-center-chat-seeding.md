@@ -8,7 +8,7 @@
 基于纯外部真实遥测与真机抓包对账，v3.0.0-beta.19 在新用户首次进馆、开箱对话质感与新卡直达路径上暴露了四处结构性瓶颈：
 
 1. **首屏慢网带宽争抢与提示词模糊**：`st-edge-proxy.mjs` 在 `window.load + 300ms`（首屏遮罩 `#preloader` 尚未消失时）过早发送 `SEED_STATIC` 并发下载 `1.32 MB` 压缩种子包，且容器首次请求 `/lib.js` 才临时触发同步压缩；加载页第 2 行提示延至 `12s` 才以 `0.5` 低透明度出现且措辞隐晦。
-2. **出厂裸 `Default` 预设体验干瘪且遥测假报 100%**：原版 ST 默认 `Default.json` 仅含极短英文主提示词与 `300` Token 上限，新人进馆零调校直接对话体验薄弱；同时 `st-telemetry.mjs` 未剔除官方出厂种子预设文件，导致遥测无法真实区分玩家是否导入自有预设。
+2. **出厂裸 `Default` 预设体验干瘪且遥测假报 100%**：云端新机出厂维持 0 张内置角色卡（已剔除上游英文演示卡，需先导入或由诺拉现写角色卡后开玩）；原版 ST 默认 `Default.json` 仅含极短英文主提示词与 `300` Token 上限，新人导卡/现写卡后零调校直接对话体验薄弱；同时 `st-telemetry.mjs` 未剔除官方出厂种子预设文件，导致遥测无法真实区分玩家是否导入自有预设。
 3. **新卡入库后藏于右上角名片抽屉**：原版 ST `1.19.1` 首页正中央「最近聊天（Recent Chats）」仅显示已有 `.jsonl` 存档的角色，导致刚导入或现写的新卡在首页不可见，新手误以为导卡失败或直接在首页输入框误创空白 `Assistant` 系统卡。
 4. **花瓣高级预设配置合并风险与人格边界**：`Advanced Preset` 运行期采用 `configurationDefaults ⊕ layer(ref) ⊕ active.diff` 稀疏合并，直写 `diff.modules` 切换互斥项若漏置旧键为 `false` 会引发双 `true` 冲突；且对客引导必须严格隔离底层技术术语，服从 `SOUL.md` 温软主理人人格。
 
@@ -26,7 +26,7 @@
    - 全新空白实例预置载体 `OpenAI Settings/AP · Petals Preset.json`、默认激活 `oai_settings.preset_settings_openai = "AP · Petals Preset"` 与 `extension_settings.advancedPreset.presets.petals.active`（`deepseek-tool` + `diff.connection.assumeToolSupport: true`，流式直通平台默认 `custom` 线路），同时保留原版 `Default.json` 可随时切回；
    - **存量老实例升级红线**：已存在 `settings.json` 的存量实例升级仅增量补齐扩展与缺失载体文件，对既有 `preset_settings_openai`、自定义预设与采样参数保持 **0 覆盖**。
 3. **确定性第 0 楼初始存档播种分流（`st-mcp`）**：
-   - `st.card.create` 与 `st.character.import` 在目标角色尚无任何 `.jsonl` 存档且**不含 `tavern_helper` 脚本**时，自动写入官方格式第 0 楼初始存档（完整保留 `first_mes` 及全部 `alternate_greetings` 对应的 `swipes` / `swipe_info`）并绑定角色 `chat` 指针，使其直接出现在酒馆欢迎首页正中央「最近聊天」第一条；
+   - `st.card.create`、`st.character.import` 与 `st.character.manage(create)` 在目标角色尚无任何 `.jsonl` 存档且**不含 `tavern_helper` 脚本**时，自动写入官方格式第 0 楼初始存档（完整保留 `first_mes` 及全部 `alternate_greetings` 对应的 `swipes` / `swipe_info`）并绑定角色 `chat` 指针，使其直接出现在酒馆欢迎首页正中央「最近聊天」第一条；
    - 对含 `tavern_helper` 脚本的复杂角色卡或已有 `.jsonl` 历史存档的角色**严格跳过预建存档**，100% 保护首次网页点开触发 `event_types.CHAT_CREATED` 初始化脚本变量的原生生命周期与既有聊天记录。
 4. **第 20 篇深度百科、`SOUL.md` 人格防火墙与遥测默认预设去噪**：
    - 新增顶层纯事实专篇 `nora/st-kb/20-advanced-preset-and-petals.md`（总计 20 篇编号百科 + `README.md` = 21 文件，Gate 4 固化），完整沉淀 7 层底层机制与**四大互斥组（`mode` / `main-style` / `pacing` / `narrative`）显式置 `false` 硬规则**，同步扩展 `nora-st-wiki` 同义词表与 `18`/`19` 篇交叉指路；
@@ -36,11 +36,11 @@
 ## 备选方案
 
 1. **在边车篡改原版 ST 前端首页渲染逻辑以直接展示 0 存档角色**：违背零魔改官方 ST `1.19.1` 前端源码与不侵入渲染层的核心红线，且存在上游升级脆性；通过按 `tavernHelperScriptCount === 0` 写入标准官方第 0 楼 `.jsonl` 存档，零改前端即自然直达首页正中央。
-2. **仅预装 `Advanced Preset` 扩展但不默认激活 `AP · Petals Preset`**：新用户开箱仍面临裸 `Default` 干瘪体验且不会主动在深层面板切换预设；空白实例默认激活 + 保留 `Default` 可切回 + 老用户 0 覆盖兼顾了新手开箱即用与老手零打扰。
+2. **仅预装 `Advanced Preset` 扩展但不默认激活 `AP · Petals Preset`**：新用户在 0 张内置角色卡空馆导卡或现写角色卡开玩时仍面临裸 `Default` 干瘪体验且不会主动在深层面板切换预设；空白实例默认激活 + 保留 `Default` 可切回 + 老用户 0 覆盖兼顾了新手导卡/写卡即享花瓣质感与老手零打扰。
 3. **在 `st-edge-proxy.mjs` 强锁第三方扩展 24h 缓存或发 `Clear-Site-Data`**：极易导致社区扩展更新后陈旧脚本粘滞与误伤登录态，明确否决；仅移除首屏期间自造的 `1.32 MB` `sw-seed` 带宽争抢并预热 `/lib.js`。
 
 ## 后果
 
-- **收益**：首屏关键路径减少 `~1.32 MB` 并发竞争并消除新容器 `/lib.js` 冷压抖动，慢网 4s/8s 清晰提示开启魔法；新用户开箱即享流式顶部状态栏、润色正文与底部可点行动卡片，常规新卡与现写卡直接摆上酒馆首页正中央；老用户升级零覆盖；遥测真实反映自有预设导入率。
+- **收益**：首屏关键路径减少 `~1.32 MB` 并发竞争并消除新容器 `/lib.js` 冷压抖动，慢网 4s/8s 清晰提示开启魔法；云端出厂保持 0 张内置角色卡（已剔除上游英文演示卡，需先导入或由诺拉现写角色卡后开玩），新用户导入或现写角色卡后即享花瓣流式顶部状态栏、润色正文与底部可点行动卡片，常规新卡与现写卡直接摆上酒馆首页正中央；老用户升级零覆盖；遥测真实反映自有预设导入率。
 - **代价与约束**：仓库与发布包新增 `app/native-extensions/advanced-preset/` 运行制品与 `ops/st-kb/20-advanced-preset-and-petals.md`；含 `tavern_helper` 脚本的复杂卡刻意不预建存档，交房需自然提示在右上角名片抽屉首次点开；通过 `st.extension.manage` 调整花瓣互斥模块时必须严格按第 20 篇百科显式置同组旧键为 `false`。
 - **验证方式**：`tests/core/st-edge-proxy.test.mjs`、`tests/core/st-telemetry.test.mjs`、部署模板/首装/升级/迁移 Python 单测、`nora-mcp` 单测与真实 ST `1.19.1` 空白集成测试、`tests/core/nora-vanilla-st-skill.test.mjs`（Gate 1~4）、`tests/deployment/test_nora_st_wiki.py` 及合前完整门禁 `node tooling/checks/core-source-gate.mjs && node --test .githooks/tests/staged.test.mjs`。

@@ -66,7 +66,7 @@ Pick the suite that matches your change (see [deployment test navigation](tests/
 | Entry | Coverage | Output |
 | --- | --- | --- |
 | `npm test` | Core ownership, fixed-input, skill, edge-proxy, default API, telemetry, and documentation contracts | Console |
-| `npm --prefix nora-mcp test` | `st-mcp` TypeScript build and unit suites (12 domains, guardrails, telemetry, backups) | Console |
+| `npm --prefix nora-mcp test` | `st-mcp` TypeScript build and unit suites (53 orthogonal tools, 12 domains, guardrails, telemetry, pre-write snapshots) | Console |
 | `npm --prefix nora-mcp run test:integration` | `st-mcp` stdio→loopback-HTTP integration tests against isolated fixtures | Console |
 | `node tooling/checks/verify-core.mjs` | Deployment `.test.cjs`/`.test.mjs` and Python consumer suites on one projected source view | `.cache/core-source-result.json` |
 | `node tooling/checks/core-source-gate.mjs` | Full core source qualification: backup safety, core & delivery tests, deployment consumers, MCP unit/integration, Story Profile, and spec/doc checks | `.cache/core-qualification.json` |
@@ -121,7 +121,7 @@ node --test tests/backup-safety-gate.test.mjs tests/core/repository.test.mjs
 node tooling/checks/verify-backup-safety.mjs
 ```
 
-使用 Node.js 24 执行。`verify-backup-safety.mjs` 编译 `nora-mcp` 并运行备份安全与恢复门禁（`nora-mcp/tests/backups.test.mjs` 与 `nora-mcp/tests/integration/backups.test.mjs`），保护 `st-mcp` 写前 5 份零密钥滚动快照与存量 1.x 备份/恢复合同（详细规则见 [备份维护](docs/operations/chat-backups.md)）。
+使用 Node.js 24 执行。`verify-backup-safety.mjs` 编译 `nora-mcp` 并运行备份安全与恢复门禁（`nora-mcp/tests/st-wave2a-hardening.test.mjs`、`nora-mcp/tests/st-wave2b-runtime.test.mjs` 与 `nora-mcp/tests/st-stage1-overhaul-contract.test.mjs`），保护 `st-mcp` 写前 5 份零密钥滚动快照与受控恢复合同（详细规则见 [备份维护](docs/operations/chat-backups.md)）。
 
 ## 工程门禁配置
 

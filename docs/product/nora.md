@@ -5,7 +5,7 @@
 <a id="managed-content"></a>
 ## 受管内容
 
-- 运行时 `AGENTS.md` 由项目全文维护（13 行、`<= 1,500` UTF-8 字节，替换前保留 `AGENTS.md.bak`）；
+- 运行时 `AGENTS.md` 由项目全文维护（15 行、`<= 1,500` UTF-8 字节，替换前保留 `AGENTS.md.bak`）；
 - `SOUL.md` 与 `greeting.md` 遵循无损升级：仅规范化 SHA-256 严格命中已知旧官方未改稿或上游默认时备份后更新，用户改动 1 字即 100% 保留并在旁侧落盘参考稿（见 [ADR 0017](../adr/0017-hermes-native-context-hygiene-and-lossless-soul-upgrade.md) 与 [受管文件与用户自定义](../operations/maintain-core.md#受管文件与用户自定义)）；
 - 首装与更新幂等执行 Hermes 上下文瘦身（`hermes_context_hygiene.py`）：放行受控单层 `delegation`（`max_spawn_depth: 1`、`inherit_mcp_toolsets: true`）、禁用云端必崩 `browser`、禁用 62 项无关/退役技能（含 `clawchat-liveware`、`clawchat-set-greeting` 与已退役 `tavern-ops` / `nora-skill-library` / `tavern-updater`，保留 4 个在役 Nora 技能与 `clawchat-core`）、维护受管 `HERMES_HOME/.ignore`，并注册 `nora-voice-echo` 与零中间件检索插件 `nora-st-wiki`（各自独立尊重 `plugins.disabled`；未自配搜索后端或密钥时默认收敛 `web.backend: "exa"` 免费搜索环）；
 - 独立百科 `nora/st-kb/`（20 篇官方 ST `1.19.1`、云端实战与内置花瓣预设纯事实百科，运行态同步至 `$HERMES_HOME/st-kb/`）唯一由 `st_wiki_search` 执行 L1 检索（附同篇其余小节目录脚标）与 L2 `doc`/`section` 定向深读；在役技能严格收敛为 4 个正交技能（`tavern`、`nora-cardforge`、`nora-model-config`、`nora-updater`），零宿主代码安全铁闸，单步明确酒馆操作支持直调 `st-mcp`（见 [ADR 0024](../adr/0024-nora-five-module-architecture-overhaul-and-edge-reload-pill.md) 与 [ADR 0025](../adr/0025-builtin-petals-preset-and-center-chat-seeding.md)）。
@@ -22,7 +22,7 @@
 <a id="plugins"></a>
 ## 插件与兼容
 
-- 原版 SillyTavern `1.19.1` 预装 `JS-Slash-Runner`、`ST-Prompt-Template` 与 `Advanced Preset`（内置 `花瓣预设 Petals v7`，`auto_update: false` 且受防卸载保护）三条基线扩展，通过 `vanilla_st_template.py` 按上游 `default/content/index.json` 幂等补齐除英文演示卡/世界书外的全部 16 类 165 个官方出厂内置资产；空白新机预置并默认激活 `AP · Petals Preset`（锁定 `deepseek-tool` + `assumeToolSupport: true`，保留原版 `Default` 随时可切回；存量老实例升级对既有激活预设与采样参数 0 覆盖，见 [ADR 0025](../adr/0025-builtin-petals-preset-and-center-chat-seeding.md)），并禁用上游 `autoUpdate`/`autoDownload`/`enableServerPlugins`；
+- 原版 SillyTavern `1.19.1` 预装 `JS-Slash-Runner`、`ST-Prompt-Template` 与 `Advanced Preset`（内置 `花瓣预设 Petals v7`，`auto_update: false` 且受防卸载保护）三条基线扩展，通过 `vanilla_st_template.py` 按上游 `default/content/index.json` 幂等补齐除英文演示卡/世界书外的全部 16 类 165 个官方出厂内置资产——出厂保持 **0 张内置角色卡**（已剔除上游英文演示卡，需先导入或由诺拉现写角色卡后开玩）；空白新机预置并默认激活 `AP · Petals Preset`（锁定 `deepseek-tool` + `assumeToolSupport: true`，保留原版 `Default` 随时可切回；存量老实例升级对既有激活预设与采样参数 0 覆盖，见 [ADR 0025](../adr/0025-builtin-petals-preset-and-center-chat-seeding.md)），并禁用上游 `autoUpdate`/`autoDownload`/`enableServerPlugins`；
 - 第三方前端扩展经 `st.extension.manage(action="install")` 安装后默认关闭，需用户确认后调用 `set_enabled` 启用并刷新酒馆页面生效；
 - 角色卡运行态白名单（`character_allowed_regex` 与 `tavern_helper`）按精确 `.png` 增量放行，不覆写手动关闭的全局开关；双写咽喉对已启用的重前端正则强制 `HEAVY_FRONTEND_REGEX_PROTECTED` 硬拦，防止误删或静默禁用卡片交互前端。
 

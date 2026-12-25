@@ -312,6 +312,44 @@ test('Stage 1.6 (2): st.character.manage(action: enable_card_runtime) supports a
     assert.equal(settings.extension_settings.character_allowed_regex.includes('PlainTextCard.png'), false);
     assert.ok(settings.extension_settings.tavern_helper.script.enabled.characters.includes('TupleScriptCard.png'));
     assert.ok(settings.extension_settings.tavern_helper.script.popuped.characters.includes('TupleScriptCard.png'));
+    assert.equal(allRes.changed, true);
+    assert.equal(allRes.saved, true);
+    assert.equal(allRes.reloadRequired, true);
+
+    // 2d. No-op re-run (already authorized) & 0-card all:true must return saved:false, reloadRequired:false, changed:false
+    const noopAllRes = await plane.manageCharacter({
+        action: 'enable_card_runtime',
+        all: true,
+        confirm: true,
+    });
+    assert.equal(noopAllRes.ok, true);
+    assert.equal(noopAllRes.changed, false);
+    assert.equal(noopAllRes.saved, false);
+    assert.equal(noopAllRes.reloadRequired, false);
+    assert.equal(settingsSaveCount, 1, 'No-op batch re-run must not write settings');
+
+    const noopSingleRes = await plane.manageCharacter({
+        action: 'enable_card_runtime',
+        avatar: 'RegexCard.png',
+        confirm: true,
+    });
+    assert.equal(noopSingleRes.ok, true);
+    assert.equal(noopSingleRes.changed, false);
+    assert.equal(noopSingleRes.saved, false);
+    assert.equal(noopSingleRes.reloadRequired, false);
+    assert.equal(settingsSaveCount, 1, 'No-op single re-run must not write settings');
+
+    cards.length = 0;
+    const emptyAllRes = await plane.manageCharacter({
+        action: 'enable_card_runtime',
+        all: true,
+        confirm: true,
+    });
+    assert.equal(emptyAllRes.ok, true);
+    assert.equal(emptyAllRes.scannedCount, 0);
+    assert.equal(emptyAllRes.changed, false);
+    assert.equal(emptyAllRes.saved, false);
+    assert.equal(emptyAllRes.reloadRequired, false);
 });
 
 test('Regression: st.character.manage(action: enable_card_runtime, all: true) hydrates ST 1.19.1 shallow:true /api/characters/all entries with bounded concurrency', async (t) => {

@@ -65,8 +65,6 @@ Windows PowerShell：
 & $env:TAVERN_PYTHON -B (Join-Path $env:HERMES_HOME 'skills\system\nora-updater\scripts\update.py') --check-environment
 ```
 
-> 旧路径 `skills/system/tavern-updater/scripts/update.py` 仍通过兼容委托脚本转交同一入口。
-
 环境核验通过后，使用返回的绝对 `python` 路径运行同一脚本的 `--check`（查版本）或 `--status`（查最近独立任务状态），核对返回的任务编号与原编号一致。遇到错误时请保留原现场与任务记录，不要手工删除锁文件或事务目录；只有确认原任务已结束，才可重新发起新的更新。
 
 <a id="runtime-services"></a>
@@ -265,6 +263,6 @@ curl -fsSL https://github.com/LoveMaker-art/noras-tavern/releases/latest/downloa
 
 - 运行时 `AGENTS.md` 由项目全文维护（请勿在其中存放长期私人规则，更新前自动保留 `AGENTS.md.bak`）；
 - `SOUL.md` 与 `greeting.md` 仅在规范化 SHA-256 严格命中已知旧官方未改稿或上游默认时备份（`SOUL.md.bak`）后升级，用户改 1 字即 100% 保留并在旁侧写入参考稿（见 [ADR 0017](../adr/0017-hermes-native-context-hygiene-and-lossless-soul-upgrade.md)）；
-- `config.yaml` 经 `hermes_context_hygiene.py` 幂等收敛并注册 `nora-voice-echo`（保留用户模型、密钥、第三方插件及显式 `plugins.disabled` 选择）；
+- `config.yaml` 经 `hermes_context_hygiene.py` 幂等收敛并注册 `nora-voice-echo` 与 `nora-st-wiki`（保留用户模型、密钥、第三方插件及显式 `plugins.disabled` 选择），同时同步 20 篇纯事实酒馆百科至 `$HERMES_HOME/st-kb/`；
 - `telemetry-config.json`（`source: "user"`）跨升级永久保留用户关闭遥测的选择；
 - 目录职责见 [仓库地图](../REPOSITORY.md)；遇到异常可提交 [脱敏反馈](https://github.com/LoveMaker-art/noras-tavern/issues)。

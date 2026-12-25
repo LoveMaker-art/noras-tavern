@@ -134,6 +134,8 @@ test('Gate 1: nora/AGENTS.md <= 1,500 UTF-8 bytes and zero customer-service slog
     '找卡渠道',
     '严格依已核事实作答',
     '无卡新人起手',
+    '不知玩啥',
+    '空馆',
   ]) {
     assert.ok(text.includes(required), `nora/AGENTS.md must retain top-level invariant ${required}`);
   }
@@ -214,6 +216,9 @@ test('Gate 2: nora/ and nora-mcp/src/ contain zero 1.x legacy artifacts or iron-
     /\bNORA_SLEEP_BLOCKED\b/,
     /\bNORA_SECRET_ACCESS_BLOCKED\b/,
     /\bNORA_HOST_CONFIG_WRITE_BLOCKED\b/,
+    /nora-world-card\/2/,
+    /nora-mvu\/1/,
+    /世界卡2/,
   ];
 
   const scanDirs = [path.join(ROOT, 'nora'), path.join(ROOT, 'nora-mcp/src')];
@@ -365,6 +370,7 @@ test('Gate 4: standalone 20-doc nora/st-kb, 4 orthogonal flat skills, zero-middl
   const tavernSkill = readText('nora/skills/creative/tavern/SKILL.md');
   const tavernFrontmatter = tavernSkill.match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1] || '';
   assert.ok(tavernFrontmatter.includes('还没卡'), 'tavern/SKILL.md description must include Chinese trigger 还没卡');
+  assert.ok(tavernFrontmatter.includes('不知玩啥'), 'tavern/SKILL.md description must include Chinese trigger 不知玩啥');
   assert.ok(tavernFrontmatter.includes('.json'), 'tavern/SKILL.md description must include .json preset trigger');
   assert.ok(tavernFrontmatter.includes('找卡渠道'), 'tavern/SKILL.md description must include Chinese card-map trigger 找卡渠道');
   assert.ok(tavernSkill.includes('AP · Petals Preset'), 'tavern/SKILL.md must coordinate AP · Petals Preset on API switch / dual status-bar check');

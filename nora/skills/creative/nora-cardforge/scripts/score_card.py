@@ -2,9 +2,8 @@
 # -*- coding: utf-8 -*-
 """Heuristic writing feedback, not a schema validator or universal literary grade.
 
-New World projects: use build --score-writing so the compiled cast is included.
 Standalone: score_card.py --compiled-card build/card.v2.json --json
-Legacy Markdown: score_card.py card.md --json
+Markdown: score_card.py card.md --json
 Exit 1 means a score below 75; exit 2 means invalid/unavailable input.
 """
 from __future__ import annotations
@@ -140,7 +139,7 @@ def parse_compiled_card(raw: dict[str, Any], label: str, source=None) -> dict[st
     entries = data.get("character_book", {}).get("entries", [])
     # Technical MVU instructions are not evidence of authored narrative quality.
     entries = [entry for entry in entries if entry.get("enabled", True)
-               and not re.search(r"\[(?:initvar|mvu_update|nora_mvu[^\]]*)\]", entry.get("comment", ""))
+               and not re.search(r"\[(?:initvar|mvu_update)\]", entry.get("comment", ""))
                and "{{format_message_variable::stat_data}}" not in entry.get("content", "")]
     sections["lorebook"] = "\n\n".join(
         "### " + str(entry.get("comment", ""))
@@ -151,21 +150,9 @@ def parse_compiled_card(raw: dict[str, Any], label: str, source=None) -> dict[st
         sections[f"alternate greeting {index + 1}"] = greeting
     if source:
         sections["image_prompt"] = sec(source, "image_prompt", "image prompt", "生图提示词")
-    card = {"path": label, "front": {"name": data.get("name", ""),
+    return {"path": label, "front": {"name": data.get("name", ""),
             "tags": json.dumps(data.get("tags", []), ensure_ascii=False)}, "sections": sections,
             "text": "\n\n".join(f"## {key}\n{value}" for key, value in sections.items())}
-    world = data.get("extensions", {}).get("nora_world")
-    if world is not None:
-        if world.get("format") != "nora-world-card/2":
-            raise ValueError("Unsupported World card format")
-        if sections["personality"].strip() or sections["scenario"].strip():
-            raise ValueError("World cards keep whole-card personality/scenario empty; use the cast and Lorebook")
-        context = world.get("story_context", {})
-        if not isinstance(context.get("characters"), list):
-            raise ValueError("World card requires story_context.characters")
-        card["world_context"] = context
-        card["world_lore"] = entries
-    return card
 
 
 def sec(card: dict[str, Any], *names: str) -> str:
@@ -269,16 +256,6 @@ def score_card(card: dict[str, Any]) -> dict[str, Any]:
     creator = sec(card, "creator notes", "creator_notes", "作者注", "作者的话")
     image_prompt = sec(card, "image_prompt", "image prompt", "生图提示词")
     detail: dict[str, Any] = {}
-    world = card.get("world_context")
-    if world is not None:
-        actors = world["characters"]
-        personality = "\n".join(
-            actor.get("profile", {}).get("identity", {}).get("description", "") + "\n"
-            + actor.get("profile", {}).get("personality", {}).get("summary", "") for actor in actors)
-        scenario = "\n".join(entry.get("content", "") for entry in card["world_lore"])
-        text += "\n" + personality
-        detail["source"] = "nora-world-card/2"
-        detail["characters"] = len(actors)
 
     # ============ A. 字段完整度 (13) ============
     alt_greet = bool(re.search(r"^##\s+(alternate greeting|alt greeting|备选开场白|备用开场白)", card["text"], re.M | re.I))
@@ -292,14 +269,6 @@ def score_card(card: dict[str, Any]) -> dict[str, Any]:
         "system_prompt>=80": len(system) >= 80,
         "creator_notes": len(creator) >= 60,
     }
-    if world is not None:
-        del required["personality>=100"]
-        del required["scenario>=60"]
-        required["角色定义"] = all(
-            actor.get("profile", {}).get("identity", {}).get("name", "").strip()
-            and actor.get("profile", {}).get("identity", {}).get("description", "").strip()
-            for actor in actors) if actors else None
-        required["世界设定"] = bool(scenario.strip())
     applicable = [value for value in required.values() if value is not None]
     completeness = clamp(sum(applicable) / len(applicable) * 12 + (1 if alt_greet else 0), 13)
     detail["required"] = required.copy()
@@ -562,11 +531,7 @@ def main() -> int:
                 raise ValueError("Provide Markdown paths or --compiled-card")
             results = []
             for name in args.cards:
-                path = Path(name)
-                project = path.parent / "card.project.json"
-                if project.exists() and "world" in json.loads(project.read_text("utf-8")):
-                    raise ValueError("World projects require build --score-writing or --compiled-card; Markdown alone omits the cast")
-                results.append(score_card(parse_card(path)))
+                results.append(score_card(parse_card(Path(name))))
     except (ValueError, OSError, TypeError, KeyError, AttributeError) as error:
         ap.error(str(error))
     if args.json:

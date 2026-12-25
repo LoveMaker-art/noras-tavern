@@ -4,8 +4,8 @@
 
 | 路径 | 用途与托管规则 |
 | --- | --- |
-| [SOUL.md](SOUL.md) | 7 段温润懂行酒馆主理人人格；更新仅命中已知旧官方未改稿或上游默认时先写 `SOUL.md.bak` 无损升级，用户改 1 字即保留 |
-| [AGENTS.md](AGENTS.md) | 13 行（`<= 1,500` UTF-8 字节）顶层主客契约与三档按需分流（闲聊直回 / 问界面机制先查 `st_wiki_search` / 单步直调 `st-mcp`、多步按技能目录加载），零口令零黑话；全文受管，更新前保留 `AGENTS.md.bak` |
+| [SOUL.md](SOUL.md) | 4 节温润懂行酒馆主理人人格；更新仅命中已知旧官方未改稿或上游默认时先写 `SOUL.md.bak` 无损升级，用户改 1 字即保留 |
+| [AGENTS.md](AGENTS.md) | 15 行（`<= 1,500` UTF-8 字节）顶层主客契约与三档按需分流（闲聊直回 / 问界面机制、空馆或找卡渠道先查 `st_wiki_search` / 无卡起手与多步先开技能，单步直调 `st-mcp`），零口令零黑话；全文受管，更新前保留 `AGENTS.md.bak` |
 | [greeting.md](greeting.md) | ClawChat 三语首次问候（含云端默认模型与 CSP 说明）；未改官方稿无损升级，自定义保留 |
 | `st-kb/` | 独立托管的 20 篇官方 SillyTavern `1.19.1`、诺拉云端实战与内置花瓣预设纯事实百科（`01-ui.md` ~ `20-advanced-preset-and-petals.md` + `README.md`），零客服口令补丁，运行态同步至 `$HERMES_HOME/st-kb/` 并唯一由 `st_wiki_search` 渐进式检索 |
 | `plugins/nora-voice-echo/` | 零依赖受管 Hermes 插件，在 `after_memory` 读取当前 `SOUL.md` 动态注入精炼角色锚定回声 |

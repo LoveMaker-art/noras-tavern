@@ -389,7 +389,7 @@ server.tool(
         label: z.string().max(80),
         initialValue: z.string().max(300),
         hint: z.string().max(200).optional(),
-      })).max(20),
+      })).max(8),
       theme: z.enum(["warm-tavern", "minimal-dark", "glass-light"]).optional(),
       hideHistoryFromDepth: z.number().int().min(1).max(50).optional(),
     }).optional().describe("Declarative zero-plugin native <StatusData> status bar (auto-compiles floor-0 block, @D 0 depth_prompt, and 3-stage <1900-char regex). Use for lightweight stat panels; heavy MVU/custom HTML uses CardForge CLI."),
@@ -404,7 +404,7 @@ server.tool(
 
 server.tool(
   "st.card.public",
-  "Search Chub public cards or fetch one into staging with preflight.",
+  "Search English-primary Chub public cards or stage one with preflight.",
   {
     action: z.enum(["search", "fetch"]).describe("Operation: 'search' queries the English-dominant login-free api.chub.ai public library (<=8s, read-only) — call ONLY when the player explicitly asks to browse/search public cards with a non-empty query or tags (never blind-call when a new player merely says they have no card yet); 'fetch' downloads into uploadRoot/public-cards/ and runs preflight."),
     query: z.string().trim().max(200).optional().describe("Search keywords for action='search' on the English-dominant api.chub.ai public library (provide non-empty query or tags; only call when the player explicitly asks to search public cards, never on a new player's 'no card yet' icebreaker)."),
