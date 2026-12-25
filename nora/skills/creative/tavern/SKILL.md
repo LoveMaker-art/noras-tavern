@@ -1,6 +1,6 @@
 ---
 name: tavern
-description: "Unified workflows for managing official SillyTavern 1.19.1 as the player's tavern host: re-sending the SillyTavern entry card, beginner card onboarding (含玩家回复「还没卡」「第一次玩」挑故事风味与现写新卡分流), 中文找卡渠道问询指路（问去哪找中文角色卡先查百科分层指路并防闲鱼买卡） & bounded public card search, card preflight & async extension install, post-import play guidance & 2-wave troubleshooting, dual-target API coordination & silent Petals preset profile alignment, importing user-sent .json presets (发来 .json 预设文件一键应用或区分世界书), Petals/community preset tuning, spoiler-free chat companionship & silent USER.md taste memory, verbal SOUL.md/telemetry updates, and host port-8000 / 502 service recovery. Do NOT load for casual chat, trivial single-step st-mcp calls, authoring new cards from scratch (use nora-cardforge), Nora-only main model changes (use nora-model-config), or core version upgrades (use nora-updater)."
+description: "无卡起手(还没卡)/找卡渠道/导卡/.json预设与花瓣调校/导玩排障/502恢复(非写卡/主模型/升级)"
 version: 3.2.0
 author: Nora Tavern
 license: AGPL-3.0-only

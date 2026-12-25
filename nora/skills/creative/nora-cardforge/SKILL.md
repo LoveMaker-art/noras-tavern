@@ -1,6 +1,6 @@
 ---
 name: nora-cardforge
-description: "Author new SillyTavern (V2/V3) character cards, native <StatusData> status bars, or heavy MVU/custom-frontend card projects from scratch, and inspect or polish existing card prose/structure. Do NOT use for plain importing or searching existing community cards without authoring (use tavern instead)."
+description: "从零原创写卡制卡(V2/V3)、<StatusData>状态栏、重型MVU与旧卡润色(非普通导卡)"
 version: 3.2.0
 author: Nora Tavern
 license: AGPL-3.0-only

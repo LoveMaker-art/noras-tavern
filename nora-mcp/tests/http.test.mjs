@@ -303,3 +303,117 @@ test('concurrent POSTs hitting rotated 403 share single-flight reset and ignore 
         assert.equal(csrfCalls, 2);
     } finally { globalThis.fetch = original; }
 });
+
+test('NODE_ENV=production Express finalhandler 403 <pre>Forbidden</pre> HTML triggers single-flight CSRF reset without retrying JSON business 403s', async () => {
+    const original = globalThis.fetch;
+    const prodForbiddenHtml = [
+        '<!DOCTYPE html>',
+        '<html lang="en">',
+        '<head>',
+        '<meta charset="utf-8">',
+        '<title>Error</title>',
+        '</head>',
+        '<body>',
+        '<pre>Forbidden</pre>',
+        '</body>',
+        '</html>',
+    ].join('\n');
+    let rotated = false;
+    let csrfCalls = 0;
+    let releaseDelayedStale403;
+    const delayedStaleGate = new Promise((resolve) => { releaseDelayedStale403 = resolve; });
+
+    const makeHeaders = (contentType, cookies = []) => {
+        const h = new Headers({ 'content-type': contentType });
+        for (const c of cookies) h.append('set-cookie', c);
+        return h;
+    };
+
+    globalThis.fetch = async (url, options) => {
+        const cookieHeader = options.headers.get('Cookie') || '';
+        const csrfHeader = options.headers.get('X-CSRF-Token') || '';
+
+        if (url.endsWith('/csrf-token')) {
+            csrfCalls++;
+            if (!rotated) {
+                return new Response(JSON.stringify({ token: 'prod-tok-1' }), {
+                    headers: makeHeaders('application/json', [
+                        'session-49d61592=old-sess; path=/; httponly',
+                        'session-49d61592.sig=old-sig; path=/; httponly',
+                    ]),
+                });
+            }
+            assert.equal(cookieHeader, '', 'post-rotation /csrf-token must not carry stale cookies');
+            const res = new Response(JSON.stringify({ token: 'prod-tok-2' }), {
+                headers: makeHeaders('application/json', [
+                    'session-49d61592=new-sess; path=/; httponly',
+                    'session-49d61592.sig=new-sig; path=/; httponly',
+                ]),
+            });
+            queueMicrotask(() => releaseDelayedStale403());
+            return res;
+        }
+
+        if (url.endsWith('/business-403')) {
+            return new Response(JSON.stringify({ error: 'NORA_BACKUP_PROTECTED' }), {
+                status: 403,
+                headers: makeHeaders('application/json'),
+            });
+        }
+
+        if (url.endsWith('/plain-403')) {
+            return new Response('Forbidden', {
+                status: 403,
+                headers: makeHeaders('text/plain; charset=utf-8'),
+            });
+        }
+
+        if (!rotated) {
+            return new Response('{"warm":true}', { headers: makeHeaders('application/json') });
+        }
+
+        if (csrfHeader !== 'prod-tok-2' || cookieHeader.includes('old-sess') || cookieHeader.includes('old-sig')) {
+            if (url.endsWith('/prod-2') || url.endsWith('/prod-3')) {
+                await delayedStaleGate;
+            }
+            return new Response(prodForbiddenHtml, {
+                status: 403,
+                headers: makeHeaders('text/html; charset=utf-8', [
+                    'session-49d61592.sig=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT; httponly',
+                ]),
+            });
+        }
+
+        assert.equal(cookieHeader, 'session-49d61592=new-sess; session-49d61592.sig=new-sig');
+        assert.equal(csrfHeader, 'prod-tok-2');
+        return new Response(JSON.stringify({ ok: true, route: new URL(url).pathname }), {
+            headers: makeHeaders('application/json'),
+        });
+    };
+
+    try {
+        const client = new NoraHttpClient('http://127.0.0.1:8000', 1000);
+        await client.post('/warm');
+        rotated = true;
+
+        const results = await Promise.all([
+            client.post('/prod-1'),
+            client.post('/prod-2'),
+            client.post('/prod-3'),
+        ]);
+        assert.deepEqual(results, [
+            { ok: true, route: '/prod-1' },
+            { ok: true, route: '/prod-2' },
+            { ok: true, route: '/prod-3' },
+        ]);
+        assert.equal(csrfCalls, 2, 'Concurrent production 403 retries must share exactly 1 /csrf-token refresh');
+
+        // JSON business 403 must NOT trigger redundant /csrf-token retry
+        await assert.rejects(client.post('/business-403'), { code: 'NORA_BACKUP_PROTECTED', status: 403 });
+        assert.equal(csrfCalls, 2, 'JSON business 403 must not re-handshake /csrf-token');
+
+        // Plain-text route sendStatus(403) must NOT trigger redundant /csrf-token retry
+        await assert.rejects(client.post('/plain-403'), { code: 'NORA_INVALID_RESPONSE', status: 403 });
+        assert.equal(csrfCalls, 2, 'Plain-text 403 without <pre>Forbidden</pre> must not re-handshake /csrf-token');
+    } finally { globalThis.fetch = original; }
+});

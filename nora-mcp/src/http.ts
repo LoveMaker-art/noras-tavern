@@ -114,7 +114,7 @@ export class NoraHttpClient {
         return Buffer.concat(chunks);
       }
       const text = await response.text();
-      const isCsrfMismatch = response.status === 403 && writes && /invalid csrf token/i.test(text);
+      const isCsrfMismatch = response.status === 403 && writes && (/invalid csrf token/i.test(text) || /<pre>\s*Forbidden\s*<\/pre>/i.test(text));
       if (!isCsrfMismatch) {
         this.applySetCookies(response.headers.getSetCookie(), requestEpoch);
       }

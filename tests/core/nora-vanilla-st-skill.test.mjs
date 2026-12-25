@@ -389,4 +389,21 @@ test('Gate 4: standalone 20-doc nora/st-kb, 4 orthogonal flat skills, zero-middl
     cardforgeSkill.includes('纯剧情新卡') && cardforgeSkill.includes('严禁另调工具关闭花瓣'),
     'nora-cardforge/SKILL.md must explicitly forbid turning off Petals status-bar for regular pure-story new cards',
   );
+
+  // Hermes v5 SKILL_PROMPT_DESC_LIMIT = 60: every active skill frontmatter description must fit cleanly within 60 chars
+  for (const skill of ACTIVE_SKILLS) {
+    const rel = `nora/skills/${skill}/SKILL.md`;
+    const skillText = readText(rel);
+    const fm = skillText.match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1] || '';
+    const descMatch = fm.match(/^description:\s*(.+)$/m);
+    assert.ok(descMatch, `${rel} frontmatter must define description`);
+    const rawVal = descMatch[1].trim();
+    const desc = (rawVal.startsWith('"') && rawVal.endsWith('"'))
+      ? JSON.parse(rawVal)
+      : rawVal.replace(/^'(.*)'$/, '$1');
+    assert.ok(
+      desc.length > 0 && desc.length <= 60,
+      `${rel} frontmatter description must be 1..60 chars (Hermes SKILL_PROMPT_DESC_LIMIT=60), got ${desc.length}: ${desc}`,
+    );
+  }
 });
