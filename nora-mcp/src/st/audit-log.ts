@@ -38,6 +38,9 @@ interface AuditStats {
   cardImportCompressedPhoto: number;
   cardImportInvalidFormat: number;
   cardImportOtherError: number;
+  stateSearchCount: number;
+  slowToolCallCount: number;
+  totalToolErrorCount: number;
   updatedAt: string;
 }
 
@@ -193,6 +196,9 @@ function defaultStats(): AuditStats {
     cardImportCompressedPhoto: 0,
     cardImportInvalidFormat: 0,
     cardImportOtherError: 0,
+    stateSearchCount: 0,
+    slowToolCallCount: 0,
+    totalToolErrorCount: 0,
     updatedAt: new Date().toISOString(),
   };
 }
@@ -261,6 +267,9 @@ export async function recordToolAudit(
           cardImportCompressedPhoto: nonNegInt(parsed.cardImportCompressedPhoto),
           cardImportInvalidFormat: nonNegInt(parsed.cardImportInvalidFormat),
           cardImportOtherError: nonNegInt(parsed.cardImportOtherError),
+          stateSearchCount: nonNegInt(parsed.stateSearchCount),
+          slowToolCallCount: nonNegInt(parsed.slowToolCallCount),
+          totalToolErrorCount: nonNegInt(parsed.totalToolErrorCount),
           updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : stats.updatedAt,
         };
       }
@@ -289,9 +298,18 @@ export async function recordToolAudit(
     } else if (
       entry.tool === "st.connection.configure"
       || entry.tool === "st.connection.profile_manage"
+      || (entry.tool === "st.config.inspect" && entry.action === "state_search")
+      || entry.tool === "st.character.update"
+      || (entry.tool === "st.chat.manage" && entry.action === "switch")
+      || (entry.tool === "st.extension.manage" && (entry.action === "set_enabled" || entry.action === "settings_update"))
+      || entry.tool === "st.preset.save"
+      || entry.tool === "st.preset.manage"
     ) {
       if (entry.ok) stats.configHelpSuccess += 1;
       else stats.configHelpFailure += 1;
+      if (entry.tool === "st.config.inspect" && entry.action === "state_search") {
+        stats.stateSearchCount += 1;
+      }
     } else if (entry.tool === "st.extension.manage" && entry.action === "install") {
       if (entry.ok) stats.extensionInstallSuccess += 1;
       else stats.extensionInstallFailure += 1;
@@ -302,6 +320,12 @@ export async function recordToolAudit(
       stats.lightChatReadCount += 1;
     } else if (entry.tool === "st.chat.search" && entry.ok) {
       stats.lightChatSearchCount += 1;
+    }
+    if (safeRecord.durationMs >= 5000) {
+      stats.slowToolCallCount += 1;
+    }
+    if (!entry.ok) {
+      stats.totalToolErrorCount += 1;
     }
     stats.updatedAt = entry.ts;
     await fs.writeFile(statsPath, `${JSON.stringify(stats, null, 2)}\n`, { mode: 0o600 });

@@ -16,8 +16,10 @@ import {
   type BatchCardRuntimeTarget,
   capturePreEditSnapshot,
   classifyCardProfile,
+  deepMergePlainObjects,
   ensureCardRuntimeAllowed,
   ensureCardsRuntimeAllowedBatch,
+  extractTavernHelperScripts,
   fetchCharacterCard,
   type HttpSubset,
   inspectCardRuntimeReadiness,
@@ -25,6 +27,7 @@ import {
   isRecord,
   readStSettings,
   resolveCharacterAvatar,
+  resolvePreservedChatBookmark,
   resolveSnapshotStateRoot,
   saveStSettings,
   stripSensitiveFields,
@@ -135,6 +138,16 @@ export interface CharacterUpdateRequest {
     role?: "system" | "user" | "assistant";
   };
   extensions?: Record<string, unknown>;
+  characterScriptPatch?: Array<{
+    id?: string;
+    name?: string;
+    enabled: boolean;
+  }>;
+  characterRegexPatch?: Array<{
+    id?: string;
+    scriptName?: string;
+    disabled: boolean;
+  }>;
   allowDisableHeavyFrontend?: boolean;
   confirm?: boolean;
 }
@@ -315,10 +328,263 @@ export class StCharacterWorldbookPlane {
       updatedFields.push("depthPrompt");
     }
 
+    const existingData = isRecord(existing.data) ? existing.data : {};
+    const existingExts = isRecord(existingData.extensions) ? existingData.extensions : {};
+
     if (request.extensions !== undefined) {
       assertNoSensitiveFields(request.extensions, "extensions");
-      Object.assign(extPatch, request.extensions);
+      for (const [extKey, extVal] of Object.entries(request.extensions)) {
+        const baseVal = extPatch[extKey] !== undefined ? extPatch[extKey] : existingExts[extKey];
+        extPatch[extKey] = isRecord(extVal) && isRecord(baseVal)
+          ? deepMergePlainObjects(baseVal, extVal)
+          : extVal;
+      }
       updatedFields.push("extensions");
+    }
+
+    const characterScriptChanges: Array<{
+      id: string;
+      name: string;
+      beforeEnabled: boolean;
+      afterEnabled: boolean;
+    }> = [];
+    if (Array.isArray(request.characterScriptPatch) && request.characterScriptPatch.length > 0) {
+      for (const patch of request.characterScriptPatch) {
+        if ((!patch.id || !patch.id.trim()) && (!patch.name || !patch.name.trim())) {
+          throw new NoraRequestError(
+            "Each characterScriptPatch entry must provide 'id' or 'name'.",
+            "NORA_INVALID_ARGUMENT",
+          );
+        }
+      }
+
+      const workingExts: Record<string, unknown> = structuredClone({
+        ...existingExts,
+        ...extPatch,
+      });
+      const availableScripts = extractTavernHelperScripts(workingExts);
+
+      const applyScriptPatchToNodeList = (
+        nodes: unknown,
+        patch: { id?: string; name?: string; enabled: boolean },
+        exactOnly: boolean,
+        depth = 0,
+      ): number => {
+        if (!Array.isArray(nodes) || depth > 16) return 0;
+        let hitCount = 0;
+        const wantId = patch.id ? patch.id.trim() : "";
+        const wantName = patch.name ? patch.name.trim() : "";
+        const wantIdLower = wantId.toLowerCase();
+        const wantNameLower = wantName.toLowerCase();
+
+        for (const item of nodes) {
+          if (!isRecord(item)) continue;
+          if (item.type === "folder") {
+            hitCount += applyScriptPatchToNodeList(item.scripts, patch, exactOnly, depth + 1);
+            hitCount += applyScriptPatchToNodeList(item.value, patch, exactOnly, depth + 1);
+            continue;
+          }
+
+          let scriptObj: Record<string, unknown> | null = null;
+          let isWrapped = false;
+          if (item.type === "script" && isRecord(item.value)) {
+            scriptObj = item.value;
+            isWrapped = true;
+          } else if (item.type === "script" || "content" in item || "enabled" in item || "script" in item) {
+            scriptObj = item;
+          }
+          if (!scriptObj) continue;
+
+          const ids = [scriptObj.id, item.id, scriptObj.uuid]
+            .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+            .map((v) => v.trim());
+          const names = [scriptObj.name, item.name, scriptObj.scriptName]
+            .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+            .map((v) => v.trim());
+
+          const idMatches = !wantId || (exactOnly
+            ? ids.includes(wantId)
+            : ids.some((v) => v.toLowerCase() === wantIdLower));
+          const nameMatches = !wantName || (exactOnly
+            ? names.includes(wantName)
+            : names.some((v) => v.toLowerCase() === wantNameLower));
+
+          if (idMatches && nameMatches) {
+            const beforeEnabled = scriptObj.disabled === true
+              ? false
+              : (scriptObj.enabled !== undefined
+                ? scriptObj.enabled !== false
+                : item.enabled !== false);
+            scriptObj.enabled = patch.enabled;
+            if (Object.prototype.hasOwnProperty.call(scriptObj, "disabled")) {
+              scriptObj.disabled = !patch.enabled;
+            }
+            if (isWrapped) {
+              if (Object.prototype.hasOwnProperty.call(item, "enabled")) {
+                item.enabled = patch.enabled;
+              }
+              if (Object.prototype.hasOwnProperty.call(item, "disabled")) {
+                item.disabled = !patch.enabled;
+              }
+            }
+            characterScriptChanges.push({
+              id: ids[0] || names[0] || "script",
+              name: names[0] || ids[0] || "script",
+              beforeEnabled,
+              afterEnabled: patch.enabled,
+            });
+            hitCount += 1;
+          }
+        }
+        return hitCount;
+      };
+
+      const applyPatchToWorkingExts = (
+        patch: { id?: string; name?: string; enabled: boolean },
+        exactOnly: boolean,
+      ): number => {
+        let hits = 0;
+        if (Object.prototype.hasOwnProperty.call(workingExts, "tavern_helper")) {
+          const helper = workingExts.tavern_helper;
+          if (isRecord(helper) && Array.isArray(helper.scripts)) {
+            hits += applyScriptPatchToNodeList(helper.scripts, patch, exactOnly);
+          } else if (Array.isArray(helper)) {
+            for (const entry of helper) {
+              if (Array.isArray(entry) && entry.length >= 2 && entry[0] === "scripts" && Array.isArray(entry[1])) {
+                hits += applyScriptPatchToNodeList(entry[1], patch, exactOnly);
+              }
+            }
+          }
+        }
+        if (hits === 0 && Array.isArray(workingExts.TavernHelper_scripts)) {
+          hits += applyScriptPatchToNodeList(workingExts.TavernHelper_scripts, patch, exactOnly);
+        }
+        return hits;
+      };
+
+      const missingPatches: Array<{ id?: string; name?: string }> = [];
+      for (const patch of request.characterScriptPatch) {
+        let hits = applyPatchToWorkingExts(patch, true);
+        if (hits === 0) {
+          hits = applyPatchToWorkingExts(patch, false);
+        }
+        if (hits === 0) {
+          missingPatches.push({
+            ...(patch.id ? { id: patch.id } : {}),
+            ...(patch.name ? { name: patch.name } : {}),
+          });
+        }
+      }
+
+      if (missingPatches.length > 0) {
+        throw new NoraRequestError(
+          `Character tavern_helper script not found on '${avatar}'.`,
+          "NORA_CHARACTER_SCRIPT_NOT_FOUND",
+          null,
+          "rejected",
+          {
+            avatar,
+            missing: missingPatches,
+            availableScripts: availableScripts.map((s) => ({
+              id: s.id,
+              name: s.name,
+              enabled: s.enabled,
+            })),
+          },
+        );
+      }
+
+      if (Object.prototype.hasOwnProperty.call(workingExts, "tavern_helper")) {
+        extPatch.tavern_helper = workingExts.tavern_helper;
+      } else if (Object.prototype.hasOwnProperty.call(workingExts, "TavernHelper_scripts")) {
+        extPatch.TavernHelper_scripts = workingExts.TavernHelper_scripts;
+      }
+      updatedFields.push("characterScriptPatch");
+    }
+
+    const characterRegexChanges: Array<{
+      id: string;
+      scriptName: string;
+      beforeDisabled: boolean;
+      afterDisabled: boolean;
+      isHeavyFrontend: boolean;
+    }> = [];
+    if (Array.isArray(request.characterRegexPatch) && request.characterRegexPatch.length > 0) {
+      for (const patch of request.characterRegexPatch) {
+        if ((!patch.id || !patch.id.trim()) && (!patch.scriptName || !patch.scriptName.trim())) {
+          throw new NoraRequestError(
+            "Each characterRegexPatch entry must provide 'id' or 'scriptName'.",
+            "NORA_INVALID_ARGUMENT",
+          );
+        }
+      }
+      const baseRegexRaw = Object.prototype.hasOwnProperty.call(extPatch, "regex_scripts")
+        ? extPatch.regex_scripts
+        : existingExts.regex_scripts;
+      const workingRegex = Array.isArray(baseRegexRaw)
+        ? structuredClone(baseRegexRaw).filter(isRecord)
+        : [];
+
+      const missingRegex: Array<{ id?: string; scriptName?: string }> = [];
+      for (const patch of request.characterRegexPatch) {
+        const wantId = patch.id ? patch.id.trim() : "";
+        const wantName = patch.scriptName ? patch.scriptName.trim() : "";
+        const wantIdLower = wantId.toLowerCase();
+        const wantNameLower = wantName.toLowerCase();
+
+        const findMatches = (exactOnly: boolean) => workingRegex.filter((rx) => {
+          const rxId = typeof rx.id === "string" ? rx.id.trim() : "";
+          const rxName = typeof rx.scriptName === "string" ? rx.scriptName.trim() : "";
+          const idOk = !wantId || (exactOnly ? rxId === wantId : rxId.toLowerCase() === wantIdLower);
+          const nameOk = !wantName || (exactOnly ? rxName === wantName : rxName.toLowerCase() === wantNameLower);
+          return idOk && nameOk;
+        });
+
+        let matched = findMatches(true);
+        if (matched.length === 0) {
+          matched = findMatches(false);
+        }
+        if (matched.length === 0) {
+          missingRegex.push({
+            ...(patch.id ? { id: patch.id } : {}),
+            ...(patch.scriptName ? { scriptName: patch.scriptName } : {}),
+          });
+          continue;
+        }
+        for (const rx of matched) {
+          const beforeDisabled = rx.disabled === true;
+          rx.disabled = patch.disabled;
+          characterRegexChanges.push({
+            id: typeof rx.id === "string" && rx.id.trim() ? rx.id.trim() : "",
+            scriptName: typeof rx.scriptName === "string" && rx.scriptName.trim() ? rx.scriptName.trim() : String(rx.id || ""),
+            beforeDisabled,
+            afterDisabled: patch.disabled,
+            isHeavyFrontend: isHeavyFrontendRegexScript(rx),
+          });
+        }
+      }
+
+      if (missingRegex.length > 0) {
+        throw new NoraRequestError(
+          `Character regex_scripts entry not found on '${avatar}'.`,
+          "NORA_CHARACTER_REGEX_NOT_FOUND",
+          null,
+          "rejected",
+          {
+            avatar,
+            missing: missingRegex,
+            availableRegex: workingRegex.map((r, i) => ({
+              id: typeof r.id === "string" ? r.id : `regex-${i}`,
+              scriptName: typeof r.scriptName === "string" ? r.scriptName : "",
+              disabled: r.disabled === true,
+              isHeavyFrontend: isHeavyFrontendRegexScript(r),
+            })),
+          },
+        );
+      }
+
+      extPatch.regex_scripts = workingRegex;
+      updatedFields.push("characterRegexPatch");
     }
 
     if (updatedFields.length === 0) {
@@ -329,12 +595,10 @@ export class StCharacterWorldbookPlane {
       dataPatch.extensions = extPatch;
     }
 
-    // US-004 single-point write gate: block destructive mutations to enabled heavy-frontend regex_scripts BEFORE snapshot & write
-    if (request.extensions !== undefined && Object.prototype.hasOwnProperty.call(request.extensions, "regex_scripts")) {
-      const existingData = isRecord(existing.data) ? existing.data : {};
-      const existingExts = isRecord(existingData.extensions) ? existingData.extensions : {};
+    // Single-point write gate: block destructive mutations to enabled heavy-frontend regex_scripts BEFORE snapshot & write
+    if (Object.prototype.hasOwnProperty.call(extPatch, "regex_scripts")) {
       const beforeScripts = Array.isArray(existingExts.regex_scripts) ? existingExts.regex_scripts.filter(isRecord) : [];
-      const afterScripts = Array.isArray(request.extensions.regex_scripts) ? request.extensions.regex_scripts.filter(isRecord) : [];
+      const afterScripts = Array.isArray(extPatch.regex_scripts) ? extPatch.regex_scripts.filter(isRecord) : [];
       if (
         request.allowDisableHeavyFrontend !== true
         && beforeScripts.some((script) => isHeavyFrontendRegexScript(script) && script.disabled !== true)
@@ -347,6 +611,12 @@ export class StCharacterWorldbookPlane {
           runtimeReadiness,
         });
       }
+    }
+
+    // Preserve or auto-heal active `chat` bookmark so merge-attributes never drops the player's chat pointer
+    const preservedChat = await resolvePreservedChatBookmark(this.config.userDataRoot, avatar, existing.chat);
+    if (preservedChat) {
+      topPatch.chat = preservedChat;
     }
 
     const preEditSnapshot = await capturePreEditSnapshot({
@@ -372,6 +642,7 @@ export class StCharacterWorldbookPlane {
       throw new NoraRequestError("Character readback failed after update.", "NORA_CHARACTER_VERIFY_FAILED");
     }
     const afterData = isRecord(after.data) ? after.data : {};
+    const afterExts = isRecord(afterData.extensions) ? afterData.extensions : {};
     if (request.description !== undefined && after.description !== request.description && afterData.description !== request.description) {
       throw new NoraRequestError("Character description failed readback verification.", "NORA_CHARACTER_VERIFY_FAILED");
     }
@@ -385,10 +656,32 @@ export class StCharacterWorldbookPlane {
       throw new NoraRequestError("Character creatorNotes failed readback verification.", "NORA_CHARACTER_VERIFY_FAILED");
     }
     if (request.depthPrompt !== undefined) {
-      const afterExts = isRecord(afterData.extensions) ? afterData.extensions : {};
       const afterDp = isRecord(afterExts.depth_prompt) ? afterExts.depth_prompt : {};
       if (afterDp.prompt !== request.depthPrompt.prompt) {
         throw new NoraRequestError("Character depthPrompt failed readback verification.", "NORA_CHARACTER_VERIFY_FAILED");
+      }
+    }
+    if (preservedChat && after.chat !== preservedChat) {
+      throw new NoraRequestError("Character chat bookmark failed readback verification.", "NORA_CHARACTER_VERIFY_FAILED");
+    }
+    if (characterScriptChanges.length > 0) {
+      const afterScripts = extractTavernHelperScripts(afterExts);
+      for (const change of characterScriptChanges) {
+        const found = afterScripts.find((s) => s.id === change.id || s.name === change.name);
+        if (!found || found.enabled !== change.afterEnabled) {
+          throw new NoraRequestError("Character tavern_helper script patch failed readback verification.", "NORA_CHARACTER_VERIFY_FAILED");
+        }
+      }
+    }
+    if (characterRegexChanges.length > 0) {
+      const afterRegex = Array.isArray(afterExts.regex_scripts) ? afterExts.regex_scripts.filter(isRecord) : [];
+      for (const change of characterRegexChanges) {
+        const found = afterRegex.find((r) => (
+          (change.id && r.id === change.id) || (change.scriptName && r.scriptName === change.scriptName)
+        ));
+        if (!found || (found.disabled === true) !== change.afterDisabled) {
+          throw new NoraRequestError("Character regex_scripts patch failed readback verification.", "NORA_CHARACTER_VERIFY_FAILED");
+        }
       }
     }
 
@@ -400,6 +693,9 @@ export class StCharacterWorldbookPlane {
       avatar,
       characterName: typeof after.name === "string" ? after.name : avatar,
       updatedFields,
+      preservedChat,
+      ...(characterScriptChanges.length > 0 ? { characterScriptChanges } : {}),
+      ...(characterRegexChanges.length > 0 ? { characterRegexChanges } : {}),
       preEditSnapshot,
     };
   }

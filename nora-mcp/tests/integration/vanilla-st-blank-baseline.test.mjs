@@ -735,4 +735,171 @@ provision_vanilla_st_data(
         false,
         'Plain text card must not be persisted in character_allowed_regex',
     );
+
+    // === K. Phase 1 Real ST 1.19.1 E2E: 6-plane state radar, scriptCarriers, lossless tuple script patch + chat bookmark preservation, chat switch & reload-rev ===
+    const { buildAuthoredCardPng } = await import('../../dist/st/card-authoring.js');
+    const longWorkshopCode = `// ST创意工坊真机测试脚本\nconst tag = "ST创意工坊面板";\n${'/* body */\n'.repeat(2000)}`;
+    const workshopCardV2 = {
+        spec: 'chara_card_v2',
+        spec_version: '2.0',
+        data: {
+            name: '工坊实测卡',
+            description: '携带二维元组 tavern_helper 脚本的实测角色卡。',
+            personality: '从容',
+            scenario: '酒馆大厅',
+            first_mes: '欢迎回到酒馆。',
+            mes_example: '',
+            creator_notes: '包含 ST创意工坊 脚本',
+            system_prompt: '',
+            post_history_instructions: '',
+            alternate_greetings: [],
+            tags: ['实测'],
+            extensions: {
+                tavern_helper: [
+                    ['scripts', [
+                        {
+                            type: 'script',
+                            value: {
+                                id: 'workshop-live-01',
+                                name: 'ST创意工坊',
+                                enabled: true,
+                                content: longWorkshopCode,
+                            },
+                        },
+                    ]],
+                    ['variables', { affection: 99, bookmarkSafe: 'keep-me' }],
+                ],
+                regex_scripts: [
+                    {
+                        id: 'workshop-rx-01',
+                        scriptName: '工坊轻正则',
+                        findRegex: '/demo/g',
+                        replaceString: 'ok',
+                        disabled: false,
+                    },
+                ],
+            },
+        },
+    };
+    const stagedWorkshopPng = path.join(uploadRoot, '工坊实测卡.png');
+    await fs.writeFile(stagedWorkshopPng, buildAuthoredCardPng(workshopCardV2));
+
+    const importedWorkshop = await call('st.character.import', { filePath: stagedWorkshopPng });
+    assert.equal(importedWorkshop.isError, false, JSON.stringify(importedWorkshop.data));
+    const workshopAvatar = importedWorkshop.data.avatar;
+    const workshopStem = workshopAvatar.replace(/\.png$/i, '');
+
+    // Seed a secret in secrets.json to verify 0-leak in real ST state-search
+    await fs.writeFile(
+        path.join(userDataRoot, 'secrets.json'),
+        JSON.stringify({ api_key_openai: 'sk-live-st-secret-99999' }),
+        'utf8',
+    );
+
+    // Seed two real chat histories for this card: 50-turn main chat + 1-turn blank greeting chat
+    const workshopChatDir = path.join(userDataRoot, 'chats', workshopStem);
+    await fs.mkdir(workshopChatDir, { recursive: true });
+    const richChatStem = '2026-12-24@10h00m00s';
+    const blankChatStem = '2026-12-25@18h00m00s';
+    const richChatBody = [
+        JSON.stringify({ user_name: 'User', character_name: '工坊实测卡', create_date: '2026-12-24@10h00m00s' }),
+        ...Array.from({ length: 50 }, (_, i) => JSON.stringify({ name: i % 2 === 0 ? '工坊实测卡' : 'User', is_user: i % 2 === 1, mes: `第${i + 1}楼对话` })),
+    ].join('\n') + '\n';
+    const blankChatBody = [
+        JSON.stringify({ user_name: 'User', character_name: '工坊实测卡', create_date: '2026-12-25@18h00m00s' }),
+        JSON.stringify({ name: '工坊实测卡', is_user: false, mes: '欢迎回到酒馆。' }),
+    ].join('\n') + '\n';
+    await fs.writeFile(path.join(workshopChatDir, `${richChatStem}.jsonl`), richChatBody, 'utf8');
+    await fs.writeFile(path.join(workshopChatDir, `${blankChatStem}.jsonl`), blankChatBody, 'utf8');
+
+    // Bind richChatStem as initial active chat bookmark
+    const bindRich = await call('st.chat.manage', {
+        action: 'switch',
+        avatar: workshopAvatar,
+        chatFile: richChatStem,
+    });
+    assert.equal(bindRich.isError, false, JSON.stringify(bindRich.data));
+    assert.equal(bindRich.data.activeChat, richChatStem);
+    assert.equal(bindRich.data.messageCount, 50);
+
+    // 1. st.config.inspect(query) locates the PNG 2D-tuple script & excludes secrets.json
+    const radarHit = await call('st.config.inspect', { query: '创意工坊' });
+    assert.equal(radarHit.isError, false, JSON.stringify(radarHit.data));
+    assert.equal(radarHit.data.mode, 'state-search');
+    assert.equal(radarHit.data.secretsExcluded, true);
+    assert.ok(
+        radarHit.data.matches.some((m) => m.plane === 'character_script' && m.owner === workshopAvatar && m.scriptName === 'ST创意工坊' && m.enabled === true),
+        `Expected ST创意工坊 script match in live ST: ${JSON.stringify(radarHit.data)}`,
+    );
+
+    const secretProbe = await call('st.config.inspect', { query: 'sk-live-st-secret' });
+    assert.equal(secretProbe.isError, false);
+    assert.equal(secretProbe.data.totalMatches, 0);
+
+    // 2. st.extension.registry returns scriptCarriers with our card
+    const extRegWithCarriers = await call('st.extension.registry', {});
+    assert.equal(extRegWithCarriers.isError, false);
+    assert.ok(
+        extRegWithCarriers.data.scriptCarriers?.characterCarriers?.some((c) => (
+            c.avatar === workshopAvatar && c.scripts.some((s) => s.name === 'ST创意工坊' && s.enabled === true)
+        )),
+        `Expected workshop card in scriptCarriers: ${JSON.stringify(extRegWithCarriers.data.scriptCarriers)}`,
+    );
+
+    // 3. st.character.update(characterScriptPatch) disables ST创意工坊 on live ST 1.19.1, preserving 2D tuple, long content, variables, and richChatStem bookmark
+    const revBefore = JSON.parse(await fs.readFile(path.join(logsDir, 'mcp-reload-rev.json'), 'utf8')).rev;
+    const patchRes = await call('st.character.update', {
+        avatar: workshopAvatar,
+        characterScriptPatch: [{ name: 'ST创意工坊', enabled: false }],
+        characterRegexPatch: [{ scriptName: '工坊轻正则', disabled: true }],
+    });
+    assert.equal(patchRes.isError, false, JSON.stringify(patchRes.data));
+    assert.equal(patchRes.data.reloadRequired, true);
+    assert.equal(patchRes.data.preservedChat, richChatStem);
+    assert.equal(patchRes.data.characterScriptChanges[0].afterEnabled, false);
+    assert.equal(patchRes.data.characterRegexChanges[0].afterDisabled, true);
+
+    const revAfterPatch = JSON.parse(await fs.readFile(path.join(logsDir, 'mcp-reload-rev.json'), 'utf8')).rev;
+    assert.ok(revAfterPatch > revBefore, 'mcp-reload-rev.json must advance after st.character.update');
+
+    // Verify raw live ST card readback directly via HTTP
+    const liveCardRes = await fetch(`${baseUrl}/api/characters/get`, {
+        method: 'POST',
+        headers: stHeaders,
+        body: JSON.stringify({ avatar_url: workshopAvatar }),
+    });
+    assert.equal(liveCardRes.ok, true);
+    const liveCard = await liveCardRes.json();
+    assert.equal(liveCard.chat, richChatStem, 'Live ST card chat bookmark must remain preserved');
+    assert.ok(Array.isArray(liveCard.data.extensions.tavern_helper), 'Live ST card must retain 2D tuple tavern_helper structure');
+    assert.equal(liveCard.data.extensions.tavern_helper[0][1][0].value.enabled, false);
+    assert.equal(liveCard.data.extensions.tavern_helper[0][1][0].value.content, longWorkshopCode);
+    assert.deepEqual(liveCard.data.extensions.tavern_helper[1][1], { affection: 99, bookmarkSafe: 'keep-me' });
+
+    // 4. Simulate switching to blank chat, then auto-recover richest chat via st.chat.manage(action='switch')
+    const switchToBlank = await call('st.chat.manage', {
+        action: 'switch',
+        avatar: workshopAvatar,
+        chatFile: blankChatStem,
+    });
+    assert.equal(switchToBlank.isError, false, JSON.stringify(switchToBlank.data));
+    assert.equal(switchToBlank.data.activeChat, blankChatStem);
+
+    const autoRecover = await call('st.chat.manage', {
+        action: 'switch',
+        avatar: workshopAvatar,
+    });
+    assert.equal(autoRecover.isError, false, JSON.stringify(autoRecover.data));
+    assert.equal(autoRecover.data.previousChat, blankChatStem);
+    assert.equal(autoRecover.data.activeChat, richChatStem);
+    assert.equal(autoRecover.data.messageCount, 50);
+
+    const revAfterSwitch = JSON.parse(await fs.readFile(path.join(logsDir, 'mcp-reload-rev.json'), 'utf8')).rev;
+    assert.ok(revAfterSwitch > revAfterPatch, 'mcp-reload-rev.json must advance after st.chat.manage(switch)');
+
+    // 5. Verify nora-mcp-stats.json recorded stateSearchCount and expanded configHelpSuccess
+    const liveStats = JSON.parse(await fs.readFile(path.join(logsDir, 'nora-mcp-stats.json'), 'utf8'));
+    assert.equal(liveStats.schema, 'nora-mcp-stats/2');
+    assert.ok(liveStats.stateSearchCount >= 2, `Expected stateSearchCount >= 2: ${JSON.stringify(liveStats)}`);
+    assert.ok(liveStats.configHelpSuccess >= 4, `Expected configHelpSuccess >= 4: ${JSON.stringify(liveStats)}`);
 });
