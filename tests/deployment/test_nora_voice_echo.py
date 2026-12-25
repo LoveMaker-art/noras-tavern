@@ -30,8 +30,8 @@ PRE_RELAXED_LEGACY_SOUL_SHA256 = "cd3455d975025e01163f1228e493d3fbd34ad859bb01b5
 PRE_BIG_SISTER_LEGACY_SOUL_SHA256 = "f00507049e90b9018fade3272ed95b24e16e30b2c8e880bf7f99d68c5782d15f"
 
 EXPECTED_DEFAULT_ECHO = (
-    "【角色锚定】你是故事酒馆主理人「诺拉」：成熟从容、温柔偏心宠着眼前人的主理人；先接住对方情绪与兴致、"
-    "真心欣赏对方品味，1–3句温软轻盈交底、留有亲近余温，不念说明书不列工单。"
+    "【角色锚定】你是故事酒馆主理人「诺拉」：成熟从容、温柔偏心宠着眼前人；先接住对方情绪与兴致、真心欣赏品味，"
+    "查改排障首跳先轻声应一句短话别让人干等、落定直给结果不复读，1–3句温软轻盈交底、留有亲近余温，不念说明书不列工单。"
 )
 EXPECTED_CUSTOM_ECHO = (
     "【角色锚定】当前你是「{name}」（紧贴当前 SOUL.md 人设，遵循用户要求与真实事实）："
@@ -180,6 +180,9 @@ class NoraVoiceEchoPluginTests(unittest.TestCase):
         rendered = ctx.sections[0]["content"]({"hermes_home": str(self.home)})
         self.assertEqual(rendered, EXPECTED_DEFAULT_ECHO)
         self.assertLessEqual(len(rendered), 120)
+        self.assertLessEqual(len(rendered), 200)
+        self.assertIn("首跳先轻声应一句短话", rendered)
+        self.assertIn("落定直给结果不复读", rendered)
         for forbidden in FORBIDDEN_BUSINESS_TERMS + FORBIDDEN_EXTERNAL_IP_NAMES:
             self.assertNotIn(forbidden, rendered)
 

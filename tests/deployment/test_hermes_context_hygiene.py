@@ -246,7 +246,21 @@ class HermesContextHygieneTests(unittest.TestCase):
         self.assertNotIn("reasoning_effort", cfg.get("model", {}))
         self.assertNotIn("status_phrases", cfg)
         ignore_text = (self.home / ".ignore").read_text(encoding="utf-8")
-        for excluded in ("apps/", "ops/", "logs/", "tavern-state/", "backups/", "sessions/", "cache/"):
+        self.assertEqual(len(self.hygiene.MANAGED_IGNORE_ENTRIES), 12)
+        for excluded in (
+            "apps/",
+            "ops/",
+            "logs/",
+            "tavern-state/",
+            "backups/",
+            "tavern-backups/",
+            "tavern-updates/",
+            "installer/",
+            "installs/",
+            "cardforge-projects/",
+            "sessions/",
+            "cache/",
+        ):
             self.assertIn(excluded, ignore_text)
 
     def test_zero_facts_memory_store_disables_holographic_in_both_locations(self):
@@ -473,6 +487,8 @@ class HermesContextHygieneTests(unittest.TestCase):
             "tavern-backups/",
             "tavern-updates/",
             "installer/",
+            "installs/",
+            "cardforge-projects/",
             "sessions/",
             "cache/",
         ):
@@ -499,7 +515,7 @@ class HermesContextHygieneTests(unittest.TestCase):
         final_ignore = (self.home / ".ignore").read_text(encoding="utf-8")
         self.assertIn("my-private-notes/", final_ignore)
         self.assertIn("custom-after/", final_ignore)
-        for added in ("tavern-backups/", "tavern-updates/", "installer/"):
+        for added in ("tavern-backups/", "tavern-updates/", "installer/", "installs/", "cardforge-projects/"):
             self.assertIn(added, final_ignore)
         self.assertEqual(final_ignore.count("# BEGIN NORA TAVERN MANAGED IGNORE"), 1)
         self.assertFalse(self.hygiene.apply_hermes_context_hygiene(self.home)["ignoreChanged"])
@@ -514,6 +530,92 @@ class HermesContextHygieneTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.hygiene.apply_hermes_context_hygiene(sym_home)
         self.assertEqual(outside_ignore.read_text(encoding="utf-8"), "do-not-touch/\n")
+
+    def test_sync_hermes_skill_locks_idempotent_preserves_usage_and_rejects_corrupt_or_symlinks(self):
+        # 1. No skills/ directory -> skips cleanly without creating skills/
+        empty_home = self.root / "hermes-no-skills"
+        empty_home.mkdir()
+        (empty_home / "config.yaml").write_text("model:\n  default: test\n", encoding="utf-8")
+        skip_report = self.hygiene.apply_hermes_context_hygiene(empty_home)
+        self.assertEqual(skip_report["skillLocksStatus"], "skipped")
+        self.assertFalse(skip_report["skillLocksChanged"])
+        self.assertFalse((empty_home / "skills").exists())
+
+        # 2. Existing skills/ + historical .usage.json -> locks 4 official skills, preserves counters & custom skills
+        skills_dir = self.home / "skills"
+        skills_dir.mkdir()
+        usage_file = skills_dir / ".usage.json"
+        initial_usage = {
+            "tavern": {"invocations": 17, "last_used": "2026-12-24T10:00:00Z", "locked": False},
+            "nora-cardforge": {"invocations": 5},
+            "user-my-custom-skill": {"invocations": 42, "locked": False, "custom_meta": "keep-me"},
+        }
+        usage_file.write_text(json.dumps(initial_usage, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        (self.home / "config.yaml").write_text("model:\n  default: test\n", encoding="utf-8")
+
+        first = self.hygiene.apply_hermes_context_hygiene(self.home)
+        self.assertTrue(first["changed"])
+        self.assertTrue(first["skillLocksChanged"])
+        self.assertEqual(first["skillLocksStatus"], "synced")
+        parsed = json.loads(usage_file.read_text(encoding="utf-8"))
+        for official in ("tavern", "nora-cardforge", "nora-model-config", "nora-updater"):
+            self.assertIn(official, parsed)
+            self.assertIs(parsed[official]["locked"], True)
+        self.assertEqual(parsed["tavern"]["invocations"], 17)
+        self.assertEqual(parsed["tavern"]["last_used"], "2026-12-24T10:00:00Z")
+        self.assertEqual(parsed["nora-cardforge"]["invocations"], 5)
+        self.assertEqual(parsed["user-my-custom-skill"], {"invocations": 42, "locked": False, "custom_meta": "keep-me"})
+        if hasattr(usage_file, "stat"):
+            self.assertEqual(usage_file.stat().st_mode & 0o777, 0o644)
+
+        # Second call is 100% idempotent
+        bytes_after_first = usage_file.read_bytes()
+        second = self.hygiene.apply_hermes_context_hygiene(self.home)
+        self.assertFalse(second["changed"])
+        self.assertFalse(second["skillLocksChanged"])
+        self.assertEqual(usage_file.read_bytes(), bytes_after_first)
+
+        # 3. Corrupted JSON or non-dict root -> raises RuntimeError and NEVER overwrites existing bytes
+        for label, bad_payload in (
+            ("corrupt-json", "{broken json"),
+            ("non-dict-list", "[\"tavern\"]\n"),
+            ("invalid-skill-entry", '{"tavern": "not-a-dict"}\n'),
+        ):
+            with self.subTest(bad_usage=label):
+                bad_home = self.root / f"hermes-bad-usage-{label}"
+                (bad_home / "skills").mkdir(parents=True)
+                bad_usage = bad_home / "skills/.usage.json"
+                bad_usage.write_text(bad_payload, encoding="utf-8")
+                with self.assertRaises(RuntimeError):
+                    self.hygiene.sync_hermes_skill_locks(bad_home)
+                self.assertEqual(bad_usage.read_text(encoding="utf-8"), bad_payload)
+
+        # 4. Symlinks on skills/, .usage.json, or .usage.json.lock are rejected without touching outside targets
+        outside_dir = self.root / "outside-skills"
+        outside_dir.mkdir()
+        outside_usage = self.root / "outside-usage.json"
+        outside_usage.write_text('{"keep": true}\n', encoding="utf-8")
+
+        sym_dir_home = self.root / "hermes-sym-skills-dir"
+        sym_dir_home.mkdir()
+        (sym_dir_home / "skills").symlink_to(outside_dir)
+        with self.assertRaises(RuntimeError):
+            self.hygiene.sync_hermes_skill_locks(sym_dir_home)
+        self.assertFalse((outside_dir / ".usage.json").exists())
+
+        sym_usage_home = self.root / "hermes-sym-usage-file"
+        (sym_usage_home / "skills").mkdir(parents=True)
+        (sym_usage_home / "skills/.usage.json").symlink_to(outside_usage)
+        with self.assertRaises(RuntimeError):
+            self.hygiene.sync_hermes_skill_locks(sym_usage_home)
+        self.assertEqual(outside_usage.read_text(encoding="utf-8"), '{"keep": true}\n')
+
+        sym_lock_home = self.root / "hermes-sym-lock-file"
+        (sym_lock_home / "skills").mkdir(parents=True)
+        (sym_lock_home / "skills/.usage.json.lock").symlink_to(outside_usage)
+        with self.assertRaises(RuntimeError):
+            self.hygiene.sync_hermes_skill_locks(sym_lock_home)
+        self.assertEqual(outside_usage.read_text(encoding="utf-8"), '{"keep": true}\n')
 
     def test_web_backend_defaults_to_keyless_exa_on_clawnest_platform_firecrawl_env(self):
         cases = (

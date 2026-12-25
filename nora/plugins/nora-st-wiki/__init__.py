@@ -249,6 +249,10 @@ _SYNONYM_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
         ("一直转圈", "伪流式", "整段蹦出", "function_calling", "dummy", "空回复", "0字", "八股", "凑字数", "cloudflare"),
         "玩卡异常 伪流式 整段蹦出 function_calling dummy 429 401 400 cloudflare 空回复 0字 八股",
     ),
+    (
+        ("悬浮窗", "悬浮球", "创意工坊", "工坊面板", "未知按钮", "主存档", "书签", "聊天记录没了", "聊天记录不见了", "记录丢失", "记录没了"),
+        "未知悬浮窗 工坊面板 三层来源 角色卡层 预设层 全局扩展 角色主存档书签 chat .jsonl 聊天记录 恢复",
+    ),
     # 20-advanced-preset-and-petals.md Advanced Preset & Petals v7 synonym rules
     (
         ("花瓣", "花瓣预设", "petals", "ap预设", "ap · petals", "advanced preset", "小苍兰", "freesia", "互斥组", "显式置", "carrier"),
