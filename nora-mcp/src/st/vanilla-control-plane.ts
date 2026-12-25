@@ -20,6 +20,7 @@ import {
   validateAndPrepareAuthoredCard,
 } from "./card-authoring.js";
 import { ST_THEME_ALLOWED_KEYS, ST_THEME_DEFAULT_SETTINGS, validateThemePayload } from "./st-builtin-defaults.js";
+import { mutePetalsStatusBarIfActive } from "./connection-config.js";
 import { StExtensionPersonaPlane } from "./extension-persona-plane.js";
 import { parseCardForPreflight, readCardPayload } from "./card-preflight.js";
 import { resolveVerifiedLivewareUrl } from "./liveware-url.js";
@@ -37,6 +38,7 @@ import {
   measureJsonChars,
   RESERVED_EXTENSION_NAMES,
   resolveSnapshotStateRoot,
+  saveStSettings,
   stripEmptySensitivePlaceholders,
   stripSensitiveFields,
   truncateText,
@@ -931,6 +933,16 @@ export class VanillaStControlPlane {
       };
     }
 
+    let petalsStatusBarMuted = false;
+    if (prepared.statusBarEnabled === true) {
+      const { settings: curSettings } = await this.readSettings();
+      const nextSettings: Record<string, unknown> = { ...curSettings };
+      if (mutePetalsStatusBarIfActive(nextSettings)) {
+        await saveStSettings(this.http, nextSettings);
+        petalsStatusBarMuted = true;
+      }
+    }
+
     return {
       ok: true,
       saved: true,
@@ -948,6 +960,7 @@ export class VanillaStControlPlane {
       regexScriptCount: prepared.regexScripts.length,
       regexAllowed: importRes.regexAllowed === true,
       statusBarEnabled: prepared.statusBarEnabled,
+      ...(petalsStatusBarMuted ? { petalsStatusBarMuted: true } : {}),
       customAvatarApplied: Boolean(avatarImage),
       chat: typeof importRes.chat === "string" ? importRes.chat : null,
       initialChatSeeded: importRes.initialChatSeeded === true,

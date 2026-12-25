@@ -1493,6 +1493,63 @@ export function alignPetalsPresetForConnection(
   return { aligned: true, targetId, prevRefId };
 }
 
+/**
+ * Pure helper: when `AP · Petals Preset` is active and a card explicitly defines its own
+ * declarative `<StatusData>` status bar, immutably sets Petals' `active.diff.modules["status-bar"]`
+ * to `false` (preserving `active.ref` and all other diff fields) to prevent duplicate status bars.
+ */
+export function mutePetalsStatusBarIfActive(
+  nextSettings: Record<string, unknown>,
+): boolean {
+  const oai = isRecord(nextSettings.oai_settings) ? nextSettings.oai_settings : null;
+  if (!oai || oai.preset_settings_openai !== PETALS_CARRIER_PRESET_NAME) {
+    return false;
+  }
+
+  const extSettings = isRecord(nextSettings.extension_settings) ? nextSettings.extension_settings : null;
+  const ap = extSettings && isRecord(extSettings.advancedPreset) ? extSettings.advancedPreset : null;
+  const presets = ap && isRecord(ap.presets) ? ap.presets : null;
+  const petals = presets && isRecord(presets.petals) ? presets.petals : null;
+  const active = petals && isRecord(petals.active) ? petals.active : null;
+  if (!extSettings || !ap || !presets || !petals || !active) {
+    return false;
+  }
+
+  const existingDiff = isRecord(active.diff) ? active.diff : null;
+  const existingModules = existingDiff && isRecord(existingDiff.modules) ? existingDiff.modules : null;
+  if (existingModules && existingModules["status-bar"] === false) {
+    return false;
+  }
+
+  const nextModules: Record<string, unknown> = {
+    ...(existingModules ?? {}),
+    "status-bar": false,
+  };
+  const nextDiff: Record<string, unknown> = {
+    ...(existingDiff ?? {}),
+    modules: nextModules,
+  };
+  const nextActive: Record<string, unknown> = {
+    ...active,
+    diff: nextDiff,
+  };
+
+  nextSettings.extension_settings = {
+    ...extSettings,
+    advancedPreset: {
+      ...ap,
+      presets: {
+        ...presets,
+        petals: {
+          ...petals,
+          active: nextActive,
+        },
+      },
+    },
+  };
+  return true;
+}
+
 export async function configureConnection(
   http: HttpSubset,
   request: {

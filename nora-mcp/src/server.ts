@@ -406,8 +406,8 @@ server.tool(
   "st.card.public",
   "Search Chub public cards or fetch one into staging with preflight.",
   {
-    action: z.enum(["search", "fetch"]).describe("Operation: 'search' queries login-free api.chub.ai (<=8s, read-only); 'fetch' downloads into uploadRoot/public-cards/ and runs preflight."),
-    query: z.string().trim().max(200).optional().describe("Search keywords for action='search'."),
+    action: z.enum(["search", "fetch"]).describe("Operation: 'search' queries the English-dominant login-free api.chub.ai public library (<=8s, read-only) — call ONLY when the player explicitly asks to browse/search public cards with a non-empty query or tags (never blind-call when a new player merely says they have no card yet); 'fetch' downloads into uploadRoot/public-cards/ and runs preflight."),
+    query: z.string().trim().max(200).optional().describe("Search keywords for action='search' on the English-dominant api.chub.ai public library (provide non-empty query or tags; only call when the player explicitly asks to search public cards, never on a new player's 'no card yet' icebreaker)."),
     tags: z.array(z.string().trim().min(1).max(60)).max(15).optional().describe("Required tags for action='search'."),
     excludeTags: z.array(z.string().trim().min(1).max(60)).max(15).optional().describe("Excluded tags for action='search'."),
     nsfw: z.boolean().optional().describe("Include NSFW results in action='search' (default false)."),

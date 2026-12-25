@@ -7,6 +7,7 @@ export class NoraHttpClient {
   private csrfToken = "";
   private csrfFlight: Promise<string> | null = null;
   private cookies = new Map<string, string>();
+  private sessionEpoch = 0;
   constructor(readonly baseUrl: string, readonly timeoutMs: number) {}
   get(path: string, options?: RequestOptions): Promise<unknown> { return this.send("GET", path, undefined, options); }
   post(path: string, body: unknown = {}, options?: RequestOptions): Promise<unknown> { return this.send("POST", path, body, options); }
@@ -19,18 +20,68 @@ export class NoraHttpClient {
   csrf(): Promise<string> {
     if (this.csrfToken) return Promise.resolve(this.csrfToken);
     if (!this.csrfFlight) {
-      this.csrfFlight = this.send("GET", "/csrf-token").then(value => {
+      const flightEpoch = this.sessionEpoch;
+      const flight = this.send("GET", "/csrf-token").then(value => {
         if (!isRecord(value) || typeof value.token !== "string" || !value.token) throw new NoraRequestError("Server returned no CSRF token", "NORA_CSRF_UNAVAILABLE");
-        this.csrfToken = value.token;
+        if (this.sessionEpoch === flightEpoch) this.csrfToken = value.token;
         return value.token;
-      }).finally(() => { this.csrfFlight = null; });
+      }).finally(() => {
+        if (this.csrfFlight === flight) this.csrfFlight = null;
+      });
+      this.csrfFlight = flight;
     }
     return this.csrfFlight;
+  }
+  private applySetCookies(setCookies: string[], epoch: number): void {
+    if (epoch !== this.sessionEpoch) return;
+    for (const raw of setCookies) {
+      const segments = raw.split(";");
+      const pair = segments[0] ?? "";
+      const i = pair.indexOf("=");
+      if (i <= 0) continue;
+      const name = pair.slice(0, i).trim();
+      if (!name) continue;
+      const value = pair.slice(i + 1).trim();
+      let expired = value === "";
+      if (!expired) {
+        for (let idx = 1; idx < segments.length; idx++) {
+          const eq = segments[idx].indexOf("=");
+          if (eq <= 0) continue;
+          const attrName = segments[idx].slice(0, eq).trim().toLowerCase();
+          const attrVal = segments[idx].slice(eq + 1).trim();
+          if (attrName === "max-age") {
+            const maxAge = Number(attrVal);
+            if (attrVal !== "" && Number.isFinite(maxAge) && maxAge <= 0) {
+              expired = true;
+              break;
+            }
+          } else if (attrName === "expires") {
+            const expMs = Date.parse(attrVal);
+            if (!Number.isNaN(expMs) && expMs <= Date.now()) {
+              expired = true;
+              break;
+            }
+          }
+        }
+      }
+      if (expired) this.cookies.delete(name);
+      else this.cookies.set(name, value);
+    }
+  }
+  private resetCsrfSession(failedEpoch: number): Promise<string> {
+    if (this.sessionEpoch === failedEpoch) {
+      this.sessionEpoch += 1;
+      this.csrfToken = "";
+      this.csrfFlight = null;
+      this.cookies.clear();
+    }
+    return this.csrf();
   }
   private async send(method: string, route: string, body?: unknown, options: RequestOptions = {}, retried = false): Promise<unknown> {
     if (!route.startsWith("/") || route.startsWith("//")) throw new NoraRequestError("Invalid relative route", "NORA_INVALID_ROUTE");
     const writes = method !== "GET";
     const token = writes ? await this.csrf() : "";
+    const requestEpoch = this.sessionEpoch;
     const headers = new Headers({ Accept: "application/json", "X-Nora-Mcp": "1" });
     if (this.cookies.size) headers.set("Cookie", [...this.cookies].map(([k,v]) => `${k}=${v}`).join("; "));
     if (token) headers.set("X-CSRF-Token", token);
@@ -41,11 +92,8 @@ export class NoraHttpClient {
     const timeout = setTimeout(() => controller.abort(), options.timeoutMs ?? this.timeoutMs);
     try {
       const response = await fetch(this.baseUrl + route, { method, headers, body: payload, signal: controller.signal, redirect: "error" });
-      for (const value of response.headers.getSetCookie()) {
-        const pair = value.split(";", 1)[0]; const i = pair.indexOf("=");
-        if (i > 0) this.cookies.set(pair.slice(0, i), pair.slice(i + 1));
-      }
       if (options.binary && response.ok) {
+        this.applySetCookies(response.headers.getSetCookie(), requestEpoch);
         const backup = options.binaryKind === "chat-backup";
         const allowedTypes = backup ? ["application/octet-stream", "application/json", "application/x-ndjson", "application/jsonl"] : ["image/png", "application/json"];
         const contentType = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
@@ -66,8 +114,12 @@ export class NoraHttpClient {
         return Buffer.concat(chunks);
       }
       const text = await response.text();
-      if (response.status === 403 && writes && !retried && text.includes("Invalid CSRF token")) {
-        if (this.csrfToken === token) this.csrfToken = "";
+      const isCsrfMismatch = response.status === 403 && writes && /invalid csrf token/i.test(text);
+      if (!isCsrfMismatch) {
+        this.applySetCookies(response.headers.getSetCookie(), requestEpoch);
+      }
+      if (isCsrfMismatch && !retried) {
+        await this.resetCsrfSession(requestEpoch);
         return this.send(method, route, body, options, true);
       }
       let value: unknown;
