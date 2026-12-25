@@ -838,6 +838,224 @@ class VanillaStTemplateTests(unittest.TestCase):
         self.assertIs(carrier["show_thoughts"], False)
         self.assertIs(carrier["function_calling"], True)
 
+    def test_beta20_audit_context_tts_and_hide_legacy_main_api_selector(self):
+        """Beta.20 strict audit polish: Default context, System TTS (disabled), hide legacy #main-API-selector-block, zero overwrite on veteran custom_css."""
+        mod = load_template_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            st_src = self._extract_upstream_content_tree(root / "upstream")
+            src = root / "src"
+            for rel in (
+                "app/native-extensions/JS-Slash-Runner-vanilla",
+                "app/native-extensions/ST-Prompt-Template",
+                "app/native-extensions/advanced-preset",
+            ):
+                (src / rel).mkdir(parents=True, exist_ok=True)
+                (src / rel / "manifest.json").write_text('{"display_name":"ext","js":"index.js"}', encoding="utf-8")
+
+            # 1. Fresh blank install checks
+            fresh_data = root / "fresh-data"
+            report = mod.provision_vanilla_st_data(
+                fresh_data,
+                source_root=src,
+                st_source_dir=st_src,
+                port=8000,
+                config_path=root / "fresh-config.yaml",
+            )
+            self.assertTrue(report["ok"])
+            fresh_user = fresh_data / "default-user"
+            settings = json.loads((fresh_user / "settings.json").read_text(encoding="utf-8"))
+
+            upstream_ctx = json.loads(
+                (st_src / "default/content/presets/context/Default.json").read_text(encoding="utf-8")
+            )
+            ctx = settings["power_user"].get("context")
+            self.assertIsInstance(ctx, dict)
+            self.assertEqual(ctx.get("preset"), "Default")
+            self.assertIn("{{wiBefore}}", ctx.get("story_string", ""))
+            self.assertIn("{{wiAfter}}", ctx.get("story_string", ""))
+            for key, expected_val in upstream_ctx.items():
+                if key == "name":
+                    continue
+                self.assertEqual(ctx.get(key), expected_val, f"power_user.context.{key} must match upstream Default.json 1:1")
+
+            self.assertEqual(
+                settings["extension_settings"].get("tts"),
+                {"ttsEnabled": False, "currentProvider": "System"},
+            )
+            hide_rule = "#main-API-selector-block { display: none !important; }"
+            self.assertIn(hide_rule, settings["power_user"].get("custom_css", ""))
+
+            theme_data = json.loads((fresh_user / "themes/Nora Mobile Comfort.json").read_text(encoding="utf-8"))
+            self.assertIn(hide_rule, theme_data.get("custom_css", ""))
+
+            # 2. Veteran incremental upgrade must NEVER overwrite existing custom_css or theme file
+            vet_data = root / "veteran-data"
+            vet_user = vet_data / "default-user"
+            (vet_user / "themes").mkdir(parents=True, exist_ok=True)
+            vet_custom_css = "/* veteran user custom css */\n#chat { font-size: 18px; }\n"
+            vet_theme_content = json.dumps({"name": "Nora Mobile Comfort", "custom_css": "/* vet theme */\n"})
+            (vet_user / "themes/Nora Mobile Comfort.json").write_text(vet_theme_content, encoding="utf-8")
+            (vet_user / "settings.json").write_text(
+                json.dumps({
+                    "main_api": "openai",
+                    "power_user": {
+                        "theme": "Nora Mobile Comfort",
+                        "custom_css": vet_custom_css,
+                    },
+                    "oai_settings": {
+                        "preset_settings_openai": "Default",
+                    },
+                }),
+                encoding="utf-8",
+            )
+            vet_report = mod.provision_vanilla_st_data(
+                vet_data,
+                source_root=src,
+                st_source_dir=st_src,
+                port=8000,
+                config_path=root / "vet-config.yaml",
+                existing_mode="incremental",
+            )
+            self.assertTrue(vet_report["ok"])
+            vet_after = json.loads((vet_user / "settings.json").read_text(encoding="utf-8"))
+            self.assertEqual(vet_after["power_user"]["custom_css"], vet_custom_css)
+            self.assertEqual((vet_user / "themes/Nora Mobile Comfort.json").read_text(encoding="utf-8"), vet_theme_content)
+
+    def test_reconcile_unmodified_upstream_fallbacks_on_veteran_upgrade(self):
+        """RP实测-17: reconcile unmodified upstream Default context & unconfigured ElevenLabs TTS fallbacks without touching user edits or custom_css."""
+        mod = load_template_module()
+        unhydrated_story = (
+            "{{#if system}}{{system}}\n{{/if}}"
+            "{{#if description}}{{description}}\n{{/if}}"
+            "{{#if personality}}{{char}}'s personality: {{personality}}\n{{/if}}"
+            "{{#if scenario}}Scenario: {{scenario}}\n{{/if}}"
+            "{{#if persona}}{{persona}}\n{{/if}}"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "src"
+            for rel in (
+                "app/native-extensions/JS-Slash-Runner-vanilla",
+                "app/native-extensions/ST-Prompt-Template",
+                "app/native-extensions/advanced-preset",
+            ):
+                (src / rel).mkdir(parents=True, exist_ok=True)
+                (src / rel / "manifest.json").write_text('{"display_name":"ext","js":"index.js"}', encoding="utf-8")
+
+            manifest = mod.load_manifest()
+            tpl_settings = json.loads(mod._template_path(manifest["settingsTemplateFile"]).read_text(encoding="utf-8"))
+            expected_default_ctx = tpl_settings["power_user"]["context"]
+
+            # 1. Veteran with unmodified upstream fallback Default story_string + unconfigured disabled ElevenLabs TTS
+            vet_fallback_data = root / "vet-fallback"
+            vet_fallback_user = vet_fallback_data / "default-user"
+            vet_fallback_user.mkdir(parents=True)
+            vet_custom_css = "/* keep veteran custom_css byte-for-byte */\n"
+            (vet_fallback_user / "settings.json").write_text(
+                json.dumps({
+                    "main_api": "openai",
+                    "power_user": {
+                        "theme": "Dark Lite",
+                        "custom_css": vet_custom_css,
+                        "context": {
+                            "preset": "Default",
+                            "story_string": unhydrated_story,
+                        },
+                    },
+                    "extension_settings": {
+                        "tts": {
+                            "ttsEnabled": False,
+                            "currentProvider": "ElevenLabs",
+                            "ElevenLabs": {},
+                            "voiceMap": "   ",
+                        },
+                    },
+                    "oai_settings": {"preset_settings_openai": "Default"},
+                }),
+                encoding="utf-8",
+            )
+            rep = mod.provision_vanilla_st_data(
+                vet_fallback_data,
+                source_root=src,
+                port=8000,
+                config_path=root / "vet-fallback-config.yaml",
+                existing_mode="incremental",
+            )
+            self.assertTrue(rep["ok"])
+            reconciled = json.loads((vet_fallback_user / "settings.json").read_text(encoding="utf-8"))
+            self.assertEqual(reconciled["power_user"]["context"], expected_default_ctx)
+            self.assertIn("{{wiBefore}}", reconciled["power_user"]["context"]["story_string"])
+            self.assertIn("{{wiAfter}}", reconciled["power_user"]["context"]["story_string"])
+            self.assertIs(reconciled["extension_settings"]["tts"]["ttsEnabled"], False)
+            self.assertEqual(reconciled["extension_settings"]["tts"]["currentProvider"], "System")
+            self.assertEqual(reconciled["power_user"]["custom_css"], vet_custom_css)
+
+            # 2. User modified story_string by 1 char + enabled ElevenLabs TTS -> 100% preserved
+            custom_story = unhydrated_story + " "
+            vet_custom_data = root / "vet-custom"
+            vet_custom_user = vet_custom_data / "default-user"
+            vet_custom_user.mkdir(parents=True)
+            (vet_custom_user / "settings.json").write_text(
+                json.dumps({
+                    "main_api": "openai",
+                    "power_user": {
+                        "context": {
+                            "preset": "Default",
+                            "story_string": custom_story,
+                        },
+                    },
+                    "extension_settings": {
+                        "tts": {
+                            "ttsEnabled": True,
+                            "currentProvider": "ElevenLabs",
+                        },
+                    },
+                    "oai_settings": {"preset_settings_openai": "Default"},
+                }),
+                encoding="utf-8",
+            )
+            mod.provision_vanilla_st_data(
+                vet_custom_data,
+                source_root=src,
+                port=8000,
+                config_path=root / "vet-custom-config.yaml",
+                existing_mode="incremental",
+            )
+            after_custom = json.loads((vet_custom_user / "settings.json").read_text(encoding="utf-8"))
+            self.assertEqual(after_custom["power_user"]["context"]["story_string"], custom_story)
+            self.assertIs(after_custom["extension_settings"]["tts"]["ttsEnabled"], True)
+            self.assertEqual(after_custom["extension_settings"]["tts"]["currentProvider"], "ElevenLabs")
+
+            # 3. Direct helper edge cases: non-Default preset, configured ElevenLabs params, or non-empty voiceMap -> 100% preserved
+            non_default_preset = {
+                "power_user": {"context": {"preset": "CustomRP", "story_string": unhydrated_story}},
+                "extension_settings": {
+                    "tts": {
+                        "ttsEnabled": False,
+                        "currentProvider": "ElevenLabs",
+                        "ElevenLabs": {"stability": 0.5},
+                        "voiceMap": "",
+                    },
+                },
+            }
+            res_params = mod._reconcile_unmodified_upstream_fallbacks(non_default_preset, tpl_settings)
+            self.assertEqual(res_params["power_user"]["context"]["story_string"], unhydrated_story)
+            self.assertEqual(res_params["extension_settings"]["tts"]["currentProvider"], "ElevenLabs")
+
+            with_voicemap = {
+                "extension_settings": {
+                    "tts": {
+                        "ttsEnabled": False,
+                        "currentProvider": "ElevenLabs",
+                        "ElevenLabs": {},
+                        "voiceMap": "Alice:Rachel",
+                    },
+                },
+            }
+            res_vm = mod._reconcile_unmodified_upstream_fallbacks(with_voicemap, tpl_settings)
+            self.assertEqual(res_vm["extension_settings"]["tts"]["currentProvider"], "ElevenLabs")
+
 
 if __name__ == "__main__":
     unittest.main()

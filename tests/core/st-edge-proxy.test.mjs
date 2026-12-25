@@ -786,6 +786,15 @@ test("buildEdgeBundle injects mobile safe-area style and script into head withou
   }
   assert.match(styleCss, /padding-bottom:\s*calc\(12px\s*\+\s*var\(--nora-safe-bottom-active\)\)/);
 
+  // Cloud shell uniformly hides unavailable legacy main-API selector across all themes/upgrades
+  assert.match(styleCss, /#main-API-selector-block\s*\{\s*display\s*:\s*none\s*!important\s*;?\s*\}/);
+  const mediaIdx = styleCss.indexOf("@media");
+  const apiBlockIdx = styleCss.indexOf("#main-API-selector-block");
+  assert.ok(
+    apiBlockIdx !== -1 && (mediaIdx === -1 || apiBlockIdx < mediaIdx),
+    "#main-API-selector-block hide rule must apply globally outside @media",
+  );
+
   // Strict boundary: never touch #chat .mes_text character card render region
   assert.ok(!styleCss.includes(".mes_text"), "safe-area CSS must never touch .mes_text");
   assert.ok(!scriptJs.includes(".mes_text"), "safe-area script must never touch .mes_text");

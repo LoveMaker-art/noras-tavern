@@ -221,6 +221,14 @@ _SYNONYM_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
         "发送文件 原图 相册压缩 元数据 五载体 小手机 副api 静态立绘 推进时间 快进 外链webapp",
     ),
     (
+        (
+            "去哪找卡", "哪里找卡", "在哪找", "去哪领", "怎么找卡", "找中文卡",
+            "中文卡", "中文角色卡", "找角色卡", "卡站", "类脑", "棱镜", "旅程",
+            "小红书", "贴吧", "b站", "闲鱼", "买卡", "卡贩子", "卡包", "chub", "risurealm",
+        ),
+        "中文玩家主流找卡渠道地图 防坑常识 小红书 B站 百度贴吧 闲鱼 倒卖 打包卡包 类脑 OΔΥΣΣΕΙΑ Prism 棱镜 旅程 Discord 答题进服 Chub RisuRealm 原图 .png .json .charx 904830926",
+    ),
+    (
         ("同名预设", "自动切预设", "自动切换", "autoselectpreset", "连接档绑预设", "选择一个回应", "选项框", "社区预设"),
         "角色同名预设 autoSelectPreset 连接档 预设留空 模块化社区预设 选择一个回应 选项框",
     ),
@@ -252,6 +260,10 @@ _SYNONYM_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
     (
         ("省token", "省 token", "tokensaving", "事件摘要", "synopsis", "粘性缓存", "我的模组", "usermodules", "插入锚点", "多模型", "multimodel", "字数策略", "叙述视角", "自定义禁词"),
         "tokenSaving 省Token event-synopsis userInput cache 粘性缓存 userModules 我的模组 插入锚点 multiModel 多模型 params lengthMode narrativePerson",
+    ),
+    (
+        ("updatevariable", "jsonpatch", "变量不更新", "票数不更新"),
+        "advanced preset 花瓣预设 petals mvu magvarupdate updatevariable jsonpatch plaintext output-structure submit_workflow status-bar options",
     ),
 )
 

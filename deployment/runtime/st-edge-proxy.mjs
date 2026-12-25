@@ -95,6 +95,7 @@ const MOBILE_SAFE_AREA_STYLE = `<style id="nora-edge-mobile-safe-area">
   --nora-safe-bottom-active: var(--nora-safe-bottom);
 }
 html.nora-kb-open{--nora-safe-bottom-active: 0px;}
+#main-API-selector-block{display:none!important;}
 @media screen and (max-width: 1000px){
   #sheld, body.PWA #sheld{padding-bottom: var(--nora-safe-bottom-active) !important;box-sizing: border-box;}
   #chat{max-height: calc(100dvh - var(--topBarBlockSize, 40px) - var(--bottomFormBlockSize, 60px) - var(--nora-safe-bottom-active)) !important;}

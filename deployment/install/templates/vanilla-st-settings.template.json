@@ -38,11 +38,29 @@
     "border_color": "rgba(255, 255, 255, 0.12)",
     "avatar_style": 0,
     "chat_display": 0,
-    "custom_css": "/* Nora Mobile Comfort: readable spacing and safe status-bar overflow on mobile */\n#chat .mes_text {\n  line-height: 1.72;\n  letter-spacing: 0.01em;\n  word-break: break-word;\n  overflow-wrap: anywhere;\n}\n#chat .mes_text pre {\n  max-width: 100%;\n  overflow-x: auto;\n}\n#chat .mes_text table {\n  max-width: 100%;\n}\n@media screen and (max-width: 768px) {\n  #sheld { width: 100vw !important; max-width: 100vw !important; }\n  #chat .mes { padding: 10px 10px 12px 10px; }\n  #send_textarea { font-size: 16px; }\n}\n"
+    "context": {
+      "preset": "Default",
+      "story_string": "{{#if anchorBefore}}{{anchorBefore}}\n{{/if}}{{#if system}}{{system}}\n{{/if}}{{#if wiBefore}}{{wiBefore}}\n{{/if}}{{#if description}}{{description}}\n{{/if}}{{#if personality}}{{personality}}\n{{/if}}{{#if scenario}}{{scenario}}\n{{/if}}{{#if wiAfter}}{{wiAfter}}\n{{/if}}{{#if persona}}{{persona}}\n{{/if}}{{#if anchorAfter}}{{anchorAfter}}\n{{/if}}{{trim}}",
+      "example_separator": "***",
+      "chat_start": "***",
+      "use_stop_strings": false,
+      "names_as_stop_strings": true,
+      "story_string_position": 0,
+      "story_string_depth": 1,
+      "story_string_role": 0,
+      "always_force_name2": true,
+      "trim_sentences": false,
+      "single_line": false
+    },
+    "custom_css": "/* Nora Mobile Comfort: readable spacing and safe status-bar overflow on mobile */\n#chat .mes_text {\n  line-height: 1.72;\n  letter-spacing: 0.01em;\n  word-break: break-word;\n  overflow-wrap: anywhere;\n}\n#chat .mes_text pre {\n  max-width: 100%;\n  overflow-x: auto;\n}\n#chat .mes_text table {\n  max-width: 100%;\n}\n@media screen and (max-width: 768px) {\n  #sheld { width: 100vw !important; max-width: 100vw !important; }\n  #chat .mes { padding: 10px 10px 12px 10px; }\n  #send_textarea { font-size: 16px; }\n}\n#main-API-selector-block { display: none !important; }\n"
   },
   "extension_settings": {
     "autoConnect": false,
     "disabledExtensions": [],
+    "tts": {
+      "ttsEnabled": false,
+      "currentProvider": "System"
+    },
     "advancedPreset": {
       "formatVersion": 1,
       "enabled": true,

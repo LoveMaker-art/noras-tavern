@@ -164,7 +164,35 @@ function buildMessageRuntimeMeta(
   const api = extra && typeof extra.api === "string" && extra.api.trim()
     ? redactSecrets(extra.api.trim()).slice(0, 60)
     : null;
-  const rawReasoning = extra && typeof extra.reasoning === "string" ? extra.reasoning : "";
+  const topRawReasoning = extra && typeof extra.reasoning === "string" ? extra.reasoning : "";
+  let rawReasoning = topRawReasoning;
+  if (rawReasoning.trim().length === 0 && extra && isRecord(extra.advanced_preset)) {
+    const ap = extra.advanced_preset;
+    const apReasoning = typeof ap.reasoning === "string" ? ap.reasoning.trim() : "";
+    let apPlanning = "";
+    if (Array.isArray(ap.stages)) {
+      const planningParts: string[] = [];
+      for (const stage of ap.stages) {
+        if (!isRecord(stage) || stage.id !== "planning") continue;
+        const stageText = typeof stage.text === "string"
+          ? stage.text.trim()
+          : (typeof stage.content === "string" ? stage.content.trim() : "");
+        if (stageText) planningParts.push(stageText);
+      }
+      apPlanning = planningParts.join("\n\n");
+    } else if (isRecord(ap.stages) && isRecord(ap.stages.planning)) {
+      const pStage = ap.stages.planning;
+      apPlanning = typeof pStage.text === "string"
+        ? pStage.text.trim()
+        : (typeof pStage.content === "string" ? pStage.content.trim() : "");
+    }
+    const sections: string[] = [];
+    if (apPlanning) sections.push(`[Petals Planning]\n${apPlanning}`);
+    if (apReasoning) sections.push(`[Reasoning]\n${apReasoning}`);
+    if (sections.length > 0) {
+      rawReasoning = sections.join("\n\n");
+    }
+  }
   const fullRedactedReasoning = rawReasoning.trim().length > 0 ? redactSecrets(rawReasoning).trim() : "";
   const hasReasoning = fullRedactedReasoning.length > 0;
   const reasoningChars = rawReasoning.length;

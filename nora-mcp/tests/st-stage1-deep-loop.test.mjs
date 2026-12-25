@@ -920,6 +920,100 @@ test('Stage 1.4 (5): st.chat.read_recent(includeReasoning: true) exposes bounded
     assert.ok(msg3.runtimeMeta.reasoning.length <= 3200);
 });
 
+test('Beta.20 audit: st.chat.read_recent(includeReasoning: true) falls back to redacted extra.advanced_preset planning & reasoning when top-level extra.reasoning is empty', async (t) => {
+    const { readRecentVanillaChat } = await import('../dist/st/chat-reader.js');
+
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'st-chat-petals-reason-')));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const chatDir = path.join(root, 'chats', '花瓣测试角色');
+    await fs.mkdir(chatDir, { recursive: true });
+
+    await fs.writeFile(
+        path.join(chatDir, 'main.jsonl'),
+        [
+            JSON.stringify({ user_name: 'Player', character_name: '花瓣测试角色', chat_metadata: {} }),
+            // Turn 0: top-level extra.reasoning non-empty must keep priority over extra.advanced_preset
+            JSON.stringify({
+                name: '花瓣测试角色',
+                is_user: false,
+                mes: '顶层优先回复',
+                extra: {
+                    reasoning: '顶层原生思考链优先保留',
+                    advanced_preset: {
+                        v: 1,
+                        reasoning: '不应该覆盖顶层思考',
+                        stages: [{ id: 'planning', actor: 'editor', kind: 'planning', text: '不应该覆盖顶层规划' }],
+                    },
+                },
+            }),
+            JSON.stringify({ name: 'Player', is_user: true, mes: '继续推进剧情' }),
+            // Turn 2: top-level extra.reasoning is "" -> falls back to planning stage + advanced_preset.reasoning (both redacted)
+            JSON.stringify({
+                name: '花瓣测试角色',
+                is_user: false,
+                mes: '花瓣旁路双段回复',
+                extra: {
+                    reasoning: '',
+                    advanced_preset: {
+                        v: 1,
+                        reasoning: '花瓣底层推理过程，含密钥 sk-petals-secret-8899',
+                        stages: [
+                            { id: 'questions', actor: 'editor', kind: 'questions', text: '忽略的问题阶段' },
+                            { id: 'planning', actor: 'editor', kind: 'planning', text: 'Petals 审稿规划：先稳住雨夜节奏，避免泄露 sk-plan-secret-7766' },
+                            { id: 'final', actor: 'narrator', kind: 'content', text: '最终正文' },
+                        ],
+                    },
+                },
+            }),
+            JSON.stringify({ name: 'Player', is_user: true, mes: '再来一轮' }),
+            // Turn 4: top-level extra.reasoning is "" and only planning stage exists
+            JSON.stringify({
+                name: '花瓣测试角色',
+                is_user: false,
+                mes: '仅规划阶段回复',
+                extra: {
+                    reasoning: '',
+                    advanced_preset: {
+                        v: 1,
+                        stages: [
+                            { id: 'planning', actor: 'editor', kind: 'planning', text: '只存在 Petals 规划阶段文本' },
+                        ],
+                    },
+                },
+            }),
+        ].join('\n') + '\n',
+    );
+
+    const res = await readRecentVanillaChat({ userDataRoot: root }, { character: '花瓣测试角色', includeReasoning: true });
+    const serialized = JSON.stringify(res);
+    assert.equal(serialized.includes('sk-petals-secret-8899'), false, 'advanced_preset.reasoning MUST be redacted');
+    assert.equal(serialized.includes('sk-plan-secret-7766'), false, 'advanced_preset.stages planning MUST be redacted');
+
+    const topMsg = res.messages.find((m) => m.text === '顶层优先回复');
+    assert.equal(topMsg.runtimeMeta.hasReasoning, true);
+    assert.ok(topMsg.runtimeMeta.reasoningPreview.includes('顶层原生思考链优先保留'));
+    assert.equal(topMsg.runtimeMeta.reasoningPreview.includes('不应该覆盖'), false);
+
+    const bothMsg = res.messages.find((m) => m.text === '花瓣旁路双段回复');
+    assert.equal(bothMsg.runtimeMeta.hasReasoning, true);
+    assert.ok(bothMsg.runtimeMeta.reasoningChars > 0);
+    assert.ok(typeof bothMsg.runtimeMeta.reasoningPreview === 'string' && bothMsg.runtimeMeta.reasoningPreview.includes('Petals 审稿规划'));
+    assert.ok(typeof bothMsg.runtimeMeta.reasoning === 'string');
+    assert.ok(bothMsg.runtimeMeta.reasoning.includes('[Petals Planning]'));
+    assert.ok(bothMsg.runtimeMeta.reasoning.includes('Petals 审稿规划'));
+    assert.ok(bothMsg.runtimeMeta.reasoning.includes('[Reasoning]'));
+    assert.ok(bothMsg.runtimeMeta.reasoning.includes('花瓣底层推理过程'));
+    assert.ok(bothMsg.runtimeMeta.reasoning.includes('<REDACTED>'));
+
+    const planOnlyMsg = res.messages.find((m) => m.text === '仅规划阶段回复');
+    assert.equal(planOnlyMsg.runtimeMeta.hasReasoning, true);
+    assert.ok(planOnlyMsg.runtimeMeta.reasoningChars > 0);
+    assert.ok(typeof planOnlyMsg.runtimeMeta.reasoning === 'string');
+    assert.ok(planOnlyMsg.runtimeMeta.reasoning.includes('[Petals Planning]'));
+    assert.ok(planOnlyMsg.runtimeMeta.reasoning.includes('只存在 Petals 规划阶段文本'));
+    assert.equal(planOnlyMsg.runtimeMeta.reasoning.includes('[Reasoning]'), false);
+});
+
 test('Stage 1.4 (6): stdio MCP server.ts wires all new Stage 1 schemas (variables character/allowSecretWrite, preset promptOffset/promptLimit/promptPatches/presetRegexPatch/removeExtensionKeys, regex preset_upsert partial, chat includeReasoning)', async (t) => {
     const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'st-stage1-stdio-')));
     t.after(() => fs.rm(root, { recursive: true, force: true }));

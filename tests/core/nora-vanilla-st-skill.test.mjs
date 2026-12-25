@@ -122,7 +122,17 @@ test('Gate 1: nora/AGENTS.md <= 1,500 UTF-8 bytes and zero customer-service slog
   const cjkCount = (text.match(/[\u4e00-\u9fff]/g) || []).length;
   assert.ok(cjkCount <= 600, `nora/AGENTS.md must be <= 600 CJK chars, got ${cjkCount}`);
 
-  for (const required of ['127.0.0.1:8000', 'nora-instance.json', 'st_wiki_search', 'st-mcp', 'SOUL.md']) {
+  for (const required of [
+    '127.0.0.1:8000',
+    'nora-instance.json',
+    'st_wiki_search',
+    'st-mcp',
+    'SOUL.md',
+    '英文键名',
+    '内部档位 ID',
+    '找卡渠道',
+    '严格依已核事实作答',
+  ]) {
     assert.ok(text.includes(required), `nora/AGENTS.md must retain top-level invariant ${required}`);
   }
 
@@ -354,9 +364,15 @@ test('Gate 4: standalone 20-doc nora/st-kb, 4 orthogonal flat skills, zero-middl
   const tavernFrontmatter = tavernSkill.match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1] || '';
   assert.ok(tavernFrontmatter.includes('还没卡'), 'tavern/SKILL.md description must include Chinese trigger 还没卡');
   assert.ok(tavernFrontmatter.includes('.json'), 'tavern/SKILL.md description must include .json preset trigger');
+  assert.ok(tavernFrontmatter.includes('找卡渠道'), 'tavern/SKILL.md description must include Chinese card-map trigger 找卡渠道');
   assert.ok(tavernSkill.includes('AP · Petals Preset'), 'tavern/SKILL.md must coordinate AP · Petals Preset on API switch / dual status-bar check');
   assert.ok(tavernSkill.includes('assumeToolSupport'), 'tavern/SKILL.md must guard assumeToolSupport for custom tool-single proxies');
   assert.ok(tavernSkill.includes('tavern_helper'), 'tavern/SKILL.md must distinguish tavern_helper cards without floor-0 pre-seeded chats');
+  assert.ok(tavernSkill.includes('UpdateVariable'), 'tavern/SKILL.md must cover MVU <UpdateVariable> compatibility under AP · Petals Preset');
+  assert.ok(tavernSkill.includes('plaintext') && tavernSkill.includes('output-structure'), 'tavern/SKILL.md must guide plaintext + output-structure for MVU UpdateVariable cards');
+  assert.ok(tavernSkill.includes('中文找卡渠道问询指路'), 'tavern/SKILL.md §3 must include 中文找卡渠道问询指路');
+  assert.ok(tavernSkill.includes('闲鱼'), 'tavern/SKILL.md §3 must warn against Xianyu/reseller card bundles');
+  assert.ok(tavernSkill.includes('严禁编造第三方网址'), 'tavern/SKILL.md §3 must forbid fabricating third-party URLs or invite codes');
 
   const cardforgeSkill = readText('nora/skills/creative/nora-cardforge/SKILL.md');
   assert.ok(

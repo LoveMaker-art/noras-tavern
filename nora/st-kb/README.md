@@ -26,7 +26,7 @@
 | [16-media.md](16-media.md) | 左 7 多媒体内置扩展：`角色表情`（28 情绪槽位与自定义立绘）、`画廊`/`展示图库`、`聊天翻译`（`自动模式` 4 档）、`图像生成`、`图片描述`与 TTS（`选择文本转语音服务商`）及外部服务商密钥能力边界 | 立绘、画廊、翻译与多媒体 |
 | [17-maintenance.md](17-maintenance.md) | 左 7 / 魔法棒 `Token 计数器`、左 5 `用户设置` → `帐户`（`设置快照`制作与恢复、`下载备份`完整归档、`重置设置`/`重置一切`危险操作边界）与数据女仆（Data Maid：`清理` 9 大类扫描与安全清理） | Token 计数、快照与空间清理 |
 | [18-extensions.md](18-extensions.md) | 左 7 顶部扩展下载/Git 安装/管理与已弃用 `Extras API`、预装三基线扩展指南（`酒馆助手` `JS-Slash-Runner 4.11.2`、`Prompt Template/提示词模板` `ST-Prompt-Template 1.16.3.0` 与 `Advanced Preset 1.13.0`）、社区复杂卡（MVU/状态栏）协同、ST 1.19.1 `<style>` 安全边界与全模块故障诊断总表 | 扩展生态与故障诊断 |
-| [19-nora-cloud-and-play.md](19-nora-cloud-and-play.md) | 诺拉云端酒馆专属运行机制与玩卡实战：入口与首次冷加载缓存（4s/8s「开启魔法」提示）、顶部更新刷新胶囊、手机底部安全区与 `--nora-safe-bottom-override`、云端默认 CSP 线路与国内外部 API 参考、复杂卡五载体与重前端常识、角色同名预设与高频异常辨析 | 云端运行与玩卡实战 |
+| [19-nora-cloud-and-play.md](19-nora-cloud-and-play.md) | 诺拉云端酒馆专属运行机制与玩卡实战：入口与首次冷加载缓存（4s/8s「开启魔法」提示）、顶部更新刷新胶囊、手机底部安全区与 `--nora-safe-bottom-override`、云端默认 CSP 线路与国内外部 API 参考、复杂卡五载体与重前端常识、中文找卡渠道地图与抱卡防坑、角色同名预设与高频异常辨析 | 云端运行与玩卡实战 |
 | [20-advanced-preset-and-petals.md](20-advanced-preset-and-petals.md) | 预装 `Advanced Preset 1.13.0` 与内置 `花瓣预设 Petals v7.13.0` 7 层深度机制：Freesia/Petals 与四大互斥组显式置 `false` 硬规则、10 套推荐档与 Gemini/`custom` 排障、写作三模式与防抢话、6 套文风与防油腻、`params` 与 5 大输出结构、4 工作流/5 快捷图标/`@Freesia` 记忆/`#支线` 冻结变量、省 Token/粘性缓存/我的模组 6 锚点/多模型与多模态边界 | 花瓣预设与 AP 引擎 |
 
 ---

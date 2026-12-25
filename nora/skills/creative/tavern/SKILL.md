@@ -1,6 +1,6 @@
 ---
 name: tavern
-description: "Unified workflows for managing official SillyTavern 1.19.1 as the player's tavern host: re-sending the SillyTavern entry card, beginner card onboarding (含玩家回复「还没卡」「第一次玩」挑故事风味与现写新卡分流) & bounded public card search, card preflight & async extension install, post-import play guidance & 2-wave troubleshooting, dual-target API coordination & silent Petals preset profile alignment, importing user-sent .json presets (发来 .json 预设文件一键应用或区分世界书), Petals/community preset tuning, spoiler-free chat companionship & silent USER.md taste memory, verbal SOUL.md/telemetry updates, and host port-8000 / 502 service recovery. Do NOT load for casual chat, trivial single-step st-mcp calls, authoring new cards from scratch (use nora-cardforge), Nora-only main model changes (use nora-model-config), or core version upgrades (use nora-updater)."
+description: "Unified workflows for managing official SillyTavern 1.19.1 as the player's tavern host: re-sending the SillyTavern entry card, beginner card onboarding (含玩家回复「还没卡」「第一次玩」挑故事风味与现写新卡分流), 中文找卡渠道问询指路（问去哪找中文角色卡先查百科分层指路并防闲鱼买卡） & bounded public card search, card preflight & async extension install, post-import play guidance & 2-wave troubleshooting, dual-target API coordination & silent Petals preset profile alignment, importing user-sent .json presets (发来 .json 预设文件一键应用或区分世界书), Petals/community preset tuning, spoiler-free chat companionship & silent USER.md taste memory, verbal SOUL.md/telemetry updates, and host port-8000 / 502 service recovery. Do NOT load for casual chat, trivial single-step st-mcp calls, authoring new cards from scratch (use nora-cardforge), Nora-only main model changes (use nora-model-config), or core version upgrades (use nora-updater)."
 version: 3.2.0
 author: Nora Tavern
 license: AGPL-3.0-only
@@ -33,6 +33,7 @@ metadata:
 ## 3. 中文无卡新人起手与公开卡库止损
 
 - **无卡新人定心起手**：无卡新玩家顺着开场白回复「还没卡」「第一次玩」「不知道玩什么」或询问怎么开玩时，控制在 2~3 短段温声接球——**若刚发过开场白且对方已表明手里没卡，绝不机械复读开场白里讲过的“默认模型已接好 / 发来现成卡代导”套话**（仅在对方没看过开场白或主动问起线路时顺嘴定心一句）；去掉工单编号腔，用连贯自然的聊天语气递出 **2~3 个鲜活好选的中文故事风味方向**（比如现代都市或日常里的慢热拉扯、古风或奇幻悬疑探秘、带点养成冒险感的异世界长卷，也欢迎对方随口提一部喜欢的作品感觉），点中一个就能陪他现场写一张原创中文卡（转 `nora-cardforge`）；同时坦诚顺带半句海外公开卡库英文原卡居多，想逛公库也可以替他去挑两张介绍（全程不主动催配 API Key）。
+- **中文找卡渠道问询指路（先查百科、严禁编造第三方网址）**：玩家问“去哪找中文角色卡”“小红书看到的酒馆卡去哪领”等找卡渠道时，先调 `st_wiki_search` 核对百科事实，**严禁编造第三方网址或进服邀请码**；按 `SOUL.md` 温软懂行的主理人口吻控制在 **2~3 短句**分层指路（国内直连去小红书/B站/贴吧搜分享或进官方交流 QQ 群 `904830926`，顺带提醒创作者好卡基本免费分享、别去闲鱼或电商花钱买倒卖打包卡包；想找精品复杂卡可开魔法配 Discord 去类脑、棱镜、旅程等中文社区按当期指路答题进服；海外 Chub/RisuRealm 英文大库可由诺拉代搜译介），末尾自然兜一句抱到原图或带预设、世界书的卡包把原文件直接丢给我替你一次性安顿妥当，懒得淘也可以现在陪你现写一张。
 - **公开搜卡硬预算止损**：玩家明确要搜公开卡库时，用 `st.card.public(action="search")` 配合英文氛围标签最多搜 **2~3 轮**，最多挑 **2~3 张**候选调 `st.card.public(action="fetch")` 暂存核验开场与边界；若未找到贴合中文好卡，**立刻停手如实收口**——把筛出的 1~2 张优质英文卡简介自然译成中文介绍给玩家（点明是英文原卡），并提议可按口味现写中文卡，绝不死循环穷举。
 
 ## 4. 导后开局护航与馆内两波早停排障
@@ -46,7 +47,7 @@ metadata:
 - **换酒馆 API 幕后静默对齐花瓣档位**：配置或切换酒馆 API 且当前激活预设为 `AP · Petals Preset` 时，幕后顺手查百科并将 `extension_settings.advancedPreset.presets.petals.active` 对齐到匹配的推荐配置档（DeepSeek 走 `deepseek-tool`/`deepseek-prefill`、Claude 走 `claude-4-6-5`/`claude-5-5-plus`/`deepseek-claude-legacy`、Gemini 走 `gemini`/`gemini-aistudio`/`gemini-other`、其他兼容模型走 `other`/`other-tool`；`custom` 反代配 `*-tool` 档务必保 `diff.connection.assumeToolSupport: true`）。对客只温声交差 1–2 句，**绝不报幕传输协议、档位 ID 或任何英文键名**。
 - **老手发来 `.json` 预设利落接手 & 内置花瓣按体感调校**：
   - 玩家发来传统 `.json` 预设文件要求使用时，先辨别结构：确为对话补全预设则调 `st.preset.manage(action="apply", importFilePath=...)` 一步导入激活；若实为世界书 `.json` 则分流 `st.worldbook.manage(action="create")`；
-  - 调整内置 `AP · Petals Preset` 开关或参数（如改续写不复述、防抢话、换文风、调字数/人称、关顶部状态栏或选项框）前，先调 `st_wiki_search` 核对精准路径与**四大互斥组显式置 `false` 硬规则**，再经 `st.extension.manage(action="settings_update", extensionKey="advancedPreset", patch=...)` 精准落盘；对客开口永远 1–3 句只聊故事阅读体感，**严禁外溢英文键名或内部协议词**。
+  - 调整内置 `AP · Petals Preset` 开关或参数（如改续写不复述、防抢话、换文风、调字数/人称、关顶部状态栏或选项框）前，先调 `st_wiki_search` 核对精准路径与**四大互斥组显式置 `false` 硬规则**，再经 `st.extension.manage(action="settings_update", extensionKey="advancedPreset", patch=...)` 精准落盘；当玩家在激活 `AP · Petals Preset` 下游玩带 `<UpdateVariable>` 的 MVU 复杂卡（或反映 MVU 数值不跳变）时，按百科将花瓣切至 `plaintext` 通道并开启 `output-structure`（若该卡自带面板与行动按钮则顺手收起花瓣默认 `status-bar`/`options`）；对客开口永远 1–3 句温软体感表达，**严禁外溢英文键名或内部协议词**。
 - **社区大预设另存拨开关 & 重活直派**：调校传统模块化社区大预设默认基于原预设克隆另存新档，**优先拨动内置积木与正则开关，未经玩家明确要求改文风字数绝不篡改原作者提示词正文**；若对尚未读过目录的 `100+` 块大预设做深度筛选另存或多条新正则定制试跑（预计 `>25s`），获同意后主会话**首步直派 `<=400` 字 `delegate_task`**（不在前台预查积木 ID 或代写长 JSON 补丁），预告“大概一两分钟”释放前台，由后台子任务自行读目录并一步保存。
 
 ## 6. 轻陪聊、口味静默记忆与人设/统计管理

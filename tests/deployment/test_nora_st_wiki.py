@@ -73,6 +73,9 @@ CLOUD_AND_PLAY_BENCHMARK = (
     ("手机发原图防压缩 重前端立绘不动 画面静止 怎么推进时间快进", ("19-nora-cloud-and-play.md",)),
     ("角色同名预设 自动切换 autoSelectPreset 连接档绑预设 选项框", ("19-nora-cloud-and-play.md",)),
     ("发消息一直转圈 整段蹦出 function_calling 伪流式 429 空回复", ("19-nora-cloud-and-play.md",)),
+    ("平时大家都在哪找中文角色卡", ("19-nora-cloud-and-play.md",)),
+    ("小红书看到的酒馆卡去哪领", ("19-nora-cloud-and-play.md",)),
+    ("类脑 棱镜 旅程 找中文卡 闲鱼买卡避坑", ("19-nora-cloud-and-play.md",)),
 )
 
 # 6 Advanced Preset & Petals v7 queries that must hit 20-advanced-preset-and-petals.md in 1 hop.
@@ -83,6 +86,8 @@ PETALS_BENCHMARK = (
     ("输入框上方五个快捷按钮 小苍兰 @Freesia 支线 #if 冻结变量", ("20-advanced-preset-and-petals.md",)),
     ("花瓣省 Token 事件摘要 我的模组", ("20-advanced-preset-and-petals.md",)),
     ("花瓣预设 互斥组 显式置 false 状态栏 选项框 行内批注", ("20-advanced-preset-and-petals.md",)),
+    ("花瓣预设 MVU 变量不更新 UpdateVariable", ("20-advanced-preset-and-petals.md",)),
+    ("花瓣预设玩 MVU 变量卡数值不更新 UpdateVariable", ("20-advanced-preset-and-petals.md",)),
 )
 
 
@@ -244,6 +249,34 @@ class NoraStWikiPluginTests(unittest.TestCase):
             self.assertNotIn(jargon, doc19, f"19-nora-cloud-and-play.md must smooth engineering jargon {jargon!r}")
         for keyword in ("function_calling", "dummy", "--nora-safe-bottom-override"):
             self.assertIn(keyword, doc19, f"19-nora-cloud-and-play.md must keep BM25 retrieval keyword {keyword!r}")
+        for card_map_token in (
+            "小红书",
+            "B站",
+            "百度贴吧",
+            "904830926",
+            "闲鱼",
+            "OΔΥΣΣΕΙΑ",
+            "Prism//棱镜",
+            "旅程",
+            "Discord",
+            "Chub",
+            "RisuRealm",
+            ".charx",
+        ):
+            self.assertIn(card_map_token, doc19, f"19-nora-cloud-and-play.md must document card-map fact {card_map_token!r}")
+        for fragile in ("http://", "https://", "discord.gg"):
+            self.assertNotIn(fragile, doc19, f"19-nora-cloud-and-play.md must not hardcode fragile URL/invite {fragile!r}")
+        section42 = doc19.split("### 4.2 ", 1)[1].split("## 5.", 1)[0]
+        self.assertLess(
+            section42.index("OΔΥΣΣΕΙΑ"),
+            section42.index("小红书"),
+            "19-nora-cloud-and-play.md §4.2 must lead with core Discord communities before domestic discovery channels",
+        )
+        self.assertLess(
+            section42.index("小红书"),
+            section42.index("Chub"),
+            "19-nora-cloud-and-play.md §4.2 must place domestic discovery & Discord onboarding guide before overseas card sites",
+        )
 
         doc20 = (self.real_st_kb / "20-advanced-preset-and-petals.md").read_text(encoding="utf-8")
         for token in (
@@ -261,6 +294,15 @@ class NoraStWikiPluginTests(unittest.TestCase):
             "event-synopsis",
             "userModules",
             "multiModel",
+            "UpdateVariable",
+            "JSONPatch",
+            "plaintext",
+            "output-structure",
+            "单步工具通道",
+            "纯文本输出模式",
+            "输出结构开关",
+            "顶部状态栏",
+            "行动选项",
         ):
             self.assertIn(token, doc20, f"20-advanced-preset-and-petals.md must document {token!r}")
 
@@ -354,6 +396,24 @@ class NoraStWikiPluginTests(unittest.TestCase):
             slow_boot = tool["handler"]({"query": "首次进馆打开慢 转圈 开启魔法", "top_k": 2})
             self.assertIn("st-kb/19-nora-cloud-and-play.md", slow_boot)
             self.assertIn("开启魔法", slow_boot)
+
+            petals_mvu = tool["handler"]({"query": "花瓣预设 MVU 变量不更新 UpdateVariable", "top_k": 3})
+            self.assertIn("st-kb/20-advanced-preset-and-petals.md", petals_mvu)
+            self.assertIn("plaintext", petals_mvu)
+            self.assertIn("output-structure", petals_mvu)
+
+            for card_q in ("平时大家都在哪找中文角色卡", "小红书看到的酒馆卡去哪领"):
+                with self.subTest(card_map_query=card_q):
+                    card_res = tool["handler"]({"query": card_q, "top_k": 3})
+                    first_line = card_res.splitlines()[0]
+                    self.assertIn("st-kb/19-nora-cloud-and-play.md", first_line)
+                    self.assertIn("小红书", card_res)
+                    self.assertIn("闲鱼", card_res)
+                    self.assertIn("Prism//棱镜", card_res)
+                    self.assertIn("Chub", card_res)
+
+            import_res = tool["handler"]({"query": "怎么导入角色卡", "top_k": 3})
+            self.assertIn("st-kb/05-characters.md", import_res)
 
     def test_l1_sibling_section_footer_and_l2_doc_section_progressive_disclosure(self):
         _, tool, _ = self._register_handler("test_nora_st_wiki_l1_l2")
