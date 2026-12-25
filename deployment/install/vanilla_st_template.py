@@ -334,6 +334,53 @@ _PETALS_PRESET_BOUND_OAI_KEYS = frozenset({
 })
 
 
+_UPSTREAM_UNHYDRATED_DEFAULT_STORY_STRING = (
+    "{{#if system}}{{system}}\n{{/if}}"
+    "{{#if description}}{{description}}\n{{/if}}"
+    "{{#if personality}}{{char}}'s personality: {{personality}}\n{{/if}}"
+    "{{#if scenario}}Scenario: {{scenario}}\n{{/if}}"
+    "{{#if persona}}{{persona}}\n{{/if}}"
+)
+
+
+def _reconcile_unmodified_upstream_fallbacks(merged_settings: dict, template_settings: dict) -> dict:
+    """Losslessly reconcile unmodified upstream ST first-boot fallback values on existing instances.
+
+    1) Restores the full official ``Default`` context template when ``power_user.context`` still
+       holds the unhydrated ``power-user.js`` fallback ``story_string`` verbatim (1 char edited or
+       non-Default preset is untouched).
+    2) Resets disabled, unconfigured ``ElevenLabs`` TTS fallback to ``System`` (enabled TTS, any
+       ElevenLabs params, or non-empty ``voiceMap`` is untouched).
+    """
+    if not isinstance(merged_settings, dict):
+        return merged_settings
+
+    power_user = merged_settings.get("power_user")
+    tpl_context = (template_settings.get("power_user") or {}).get("context") if isinstance(template_settings, dict) else None
+    if isinstance(power_user, dict) and isinstance(tpl_context, dict):
+        ctx = power_user.get("context")
+        if (
+            isinstance(ctx, dict)
+            and ctx.get("preset") == "Default"
+            and ctx.get("story_string") == _UPSTREAM_UNHYDRATED_DEFAULT_STORY_STRING
+        ):
+            power_user["context"] = copy.deepcopy(tpl_context)
+
+    ext_settings = merged_settings.get("extension_settings")
+    if isinstance(ext_settings, dict):
+        tts = ext_settings.get("tts")
+        if (
+            isinstance(tts, dict)
+            and tts.get("ttsEnabled") is False
+            and tts.get("currentProvider") == "ElevenLabs"
+            and not (tts.get("ElevenLabs") or {})
+            and not str(tts.get("voiceMap") or "").strip()
+        ):
+            tts["currentProvider"] = "System"
+
+    return merged_settings
+
+
 def _supplement_defaults_for_existing_settings(
     template_settings: dict,
     existing_settings: dict,
@@ -783,6 +830,7 @@ def provision_vanilla_st_data(
             st_source_dir=st_source_dir,
         )
         final_settings = _fill_missing_defaults(existing_settings, supplement_template)
+        final_settings = _reconcile_unmodified_upstream_fallbacks(final_settings, template_settings)
         settings_action = "supplemented"
     else:
         final_settings = copy.deepcopy(template_settings)

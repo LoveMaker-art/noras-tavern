@@ -76,7 +76,7 @@
 - **三大高频渠道与变量卡排障**：
   1. **`custom` 源 / 反代配合 `*-tool` 报不支持工具或退化**：SillyTavern 默认依据官方模型列表元数据检测源是否支持工具调用，`custom` 自定义端点或中转站常被误判不支持；必须在 `diff.connection` 中显式保持 **`assumeToolSupport: true`**（云端新机已默认锁定该项）。
   2. **Gemini 报 `400` 思维签名错误**：若请求经中转站落地渠道与所选签名模式不匹配（Vertex AI vs AI Studio），切换至对应渠道档位或回退到 **`gemini-other`**（不发思维签名）；如需在 OpenAI 兼容反代传签名可核对 `openAiSignatures`；此外 `antifiltering`（Gemini 反过滤）会塞入超长情书极耗 Token，默认关闭仅确有需要时再开。
-  3. **MVU（`MagVarUpdate`）变量卡 `<UpdateVariable>` 标签不更新排障**：在 `deepseek-tool` / `*-tool`（JSON 工具参数 `submit_workflow`）下，部分模型（如 `deepseek-v4.1-flash`）会在填写 `story` JSON 字符串参数时自动省略末尾嵌套的 `<UpdateVariable><JSONPatch>[...]</JSONPatch></UpdateVariable>` XML 块，导致变量数值冻结不跳变；遇到此类随正文输出 `<UpdateVariable>` 的 MVU 变量卡时，将 `diff.connection.transport` 设为 **`"plaintext"`** 并开启 **`diff.modules["output-structure"] = true`**（若该卡已自带交互状态面板或行动按钮，同步将 `status-bar: false`、`options: false` 避免双栏重叠），即可单轮稳定解析更新变量。
+  3. **MVU（`MagVarUpdate`）变量卡 `<UpdateVariable>` 标签不更新排障**：在单步工具通道（`deepseek-tool` / `*-tool`，JSON 工具参数 `submit_workflow`）下，部分模型（如 `deepseek-v4.1-flash`）会在填写 `story` JSON 字符串参数时自动省略末尾嵌套的 `<UpdateVariable><JSONPatch>[...]</JSONPatch></UpdateVariable>` XML 块，导致变量数值冻结不跳变；遇到此类随正文输出 `<UpdateVariable>` 的 MVU 变量卡时，将连接传输方式（`diff.connection.transport`）切为纯文本输出模式（**`"plaintext"`**）并开启输出结构开关（**`diff.modules["output-structure"] = true`**；若该卡已自带交互状态面板或行动按钮，同步关闭花瓣默认的顶部状态栏 `status-bar: false` 与行动选项 `options: false` 避免双栏重叠），即可单轮稳定解析更新变量。
 - **切换模型家族注意点**：在左 2 更换跨家族酒馆 API（如从 DeepSeek 换 Claude 或 Gemini）且当前仍使用 `AP · Petals Preset` 时，同步把 `active.ref.id` 切至对应推荐档，并留意清除旧 `diff.connection` 中不再适用的字段覆盖（使用 `custom` 反代走 `*-tool` 档时继续保留 `assumeToolSupport: true`）。
 
 ---

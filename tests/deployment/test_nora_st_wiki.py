@@ -266,6 +266,17 @@ class NoraStWikiPluginTests(unittest.TestCase):
             self.assertIn(card_map_token, doc19, f"19-nora-cloud-and-play.md must document card-map fact {card_map_token!r}")
         for fragile in ("http://", "https://", "discord.gg"):
             self.assertNotIn(fragile, doc19, f"19-nora-cloud-and-play.md must not hardcode fragile URL/invite {fragile!r}")
+        section42 = doc19.split("### 4.2 ", 1)[1].split("## 5.", 1)[0]
+        self.assertLess(
+            section42.index("OΔΥΣΣΕΙΑ"),
+            section42.index("小红书"),
+            "19-nora-cloud-and-play.md §4.2 must lead with core Discord communities before domestic discovery channels",
+        )
+        self.assertLess(
+            section42.index("小红书"),
+            section42.index("Chub"),
+            "19-nora-cloud-and-play.md §4.2 must place domestic discovery & Discord onboarding guide before overseas card sites",
+        )
 
         doc20 = (self.real_st_kb / "20-advanced-preset-and-petals.md").read_text(encoding="utf-8")
         for token in (
@@ -287,6 +298,11 @@ class NoraStWikiPluginTests(unittest.TestCase):
             "JSONPatch",
             "plaintext",
             "output-structure",
+            "单步工具通道",
+            "纯文本输出模式",
+            "输出结构开关",
+            "顶部状态栏",
+            "行动选项",
         ):
             self.assertIn(token, doc20, f"20-advanced-preset-and-petals.md must document {token!r}")
 

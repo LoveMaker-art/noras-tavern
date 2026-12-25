@@ -122,7 +122,17 @@ test('Gate 1: nora/AGENTS.md <= 1,500 UTF-8 bytes and zero customer-service slog
   const cjkCount = (text.match(/[\u4e00-\u9fff]/g) || []).length;
   assert.ok(cjkCount <= 600, `nora/AGENTS.md must be <= 600 CJK chars, got ${cjkCount}`);
 
-  for (const required of ['127.0.0.1:8000', 'nora-instance.json', 'st_wiki_search', 'st-mcp', 'SOUL.md']) {
+  for (const required of [
+    '127.0.0.1:8000',
+    'nora-instance.json',
+    'st_wiki_search',
+    'st-mcp',
+    'SOUL.md',
+    '英文键名',
+    '内部档位 ID',
+    '找卡渠道',
+    '严格依已核事实作答',
+  ]) {
     assert.ok(text.includes(required), `nora/AGENTS.md must retain top-level invariant ${required}`);
   }
 
