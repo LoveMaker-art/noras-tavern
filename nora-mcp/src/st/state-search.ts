@@ -188,8 +188,12 @@ async function listSafeFilesInDir(
   return out;
 }
 
-async function readSafeJsonFile(fullPath: string): Promise<unknown | null> {
+async function readSafeJsonFile(fullPath: string, maxBytes: number = MAX_JSON_FILE_BYTES): Promise<unknown | null> {
   try {
+    const stat = await fs.lstat(fullPath);
+    if (stat.isSymbolicLink() || !stat.isFile() || stat.size <= 0 || stat.size > maxBytes) {
+      return null;
+    }
     const raw = await fs.readFile(fullPath, "utf8");
     return JSON.parse(raw);
   } catch {
@@ -441,10 +445,13 @@ export async function searchStUserState(options: {
         rejectSymlinkLeaf: true,
       }).catch(() => null);
       if (settingsPath) {
-        const parsed = await readSafeJsonFile(settingsPath);
-        if (isRecord(parsed)) {
-          rawSettings = parsed;
-          settingsAvailable = true;
+        const stat = await fs.lstat(settingsPath).catch(() => null);
+        if (stat && !stat.isSymbolicLink() && stat.isFile() && stat.size > 0 && stat.size <= MAX_JSON_FILE_BYTES) {
+          const parsed = await readSafeJsonFile(settingsPath, MAX_JSON_FILE_BYTES);
+          if (isRecord(parsed)) {
+            rawSettings = parsed;
+            settingsAvailable = true;
+          }
         }
       }
     }

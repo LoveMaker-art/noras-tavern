@@ -171,7 +171,7 @@ server.tool(
 
 server.tool(
   "st.config.inspect",
-  "Search ST user state ({query}) or inspect redacted config.yaml.",
+  "Search unknown UI text/widgets/scripts across ST ({query}) or inspect config.",
   {
     query: z.string().trim().min(1).max(200).optional().describe("Case-insensitive substring search across all 6 ST user data planes (PNG cards/scripts/regex, settings, presets, worldbooks, extensions/themes/QR, config.yaml)."),
     maxMatches: z.number().int().min(1).max(100).optional().describe("Maximum matches returned in state-search mode (default 25, max 100)."),

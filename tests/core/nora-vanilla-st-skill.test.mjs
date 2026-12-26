@@ -136,7 +136,7 @@ test('Gate 1: nora/AGENTS.md <= 1,500 UTF-8 bytes and zero customer-service slog
     '无卡新人起手',
     '不知玩啥',
     '空馆',
-    '首跳先温声接一句短话',
+    '首次调工具查改排障同条正文必先温声应一句短话（勿留空）',
     '严禁直改 `.png` 或盲扫源码',
   ]) {
     assert.ok(text.includes(required), `nora/AGENTS.md must retain top-level invariant ${required}`);
@@ -279,6 +279,11 @@ test('Gate 3: st-mcp registers exact 53 orthogonal tools with <=80 char summarie
       `High-frequency tool ${name} must inline its call signature in first sentence: ${first}`,
     );
   }
+  assert.equal(
+    extractFirstSentence(registered.get('st.config.inspect') || ''),
+    'Search unknown UI text/widgets/scripts across ST ({query}) or inspect config.',
+    'st.config.inspect first sentence must explicitly name unknown UI text/widgets/scripts with {query}',
+  );
 
   const policySrc = readText('nora-mcp/src/tool-policy.ts');
   assert.ok(!policySrc.includes('CONFIRMATION_REQUIRED'), 'tool-policy.ts must not enforce CONFIRMATION_REQUIRED');

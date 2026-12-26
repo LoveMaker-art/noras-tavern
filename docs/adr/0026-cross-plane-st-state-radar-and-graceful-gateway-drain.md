@@ -25,7 +25,7 @@
    - `st.chat.manage` 新增 `action: "switch"`（`read-only` 策略硬拒，`operator` 放行），支持显式 `chatFile` 或缺省自动选取最丰富有效历史 `.jsonl` 绑定为角色默认 `chat` 书签，写前拍零密钥快照并推进 `mcp-reload-rev.json`。
    - `audit-log.ts` 将上述排障与改配调用纳入 `configHelpSuccess`/`configHelpFailure`，并在本地 `nora-mcp-stats.json`（保持 `nora-mcp-stats/2` 向后兼容）增量记录 `stateSearchCount`、`slowToolCallCount`（`>= 5000ms`）与 `totalToolErrorCount`，外发 `tavern-telemetry/1` Schema 零改动。
 3. **首跳温软接话恢复与两波问图诚实止损**：
-   - `nora/plugins/nora-voice-echo/__init__.py` `_DEFAULT_ECHO`（严控 `<= 120` 字 / `max_chars=200`，零业务禁词）补回查改排障首跳先轻声应一句短话、落定直给结果不复读的人格锚定；
+   - `nora/plugins/nora-voice-echo/__init__.py` `_DEFAULT_ECHO`（严控 `<= 200` 字 / `max_chars=200`，零业务禁词）补回首次调工具查改排障同条正文先温声应一句短话（正文不可留空）、办妥直给结果不复读的人格锚定；
    - `nora/AGENTS.md`（精确 15 行 / `<= 1,500B`）、`nora/skills/creative/tavern/SKILL.md` §4 与 `nora/st-kb/19-nora-cloud-and-play.md` §7 协同固化：未知界面元素首波查 `st.config.inspect(query)` + `st.extension.registry({})`，严禁盲扫 `/opt/data` 或 `apps/`、严禁二进制直改 `.png`、严禁把未知盲搜甩给 `delegate_task`，2 波只读未命中立即停手请玩家发截图或点明卡名。
 4. **官方 4 技能物理防篡改锁、`.ignore` 12 目录隔离与 `SIGUSR1` 排空优雅升级**：
    - `deployment/shared/hermes_context_hygiene.py` 将 `MANAGED_IGNORE_ENTRIES` 扩充至 12 项（新增 `installs/` 与 `cardforge-projects/`），并新增 `sync_hermes_skill_locks(hermes_home)`（随 `apply_hermes_context_hygiene`、`first_install.py` 与 `update.py` 自动收敛）：当 `<hermes_home>/skills` 为真实非软链目录时，共用 `.usage.json.lock` 文件锁 + `0o644` 原子替换将 `("tavern", "nora-cardforge", "nora-model-config", "nora-updater")` 置 `"locked": True`，100% 保留既有计数与用户自建技能；对软链或损坏 JSON 坚决报错拒绝覆写。

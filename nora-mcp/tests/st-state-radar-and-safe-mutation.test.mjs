@@ -862,3 +862,31 @@ test('US-002: audit-log tracks stateSearchCount, slowToolCallCount, totalToolErr
     assert.equal(rev.schema, 'nora-mcp-reload-rev/1');
     assert.ok(rev.rev > 0);
 });
+
+test('US-001: state-search disk fallback skips oversized (>4 MiB) settings.json', async (t) => {
+    const fixture = await createRadarFixture(t);
+    const oversizedPayload = JSON.stringify({
+        extension_settings: {
+            oversized_marker: 'OVERSIZED_SETTINGS_SHOULD_BE_SKIPPED',
+            pad: 'x'.repeat(4 * 1024 * 1024 + 1024),
+        },
+    });
+    await fs.writeFile(path.join(fixture.userDataRoot, 'settings.json'), oversizedPayload, 'utf8');
+
+    const failingHttp = {
+        get: async () => { throw new Error('ST offline'); },
+        post: async () => { throw new Error('ST offline'); },
+        request: async () => { throw new Error('ST offline'); },
+    };
+    const plane = new StAdvancedModulesPlane(
+        { stateRoot: fixture.root, userDataRoot: fixture.userDataRoot, uploadRoot: fixture.uploadRoot, configPath: fixture.configPath },
+        failingHttp,
+    );
+    const result = await plane.inspectStConfig({
+        query: 'OVERSIZED_SETTINGS_SHOULD_BE_SKIPPED',
+    });
+
+    assert.equal(result.ok, true);
+    assert.equal(result.totalMatches, 0);
+    assert.equal(result.matches.length, 0);
+});

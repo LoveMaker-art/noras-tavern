@@ -1889,9 +1889,12 @@ def _install(args, operation_id, context_ref) -> dict:
     if not hygiene_path_post.is_file():
         hygiene_path_post = HERE.parent / "shared/hermes_context_hygiene.py"
     if hygiene_path_post.is_file():
-        hygiene_mod_post = module_at("first_install_hermes_context_hygiene", hygiene_path_post)
-        if hasattr(hygiene_mod_post, "sync_hermes_skill_locks"):
-            hygiene_mod_post.sync_hermes_skill_locks(hermes_home)
+        try:
+            hygiene_mod_post = module_at("first_install_hermes_context_hygiene", hygiene_path_post)
+            if hasattr(hygiene_mod_post, "sync_hermes_skill_locks"):
+                hygiene_mod_post.sync_hermes_skill_locks(hermes_home)
+        except Exception as lock_error:
+            log(f"警告：未能同步官方技能锁（skills/.usage.json），已保留原文件继续完成安装：{lock_error}")
     event("milestone", index=1, state="done", task="酒馆安装检查完成")
     event("task", task="系统已安装，等待配置模型和连接 ClawChat")
     if retained_config_warning:
