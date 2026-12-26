@@ -1411,7 +1411,7 @@ def restart_hermes_gateway_if_safe(
     supervisord_conf=None,
     desktop_managed=False,
 ):
-    """Best-effort restart of cloud supervisord hermes-agent after committed MCP/skill updates."""
+    """Best-effort graceful drain restart (SIGUSR1) of cloud supervisord hermes-agent after committed updates."""
     if desktop_managed or os.name != "posix":
         return {"status": "skipped", "reason": "unsupported-platform"}
     sup_bin = Path(supervisord_bin) if supervisord_bin is not None else Path("/opt/clawnest/bin/supervisord")
@@ -1442,19 +1442,12 @@ def restart_hermes_gateway_if_safe(
     if gateway_pid in (os.getpid(), os.getppid()) or (gateway_pgrp is not None and gateway_pgrp == my_pgrp):
         return {"status": "skipped", "reason": "same-process-group", "pid": gateway_pid}
     try:
-        restart_proc = subprocess.run(
-            [str(sup_bin), "ctl", "-c", str(sup_conf), "restart", "hermes-agent"],
-            capture_output=True,
-            text=True,
-            timeout=25,
-            check=False,
-        )
+        os.kill(gateway_pid, signal.SIGUSR1)
+    except ProcessLookupError:
+        return {"status": "skipped", "reason": "not-running"}
     except Exception as error:
         return {"status": "failed", "error": str(error)}
-    if restart_proc.returncode != 0:
-        detail = (restart_proc.stderr or restart_proc.stdout or f"exit {restart_proc.returncode}").strip()
-        return {"status": "failed", "error": detail}
-    return {"status": "restarted", "previousPid": gateway_pid}
+    return {"status": "signaled", "signal": "SIGUSR1", "previousPid": gateway_pid}
 
 
 def prepare_vanilla_st_candidate(release_dir, work, install_root, manifest):
@@ -2790,6 +2783,8 @@ def _install_vanilla_st(
                 atomic(config_path, mcp_config, before_replace=lambda: require_config_input(config_path, config_source))
             if hasattr(_hermes_context_hygiene, "sync_hermes_ignore"):
                 _hermes_context_hygiene.sync_hermes_ignore(hermes_home)
+            if hasattr(_hermes_context_hygiene, "sync_hermes_skill_locks"):
+                _hermes_context_hygiene.sync_hermes_skill_locks(hermes_home)
 
             # Normalize nora-instance.json so pilot installs (e.g. apps/sillytavern-standalone) align with apps/sillytavern-vanilla
             instance_marker = hermes_home / "nora-instance.json"
@@ -2905,6 +2900,8 @@ def _install_vanilla_st(
             atomic(config_path, final_mcp)
             if hasattr(_hermes_context_hygiene, "sync_hermes_ignore"):
                 _hermes_context_hygiene.sync_hermes_ignore(hermes_home)
+            if hasattr(_hermes_context_hygiene, "sync_hermes_skill_locks"):
+                _hermes_context_hygiene.sync_hermes_skill_locks(hermes_home)
             migration = mig_result
             liveware = mig_result.get("liveware") or {"status": "updated", "mode": "vanilla-st"}
             health = mig_result.get("health") or {"ok": True}
@@ -2973,15 +2970,21 @@ def _install_vanilla_st(
                 )
             except Exception as reload_error:
                 gateway_reload = {"status": "failed", "error": str(reload_error)}
-            if gateway_reload.get("status") == "restarted":
+            if gateway_reload.get("status") == "signaled":
+                log("已向云端 Hermes 网关发送 SIGUSR1 触发当前回合排空后平滑重启，以加载新版 MCP 和技能。")
+            elif gateway_reload.get("status") == "restarted":
                 log("已自动重启云端 Hermes 网关以加载新版 MCP 和技能。")
         else:
             gateway_reload = {"status": "not-required"}
-        gateway_restarted = gateway_reload.get("status") == "restarted"
+        gateway_restarted = gateway_reload.get("status") in ("signaled", "restarted")
         next_step = (
-            "更新已生效，网关已自动重启并加载新版 MCP 和技能。"
-            if gateway_restarted
-            else ("请在 ClawChat 输入 /restart 重新加载网关、MCP 和技能。" if reload_required else "更新已生效。")
+            "更新已生效，网关将在当前回复完成后自动平滑重启并加载新版 MCP 和技能。"
+            if gateway_reload.get("status") == "signaled"
+            else (
+                "更新已生效，网关已自动重启并加载新版 MCP 和技能。"
+                if gateway_reload.get("status") == "restarted"
+                else ("请在 ClawChat 输入 /restart 重新加载网关、MCP 和技能。" if reload_required else "更新已生效。")
+            )
         )
         result = {
             "status": "installed",

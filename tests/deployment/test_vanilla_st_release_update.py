@@ -1562,32 +1562,38 @@ class UpdateVanillaStLifecycleTests(unittest.TestCase):
             sup_conf.write_text("[supervisord]\n", encoding="utf-8")
 
             calls = []
+            kill_calls = []
 
             def fake_run(cmd, **_kw):
                 calls.append(cmd)
-                if "status" in cmd:
-                    return SimpleNamespace(returncode=0, stdout="hermes-agent  Running  pid 99999, uptime 1:00:00\n", stderr="")
-                return SimpleNamespace(returncode=0, stdout="hermes-agent: restarted\n", stderr="")
+                return SimpleNamespace(returncode=0, stdout="hermes-agent  Running  pid 99999, uptime 1:00:00\n", stderr="")
 
-            # Detached worker (different process group) -> restarts cleanly
+            def fake_kill(pid, sig):
+                kill_calls.append((pid, sig))
+
+            # Detached worker (different process group) -> sends SIGUSR1 graceful drain (never supervisord ctl restart)
             with (
                 mock.patch.object(UPDATER.subprocess, "run", side_effect=fake_run),
                 mock.patch.object(UPDATER.os, "getpgrp", return_value=11111),
                 mock.patch.object(UPDATER.os, "getpgid", return_value=99999),
+                mock.patch.object(UPDATER.os, "kill", side_effect=fake_kill),
             ):
                 res = UPDATER.restart_hermes_gateway_if_safe(
                     base, supervisord_bin=sup_bin, supervisord_conf=sup_conf
                 )
-            self.assertEqual(res, {"status": "restarted", "previousPid": 99999})
-            self.assertEqual(len(calls), 2)
-            self.assertIn("restart", calls[1])
+            self.assertEqual(res, {"status": "signaled", "signal": "SIGUSR1", "previousPid": 99999})
+            self.assertEqual(len(calls), 1)
+            self.assertIn("status", calls[0])
+            self.assertEqual(kill_calls, [(99999, UPDATER.signal.SIGUSR1)])
 
             # Same process group -> MUST NOT self-kill
             calls.clear()
+            kill_calls.clear()
             with (
                 mock.patch.object(UPDATER.subprocess, "run", side_effect=fake_run),
                 mock.patch.object(UPDATER.os, "getpgrp", return_value=99999),
                 mock.patch.object(UPDATER.os, "getpgid", return_value=99999),
+                mock.patch.object(UPDATER.os, "kill", side_effect=fake_kill),
             ):
                 res_same = UPDATER.restart_hermes_gateway_if_safe(
                     base, supervisord_bin=sup_bin, supervisord_conf=sup_conf
@@ -1595,17 +1601,26 @@ class UpdateVanillaStLifecycleTests(unittest.TestCase):
             self.assertEqual(res_same["status"], "skipped")
             self.assertEqual(res_same["reason"], "same-process-group")
             self.assertEqual(len(calls), 1)
+            self.assertEqual(kill_calls, [])
 
-            # Non-zero restart exit -> non-fatal failed status (never raises)
-            def fake_run_fail(cmd, **_kw):
-                if "status" in cmd:
-                    return SimpleNamespace(returncode=0, stdout="hermes-agent Running pid 99999, uptime 0:10:00\n", stderr="")
-                return SimpleNamespace(returncode=1, stdout="", stderr="permission denied")
-
+            # ProcessLookupError -> skipped/not-running
             with (
-                mock.patch.object(UPDATER.subprocess, "run", side_effect=fake_run_fail),
+                mock.patch.object(UPDATER.subprocess, "run", side_effect=fake_run),
                 mock.patch.object(UPDATER.os, "getpgrp", return_value=11111),
                 mock.patch.object(UPDATER.os, "getpgid", return_value=99999),
+                mock.patch.object(UPDATER.os, "kill", side_effect=ProcessLookupError("no such process")),
+            ):
+                res_gone = UPDATER.restart_hermes_gateway_if_safe(
+                    base, supervisord_bin=sup_bin, supervisord_conf=sup_conf
+                )
+            self.assertEqual(res_gone, {"status": "skipped", "reason": "not-running"})
+
+            # Non-ProcessLookupError exception -> non-fatal failed status (never raises)
+            with (
+                mock.patch.object(UPDATER.subprocess, "run", side_effect=fake_run),
+                mock.patch.object(UPDATER.os, "getpgrp", return_value=11111),
+                mock.patch.object(UPDATER.os, "getpgid", return_value=99999),
+                mock.patch.object(UPDATER.os, "kill", side_effect=PermissionError("permission denied")),
             ):
                 res_fail = UPDATER.restart_hermes_gateway_if_safe(
                     base, supervisord_bin=sup_bin, supervisord_conf=sup_conf
@@ -2086,7 +2101,11 @@ class VanillaStStateMachineTests(unittest.TestCase):
                 mock.patch.object(UPDATER, "verify_vanilla_st_health", return_value={"ok": True, "version": "1.19.1", "csrf": True}),
                 mock.patch.object(UPDATER, "install_update_check", return_value={"status": "installed"}),
                 mock.patch.object(UPDATER, "refresh_liveware", return_value={"status": "unchanged"}),
-                mock.patch.object(UPDATER, "restart_hermes_gateway_if_safe", side_effect=lambda *a, **kw: (reload_calls.append(True) or {"status": "restarted", "previousPid": 2})),
+                mock.patch.object(
+                    UPDATER,
+                    "restart_hermes_gateway_if_safe",
+                    side_effect=lambda *a, **kw: (reload_calls.append(True) or {"status": "signaled", "signal": "SIGUSR1", "previousPid": 2}),
+                ),
                 mock.patch.object(UPDATER, "log"),
                 mock.patch("sys.stdout", stdout),
             ):
@@ -2097,7 +2116,11 @@ class VanillaStStateMachineTests(unittest.TestCase):
             output = json.loads(stdout.getvalue())
             self.assertEqual(output["status"], "installed")
             self.assertEqual(len(reload_calls), 1, f"plugin-only update must trigger gateway reload: {output}")
-            self.assertEqual(output["gatewayReload"]["status"], "restarted")
+            self.assertEqual(output["gatewayReload"], {"status": "signaled", "signal": "SIGUSR1", "previousPid": 2})
+            self.assertNotIn("/restart", output["next"])
+            usage_after = json.loads((home / "skills/.usage.json").read_text(encoding="utf-8"))
+            for official in ("tavern", "nora-cardforge", "nora-model-config", "nora-updater"):
+                self.assertIs(usage_after[official]["locked"], True)
 
     def test_us004_pure_version_bump_commits_receipt_and_passes_verify_committed(self):
         tb = load_module("nora_vst_tb_us004_bump", "ops/updater/task_backend.py")

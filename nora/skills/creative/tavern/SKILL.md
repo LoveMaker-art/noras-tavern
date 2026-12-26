@@ -38,8 +38,9 @@ metadata:
 
 ## 4. 导后开局护航与馆内两波早停排障
 
+- **未知界面挂件与全馆雷达定位**：遇到玩家询问酒馆里没见过的悬浮球、按钮、工坊面板或异常提示词，**首波并行调 `st.config.inspect(query=...)` + `st.extension.registry({})`（配合 `st.play.snapshot`）一步跨全馆 6 平面定位归属**；需开关角色卡内嵌脚本或局部正则时，统一用 `st.character.update`（`characterScriptPatch` / `characterRegexPatch`，自动保活 `chat` 主存档书签）；遇到打开卡后原聊天记录丢失或误切新开场时，调 `st.character.manage(action="chats")` + `st.chat.manage(action="switch")` 一键切回原主存档。
 - **首波全景快照**：导完复杂卡问怎么开局，或遇到馆内发消息转圈/空回/状态栏异常/预设走偏，首波直调 `st.play.snapshot`（一次看多张卡传 `all: true`），顺着回执自带的 `suggestedAction` 处理未放行脚本或空的内置小手机副 API。**严禁剧透世界书幕后反转**，识别外链前端卡（`uiKind: "external-webapp"`）时**严禁抓包反编译外部 CDN 代码**。
-- **最多两波只读早停**：按需最多补 **1 波并行点读**（如 `st.chat.read_recent(includeReasoning=true)` 看思考链、`st.preset.inspect` 看积木目录、`st.connection.get(probe=true, testGenerate=true)` 测线路、或 `st_wiki_search` 查机制）；**第 2 波返回后必须立即向玩家给出结论与行动建议，严禁前台连查第 3 波**。
+- **零盲扫禁直改与两波问图止损**：按需最多补 **1 波并行点读**（如 `st.chat.read_recent(includeReasoning=true)` 看思考链、`st.preset.inspect` 看积木目录、`st.connection.get(probe=true, testGenerate=true)` 测线路、或 `st_wiki_search` 查机制）；**严禁对 `/opt/data` 或 `apps/` 盲跑 `search_files`/`grep` 啃引擎源码、严禁二进制直改 `.png` 角色卡、严禁将未知盲搜甩给 `delegate_task`**。若第 2 波只读仍未命中（如加密外链前端或纯样式注入），**当场停手请玩家发截图（走识图确认）或点明卡名**，绝不前台连查第 3 波。
 
 ## 5. API 归属协调、内置花瓣预设协同与传统预设调校
 

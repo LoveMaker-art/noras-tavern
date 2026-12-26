@@ -188,6 +188,12 @@ export function createToolRegistrar(server: McpServer, config: NoraMcpConfig, ht
           if (typeof parsed?.saved === "boolean") out.saved = parsed.saved;
           return out;
         }
+        if (name === "st.config.inspect") {
+          if (typeof args.query === "string" && args.query.trim()) {
+            return { action: "state_search" };
+          }
+          return {};
+        }
         if (typeof args.action === "string") {
           return { action: args.action };
         }

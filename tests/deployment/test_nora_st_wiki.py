@@ -76,6 +76,8 @@ CLOUD_AND_PLAY_BENCHMARK = (
     ("平时大家都在哪找中文角色卡", ("19-nora-cloud-and-play.md",)),
     ("小红书看到的酒馆卡去哪领", ("19-nora-cloud-and-play.md",)),
     ("类脑 棱镜 旅程 找中文卡 闲鱼买卡避坑", ("19-nora-cloud-and-play.md",)),
+    ("右上角未知悬浮窗 创意工坊面板 角色卡脚本 预设脚本 全局扩展", ("19-nora-cloud-and-play.md",)),
+    ("打开角色卡 聊天记录没了 角色主存档书签 chat .jsonl 怎么恢复", ("19-nora-cloud-and-play.md",)),
 )
 
 # 6 Advanced Preset & Petals v7 queries that must hit 20-advanced-preset-and-petals.md in 1 hop.
@@ -277,6 +279,8 @@ class NoraStWikiPluginTests(unittest.TestCase):
             section42.index("Chub"),
             "19-nora-cloud-and-play.md §4.2 must place domestic discovery & Discord onboarding guide before overseas card sites",
         )
+        for radar_fact in ("三层来源", "角色卡层", "预设层", "全局扩展", "主存档书签", ".jsonl"):
+            self.assertIn(radar_fact, doc19, f"19-nora-cloud-and-play.md must document widget/bookmark fact {radar_fact!r}")
 
         doc20 = (self.real_st_kb / "20-advanced-preset-and-petals.md").read_text(encoding="utf-8")
         for token in (

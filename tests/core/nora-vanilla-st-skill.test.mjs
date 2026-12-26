@@ -136,6 +136,8 @@ test('Gate 1: nora/AGENTS.md <= 1,500 UTF-8 bytes and zero customer-service slog
     '无卡新人起手',
     '不知玩啥',
     '空馆',
+    '首次调工具查改排障同条正文必先温声应一句短话（勿留空）',
+    '严禁直改 `.png` 或盲扫源码',
   ]) {
     assert.ok(text.includes(required), `nora/AGENTS.md must retain top-level invariant ${required}`);
   }
@@ -277,6 +279,11 @@ test('Gate 3: st-mcp registers exact 53 orthogonal tools with <=80 char summarie
       `High-frequency tool ${name} must inline its call signature in first sentence: ${first}`,
     );
   }
+  assert.equal(
+    extractFirstSentence(registered.get('st.config.inspect') || ''),
+    'Search unknown UI text/widgets/scripts across ST ({query}) or inspect config.',
+    'st.config.inspect first sentence must explicitly name unknown UI text/widgets/scripts with {query}',
+  );
 
   const policySrc = readText('nora-mcp/src/tool-policy.ts');
   assert.ok(!policySrc.includes('CONFIRMATION_REQUIRED'), 'tool-policy.ts must not enforce CONFIRMATION_REQUIRED');
@@ -381,6 +388,27 @@ test('Gate 4: standalone 20-doc nora/st-kb, 4 orthogonal flat skills, zero-middl
   assert.ok(tavernSkill.includes('中文找卡渠道问询指路'), 'tavern/SKILL.md §3 must include 中文找卡渠道问询指路');
   assert.ok(tavernSkill.includes('闲鱼'), 'tavern/SKILL.md §3 must warn against Xianyu/reseller card bundles');
   assert.ok(tavernSkill.includes('严禁编造第三方网址'), 'tavern/SKILL.md §3 must forbid fabricating third-party URLs or invite codes');
+
+  // US-003: Universal 6-plane state radar, safe card script/regex/chat-switch loop, and 2-wave screenshot stop-loss
+  assert.ok(tavernSkill.includes('## 3. 中文无卡新人起手与公开卡库止损'), 'tavern/SKILL.md must preserve §3 heading verbatim');
+  assert.ok(tavernSkill.includes('st.config.inspect'), 'tavern/SKILL.md §4 must direct unknown UI elements to st.config.inspect(query)');
+  assert.ok(tavernSkill.includes('st.extension.registry'), 'tavern/SKILL.md §4 must pair st.extension.registry for script carrier overview');
+  assert.ok(
+    tavernSkill.includes('characterScriptPatch') && tavernSkill.includes('characterRegexPatch'),
+    'tavern/SKILL.md §4 must use st.character.update(characterScriptPatch/characterRegexPatch)',
+  );
+  assert.ok(
+    tavernSkill.includes('st.character.manage') && tavernSkill.includes('st.chat.manage'),
+    'tavern/SKILL.md §4 must recover lost active chats via st.character.manage(chats) + st.chat.manage(switch)',
+  );
+  assert.ok(
+    tavernSkill.includes('search_files') && tavernSkill.includes('apps/') && tavernSkill.includes('.png'),
+    'tavern/SKILL.md §4 must forbid blind search_files/grep on apps/ and raw binary .png edits',
+  );
+  assert.ok(
+    tavernSkill.includes('delegate_task') && tavernSkill.includes('截图'),
+    'tavern/SKILL.md §4 must forbid offloading blind search to delegate_task and ask for a screenshot after 2 read waves',
+  );
 
   const cardforgeSkill = readText('nora/skills/creative/nora-cardforge/SKILL.md');
   assert.ok(

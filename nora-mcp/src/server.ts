@@ -171,11 +171,13 @@ server.tool(
 
 server.tool(
   "st.config.inspect",
-  "Read-only redacted diagnostic view of ST runtime config.yaml.",
+  "Search unknown UI text/widgets/scripts across ST ({query}) or inspect config.",
   {
+    query: z.string().trim().min(1).max(200).optional().describe("Case-insensitive substring search across all 6 ST user data planes (PNG cards/scripts/regex, settings, presets, worldbooks, extensions/themes/QR, config.yaml)."),
+    maxMatches: z.number().int().min(1).max(100).optional().describe("Maximum matches returned in state-search mode (default 25, max 100)."),
     jsonPath: z.string().trim().min(1).max(260).optional().describe("Safe dot-path drill-down inside config.yaml (e.g. 'extensions.enabled')."),
     full: z.boolean().optional().describe("Set true to return unfolded redacted config up to maxChars."),
-    maxChars: z.number().int().min(1000).max(24000).optional().describe("Output character budget (default 12000)."),
+    maxChars: z.number().int().min(1000).max(24000).optional().describe("Output character budget (default 12000, max 24000)."),
   },
   async (request) => textResult(await advancedModules.inspectStConfig(request)),
 );
@@ -235,7 +237,7 @@ server.tool(
 
 server.tool(
   "st.character.update",
-  "Merge-update character card fields, tags, worldbook, or depthPrompt.",
+  "Merge-update character fields, scripts, regex, worldbook & chat bookmark.",
   {
     avatar: z.string().min(1).max(200).describe("Target character avatar filename (e.g. 'Alice.png')."),
     name: z.string().min(1).max(200).optional().describe("Updated character display name."),
@@ -255,7 +257,17 @@ server.tool(
       depth: z.number().int().min(0).max(100).optional(),
       role: z.enum(["system", "user", "assistant"]).optional(),
     }).optional().describe("Character depth_prompt object ({prompt, depth?, role?})."),
-    extensions: z.record(z.unknown()).optional().describe("Partial data.extensions merge object."),
+    extensions: z.record(z.unknown()).optional().describe("Partial data.extensions safe-merge object (preserves unpassed sibling subkeys)."),
+    characterScriptPatch: z.array(z.object({
+      id: z.string().min(1).max(200).optional(),
+      name: z.string().min(1).max(200).optional(),
+      enabled: z.boolean(),
+    })).min(1).max(100).optional().describe("In-place toggle for embedded data.extensions.tavern_helper scripts by id or name (losslessly preserves object/tuple shape, content & variables)."),
+    characterRegexPatch: z.array(z.object({
+      id: z.string().min(1).max(200).optional(),
+      scriptName: z.string().min(1).max(200).optional(),
+      disabled: z.boolean(),
+    })).min(1).max(100).optional().describe("In-place toggle for embedded data.extensions.regex_scripts disabled flags by id or scriptName (heavy-frontend guard applies)."),
     allowDisableHeavyFrontend: z.boolean().optional().describe("Explicit opt-in required only when disabling/removing >2000-char heavy HTML/Vue card regex."),
     confirm: z.boolean().optional(),
   },
@@ -972,11 +984,11 @@ server.tool(
 
 server.tool(
   "st.chat.manage",
-  "List recent chats, bookmarks, import/rename/export/delete or trim tail.",
+  "Manage chats: recent, switch active, bookmarks, import/rename/export/delete.",
   {
-    action: z.enum(["recent", "import", "bookmarks_list", "bookmarks_create", "rename", "export", "delete", "delete_tail"]).describe("Operation: 'recent'/'bookmarks_list' (read-only), or 'import'/'bookmarks_create'/'rename'/'export'/'delete'/'delete_tail'."),
+    action: z.enum(["recent", "switch", "import", "bookmarks_list", "bookmarks_create", "rename", "export", "delete", "delete_tail"]).describe("Operation: 'recent'/'bookmarks_list' (read-only), 'switch' (bind character active chat bookmark), or 'import'/'bookmarks_create'/'rename'/'export'/'delete'/'delete_tail'."),
     avatar: z.string().min(1).max(200).optional().describe("Character avatar filename."),
-    chatFile: z.string().min(1).max(260).optional().describe("Target .jsonl chat filename (optional for single-character action='delete_tail', auto-resolves active or latest chat)."),
+    chatFile: z.string().min(1).max(260).optional().describe("Target .jsonl chat filename (optional for single-character action='switch' or 'delete_tail'; omit on 'switch' to auto-pick richest history chat)."),
     newName: z.string().min(1).max(260).optional().describe("Target filename for action='rename'."),
     format: z.enum(["jsonl", "txt"]).optional().describe("Export format for action='export'."),
     isGroup: z.boolean().optional().describe("Target a group chat instead of single character chat."),
@@ -1016,6 +1028,15 @@ server.tool(
         chatFile: request.chatFile,
         bookmarkName: request.bookmarkName,
         messageIndex: request.messageIndex,
+        confirm: request.confirm,
+      }));
+    }
+    if (request.action === "switch") {
+      return textResult(await chatGroupBgConn.manageChat({
+        action: "switch",
+        avatar: requireString(request.avatar, "avatar"),
+        chatFile: request.chatFile,
+        isGroup: request.isGroup,
         confirm: request.confirm,
       }));
     }
@@ -1183,7 +1204,7 @@ server.tool(
 
 server.tool(
   "st.extension.registry",
-  "List installed ST frontend extensions & server plugins; call with {}.",
+  "List ST extensions, plugins & active script carriers; call with {}.",
   {},
   async () => textResult(await control.extensionRegistry()),
 );

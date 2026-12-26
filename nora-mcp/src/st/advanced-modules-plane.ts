@@ -6,6 +6,7 @@ import { NoraRequestError } from "../errors.js";
 import { assertNotCredentialPath, assertSafeRelativeSegment, buildAllowedImportRoots, resolveInsideAllowedRoots, resolveInsideRoot } from "./path-guard.js";
 import { foldBoundedJson, resolveSafeJsonPath } from "./bounded-fold.js";
 import { deepRedact, redactSecrets } from "./redact.js";
+import { searchStUserState } from "./state-search.js";
 import {
   asStringArray,
   assertConfirmed,
@@ -1633,8 +1634,23 @@ export class StAdvancedModulesPlane {
     };
   }
 
-  // 9. ST config.yaml Read-Only Redacted Diagnostics (st.config.inspect)
-  async inspectStConfig(request: { jsonPath?: string; full?: boolean; maxChars?: number } = {}): Promise<Record<string, unknown>> {
+  // 9. ST config.yaml Read-Only Redacted Diagnostics & 6-Plane User State Search (st.config.inspect)
+  async inspectStConfig(request: {
+    query?: string;
+    maxMatches?: number;
+    jsonPath?: string;
+    full?: boolean;
+    maxChars?: number;
+  } = {}): Promise<Record<string, unknown>> {
+    if (typeof request.query === "string" && request.query.trim()) {
+      return await searchStUserState({
+        config: this.config,
+        http: this.http,
+        query: request.query,
+        maxMatches: request.maxMatches,
+        maxChars: request.maxChars,
+      });
+    }
     const configPath = String(this.config.configPath || "").trim();
     if (!configPath) {
       throw new NoraRequestError("SillyTavern configPath is not configured.", "NORA_CONFIG_UNAVAILABLE");

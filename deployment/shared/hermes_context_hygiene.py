@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import os
 from pathlib import Path
 import re
@@ -9,6 +10,11 @@ import sqlite3
 import stat
 import tempfile
 from urllib.parse import urlsplit
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX fallback
+    fcntl = None
 
 
 MANAGED_AGENT_FLAGS = {
@@ -45,8 +51,17 @@ MANAGED_IGNORE_ENTRIES = (
     "tavern-backups/",
     "tavern-updates/",
     "installer/",
+    "installs/",
+    "cardforge-projects/",
     "sessions/",
     "cache/",
+)
+
+MANAGED_LOCKED_SKILLS = (
+    "tavern",
+    "nora-cardforge",
+    "nora-model-config",
+    "nora-updater",
 )
 
 MANAGED_SKILLS_CREATION_NUDGE_INTERVAL = 0
@@ -583,12 +598,112 @@ def sync_hermes_ignore(hermes_home: str | Path) -> dict:
     }
 
 
+def sync_hermes_skill_locks(hermes_home: str | Path) -> dict:
+    """Idempotently lock official Nora skills in HERMES_HOME/skills/.usage.json.
+
+    Uses .usage.json.lock (aligned with Hermes skill_usage.py) and 0o644 atomic replacement.
+    Preserves all existing usage counters and user-authored skills, rejects symlinks, and
+    refuses to overwrite corrupt/non-dict JSON.
+    """
+    home = Path(hermes_home).resolve()
+    skills_dir = home / "skills"
+    usage_path = skills_dir / ".usage.json"
+    lock_path = skills_dir / ".usage.json.lock"
+
+    if skills_dir.is_symlink():
+        raise RuntimeError("Hermes skills directory must not be a symlink")
+    if not skills_dir.exists():
+        return {
+            "status": "skipped",
+            "reason": "no-skills-dir",
+            "path": str(usage_path),
+            "changed": False,
+            "lockedSkills": [],
+        }
+    if not skills_dir.is_dir():
+        raise RuntimeError("Hermes skills path must be a directory")
+    try:
+        resolved_skills = skills_dir.resolve()
+    except OSError as error:
+        raise RuntimeError(f"无法解析 Hermes skills 路径: {error}") from error
+    if not resolved_skills.is_relative_to(home):
+        raise RuntimeError("Hermes skills directory must stay inside Hermes home")
+
+    for target, label in ((usage_path, ".usage.json"), (lock_path, ".usage.json.lock")):
+        if target.is_symlink():
+            raise RuntimeError(f"Hermes skills/{label} must not be a symlink")
+        try:
+            resolved_target = target.resolve()
+        except OSError as error:
+            raise RuntimeError(f"无法解析 Hermes skills/{label} 路径: {error}") from error
+        if not resolved_target.is_relative_to(resolved_skills):
+            raise RuntimeError(f"Hermes skills/{label} path must stay inside skills directory")
+        if target.exists() and not target.is_file():
+            raise RuntimeError(f"Hermes skills/{label} must be a regular file")
+
+    open_flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        lock_fd = os.open(lock_path, open_flags, 0o644)
+    except OSError as error:
+        raise RuntimeError(f"无法打开 Hermes skills/.usage.json.lock: {error}") from error
+
+    try:
+        if fcntl is not None:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        if usage_path.is_symlink():
+            raise RuntimeError("Hermes skills/.usage.json must not be a symlink")
+        existed = usage_path.exists()
+        if existed:
+            if not usage_path.is_file():
+                raise RuntimeError("Hermes skills/.usage.json must be a regular file")
+            try:
+                raw_text = usage_path.read_text(encoding="utf-8")
+                parsed = json.loads(raw_text)
+            except (OSError, UnicodeDecodeError, ValueError) as error:
+                raise RuntimeError(
+                    "Hermes skills/.usage.json 格式损坏，已拒绝覆写以保护既有技能锁记录"
+                ) from error
+            if not isinstance(parsed, dict):
+                raise RuntimeError("Hermes skills/.usage.json 根节点必须为对象，已拒绝覆写")
+        else:
+            parsed = {}
+
+        updated = copy.deepcopy(parsed)
+        for skill_name in MANAGED_LOCKED_SKILLS:
+            entry = updated.get(skill_name)
+            if entry is None:
+                updated[skill_name] = {"locked": True}
+            elif isinstance(entry, dict):
+                entry["locked"] = True
+            else:
+                raise RuntimeError(
+                    f"Hermes skills/.usage.json 中技能 {skill_name} 记录格式无效，已拒绝覆写"
+                )
+
+        changed = (not existed) or (updated != parsed)
+        if changed:
+            rendered = (json.dumps(updated, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
+            _atomic_write(usage_path, rendered, mode=0o644)
+        return {
+            "status": "synced",
+            "path": str(usage_path),
+            "changed": changed,
+            "lockedSkills": list(MANAGED_LOCKED_SKILLS),
+        }
+    finally:
+        try:
+            if fcntl is not None:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        finally:
+            os.close(lock_fd)
+
+
 def apply_hermes_context_hygiene(
     hermes_home: str | Path,
     *,
     config_path: str | Path | None = None,
 ) -> dict:
-    """Read, merge, and atomically write HERMES_HOME/config.yaml and HERMES_HOME/.ignore if changed."""
+    """Read, merge, and atomically write HERMES_HOME/config.yaml, .ignore, and skills/.usage.json if changed."""
     home = Path(hermes_home).resolve()
     if config_path is None:
         target = home / "config.yaml"
@@ -616,7 +731,8 @@ def apply_hermes_context_hygiene(
         _atomic_write(target, rendered, mode=0o600)
 
     ignore_report = sync_hermes_ignore(home)
-    changed = config_changed or ignore_report["changed"]
+    skill_locks_report = sync_hermes_skill_locks(home)
+    changed = config_changed or ignore_report["changed"] or skill_locks_report["changed"]
 
     return {
         **report,
@@ -624,5 +740,8 @@ def apply_hermes_context_hygiene(
         "configChanged": config_changed,
         "ignoreChanged": ignore_report["changed"],
         "ignorePath": ignore_report["path"],
+        "skillLocksChanged": skill_locks_report["changed"],
+        "skillLocksStatus": skill_locks_report["status"],
+        "skillLocksPath": skill_locks_report["path"],
         "path": str(target),
     }

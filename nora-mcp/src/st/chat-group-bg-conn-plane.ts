@@ -12,7 +12,9 @@ import {
   atomicWriteTextFile,
   boundJsonValue,
   capturePreEditSnapshot,
+  countChatMessagesInFile,
   fetchCharacterCard,
+  findRichestCharacterChat,
   type HttpSubset,
   isRecord,
   isSensitiveKeyName,
@@ -274,7 +276,7 @@ export class StChatGroupBgConnPlane {
   }
 
   async manageChat(request: {
-    action: "rename" | "export" | "delete" | "delete_tail";
+    action: "switch" | "rename" | "export" | "delete" | "delete_tail";
     avatar?: string;
     chatFile?: string;
     newName?: string;
@@ -285,6 +287,101 @@ export class StChatGroupBgConnPlane {
   }): Promise<Record<string, unknown>> {
     assertConfirmed(request.confirm);
     const isGroup = request.isGroup === true;
+
+    if (request.action === "switch") {
+      if (isGroup) {
+        throw new NoraRequestError("action='switch' is only supported for single-character chats.", "NORA_CHAT_INVALID");
+      }
+      if (!request.avatar || !request.avatar.trim()) {
+        throw new NoraRequestError("avatar is required for action='switch'.", "NORA_AVATAR_REQUIRED");
+      }
+      const { avatar, card: existing } = await fetchCharacterCard(this.http, request.avatar);
+      const charDirName = assertSafeRelativeSegment(avatar.replace(/\.png$/i, ""), "character folder");
+      const chatsRoot = path.join(this.config.userDataRoot, "chats");
+      let folder: string;
+      try {
+        folder = await resolveInsideRoot(chatsRoot, charDirName, { mustExist: true, rejectSymlinkLeaf: true });
+      } catch {
+        throw new NoraRequestError(`No chat directory found for '${avatar}'.`, "NORA_CHAT_NOT_FOUND");
+      }
+
+      let targetFileName: string;
+      let targetChatStem: string;
+      let messageCount: number;
+
+      if (typeof request.chatFile === "string" && request.chatFile.trim()) {
+        targetFileName = ensureJsonlName(request.chatFile, "chatFile");
+        const candidatePath = path.join(folder, targetFileName);
+        const lstat = await fs.lstat(candidatePath).catch(() => null);
+        if (!lstat) {
+          throw new NoraRequestError(`Chat file '${targetFileName}' not found for '${avatar}'.`, "NORA_CHAT_NOT_FOUND");
+        }
+        if (lstat.isSymbolicLink() || !lstat.isFile()) {
+          throw new NoraRequestError("Symbolic link or non-regular chat file is not allowed.", "NORA_PATH_TRAVERSAL_DENIED");
+        }
+        const resolvedPath = await resolveInsideRoot(folder, targetFileName, { mustExist: true, rejectSymlinkLeaf: true });
+        const counted = await countChatMessagesInFile(resolvedPath);
+        if (counted.nonEmptyLines <= 0) {
+          throw new NoraRequestError(`Chat file '${targetFileName}' is empty.`, "NORA_CHAT_NOT_FOUND");
+        }
+        targetChatStem = targetFileName.replace(/\.jsonl$/i, "");
+        messageCount = counted.messageCount;
+      } else {
+        const richest = await findRichestCharacterChat(folder);
+        if (!richest) {
+          throw new NoraRequestError(`No non-empty chat files found for '${avatar}'.`, "NORA_CHAT_NOT_FOUND");
+        }
+        targetFileName = richest.fileName;
+        targetChatStem = richest.stem;
+        messageCount = richest.messageCount;
+      }
+
+      const previousChat = typeof existing.chat === "string" && existing.chat.trim()
+        ? existing.chat.trim()
+        : null;
+
+      const preEditSnapshot = await capturePreEditSnapshot({
+        stateRoot: resolveSnapshotStateRoot(this.config),
+        domain: "character",
+        targetKey: avatar,
+        operation: "st.chat.manage:switch",
+        state: {
+          avatar,
+          previousChat,
+          targetChat: targetChatStem,
+          card: existing,
+        },
+      });
+
+      await this.http.post(
+        "/api/characters/merge-attributes",
+        {
+          avatar,
+          chat: targetChatStem,
+        },
+        { acceptTextOk: true },
+      );
+
+      const after = await this.http.post("/api/characters/get", { avatar_url: avatar });
+      if (!isRecord(after) || after.chat !== targetChatStem) {
+        throw new NoraRequestError("Character active chat bookmark failed readback verification.", "NORA_CHAT_VERIFY_FAILED");
+      }
+
+      return {
+        ok: true,
+        saved: true,
+        verified: true,
+        reloadRequired: true,
+        action: "switch",
+        avatar,
+        previousChat,
+        activeChat: targetChatStem,
+        chatFile: targetFileName,
+        messageCount,
+        preEditSnapshot,
+      };
+    }
+
     let resolvedChatFile = typeof request.chatFile === "string" && request.chatFile.trim() ? request.chatFile.trim() : "";
     if (!resolvedChatFile) {
       if (request.action !== "delete_tail" || isGroup) {

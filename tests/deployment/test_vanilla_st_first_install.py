@@ -363,6 +363,57 @@ class VanillaStFirstInstallTests(unittest.TestCase):
             self.assertTrue((home / "apps/tavern-runtime").is_dir())
             self.assertFalse((home / "apps/sillytavern-vanilla").exists())
 
+    def test_first_install_warns_without_raising_on_corrupt_preexisting_skill_usage_json(self):
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            base = Path(tmp).resolve()
+            home = base / "opt/data"
+            (home / "skills").mkdir(parents=True)
+            corrupt_usage = home / "skills/.usage.json"
+            corrupt_usage.write_text("{corrupt-json-preexisting", encoding="utf-8")
+            (home / "config.yaml").write_text(yaml.safe_dump({"model": {"default": "test-model"}}), encoding="utf-8")
+            release = base / "release"
+            _, manifest_sha = build_first_install_release(release, include_vanilla_st=True, version="3.0.0-beta.21")
+
+            args = SimpleNamespace(
+                apply=True,
+                confirm=True,
+                nora_home=None,
+                hermes_home=str(home),
+                install_root=None,
+                release_dir=release,
+                manifest_sha256=manifest_sha,
+                source_root=None,
+                port=None,
+                allow_candidate=True,
+                force_first_install=False,
+                replace_soul=False,
+                dedicated_nora=False,
+                skip_liveware=True,
+            )
+
+            log_messages = []
+            stack.enter_context(mock.patch.dict(os.environ, {"HERMES_HOME": str(home)}, clear=True))
+            stack.enter_context(mock.patch.object(FIRST_INSTALL, "validate_hermes", return_value={"home": str(home)}))
+            stack.enter_context(mock.patch.object(FIRST_INSTALL, "install_update_check", return_value={"status": "installed"}))
+            stack.enter_context(
+                mock.patch.object(
+                    FIRST_INSTALL,
+                    "start_vanilla_st",
+                    return_value={"pid": 4321, "port": 8000, "health": {"ok": True, "version": "1.19.1", "csrf": True}},
+                )
+            )
+            stack.enter_context(mock.patch.object(FIRST_INSTALL, "event"))
+            stack.enter_context(mock.patch.object(FIRST_INSTALL, "log", side_effect=log_messages.append))
+            stack.enter_context(mock.patch("builtins.print"))
+
+            result = FIRST_INSTALL.install(args)
+            self.assertEqual(result["status"], "installed")
+            self.assertEqual(corrupt_usage.read_text(encoding="utf-8"), "{corrupt-json-preexisting")
+            self.assertTrue(
+                any(".usage.json" in msg or "技能锁" in msg for msg in log_messages),
+                f"Expected warning log for corrupt .usage.json, got: {log_messages}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

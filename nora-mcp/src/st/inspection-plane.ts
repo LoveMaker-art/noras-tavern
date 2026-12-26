@@ -18,6 +18,7 @@ import {
 } from "./bounded-fold.js";
 import { assertSafeRelativeSegment, resolveInsideRoot } from "./path-guard.js";
 import type { PresetApiId } from "./presets-regex-qr-plane.js";
+import { buildScriptCarriers } from "./state-search.js";
 import {
   boundJsonValue,
   extractTavernHelperScripts,
@@ -1215,12 +1216,23 @@ export class StInspectionPlane {
     };
 
     const serverPlugins = await this.pluginRegistry().catch(() => null);
+    const scriptCarriers = await buildScriptCarriers({
+      userDataRoot: this.config.userDataRoot,
+      settings,
+      extensionSettings,
+    }).catch(() => ({
+      globalScripts: [],
+      activePresetScripts: { presetName: null, isAuthorized: null, scripts: [], activeRegexNames: [] },
+      characterCarriers: [],
+      mutationHint: "Toggle character scripts/regex via st.character.update(characterScriptPatch/characterRegexPatch); preset via st.preset.save; global extensions via st.extension.manage.",
+    }));
 
     return {
       extensions,
       extensionSettingsKeys: Object.keys(extensionSettings).sort(),
       disabledExtensions: [...disabled].sort(),
       ...(serverPlugins ? { serverPlugins } : {}),
+      scriptCarriers,
       ...meta,
     };
   }

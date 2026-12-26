@@ -1759,6 +1759,150 @@ export async function ensureCardsRuntimeAllowedBatch(
   };
 }
 
+export interface CharacterChatCandidate {
+  fileName: string;
+  stem: string;
+  fullPath: string;
+  messageCount: number;
+  nonEmptyLines: number;
+  mtimeMs: number;
+}
+
+/**
+ * Count non-empty lines and chat messages inside a SillyTavern `.jsonl` chat file.
+ * Excludes line 0 when it is a standard ST chat metadata header (object without string `mes`).
+ */
+export async function countChatMessagesInFile(
+  fullPath: string,
+): Promise<{ nonEmptyLines: number; messageCount: number }> {
+  const raw = await fs.readFile(fullPath, "utf8");
+  const lines = raw.split(/\r?\n/).filter((line) => line.trim().length > 0);
+  if (lines.length === 0) {
+    return { nonEmptyLines: 0, messageCount: 0 };
+  }
+  let hasMetadataHeader = false;
+  try {
+    const first = JSON.parse(lines[0]);
+    if (isRecord(first) && typeof first.mes !== "string") {
+      hasMetadataHeader = true;
+    }
+  } catch {
+    // Non-JSON first line treated conservatively as message line
+  }
+  return {
+    nonEmptyLines: lines.length,
+    messageCount: hasMetadataHeader ? Math.max(0, lines.length - 1) : lines.length,
+  };
+}
+
+/**
+ * Find the richest valid non-empty `.jsonl` chat file inside a character's chat folder:
+ * highest message count wins; ties break by newest mtimeMs, then filename descending.
+ */
+export async function findRichestCharacterChat(
+  folder: string,
+): Promise<CharacterChatCandidate | null> {
+  let entries: string[];
+  try {
+    const dirStat = await fs.lstat(folder);
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return null;
+    entries = await fs.readdir(folder);
+  } catch {
+    return null;
+  }
+
+  let best: CharacterChatCandidate | null = null;
+  for (const entry of entries) {
+    if (!entry.toLowerCase().endsWith(".jsonl")) continue;
+    const candidatePath = path.join(folder, entry);
+    const stat = await fs.lstat(candidatePath).catch(() => null);
+    if (!stat || stat.isSymbolicLink() || !stat.isFile() || stat.size <= 0) continue;
+    const resolved = await resolveInsideRoot(folder, entry, {
+      mustExist: true,
+      rejectSymlinkLeaf: true,
+    }).catch(() => null);
+    if (!resolved) continue;
+    const counted = await countChatMessagesInFile(resolved).catch(() => null);
+    if (!counted || counted.nonEmptyLines <= 0) continue;
+    const candidate: CharacterChatCandidate = {
+      fileName: entry,
+      stem: entry.replace(/\.jsonl$/i, ""),
+      fullPath: resolved,
+      messageCount: counted.messageCount,
+      nonEmptyLines: counted.nonEmptyLines,
+      mtimeMs: stat.mtimeMs,
+    };
+    if (
+      !best
+      || candidate.messageCount > best.messageCount
+      || (candidate.messageCount === best.messageCount && candidate.mtimeMs > best.mtimeMs)
+      || (candidate.messageCount === best.messageCount && candidate.mtimeMs === best.mtimeMs && candidate.fileName > best.fileName)
+    ) {
+      best = candidate;
+    }
+  }
+  return best;
+}
+
+/**
+ * Determine the safe `chat` bookmark stem to preserve across `/api/characters/merge-attributes`:
+ * 1. If `existingChat` is non-empty and its `.jsonl` exists on disk under `<userDataRoot>/chats/<charFolder>/`, keep it.
+ * 2. Otherwise, if `<userDataRoot>/chats/<charFolder>/` contains valid non-empty `.jsonl` files, auto-heal to the richest one.
+ * 3. If the chats folder does not exist on disk at all, keep a non-empty `existingChat` stem as-is, or return `null`.
+ */
+export async function resolvePreservedChatBookmark(
+  userDataRoot: string | undefined,
+  canonicalAvatar: string,
+  existingChat: unknown,
+): Promise<string | null> {
+  const rawStem = typeof existingChat === "string"
+    ? existingChat.trim().replace(/\.jsonl$/i, "")
+    : "";
+  const safeExistingStem = rawStem
+    ? (() => {
+        try {
+          return assertSafeRelativeSegment(rawStem, "chat");
+        } catch {
+          return "";
+        }
+      })()
+    : "";
+
+  if (!userDataRoot || !userDataRoot.trim()) {
+    return safeExistingStem || null;
+  }
+
+  let charFolder: string;
+  try {
+    const dirName = assertSafeRelativeSegment(canonicalAvatar.replace(/\.png$/i, ""), "character folder");
+    charFolder = await resolveInsideRoot(path.join(userDataRoot, "chats"), dirName, {
+      mustExist: true,
+      rejectSymlinkLeaf: true,
+    });
+  } catch {
+    return safeExistingStem || null;
+  }
+
+  if (safeExistingStem) {
+    const existingPath = await resolveInsideRoot(charFolder, `${safeExistingStem}.jsonl`, {
+      mustExist: true,
+      rejectSymlinkLeaf: true,
+    }).catch(() => null);
+    if (existingPath) {
+      const stat = await fs.lstat(existingPath).catch(() => null);
+      if (stat && !stat.isSymbolicLink() && stat.isFile() && stat.size > 0) {
+        return safeExistingStem;
+      }
+    }
+  }
+
+  const richest = await findRichestCharacterChat(charFolder);
+  if (richest) {
+    return richest.stem;
+  }
+  return safeExistingStem || null;
+}
+
 export {
   capturePreEditSnapshot,
   DEFAULT_MAX_PRE_EDIT_SNAPSHOTS,
