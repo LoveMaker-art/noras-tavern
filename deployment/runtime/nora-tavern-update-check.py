@@ -400,6 +400,17 @@ def core_release_version(payload, deadline):
     return core
 
 
+def _accepts_beta_catalogue_item(item: object, *, allow_stable: bool) -> bool:
+    if not isinstance(item, dict) or item.get('draft'):
+        return False
+    tag = item.get('tag_name')
+    if not isinstance(tag, str):
+        return False
+    if item.get('prerelease'):
+        return bool(re.fullmatch(r'v?\d+\.\d+\.\d+-beta\.\d+', tag))
+    return allow_stable and bool(re.fullmatch(r'v?\d+\.\d+\.\d+', tag))
+
+
 def latest_release() -> tuple[str, str]:
     deadline = time.monotonic() + 30
     def read(urls):
@@ -420,7 +431,11 @@ def latest_release() -> tuple[str, str]:
     if CHANNEL == 'beta':
         stable_payload = None
         stable_error = None
-        if not LOCAL_RELEASE_URL:
+        canonical_first = f'https://api.github.com/repos/{REPO}/releases?per_page=10&page=1'
+        # GitHub's paginated /releases catalogue already returns both stable and beta entries.
+        # Only probe the separate stable channel when RELEASE_URLS includes beta-only mirror feeds.
+        needs_separate_stable_probe = not LOCAL_RELEASE_URL and any(url != canonical_first for url in RELEASE_URLS)
+        if needs_separate_stable_probe:
             stable_urls = tuple(source_candidates(f"https://api.github.com/repos/{REPO}/releases/latest", channel="stable"))
             try:
                 candidate, _ = read(stable_urls)
@@ -454,8 +469,7 @@ def latest_release() -> tuple[str, str]:
             if isinstance(reason, (ssl.SSLCertVerificationError, ssl.CertificateError)) or stable_payload is None:
                 raise
             beta_error = error
-        releases = [item for item in candidates if isinstance(item, dict) and not item.get('draft')
-                    and item.get('prerelease') and re.fullmatch(r'v?\d+\.\d+\.\d+-beta\.\d+', item.get('tag_name', ''))]
+        releases = [item for item in candidates if _accepts_beta_catalogue_item(item, allow_stable=not LOCAL_RELEASE_URL)]
         if stable_payload is not None:
             releases.append(stable_payload)
         if not releases:

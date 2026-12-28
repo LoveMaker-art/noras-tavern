@@ -555,6 +555,20 @@ class StandaloneReleaseSources(unittest.TestCase):
             self.assertEqual(local_checker.latest_release(), ("3.0.0-beta.20", "beta notes"))
         self.assertEqual(local_seen, [local_file.as_uri()])
 
+        # 6. GitHub-only paginated /releases catalogue graduates to higher stable without an extra /releases/latest request
+        github_first = f"https://api.github.com/repos/{checker.REPO}/releases?per_page=10&page=1"
+        checker.RELEASE_URLS = (github_first,)
+        github_seen = []
+
+        def query_github_catalogue(url, _timeout):
+            github_seen.append(url)
+            self.assertEqual(url, github_first)
+            return [stable_row, *beta_rows]
+
+        with patch.object(checker, "query_release", side_effect=query_github_catalogue):
+            self.assertEqual(checker.latest_release(), ("3.0.1", "stable notes"))
+        self.assertEqual(github_seen, [github_first])
+
 
 if __name__ == "__main__":
     unittest.main()
