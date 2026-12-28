@@ -2127,6 +2127,69 @@ class VanillaStMigrationTests(unittest.TestCase):
             self.assertIs(th_plain.get("render", {}).get("use_blob_url"), True)
             self.assertEqual(th_plain.get("render", {}).get("depth"), 3)
 
+    def test_migration_heals_stale_sent_liveware_notice_and_restores_on_rollback(self):
+        mod = load_module("nora_vanilla_migration_notice_heal", UPDATER / "vanilla_st_migration.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = self._build_fixture(Path(tmp))
+            notice_path = fx["install_root"] / "tavern-state/liveware-entry-notice.json"
+            notice_path.parent.mkdir(parents=True, exist_ok=True)
+            old_notice = {
+                "owner": {"user_id": "owner", "instance_id": "instance"},
+                "conversation": "chat-1",
+                "message_id": "notice-old-id",
+                "url": "https://app-old1x.apps.clawling.io/?release=old",
+                "sent": True,
+            }
+            notice_path.write_text(json.dumps(old_notice), encoding="utf-8")
+
+            class StubSupNotice:
+                def snapshot(self):
+                    return {"text": fx["sup_file"].read_text(encoding="utf-8"), "mode": 0o600}
+                def stop(self): pass
+                def start(self): return 4242
+                def node_text(self, command, directory):
+                    return f"[program:tavern]\ncommand={' '.join(command)}\ndirectory={directory}\n"
+                def install_text(self, text, **_kw):
+                    fx["sup_file"].write_text(text, encoding="utf-8")
+                def restore(self, snap):
+                    fx["sup_file"].write_text(snap["text"], encoding="utf-8")
+
+            def fake_lw(*, action, **_kw):
+                if action == "unregister_legacy":
+                    return {"ok": True, "unregistered": ["Tavern"], "snapshot": [{"app_id": "app-old1x", "name": "Tavern"}]}
+                if action == "register_vanilla":
+                    return {"ok": True, "status": "updated", "entry": {"app_id": "app-new30", "name": "SillyTavern", "url": "https://app-new30.apps.clawling.io/"}}
+                if action == "restore_legacy":
+                    return {"ok": True, "status": "updated"}
+                raise AssertionError(action)
+
+            rollback_ctx = {}
+            res = mod.migrate_to_vanilla_st(
+                install_root=fx["install_root"],
+                hermes_home=fx["hermes_home"],
+                source_root=fx["source_root"],
+                vanilla_st_root=fx["vanilla_st_root"],
+                authorized=True,
+                target_port=8000,
+                legacy_port=8799,
+                service_manager=StubSupNotice(),
+                port_check_fn=lambda _p: True,
+                health_check_fn=lambda port, **_kw: {"ok": True, "version": "1.20.1", "csrf": True},
+                liveware_fn=fake_lw,
+                rollback_out=rollback_ctx,
+            )
+            self.assertTrue(res["ok"], res)
+            healed = json.loads(notice_path.read_text(encoding="utf-8"))
+            self.assertEqual(healed["url"], "https://app-new30.apps.clawling.io/")
+            self.assertTrue(healed["sent"])
+            self.assertEqual(healed["message_id"], "notice-old-id")
+            self.assertEqual(healed["owner"], old_notice["owner"])
+
+            rb = mod.rollback_vanilla_st_migration(rollback_ctx, reason="test rollback")
+            self.assertTrue(rb["restored"], rb)
+            restored = json.loads(notice_path.read_text(encoding="utf-8"))
+            self.assertEqual(restored["url"], "https://app-old1x.apps.clawling.io/?release=old")
+
 
 if __name__ == "__main__":
     unittest.main()

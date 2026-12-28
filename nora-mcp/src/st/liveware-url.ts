@@ -82,28 +82,35 @@ function buildCandidateStateDirs(config?: LivewareUrlConfigInput | null): string
 /**
  * Read-only, zero-network, zero-credential lookup of the instance's verified Liveware entry URL.
  * Checks deduplicated candidate state directories in order and rejects symlink files:
- * 1. `<dir>/liveware-entry-notice.json` -> `url`
- * 2. `<dir>/apps.json` (only when `_mode === "vanilla-st"` or `vanilla.domain` is present) -> `https://${vanilla.domain}/`
+ * 1. `<dir>/apps.json` (authoritative SSOT): `sillytavern.domain` (fallback `vanilla.domain`) -> `https://${domain}/`
+ *    If `<dir>/apps.json` is an unmigrated 1.x registry (`_mode !== "vanilla-st"`, no `sillytavern`/`vanilla`,
+ *    and `console` present), skip `<dir>/liveware-entry-notice.json` and check the next candidate directory.
+ * 2. `<dir>/liveware-entry-notice.json` -> `url` (fallback only when `<dir>/apps.json` is absent/rejected/unmatched)
  * Missing or invalid entries silently return `null` (never throws).
  */
 export async function resolveVerifiedLivewareUrl(config?: LivewareUrlConfigInput | null): Promise<string | null> {
   try {
     const dirs = buildCandidateStateDirs(config);
     for (const dir of dirs) {
-      const notice = await readRegularJsonFile(path.join(dir, "liveware-entry-notice.json"));
-      if (notice) {
-        const fromNotice = normalizeVerifiedLivewareUrl(notice.url);
-        if (fromNotice) return fromNotice;
-      }
-
       const apps = await readRegularJsonFile(path.join(dir, "apps.json"));
       if (apps) {
-        const vanilla = isRecord(apps.vanilla) ? apps.vanilla : null;
-        const domain = vanilla && typeof vanilla.domain === "string" ? vanilla.domain.trim() : "";
+        const stEntry = isRecord(apps.sillytavern)
+          ? apps.sillytavern
+          : (isRecord(apps.vanilla) ? apps.vanilla : null);
+        const domain = stEntry && typeof stEntry.domain === "string" ? stEntry.domain.trim() : "";
         if ((apps._mode === "vanilla-st" || Boolean(domain)) && domain && !/[\s/?#@:]/.test(domain)) {
           const fromApps = normalizeVerifiedLivewareUrl(`https://${domain}/`);
           if (fromApps) return fromApps;
         }
+        if (apps._mode !== "vanilla-st" && !stEntry && isRecord(apps.console)) {
+          continue;
+        }
+      }
+
+      const notice = await readRegularJsonFile(path.join(dir, "liveware-entry-notice.json"));
+      if (notice) {
+        const fromNotice = normalizeVerifiedLivewareUrl(notice.url);
+        if (fromNotice) return fromNotice;
       }
     }
     return null;

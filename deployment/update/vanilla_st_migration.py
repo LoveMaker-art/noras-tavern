@@ -1222,6 +1222,23 @@ def _restore_file_snapshot(path: Path, content: bytes | None) -> None:
         _atomic_write_bytes(path, content, mode=0o600)
 
 
+def _heal_sent_liveware_notice(notice_path: Path, new_url: str) -> bool:
+    """In-place atomically heal an already-sent liveware-entry-notice.json URL without resending."""
+    notice_path = Path(notice_path)
+    if not isinstance(new_url, str) or not new_url.strip():
+        return False
+    if notice_path.is_symlink() or not notice_path.is_file():
+        return False
+    saved = _read_json_safe(notice_path)
+    if not saved or not saved.get("sent"):
+        return False
+    if saved.get("url") == new_url:
+        return False
+    saved["url"] = new_url
+    _atomic_write_json(notice_path, saved, mode=0o600)
+    return True
+
+
 def _default_liveware_handler(install_root: Path, hermes_home: Path, target_port: int, legacy_port: int):
     lw = _load_liveware_module()
 
@@ -1323,6 +1340,9 @@ def rollback_vanilla_st_migration(context: dict, *, reason: str = "migration rol
             target_path = context.get(path_key)
             if target_path is not None and snap_key in context:
                 _restore_file_snapshot(Path(target_path), context[snap_key])
+
+        for n_path_str, n_bytes in (context.get("healed_notice_snapshots") or {}).items():
+            _restore_file_snapshot(Path(n_path_str), n_bytes)
 
         if start_legacy_fn is not None:
             start_legacy_fn()
@@ -1463,6 +1483,15 @@ def migrate_to_vanilla_st(
         instance_snapshot = instance_path.read_bytes() if instance_path.is_file() else None
         hermes_cfg_snapshot = hermes_cfg_path.read_bytes() if hermes_cfg_path.is_file() else None
         mode_marker_snapshot = mode_marker_path.read_bytes() if mode_marker_path.is_file() else None
+        notice_paths = [state_dir / "liveware-entry-notice.json"]
+        if hermes_home != install_root:
+            notice_paths.append(hermes_home / "tavern-state/liveware-entry-notice.json")
+        notice_snapshots: dict[Path, bytes] = {
+            n_path: n_path.read_bytes()
+            for n_path in notice_paths
+            if not n_path.is_symlink() and n_path.is_file()
+        }
+        healed_notice_snapshots: dict[str, bytes] = {}
         sup_snapshot = None
         lw_handler = liveware_fn or _default_liveware_handler(install_root, hermes_home, target_port, legacy_port)
         health_fn = health_check_fn or (lambda port, **kw: verify_vanilla_st_health(port, **kw))
@@ -1648,6 +1677,16 @@ def migrate_to_vanilla_st(
             if isinstance(lw_res, dict) and lw_res.get("ok") is False:
                 raise RuntimeError(redact_error(lw_res.get("warnings") or lw_res.get("error") or "Liveware SillyTavern 注册失败"))
 
+            new_entry_url = (
+                lw_res.get("entry", {}).get("url")
+                if isinstance(lw_res, dict) and isinstance(lw_res.get("entry"), dict)
+                else None
+            )
+            if isinstance(new_entry_url, str) and new_entry_url.strip():
+                for n_path in notice_paths:
+                    if _heal_sent_liveware_notice(n_path, new_entry_url.strip()) and n_path in notice_snapshots:
+                        healed_notice_snapshots[str(n_path)] = notice_snapshots[n_path]
+
             record_stage("completed", status="completed", errorCode=None)
             if isinstance(rollback_out, dict):
                 rollback_out.clear()
@@ -1669,6 +1708,7 @@ def migrate_to_vanilla_st(
                     "hermes_cfg_snapshot": hermes_cfg_snapshot,
                     "mode_marker_path": mode_marker_path,
                     "mode_marker_snapshot": mode_marker_snapshot,
+                    "healed_notice_snapshots": healed_notice_snapshots,
                     "install_root": install_root,
                     "hermes_home": hermes_home,
                 })
@@ -1712,6 +1752,7 @@ def migrate_to_vanilla_st(
                         "hermes_cfg_snapshot": hermes_cfg_snapshot,
                         "mode_marker_path": mode_marker_path,
                         "mode_marker_snapshot": mode_marker_snapshot,
+                        "healed_notice_snapshots": healed_notice_snapshots,
                         "install_root": install_root,
                         "hermes_home": hermes_home,
                     },

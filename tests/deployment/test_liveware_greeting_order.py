@@ -307,6 +307,53 @@ class EntryNoticeTests(unittest.TestCase):
                 notice.notify_ready(self.home, self.entry)
             send.assert_not_called()
 
+    def test_sent_entry_heals_stale_url_in_place_without_resending(self):
+        old_entry = {
+            "status": "ready",
+            "owner": {"user_id": "owner", "instance_id": "instance"},
+            "url": "https://app-old1x.apps.clawling.io/?release=old",
+        }
+        new_entry = {
+            "status": "ready",
+            "owner": {"user_id": "owner", "instance_id": "instance"},
+            "url": "https://app-new30.apps.clawling.io/",
+        }
+        with patch.object(notice, "send_notice", new_callable=AsyncMock) as send:
+            first = notice.notify_ready(self.home, old_entry)
+            self.assertEqual(first, {"status": "sent", "message_id": "notice-id"})
+            second = notice.notify_ready(self.home, new_entry)
+            self.assertEqual(second, {"status": "already-sent", "message_id": "notice-id"})
+            self.assertEqual(send.await_count, 1)
+        saved = json.loads((self.home / "tavern-state/liveware-entry-notice.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["url"], "https://app-new30.apps.clawling.io/")
+        self.assertTrue(saved["sent"])
+        self.assertEqual(saved["message_id"], "notice-id")
+
+    def test_sent_entry_does_not_overwrite_symlink_notice(self):
+        notice_path = self.home / "tavern-state/liveware-entry-notice.json"
+        notice_path.parent.mkdir(parents=True, exist_ok=True)
+        outside = self.home / "outside-notice.json"
+        original_payload = {
+            "owner": {"user_id": "owner", "instance_id": "instance"},
+            "conversation": "chat",
+            "message_id": "notice-id",
+            "url": "https://app-old1x.apps.clawling.io/?release=old",
+            "sent": True,
+        }
+        outside.write_text(json.dumps(original_payload), encoding="utf-8")
+        notice_path.symlink_to(outside)
+        new_entry = {
+            "status": "ready",
+            "owner": {"user_id": "owner", "instance_id": "instance"},
+            "url": "https://app-new30.apps.clawling.io/",
+        }
+        with patch.object(notice, "send_notice", new_callable=AsyncMock) as send:
+            result = notice.notify_ready(self.home, new_entry)
+            self.assertEqual(result, {"status": "already-sent", "message_id": "notice-id"})
+            send.assert_not_called()
+        self.assertTrue(notice_path.is_symlink())
+        self.assertEqual(json.loads(outside.read_text(encoding="utf-8"))["url"], original_payload["url"])
+
 
 # Managed multilingual, text-only first greeting (formerly test_greeting_template.py).
 class GreetingTemplateTests(unittest.TestCase):
