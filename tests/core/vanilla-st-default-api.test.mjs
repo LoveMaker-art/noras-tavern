@@ -234,7 +234,7 @@ test("US-001 fresh clone boot: seeds secrets.json (0o600, _migrated: []), merges
     assert.equal(fs.statSync(fx.statePath).mode & 0o777, 0o600);
   }
 
-  // Strict ST 1.19.1 SecretManager format
+  // Strict ST 1.20.1 SecretManager format
   const secrets = JSON.parse(fs.readFileSync(fx.secretsPath, "utf8"));
   assert.deepEqual(secrets._migrated, []);
   assert.ok(Array.isArray(secrets.api_key_custom));
@@ -521,7 +521,7 @@ test("US-001 st-edge-proxy.mjs runs ensureDefaultVanillaStApi synchronously BEFO
   const stRoot = path.join(fx.root, "fake-st");
   const pubDir = path.join(stRoot, "public");
   fs.mkdirSync(pubDir, { recursive: true });
-  fs.writeFileSync(path.join(stRoot, "package.json"), JSON.stringify({ name: "sillytavern", version: "1.19.1" }));
+  fs.writeFileSync(path.join(stRoot, "package.json"), JSON.stringify({ name: "sillytavern", version: "1.20.1" }));
   fs.writeFileSync(path.join(pubDir, "index.html"), "<html><head></head><body><div id='preloader'></div></body></html>");
   const observedPath = path.join(fx.root, "observed-on-boot.json");
   fs.writeFileSync(
@@ -540,7 +540,7 @@ test("US-001 st-edge-proxy.mjs runs ensureDefaultVanillaStApi synchronously BEFO
       "  secrets: fs.existsSync(secretsPath) ? JSON.parse(fs.readFileSync(secretsPath, 'utf8')) : null,",
       "  settings: fs.existsSync(settingsPath) ? JSON.parse(fs.readFileSync(settingsPath, 'utf8')) : null,",
       "}));",
-      "const srv = http.createServer((req, res) => { res.writeHead(200); res.end('1.19.1'); });",
+      "const srv = http.createServer((req, res) => { res.writeHead(200); res.end('1.20.1'); });",
       "srv.listen(port, '127.0.0.1');",
       "process.on('SIGTERM', () => srv.close(() => process.exit(0)));",
     ].join("\n"),

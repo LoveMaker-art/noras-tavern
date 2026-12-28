@@ -1,4 +1,4 @@
-"""Automated tests for US-001: manifest-driven vanilla SillyTavern 1.19.1 template."""
+"""Automated tests for US-001: manifest-driven vanilla SillyTavern 1.20.1 template."""
 from __future__ import annotations
 
 import hashlib
@@ -35,7 +35,7 @@ class VanillaStTemplateTests(unittest.TestCase):
         mod = load_template_module()
         manifest = mod.load_manifest()
         self.assertEqual(manifest["schema"], "nora-vanilla-st-manifest/1")
-        self.assertEqual(manifest["upstreamVersion"], "1.19.1")
+        self.assertEqual(manifest["upstreamVersion"], "1.20.1")
         self.assertEqual(manifest["deliveryMode"], "offline-bundled")
         self.assertEqual(manifest["disabledExtensionsKey"], "extension_settings.disabledExtensions")
         ext_ids = [item["id"] for item in manifest["extensions"]]
@@ -159,6 +159,19 @@ class VanillaStTemplateTests(unittest.TestCase):
             self.assertIs(cfg["enableServerPlugins"], False)
             self.assertIs(cfg["enableServerPluginsAutoUpdate"], False)
             self.assertIs(cfg["enableDownloadableTokenizers"], False)
+            # ST 1.20.1 security & upload contract defaults
+            self.assertEqual(cfg["sessionTimeout"], -1)
+            paw = cfg["privateAddressWhitelist"]
+            self.assertEqual(paw["mode"], "auto")
+            self.assertNotIn("enabled", paw)
+            self.assertIs(paw["allowUnresolvedHosts"], False)
+            self.assertEqual(paw["log"], {"blockedRequests": True, "allowedRequests": False})
+            self.assertEqual(paw["allowedRanges"], ["127.0.0.0/8", "::1/128"])
+            self.assertEqual(
+                cfg["forwardedHeaders"],
+                {"requireTrustedProxy": True, "trustedProxies": ["::1", "127.0.0.1"]},
+            )
+            self.assertEqual(cfg["uploads"], {"maxFileSizeMb": 500})
 
     def test_incremental_provision_preserves_existing_user_files_and_settings(self):
         mod = load_template_module()
@@ -245,10 +258,10 @@ class VanillaStTemplateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             clean = Path(tmp) / "vanilla-st"
             clean.mkdir()
-            (clean / "package.json").write_text(json.dumps({"name": "sillytavern", "version": "1.19.1"}), encoding="utf-8")
+            (clean / "package.json").write_text(json.dumps({"name": "sillytavern", "version": "1.20.1"}), encoding="utf-8")
             (clean / "server.js").write_text("// official\n", encoding="utf-8")
-            info = mod.verify_offline_bundle(clean, expected_version="1.19.1", check_zero_mod=True)
-            self.assertEqual(info["version"], "1.19.1")
+            info = mod.verify_offline_bundle(clean, expected_version="1.20.1", check_zero_mod=True)
+            self.assertEqual(info["version"], "1.20.1")
             self.assertTrue(info["zeroMod"])
 
             # Wrong version fails
@@ -256,22 +269,22 @@ class VanillaStTemplateTests(unittest.TestCase):
             wrong.mkdir()
             (wrong / "package.json").write_text(json.dumps({"name": "sillytavern", "version": "1.18.0"}), encoding="utf-8")
             (wrong / "server.js").write_text("// old\n", encoding="utf-8")
-            with self.assertRaisesRegex(RuntimeError, "1.19.1"):
-                mod.verify_offline_bundle(wrong, expected_version="1.19.1", check_zero_mod=True)
+            with self.assertRaisesRegex(RuntimeError, "1.20.1"):
+                mod.verify_offline_bundle(wrong, expected_version="1.20.1", check_zero_mod=True)
 
             # Forked directory with Nora mod markers fails zero-mod check
             forked = Path(tmp) / "forked-st"
             (forked / "src/nora-world-core").mkdir(parents=True)
-            (forked / "package.json").write_text(json.dumps({"name": "sillytavern", "version": "1.19.1"}), encoding="utf-8")
+            (forked / "package.json").write_text(json.dumps({"name": "sillytavern", "version": "1.20.1"}), encoding="utf-8")
             (forked / "server.js").write_text("// forked\n", encoding="utf-8")
             with self.assertRaisesRegex(RuntimeError, "魔改|零魔改|fork"):
-                mod.verify_offline_bundle(forked, expected_version="1.19.1", check_zero_mod=True)
+                mod.verify_offline_bundle(forked, expected_version="1.20.1", check_zero_mod=True)
 
     def test_seed_default_assets_fills_missing_backgrounds_and_avatar_without_sample_cards(self):
         mod = load_template_module()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            st_src = root / "st-1.19.1"
+            st_src = root / "st-1.20.1"
             content = st_src / "default/content"
             (content / "backgrounds").mkdir(parents=True)
             (content / "backgrounds/__transparent.png").write_bytes(b"png-transparent-default")
@@ -319,6 +332,64 @@ class VanillaStTemplateTests(unittest.TestCase):
             self.assertIs(merged["browserLaunch"]["enabled"], False)
             self.assertIs(merged["extensions"]["autoUpdate"], False)
             self.assertIs(merged["enableServerPlugins"], False)
+
+    def test_sync_vanilla_st_config_defaults_migrates_legacy_private_address_whitelist_enabled(self):
+        """US-001 (v3.1.0): upgrading 1.19.1 config.yaml removes privateAddressWhitelist.enabled,
+        sets mode='auto', preserves custom allowedRanges, and supplements forwardedHeaders/uploads/sessionTimeout."""
+        mod = load_template_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data_root = root / "vanilla-data"
+            cfg_path = root / "config.yaml"
+            cfg_path.write_text(
+                yaml.safe_dump({
+                    "port": 8000,
+                    "privateAddressWhitelist": {
+                        "enabled": False,
+                        "allowedRanges": ["127.0.0.0/8", "192.168.1.0/24"],
+                    },
+                }, sort_keys=False),
+                encoding="utf-8",
+            )
+            merged = mod.sync_vanilla_st_config_defaults(cfg_path, data_root, port=8000)
+            paw = merged["privateAddressWhitelist"]
+            self.assertNotIn("enabled", paw)
+            self.assertEqual(paw["mode"], "auto")
+            self.assertEqual(paw["allowedRanges"], ["127.0.0.0/8", "192.168.1.0/24"])
+            self.assertIs(paw["allowUnresolvedHosts"], False)
+            self.assertEqual(paw["log"], {"blockedRequests": True, "allowedRequests": False})
+            self.assertEqual(
+                merged["forwardedHeaders"],
+                {"requireTrustedProxy": True, "trustedProxies": ["::1", "127.0.0.1"]},
+            )
+            self.assertEqual(merged["uploads"], {"maxFileSizeMb": 500})
+            self.assertEqual(merged["sessionTimeout"], -1)
+
+            # Re-read from disk to confirm atomic write persisted cleanly
+            on_disk = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+            self.assertNotIn("enabled", on_disk["privateAddressWhitelist"])
+            self.assertEqual(on_disk["privateAddressWhitelist"]["mode"], "auto")
+            self.assertEqual(on_disk["privateAddressWhitelist"]["allowedRanges"], ["127.0.0.0/8", "192.168.1.0/24"])
+
+            # Existing explicit 1.20.1 mode customization is preserved untouched
+            custom_cfg = root / "custom-config.yaml"
+            custom_cfg.write_text(
+                yaml.safe_dump({
+                    "port": 8000,
+                    "privateAddressWhitelist": {
+                        "mode": True,
+                        "allowedRanges": ["10.0.0.0/8"],
+                    },
+                    "uploads": {"maxFileSizeMb": 250},
+                    "sessionTimeout": 3600,
+                }, sort_keys=False),
+                encoding="utf-8",
+            )
+            merged_custom = mod.sync_vanilla_st_config_defaults(custom_cfg, data_root, port=8000)
+            self.assertIs(merged_custom["privateAddressWhitelist"]["mode"], True)
+            self.assertEqual(merged_custom["privateAddressWhitelist"]["allowedRanges"], ["10.0.0.0/8"])
+            self.assertEqual(merged_custom["uploads"]["maxFileSizeMb"], 250)
+            self.assertEqual(merged_custom["sessionTimeout"], 3600)
 
     def test_build_vanilla_st_launch_command_uses_edge_proxy_and_preserves_server_js_discovery(self):
         mod = load_template_module()
@@ -449,10 +520,10 @@ class VanillaStTemplateTests(unittest.TestCase):
             if candidate.is_file():
                 return candidate
         cache_dir = Path(os.environ.get("NORA_VANILLA_ST_CACHE") or (ROOT / ".cache/vanilla-st")).expanduser().resolve()
-        candidate = cache_dir / "nora-vanilla-st-1.19.1.tar.gz"
+        candidate = cache_dir / "nora-vanilla-st-1.20.1.tar.gz"
         if candidate.is_file():
             return candidate
-        fallback = ROOT / ".cache/vanilla-st/nora-vanilla-st-1.19.1.tar.gz"
+        fallback = ROOT / ".cache/vanilla-st/nora-vanilla-st-1.20.1.tar.gz"
         if fallback.is_file():
             return fallback
         raise FileNotFoundError(
@@ -483,7 +554,7 @@ class VanillaStTemplateTests(unittest.TestCase):
         return dest_root / top_prefix
 
     def test_us001_locked_archive_full_non_demo_assets_and_settings_baseline(self):
-        """US-001: reconcile 100% of 16 non-demo types (165 files), standard dirs, and settings baseline against locked ST 1.19.1."""
+        """US-001: reconcile 100% of 16 non-demo types (165 files), standard dirs, and settings baseline against locked ST 1.20.1."""
         mod = load_template_module()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -512,7 +583,7 @@ class VanillaStTemplateTests(unittest.TestCase):
             self.assertTrue(report["ok"])
             user_dir = data_root / "default-user"
 
-            # 1. All required ST 1.19.1 standard user directories exist
+            # 1. All required ST 1.20.1 standard user directories exist
             required_dirs = (
                 "characters",
                 "chats",
@@ -610,6 +681,7 @@ class VanillaStTemplateTests(unittest.TestCase):
             settings = json.loads((user_dir / "settings.json").read_text(encoding="utf-8"))
             self.assertEqual(settings["power_user"]["theme"], "Nora Mobile Comfort")
             self.assertIs(settings["power_user"]["auto_connect"], True)
+            self.assertIs(settings["power_user"]["custom_css_enabled"], True)
             self.assertIs(settings["extension_settings"]["autoConnect"], False)
 
             bg = settings.get("background")

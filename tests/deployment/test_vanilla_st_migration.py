@@ -115,9 +115,9 @@ class VanillaStMigrationTests(unittest.TestCase):
             )
         vanilla_st_root.mkdir(parents=True, exist_ok=True)
         (vanilla_st_root / "package.json").write_text(
-            json.dumps({"name": "sillytavern", "version": "1.19.1"}), encoding="utf-8"
+            json.dumps({"name": "sillytavern", "version": "1.20.1"}), encoding="utf-8"
         )
-        (vanilla_st_root / "server.js").write_text("// vanilla st 1.19.1\n", encoding="utf-8")
+        (vanilla_st_root / "server.js").write_text("// vanilla st 1.20.1\n", encoding="utf-8")
 
         # Seed legacy 1.x user assets
         (legacy_user / "characters").mkdir(parents=True, exist_ok=True)
@@ -1592,7 +1592,7 @@ class VanillaStMigrationTests(unittest.TestCase):
                     legacy_port=8799,
                     service_manager=StubSupervisor(),
                     port_check_fn=lambda _p: True,
-                    health_check_fn=lambda port, **_kw: {"ok": True, "version": "1.19.1", "csrf": True},
+                    health_check_fn=lambda port, **_kw: {"ok": True, "version": "1.20.1", "csrf": True},
                     liveware_fn=lambda *, action, **_kw: {"ok": True, "status": "updated", "snapshot": []},
                 )
 
@@ -1789,7 +1789,7 @@ class VanillaStMigrationTests(unittest.TestCase):
 
             def fake_start(install_root, *, port=8000, hermes_home=None):
                 started.append((Path(install_root), int(port), Path(hermes_home) if hermes_home else None))
-                return {"pid": 4321, "port": int(port), "health": {"ok": True, "version": "1.19.1"}}
+                return {"pid": 4321, "port": int(port), "health": {"ok": True, "version": "1.20.1"}}
 
             with patch.object(lw, "RETRY_DELAYS", (0,)), \
                  patch.object(lw, "start_vanilla_runtime", side_effect=fake_start), \
@@ -1810,7 +1810,7 @@ class VanillaStMigrationTests(unittest.TestCase):
 
             def fake_start(install_root, *, port=8000, hermes_home=None):
                 started.append((Path(install_root), int(port), Path(hermes_home) if hermes_home else None))
-                return {"pid": 4321, "port": int(port), "health": {"ok": True, "version": "1.19.1"}}
+                return {"pid": 4321, "port": int(port), "health": {"ok": True, "version": "1.20.1"}}
 
             with patch.object(lw, "RETRY_DELAYS", (0,)), \
                  patch.object(lw, "start_vanilla_runtime", side_effect=fake_start), \
@@ -1872,7 +1872,7 @@ class VanillaStMigrationTests(unittest.TestCase):
                     port=8000,
                     create_missing=False,
                     owner={"user_id": "u1", "instance_id": "i1"},
-                    version="1.19.1",
+                    version="1.20.1",
                     hermes_home=root,
                 )
 
@@ -1928,7 +1928,7 @@ class VanillaStMigrationTests(unittest.TestCase):
                     port=8000,
                     create_missing=True,
                     owner={"user_id": "u1", "instance_id": "i1"},
-                    version="1.19.1",
+                    version="1.20.1",
                     hermes_home=root,
                 )
 
@@ -2074,7 +2074,7 @@ class VanillaStMigrationTests(unittest.TestCase):
                 legacy_port=8799,
                 service_manager=StubSup(),
                 port_check_fn=lambda _p: True,
-                health_check_fn=lambda port, **_kw: {"ok": True, "version": "1.19.1", "csrf": True},
+                health_check_fn=lambda port, **_kw: {"ok": True, "version": "1.20.1", "csrf": True},
                 liveware_fn=lambda *, action, **_kw: {"ok": True, "status": "updated", "snapshot": []},
             )
             self.assertTrue(res["ok"], res)
@@ -2117,7 +2117,7 @@ class VanillaStMigrationTests(unittest.TestCase):
                 legacy_port=8799,
                 service_manager=StubSupPlain(),
                 port_check_fn=lambda _p: True,
-                health_check_fn=lambda port, **_kw: {"ok": True, "version": "1.19.1", "csrf": True},
+                health_check_fn=lambda port, **_kw: {"ok": True, "version": "1.20.1", "csrf": True},
                 liveware_fn=lambda *, action, **_kw: {"ok": True, "status": "updated", "snapshot": []},
             )
             self.assertTrue(res_plain["ok"], res_plain)

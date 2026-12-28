@@ -201,11 +201,11 @@ class FirstInstallSharedAssets(unittest.TestCase):
                               self.url(FIRST.ASSETS[2], self.old))
 
     def test_first_install_downloads_and_verifies_vanilla_st_archive_when_declared(self):
-        vanilla_name = 'nora-vanilla-st-1.19.1.tar.gz'
+        vanilla_name = 'nora-vanilla-st-1.20.1.tar.gz'
         vanilla_body = b'vanilla sillytavern sealed archive bytes'
         self.payloads[vanilla_name] = vanilla_body
         self.manifest['vanillaSt'] = {
-            'version': '1.19.1',
+            'version': '1.20.1',
             'archive': vanilla_name,
             'sha256': SHA(vanilla_body),
             'size': len(vanilla_body),

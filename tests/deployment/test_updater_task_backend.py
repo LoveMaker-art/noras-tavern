@@ -524,7 +524,7 @@ class UpdaterTaskBackendTests(unittest.TestCase):
         old_tx = json.loads(tx_file.read_text(encoding='utf-8'))
         release_dir = self.root / 'release-300'
         release_dir.mkdir()
-        vanilla_manifest = {'versions': {'tavern': '3.0.0-beta.17'}, 'commit': 'c' * 40, 'vanillaSt': {'version': '1.19.1'}}
+        vanilla_manifest = {'versions': {'tavern': '3.0.0-beta.17'}, 'commit': 'c' * 40, 'vanillaSt': {'version': '1.20.1'}}
         runtime_ok = SimpleNamespace(
             verify_install=lambda: {'dependencies': 'ready'},
             status=lambda: {'port': 18999, 'processes': {'native': True}, 'health': {'ok': True}},
@@ -556,7 +556,7 @@ class UpdaterTaskBackendTests(unittest.TestCase):
             tx_status='failed', drift_st_dev=True, installed_version='2.7.2')
         release_dir = self.root / 'release-300'
         release_dir.mkdir()
-        vanilla_manifest = {'versions': {'tavern': '3.0.0-beta.17'}, 'commit': 'c' * 40, 'vanillaSt': {'version': '1.19.1'}}
+        vanilla_manifest = {'versions': {'tavern': '3.0.0-beta.17'}, 'commit': 'c' * 40, 'vanillaSt': {'version': '1.20.1'}}
         runtime_ok = SimpleNamespace(
             verify_install=lambda: {'dependencies': 'ready'},
             status=lambda: {'port': 18999, 'processes': {'native': True}, 'health': {'ok': True}},

@@ -1,4 +1,4 @@
-"""Single-process smooth replacement from legacy 1.x Tavern (8799) to vanilla ST 1.19.1 (8000).
+"""Single-process smooth replacement from legacy 1.x Tavern (8799) to vanilla ST 1.20.1 (8000).
 
 Implements US-002 deterministic controls:
 - Explicit pre-authorization gate with four mandatory disclosures
@@ -97,7 +97,7 @@ TOP_LEVEL_MODEL_WHITELIST = (
     "selected_proxy",
 )
 
-# Verified against SillyTavern 1.19.1 upstream baseline.
+# Verified against SillyTavern 1.20.1 upstream baseline.
 OAI_MODEL_WHITELIST = (
     "chat_completion_source",
     "custom_url",
@@ -1397,7 +1397,7 @@ def migrate_to_vanilla_st(
     allow_inflight_update: bool = False,
     rollback_out: dict | None = None,
 ) -> dict:
-    """Execute single-process smooth replacement to vanilla SillyTavern 1.19.1 with automatic rollback."""
+    """Execute single-process smooth replacement to vanilla SillyTavern 1.20.1 with automatic rollback."""
     if authorized is not True:
         return {
             "ok": False,
@@ -1531,7 +1531,7 @@ def migrate_to_vanilla_st(
             legacy_liveware_snapshot = (unreg_res or {}).get("snapshot")
             legacy_liveware_unregistered = True
 
-            # 3. Provision vanilla ST 1.19.1 soft-furnishing & config.yaml
+            # 3. Provision vanilla ST 1.20.1 soft-furnishing & config.yaml
             failure_stage = "provision-vanilla-st"
             record_stage(failure_stage)
             template_mod.provision_vanilla_st_data(
@@ -1740,7 +1740,7 @@ def migrate_to_vanilla_st(
 
 def main(argv: list[str] | None = None) -> int:
     import argparse
-    parser = argparse.ArgumentParser(description="Single-process migration to vanilla SillyTavern 1.19.1")
+    parser = argparse.ArgumentParser(description="Single-process migration to vanilla SillyTavern 1.20.1")
     parser.add_argument("--install-root", type=Path, required=True)
     parser.add_argument("--hermes-home", type=Path, required=True)
     parser.add_argument("--source-root", type=Path, required=True)

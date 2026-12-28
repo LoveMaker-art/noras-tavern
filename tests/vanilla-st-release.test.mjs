@@ -33,7 +33,7 @@ function makeTempDir(t, prefix = 'vanilla-st-test-') {
     return dir;
 }
 
-function createSyntheticVanillaStTree(dir, { version = '1.19.1', extraFiles = {} } = {}) {
+function createSyntheticVanillaStTree(dir, { version = '1.20.1', extraFiles = {} } = {}) {
     fs.mkdirSync(path.join(dir, 'src/deeply/nested/directory/structure/for/testing/long/ustar/paths'), { recursive: true });
     fs.mkdirSync(path.join(dir, 'public/scripts'), { recursive: true });
     const pkg = JSON.stringify({ name: 'sillytavern', version, main: 'server.js' }, null, 2) + '\n';
@@ -59,7 +59,7 @@ function createSyntheticVanillaStTree(dir, { version = '1.19.1', extraFiles = {}
         schema: 'nora-vanilla-st-upstream/1',
         repository: 'SillyTavern/SillyTavern',
         tag: version,
-        commit: '82b64a45c34facbc98ff4b9f33c067d3ccab6a17',
+        commit: '591f1ebe607ef8939317be695b4c6235b98ae4fc',
         archiveName: `nora-vanilla-st-${version}.tar.gz`,
         treeDigest: tree.treeDigest,
         packageLockSha256: tree.packageLockSha256,
@@ -184,15 +184,16 @@ function createComponentReleaseFixture(t, { vanillaStArchive = null, vanillaStDe
     return { base, releaseDir, commit, product };
 }
 
-test('upstream lockfile pins official zero-patch SillyTavern 1.19.1 commit and canonical treeDigest', () => {
+test('upstream lockfile pins official zero-patch SillyTavern 1.20.1 commit and canonical treeDigest', () => {
     const { pin, pinSha256 } = readVanillaStPin(root);
     assert.equal(pin.schema, 'nora-vanilla-st-upstream/1');
     assert.equal(pin.repository, 'SillyTavern/SillyTavern');
-    assert.equal(pin.tag, '1.19.1');
-    assert.equal(pin.commit, '82b64a45c34facbc98ff4b9f33c067d3ccab6a17');
-    assert.equal(pin.archiveName, 'nora-vanilla-st-1.19.1.tar.gz');
-    assert.match(pin.treeDigest, /^[a-f0-9]{64}$/);
-    assert.match(pin.packageLockSha256, /^[a-f0-9]{64}$/);
+    assert.equal(pin.tag, '1.20.1');
+    assert.equal(pin.commit, '591f1ebe607ef8939317be695b4c6235b98ae4fc');
+    assert.equal(pin.archiveName, 'nora-vanilla-st-1.20.1.tar.gz');
+    assert.equal(pin.treeDigest, '277fa9ab6794b40992b8e3669fcdceac05ca4152e1d0554d0cd8fd070baf89bf');
+    assert.equal(pin.packageLockSha256, '70479616deb1e00c889fc7cdb32c00b61de5da03957ae0dcc4f42b5c7746e6b2');
+    assert.equal(pin.fileCount, 1110);
     assert.match(pinSha256, /^[a-f0-9]{64}$/);
 });
 
@@ -217,14 +218,14 @@ test('deterministic packing produces identical SHA-256 across repeated runs and 
     assert.equal(descA.size, descB.size);
     assert.deepEqual(fs.readFileSync(outA), fs.readFileSync(outB));
     assert.equal(descA.schema, 'nora-vanilla-st-archive/1');
-    assert.equal(descA.version, '1.19.1');
+    assert.equal(descA.version, '1.20.1');
     assert.equal(descA.upstreamCommit, pin.commit);
     assert.equal(descA.packageLockSha256, pin.packageLockSha256);
 
     const unpacked = path.join(work, 'unpacked');
     fs.mkdirSync(unpacked);
     execFileSync('tar', ['-xzf', outA, '-C', unpacked]);
-    const extractedRoot = path.join(unpacked, 'SillyTavern-1.19.1');
+    const extractedRoot = path.join(unpacked, 'SillyTavern-1.20.1');
     assert.equal(fs.existsSync(path.join(extractedRoot, 'server.js')), true);
     assert.equal(fs.existsSync(path.join(extractedRoot, 'package.json')), true);
     assert.equal(fs.statSync(path.join(extractedRoot, 'server.js')).mode & 0o111, 0o111);
@@ -270,14 +271,14 @@ test('symlinks, hardlinks, absolute paths and traversal segments are rejected in
     assert.throws(() => readDirectoryTree(withSymlink), /symlink|regular file/i);
 
     const maliciousCases = [
-        ['symlink member', [{ name: 'SillyTavern-1.19.1/link', typeflag: '2', linkname: '/etc/passwd' }]],
-        ['hardlink member', [{ name: 'SillyTavern-1.19.1/hlink', typeflag: '1', linkname: 'SillyTavern-1.19.1/server.js' }]],
-        ['parent traversal', [{ name: 'SillyTavern-1.19.1/../../escape.txt', typeflag: '0', body: 'boom' }]],
+        ['symlink member', [{ name: 'SillyTavern-1.20.1/link', typeflag: '2', linkname: '/etc/passwd' }]],
+        ['hardlink member', [{ name: 'SillyTavern-1.20.1/hlink', typeflag: '1', linkname: 'SillyTavern-1.20.1/server.js' }]],
+        ['parent traversal', [{ name: 'SillyTavern-1.20.1/../../escape.txt', typeflag: '0', body: 'boom' }]],
         ['absolute path', [{ name: '/etc/shadow', typeflag: '0', body: 'boom' }]],
-        ['device node', [{ name: 'SillyTavern-1.19.1/devnull', typeflag: '3' }]],
+        ['device node', [{ name: 'SillyTavern-1.20.1/devnull', typeflag: '3' }]],
         ['duplicate entry', [
-            { name: 'SillyTavern-1.19.1/server.js', typeflag: '0', body: 'a' },
-            { name: 'SillyTavern-1.19.1/server.js', typeflag: '0', body: 'b' },
+            { name: 'SillyTavern-1.20.1/server.js', typeflag: '0', body: 'a' },
+            { name: 'SillyTavern-1.20.1/server.js', typeflag: '0', body: 'b' },
         ]],
     ];
 
@@ -343,7 +344,7 @@ test('fetchVanillaSt verifies upstream pax commit & treeDigest, caches determini
     });
     assert.equal(calls.length, 1);
     assert.ok(calls[0].includes(pin.commit));
-    assert.equal(fetched.descriptor.version, '1.19.1');
+    assert.equal(fetched.descriptor.version, '1.20.1');
     assert.equal(fetched.descriptor.upstreamCommit, pin.commit);
     assert.equal(fs.existsSync(path.join(cache, pin.archiveName)), true);
 
@@ -513,11 +514,12 @@ test('verifyCoreDirectory supports release directories with and without vanillaS
     );
 });
 
-test('core-build.yml and core-ci.yml fetch official SillyTavern 1.19.1 before core-source-gate and component builds', () => {
+test('core-build.yml and core-ci.yml fetch official SillyTavern 1.20.1 before core-source-gate and component builds', () => {
     const workflow = fs.readFileSync(path.join(root, '.github/workflows/core-build.yml'), 'utf8');
     const fetchIdx = workflow.indexOf('node tooling/vanilla-st-input.mjs fetch');
     const gateIdx = workflow.indexOf('node tooling/checks/core-source-gate.mjs');
     const buildIdx = workflow.indexOf('node tooling/release/build-core-components.mjs');
+    assert.ok(workflow.includes('Fetch and verify official SillyTavern 1.20.1 input'), 'core-build.yml step name must reference 1.20.1');
     assert.ok(fetchIdx >= 0, 'core-build.yml must run node tooling/vanilla-st-input.mjs fetch');
     assert.ok(gateIdx > fetchIdx, 'vanilla-st fetch must run before core-source-gate.mjs in core-build.yml');
     assert.ok(buildIdx > fetchIdx, 'vanilla-st fetch must run before build-core-components.mjs');
@@ -527,6 +529,7 @@ test('core-build.yml and core-ci.yml fetch official SillyTavern 1.19.1 before co
     const ciWorkflow = fs.readFileSync(path.join(root, '.github/workflows/core-ci.yml'), 'utf8');
     const ciFetchIdx = ciWorkflow.indexOf('node tooling/vanilla-st-input.mjs fetch');
     const ciGateIdx = ciWorkflow.indexOf('node tooling/checks/core-source-gate.mjs');
+    assert.ok(ciWorkflow.includes('Fetch and verify official SillyTavern 1.20.1 input'), 'core-ci.yml step name must reference 1.20.1');
     assert.ok(ciFetchIdx >= 0, 'core-ci.yml must run node tooling/vanilla-st-input.mjs fetch');
     assert.ok(ciGateIdx > ciFetchIdx, 'vanilla-st fetch must run before core-source-gate.mjs in core-ci.yml');
 });
@@ -626,7 +629,7 @@ test('v3.x version, compatibility declaration, and offline component-only packag
     assert.equal(builtManifest.bootstrap?.minimumLauncherVersion, '2.2.9');
     assert.ok(builtManifest.archives.app && builtManifest.archives.ops && builtManifest.archives['nora-mcp']);
     if (hasCachedVanillaSt) {
-        assert.equal(builtManifest.vanillaSt?.version, '1.19.1');
+        assert.equal(builtManifest.vanillaSt?.version, '1.20.1');
     }
     verifyCoreDirectory(builtDir, {
         commit: builtManifest.commit,

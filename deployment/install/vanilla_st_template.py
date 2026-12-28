@@ -1,6 +1,6 @@
-"""Manifest-driven provisioning for offline-bundled vanilla SillyTavern 1.19.1.
+"""Manifest-driven provisioning for offline-bundled vanilla SillyTavern 1.20.1.
 
-Verified against SillyTavern 1.19.1 (upstream zero-modification baseline):
+Verified against SillyTavern 1.20.1 (upstream zero-modification baseline):
 - Disabled third-party extension key: ``extension_settings.disabledExtensions``
   with entries formatted as ``third-party/<dirName>``.
 - Resource-guard keys in ``config.yaml`` preserved by ST ``initConfig``:
@@ -58,7 +58,7 @@ yaml = _import_yaml()
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 DEFAULT_MANIFEST_PATH = TEMPLATES_DIR / "vanilla-st-manifest.json"
 DEFAULT_PORT = 8000
-EXPECTED_UPSTREAM_VERSION = "1.19.1"
+EXPECTED_UPSTREAM_VERSION = "1.20.1"
 
 STANDARD_USER_DIRECTORIES = (
     "characters",
@@ -93,7 +93,7 @@ STANDARD_USER_DIRECTORIES = (
     "thumbnails/persona",
 )
 
-# Reconciled 1:1 with SillyTavern 1.19.1 src/endpoints/content-manager.js.
+# Reconciled 1:1 with SillyTavern 1.20.1 src/endpoints/content-manager.js.
 # Excludes sample English card/sprites/world and default settings.json (managed via template).
 EXCLUDED_DEFAULT_CONTENT_TYPES = frozenset({
     "character",
@@ -186,7 +186,7 @@ def verify_offline_bundle(
     expected_version: str = EXPECTED_UPSTREAM_VERSION,
     check_zero_mod: bool = True,
 ) -> dict:
-    """Verify an offline-bundled official SillyTavern 1.19.1 runtime tree."""
+    """Verify an offline-bundled official SillyTavern 1.20.1 runtime tree."""
     root = Path(st_source_dir).expanduser().resolve()
     if not root.is_dir():
         raise RuntimeError(f"离线原版 SillyTavern 目录不存在：{root}")
@@ -262,6 +262,33 @@ def render_config_dict(
     config["enableForwardedWhitelist"] = False
     config["whitelist"] = ["::1", "127.0.0.1"]
     config["hostWhitelist"] = {"enabled": False, "scan": False, "hosts": []}
+    # ST 1.20.1 session, private-address SSRF, forwarded-header proxy trust, and upload defaults.
+    config.setdefault("sessionTimeout", -1)
+    paw = config.get("privateAddressWhitelist")
+    if not isinstance(paw, dict):
+        paw = {}
+        config["privateAddressWhitelist"] = paw
+    paw.pop("enabled", None)
+    paw.setdefault("mode", "auto")
+    paw.setdefault("allowUnresolvedHosts", False)
+    paw_log = paw.get("log")
+    if not isinstance(paw_log, dict):
+        paw_log = {}
+        paw["log"] = paw_log
+    paw_log.setdefault("blockedRequests", True)
+    paw_log.setdefault("allowedRequests", False)
+    paw.setdefault("allowedRanges", ["127.0.0.0/8", "::1/128"])
+    forwarded = config.get("forwardedHeaders")
+    if not isinstance(forwarded, dict):
+        forwarded = {}
+        config["forwardedHeaders"] = forwarded
+    forwarded.setdefault("requireTrustedProxy", True)
+    forwarded.setdefault("trustedProxies", ["::1", "127.0.0.1"])
+    uploads = config.get("uploads")
+    if not isinstance(uploads, dict):
+        uploads = {}
+        config["uploads"] = uploads
+    uploads.setdefault("maxFileSizeMb", 500)
     # Mandatory resource guards (US-001): never auto-update or auto-download background models/plugins.
     extensions = config.setdefault("extensions", {})
     extensions["enabled"] = True
@@ -665,6 +692,12 @@ def sync_vanilla_st_config_defaults(
     merged = copy.deepcopy(existing)
     # Fill any missing baseline defaults without clobbering user customizations
     merged = _fill_missing_defaults(merged, desired)
+    # Migrate deprecated ST 1.19 privateAddressWhitelist.enabled -> ST 1.20.1 mode='auto'
+    # while preserving user-defined allowedRanges and explicit mode overrides.
+    paw = merged.get("privateAddressWhitelist")
+    if isinstance(paw, dict) and "enabled" in paw:
+        paw.pop("enabled", None)
+        paw.setdefault("mode", "auto")
     # Enforce cloud-safe performance & zero-browser defaults
     perf = merged.get("performance")
     if not isinstance(perf, dict):
@@ -869,7 +902,7 @@ def provision_vanilla_st_data(
         final_settings = copy.deepcopy(template_settings)
         settings_action = "created"
 
-    # Record disabled extensions declared with enabledByDefault=false in ST 1.19.1 key
+    # Record disabled extensions declared with enabledByDefault=false in ST 1.20.1 key
     ext_settings = final_settings.setdefault("extension_settings", {})
     disabled_list = ext_settings.get("disabledExtensions")
     if not isinstance(disabled_list, list):
@@ -909,7 +942,7 @@ def install_vanilla_st(
     check_zero_mod: bool = True,
     port_probe_fn=None,
 ) -> dict:
-    """Validate target port and offline ST 1.19.1 bundle, then provision vanilla ST data."""
+    """Validate target port and offline ST 1.20.1 bundle, then provision vanilla ST data."""
     manifest = load_manifest(manifest_path)
     check_port_available(port, probe_fn=port_probe_fn)
     bundle = verify_offline_bundle(
@@ -934,7 +967,7 @@ def install_vanilla_st(
 
 def main(argv: list[str] | None = None) -> int:
     import argparse
-    parser = argparse.ArgumentParser(description="Provision manifest-driven vanilla SillyTavern 1.19.1")
+    parser = argparse.ArgumentParser(description="Provision manifest-driven vanilla SillyTavern 1.20.1")
     parser.add_argument("--st-source", type=Path, required=True)
     parser.add_argument("--data-root", type=Path, required=True)
     parser.add_argument("--source-root", type=Path, required=True)

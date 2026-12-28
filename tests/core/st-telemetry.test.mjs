@@ -131,7 +131,7 @@ function assertValidContractPayload(payload) {
   assert.ok(Buffer.byteLength(serialized, "utf8") <= 4096, "payload must remain <= 4KB");
 }
 
-function createFakeStTree(root, version = "1.19.1") {
+function createFakeStTree(root, version = "1.20.1") {
   const pub = path.join(root, "public");
   fs.mkdirSync(path.join(pub, "css"), { recursive: true });
   fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "sillytavern", version }));
@@ -168,7 +168,7 @@ test("US-001: clone host fingerprint change rotates install_id, resets inherited
     const srcCollector = createTelemetryCollector({
       stateRoot,
       version: "3.0.0-beta.15",
-      stVersion: "1.19.1",
+      stVersion: "1.20.1",
       platform: "clawnest",
       hostSignals: hostA,
       autoStart: false,
@@ -200,7 +200,7 @@ test("US-001: clone host fingerprint change rotates install_id, resets inherited
     const sameHostCollector = createTelemetryCollector({
       stateRoot,
       version: "3.0.0-beta.15",
-      stVersion: "1.19.1",
+      stVersion: "1.20.1",
       platform: "clawnest",
       hostSignals: hostA,
       autoStart: false,
@@ -216,7 +216,7 @@ test("US-001: clone host fingerprint change rotates install_id, resets inherited
     const cloneCollector = createTelemetryCollector({
       stateRoot,
       version: "3.0.0-beta.15",
-      stVersion: "1.19.1",
+      stVersion: "1.20.1",
       platform: "clawnest",
       hostSignals: hostB,
       autoStart: false,
@@ -290,7 +290,7 @@ test("US-002: switch priority enforces env hard-disable > user telemetry-config.
     const collector = createTelemetryCollector({
       stateRoot,
       version: "3.0.0-beta.15",
-      stVersion: "1.19.1",
+      stVersion: "1.20.1",
       platform: "local",
       env: {},
       autoStart: false,
@@ -410,7 +410,7 @@ test("US-001 + edge-proxy hook: zero-body-read 6-event aggregation over real HTT
     fs.mkdirSync(path.join(userDataRoot, "characters"), { recursive: true });
     fs.writeFileSync(configPath, "basicAuthMode: false\nenableUserAccounts: false\n");
     fs.writeFileSync(path.join(userDataRoot, "characters", `${SECRET_CARD}.png`), "png");
-    createFakeStTree(stDir, "1.19.1");
+    createFakeStTree(stDir, "1.20.1");
 
     // Seed nora-mcp-stats.json (v2) written today
     fs.writeFileSync(
@@ -436,7 +436,7 @@ test("US-001 + edge-proxy hook: zero-body-read 6-event aggregation over real HTT
       stateRoot,
       userDataRoot,
       version: "3.0.0-beta.15",
-      stVersion: "1.19.1",
+      stVersion: "1.20.1",
       platform: "clawnest",
       autoStart: false,
     });
@@ -682,7 +682,7 @@ test("US-003: dirty-only flush, 3000ms hard timeout default, silent backoff on 5
     const collector = createTelemetryCollector({
       stateRoot,
       version: "3.0.0-beta.15",
-      stVersion: "1.19.1",
+      stVersion: "1.20.1",
       platform: "clawnest",
       autoStart: false,
       now: () => nowMs,
@@ -877,7 +877,7 @@ test("utility & packaging guards: Shanghai day, device classification, strict pa
     day: "2026-12-15",
     channel: "beta",
     version: "3.0.0-beta.15",
-    st_version: "1.19.1",
+    st_version: "1.20.1",
     platform: "clawnest",
     sent_at: 1797300000000,
     evil_extra_field: "must_be_dropped",
@@ -923,7 +923,7 @@ test("US-001 edge cases: text-completions duration buckets and incremental nora-
     const collector = createTelemetryCollector({
       stateRoot,
       version: "3.0.0-beta.15",
-      stVersion: "1.19.1",
+      stVersion: "1.20.1",
       platform: "local",
       now: () => nowMs,
       autoStart: false,
@@ -1009,7 +1009,7 @@ test("regression(a): st_api_setup tracks only POST /api/secrets/write and ignore
     const collector = createTelemetryCollector({
       stateRoot: path.join(tmp, "tavern-state"),
       version: "3.0.0-beta.15",
-      stVersion: "1.19.1",
+      stVersion: "1.20.1",
       platform: "local",
       autoStart: false,
     });
@@ -1156,7 +1156,7 @@ test("regression(c): proxy sniffs headerless SSE streams (fragmented, event:/: f
         || req.url === "/api/backends/text-completions/generate"
       ) {
         if (mode === "headerless-fragmented-data") {
-          // Vanilla ST 1.19.1 forwardFetchResponse() omits Content-Type on SSE streams
+          // Vanilla ST 1.20.1 forwardFetchResponse() omits Content-Type on SSE streams
           res.writeHead(200, { "Transfer-Encoding": "chunked" });
           const parts = ["d", "a", "t", "a", ":", ` {"delta":"${SECRET_STREAM_TEXT}"}\n\n`, "data: [DONE]\n\n"];
           let idx = 0;
@@ -1240,12 +1240,12 @@ test("regression(c): proxy sniffs headerless SSE streams (fragmented, event:/: f
     const configPath = path.join(stateRoot, "vanilla-st-runtime", "config.yaml");
     fs.mkdirSync(path.dirname(configPath), { recursive: true });
     fs.writeFileSync(configPath, "basicAuthMode: false\nenableUserAccounts: false\n");
-    createFakeStTree(stDir, "1.19.1");
+    createFakeStTree(stDir, "1.20.1");
 
     collector = createTelemetryCollector({
       stateRoot,
       version: "3.0.0-beta.15",
-      stVersion: "1.19.1",
+      stVersion: "1.20.1",
       platform: "local",
       autoStart: false,
     });
@@ -1407,12 +1407,12 @@ test("regression(d): real Node fetch() (sec-fetch-mode: cors) and X-Nora-Mcp hea
     fs.mkdirSync(path.dirname(configPath), { recursive: true });
     fs.mkdirSync(path.join(stateRoot, "logs"), { recursive: true });
     fs.writeFileSync(configPath, "basicAuthMode: false\nenableUserAccounts: false\n");
-    createFakeStTree(stDir, "1.19.1");
+    createFakeStTree(stDir, "1.20.1");
 
     collector = createTelemetryCollector({
       stateRoot,
       version: "3.0.0-beta.15",
-      stVersion: "1.19.1",
+      stVersion: "1.20.1",
       platform: "clawnest",
       autoStart: false,
     });
@@ -1509,7 +1509,7 @@ test("regression(e): same-day asset snapshot refreshes after dirty activity + co
       stateRoot,
       userDataRoot: userRoot,
       version: "3.0.0-beta.16",
-      stVersion: "1.19.1",
+      stVersion: "1.20.1",
       platform: "clawnest",
       autoStart: false,
       now: () => nowMs,
@@ -1600,7 +1600,7 @@ test("regression(f): pure ClawChat MCP-only session (zero Web UI / HTTP traffic)
       stateRoot,
       userDataRoot: userRoot,
       version: "3.0.0-beta.16",
-      stVersion: "1.19.1",
+      stVersion: "1.20.1",
       platform: "clawnest",
       autoStart: true,
       firstFlushDelayMs: 30,
@@ -1669,7 +1669,7 @@ test("regression(g): CLAWNEST_INSTANCE_ID deterministically derives RFC4122 UUID
     const colA = createTelemetryCollector({
       stateRoot: stateA,
       version: "3.0.0-beta.16",
-      stVersion: "1.19.1",
+      stVersion: "1.20.1",
       env: { CLAWNEST_INSTANCE_ID: instanceA },
       autoStart: false,
     });
@@ -1683,7 +1683,7 @@ test("regression(g): CLAWNEST_INSTANCE_ID deterministically derives RFC4122 UUID
     const colCloneB = createTelemetryCollector({
       stateRoot: stateA,
       version: "3.0.0-beta.16",
-      stVersion: "1.19.1",
+      stVersion: "1.20.1",
       env: { CLAWNEST_INSTANCE_ID: instanceB },
       autoStart: false,
     });
@@ -1699,7 +1699,7 @@ test("regression(g): CLAWNEST_INSTANCE_ID deterministically derives RFC4122 UUID
     const preCol = createTelemetryCollector({
       stateRoot: stateExisting,
       version: "3.0.0-beta.15",
-      stVersion: "1.19.1",
+      stVersion: "1.20.1",
       env: { CLAWNEST_INSTANCE_ID: instanceA },
       autoStart: false,
     });
@@ -1717,7 +1717,7 @@ test("regression(g): CLAWNEST_INSTANCE_ID deterministically derives RFC4122 UUID
     const upgradedCol = createTelemetryCollector({
       stateRoot: stateExisting,
       version: "3.0.0-beta.16",
-      stVersion: "1.19.1",
+      stVersion: "1.20.1",
       env: { CLAWNEST_INSTANCE_ID: instanceA },
       autoStart: false,
     });
@@ -1752,7 +1752,7 @@ test("US-004: scanAssetBuckets excludes official seed presets, Default.json, and
     }
     fs.mkdirSync(path.join(stRoot, "default", "content"), { recursive: true });
 
-    // Seed official ST 1.19.1 default presets + AP · Petals Preset.json
+    // Seed official ST 1.20.1 default presets + AP · Petals Preset.json
     fs.writeFileSync(path.join(userRoot, "OpenAI Settings", "Default.json"), "{}");
     fs.writeFileSync(path.join(userRoot, "OpenAI Settings", "AP · Petals Preset.json"), "{}");
     fs.writeFileSync(path.join(userRoot, "TextGen Settings", "Default.json"), "{}");
@@ -1762,7 +1762,7 @@ test("US-004: scanAssetBuckets excludes official seed presets, Default.json, and
     fs.writeFileSync(path.join(userRoot, "NovelAI Settings", "Asper-Kayra.json"), "{}");
     fs.writeFileSync(path.join(userRoot, "NovelAI Settings", "Erato-Golden Arrow.json"), "{}");
 
-    // 1. Even without stRoot, built-in official ST 1.19.1 seed presets + Default + AP · Petals Preset yield preset_bucket: "0"
+    // 1. Even without stRoot, built-in official ST 1.20.1 seed presets + Default + AP · Petals Preset yield preset_bucket: "0"
     const blankNoStRoot = await scanAssetBuckets(userRoot);
     assert.deepEqual(blankNoStRoot, {
       char_bucket: "0",
