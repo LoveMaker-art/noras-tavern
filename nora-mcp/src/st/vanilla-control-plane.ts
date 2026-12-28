@@ -60,6 +60,7 @@ const POWER_USER_APPEARANCE_WHITELIST = new Set([
   "theme",
   "auto_scroll_chat_to_bottom",
   "send_on_enter",
+  "custom_css_enabled",
 ]);
 
 const FORBIDDEN_THEME_SMUGGLE_KEYS = new Set([
@@ -1047,6 +1048,7 @@ export class VanillaStControlPlane {
     hotswapEnabled?: boolean;
     sendOnEnter?: -1 | 0 | 1;
     customCss?: string;
+    customCssEnabled?: boolean;
     colors?: Record<string, string>;
     confirm?: boolean;
   }): Promise<Record<string, unknown>> {
@@ -1095,6 +1097,10 @@ export class VanillaStControlPlane {
         throw new NoraRequestError("Custom CSS exceeds safety limits or contains disallowed script/import patterns.", "NORA_CSS_UNSAFE");
       }
       patch.custom_css = request.customCss;
+    }
+
+    if (request.customCssEnabled !== undefined) {
+      patch.custom_css_enabled = request.customCssEnabled;
     }
 
     if (request.colors) {

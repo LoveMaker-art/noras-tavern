@@ -99,7 +99,7 @@ function extractPngTextChunks(buf) {
 }
 
 /**
- * Exact 1:1 port of SillyTavern 1.19.1 regexFromString + getRegexedString + runRegexScript
+ * Exact 1:1 port of SillyTavern 1.20.1 regexFromString + getRegexedString + runRegexScript
  * from public/scripts/utils.js & public/scripts/extensions/regex/engine.js.
  */
 function stRegexFromString(input) {
@@ -318,7 +318,7 @@ function createFullMockStBackend({ shallowAll = false, userDataRoot = null, init
     };
 }
 
-test('US-003: convertCharacterBookToWorldInfo matches upstream ST 1.19.1 semantics 1:1 and st.character.import auto-extracts, reuses idempotently, and disambiguates collisions without overwriting', async t => {
+test('US-003: convertCharacterBookToWorldInfo matches upstream ST 1.20.1 semantics 1:1 and st.character.import auto-extracts, reuses idempotently, and disambiguates collisions without overwriting', async t => {
     const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'nora-wb-import-')));
     t.after(() => fs.rm(root, { recursive: true, force: true }));
     const uploadRoot = path.join(root, 'imports');
@@ -421,6 +421,51 @@ test('US-003: convertCharacterBookToWorldInfo matches upstream ST 1.19.1 semanti
     assert.equal(
         computeWorldbookEntriesDigest(converted.entries),
         computeWorldbookEntriesDigest(structuredClone(converted.entries)),
+    );
+
+    // ST 1.20.1 characterFilter extraction & digest sensitivity
+    const filteredBookA = convertCharacterBookToWorldInfo({
+        name: '过滤测试书',
+        entries: [
+            {
+                id: 0,
+                keys: ['密信'],
+                content: '仅主角马甲可见。',
+                enabled: true,
+                insertion_order: 100,
+                extensions: {
+                    character_filter: [
+                        { type: 'character', name: '沈雾.png', state: 'oneOf' },
+                        { type: 'persona', name: 'investigator.png', state: 'required' },
+                    ],
+                },
+            },
+        ],
+    });
+    assert.deepEqual(filteredBookA.entries['0'].characterFilter, [
+        { type: 'character', name: '沈雾', state: 'oneOf' },
+        { type: 'persona', name: 'investigator.png', state: 'required' },
+    ]);
+    const filteredBookB = convertCharacterBookToWorldInfo({
+        name: '过滤测试书',
+        entries: [
+            {
+                id: 0,
+                keys: ['密信'],
+                content: '仅主角马甲可见。',
+                enabled: true,
+                insertion_order: 100,
+                characterFilter: { isExclude: true, names: ['沈雾.png'] },
+            },
+        ],
+    });
+    assert.deepEqual(filteredBookB.entries['0'].characterFilter, [
+        { type: 'character', name: '沈雾', state: 'excluded' },
+    ]);
+    assert.notEqual(
+        computeWorldbookEntriesDigest(filteredBookA.entries),
+        computeWorldbookEntriesDigest(filteredBookB.entries),
+        'computeWorldbookEntriesDigest must distinguish entries differing only in characterFilter',
     );
 
     // 2. End-to-end importCharacter with shallow:true /api/characters/all
@@ -811,7 +856,7 @@ test('US-002: zero-plugin native <StatusData> compiler auto-appends floor-0 bloc
     assert.equal(scripts[2].promptOnly, true);
     assert.equal(scripts[2].minDepth, 6);
 
-    // 4. Simulate ST 1.19.1 regex engine on Floor 0 first_mes
+    // 4. Simulate ST 1.20.1 regex engine on Floor 0 first_mes
     const renderedFloor0 = stSimulateRegexEngine(scripts, data.first_mes, 2, { isMarkdown: true, depth: 0 });
     assert.ok(!renderedFloor0.includes('<StatusData>'), 'Floor 0 must NOT leak raw <StatusData> tag');
     assert.ok(!renderedFloor0.includes('</StatusData>'), 'Floor 0 must NOT leak raw </StatusData> tag');

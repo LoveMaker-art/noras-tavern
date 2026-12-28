@@ -30,8 +30,11 @@ import { extractActiveMessageVariables } from "./chat-reader.js";
 import {
   alignPetalsPresetForConnection,
   CHAT_COMPLETION_SOURCE_CONFIG,
+  clearActiveCustomProviderState,
   type ConnectionProbeOptions,
   configureConnection as configureStConnection,
+  CUSTOM_CONNECTION_FIELDS,
+  extractProfileCustomConnection,
   type GenerateProbeOutcome,
   listConnectionSecrets as listStConnectionSecrets,
   manageConnectionProfile as manageStConnectionProfile,
@@ -1340,16 +1343,25 @@ export class StChatGroupBgConnPlane {
       : null;
 
     const rawProfiles = Array.isArray(connMgr.profiles) ? connMgr.profiles.filter(isRecord) : [];
-    const connectionProfiles = rawProfiles.map((p) => ({
-      id: typeof p.id === "string" ? p.id : "",
-      name: typeof p.name === "string" ? redactSecrets(p.name) : "",
-      mode: typeof p.mode === "string" ? p.mode : "",
-      api: typeof p.api === "string" ? p.api : "",
-      model: typeof p.model === "string" ? p.model : "",
-      preset: typeof p.preset === "string" ? p.preset : "",
-      apiUrl: typeof p["api-url"] === "string" ? redactSecrets(p["api-url"]) : null,
-      isActive: Boolean(activeConnectionProfile && typeof p.id === "string" && p.id === activeConnectionProfile),
-    }));
+    const connectionProfiles = rawProfiles.map((p) => {
+      const cc = extractProfileCustomConnection(p);
+      const model = (typeof p.model === "string" && p.model.trim())
+        ? p.model
+        : (cc?.customModel ?? "");
+      const rawApiUrl = (typeof p["api-url"] === "string" && p["api-url"].trim())
+        ? p["api-url"]
+        : (cc?.customUrl ?? "");
+      return {
+        id: typeof p.id === "string" ? p.id : "",
+        name: typeof p.name === "string" ? redactSecrets(p.name) : "",
+        mode: typeof p.mode === "string" ? p.mode : "",
+        api: typeof p.api === "string" ? p.api : "",
+        model,
+        preset: typeof p.preset === "string" ? p.preset : "",
+        apiUrl: rawApiUrl ? redactSecrets(rawApiUrl) : null,
+        isActive: Boolean(activeConnectionProfile && typeof p.id === "string" && p.id === activeConnectionProfile),
+      };
+    });
 
     const platformDefault = await readPlatformDefaultStatus(this.config.stateRoot, {
       mainApi,
@@ -1569,10 +1581,15 @@ export class StChatGroupBgConnPlane {
       pushUpdated("activeConnectionProfile");
 
       // Sync non-secret runtime fields from the selected profile before applying explicit overrides
+      const matchedCc = extractProfileCustomConnection(matchedProfile);
       const profileMode = typeof matchedProfile.mode === "string" ? matchedProfile.mode.trim().toLowerCase() : "";
       const profileApi = typeof matchedProfile.api === "string" ? matchedProfile.api.trim().toLowerCase() : "";
-      const profileModel = typeof matchedProfile.model === "string" ? matchedProfile.model.trim() : "";
-      const profileApiUrl = typeof matchedProfile["api-url"] === "string" ? matchedProfile["api-url"].trim() : "";
+      const profileModel = (typeof matchedProfile.model === "string" && matchedProfile.model.trim())
+        ? matchedProfile.model.trim()
+        : (matchedCc?.customModel || "");
+      const profileApiUrl = (typeof matchedProfile["api-url"] === "string" && matchedProfile["api-url"].trim())
+        ? matchedProfile["api-url"].trim()
+        : (matchedCc?.customUrl || "");
 
       if (profileMode === "cc" || !profileMode) {
         nextSettings.main_api = "openai";
@@ -1582,23 +1599,58 @@ export class StChatGroupBgConnPlane {
         nextOai.chat_completion_source = profileApi;
         pushUpdated("chatCompletionSource");
         const profileSourceCfg = CHAT_COMPLETION_SOURCE_CONFIG[profileApi];
-        if (profileModel) {
-          const modelKey = SOURCE_MODEL_KEY_MAP[profileApi] || "custom_model";
-          nextOai[modelKey] = profileModel;
-          pushUpdated(`model(${modelKey})`);
-        }
-        if (profileApiUrl) {
-          const safeUrl = validateSafeEndpointUrl(profileApiUrl, this.connectionOptions);
-          if (profileApi === "custom") {
-            nextOai.custom_url = safeUrl;
-            pushUpdated("customUrl");
+        if (profileApi === "custom" && matchedCc && matchedCc.hasAllSixFields) {
+          for (const field of CUSTOM_CONNECTION_FIELDS) {
+            const val = matchedCc.settings[field] ?? "";
+            if (field === "custom_url" && val.trim()) {
+              nextOai.custom_url = validateSafeEndpointUrl(val.trim(), this.connectionOptions);
+              pushUpdated("customUrl");
+            } else {
+              nextOai[field] = val;
+            }
+          }
+          if (profileModel) {
+            nextOai.custom_model = profileModel;
+            pushUpdated("model(custom_model)");
+          }
+          if (matchedCc.provider !== null) {
+            const prevState = isRecord(nextOai.custom_provider_state) ? nextOai.custom_provider_state : {};
+            nextOai.custom_provider_state = {
+              version: 1,
+              manual: prevState.manual ?? null,
+              drafts: isRecord(prevState.drafts) ? structuredClone(prevState.drafts) : {},
+              active: {
+                provider: structuredClone(matchedCc.provider),
+                models: structuredClone(matchedCc.snapshot.models ?? { mode: "discover", suggestions: [] }),
+                auth: structuredClone(matchedCc.snapshot.auth ?? { mode: "bearer", required: false }),
+                credential: structuredClone(matchedCc.snapshot.credential ?? { mode: "unbound" }),
+              },
+            };
+          } else {
+            clearActiveCustomProviderState(nextOai);
+          }
+        } else {
+          if (profileModel) {
+            const modelKey = SOURCE_MODEL_KEY_MAP[profileApi] || "custom_model";
+            nextOai[modelKey] = profileModel;
+            pushUpdated(`model(${modelKey})`);
+          }
+          if (profileApiUrl) {
+            const safeUrl = validateSafeEndpointUrl(profileApiUrl, this.connectionOptions);
+            if (profileApi === "custom") {
+              nextOai.custom_url = safeUrl;
+              pushUpdated("customUrl");
+            } else if (profileSourceCfg?.supportsReverseProxy) {
+              nextOai.reverse_proxy = safeUrl;
+              pushUpdated("reverseProxy");
+            }
           } else if (profileSourceCfg?.supportsReverseProxy) {
-            nextOai.reverse_proxy = safeUrl;
+            nextOai.reverse_proxy = "";
             pushUpdated("reverseProxy");
           }
-        } else if (profileSourceCfg?.supportsReverseProxy) {
-          nextOai.reverse_proxy = "";
-          pushUpdated("reverseProxy");
+          if (profileApi === "custom") {
+            clearActiveCustomProviderState(nextOai);
+          }
         }
       }
 
@@ -1632,7 +1684,13 @@ export class StChatGroupBgConnPlane {
 
     if (request.customUrl !== undefined) {
       nextOai.custom_url = request.customUrl === "" ? "" : validateSafeEndpointUrl(request.customUrl, this.connectionOptions);
+      clearActiveCustomProviderState(nextOai);
       pushUpdated("customUrl");
+    } else if (
+      effectiveSource === "custom"
+      && (request.chatCompletionSource !== undefined || request.model !== undefined)
+    ) {
+      clearActiveCustomProviderState(nextOai);
     }
 
     let expectedProxyName: string | null = null;
@@ -2606,7 +2664,7 @@ export class StChatGroupBgConnPlane {
         }
         tavernHelperPatch = nextTuple;
       } else {
-        // Object format (or absent): use ST 1.19.1 '__@@UNSET@@__' sentinel on delete so sibling scripts & vars stay intact
+        // Object format (or absent): use ST 1.20.1 '__@@UNSET@@__' sentinel on delete so sibling scripts & vars stay intact
         if (useNested && parts) {
           if (request.action === "set") {
             setNestedVar(structuredClone(charVars), parts, resolvedValue);

@@ -760,7 +760,7 @@ test('US-002: st.chat.manage(action="switch") auto-picks richest chat or switche
     const stRoot = path.join(root, 'st-app');
     const configPath = path.join(root, 'config.yaml');
     await fs.mkdir(stRoot, { recursive: true });
-    await fs.writeFile(path.join(stRoot, 'package.json'), JSON.stringify({ name: 'sillytavern', version: '1.19.1' }));
+    await fs.writeFile(path.join(stRoot, 'package.json'), JSON.stringify({ name: 'sillytavern', version: '1.20.1' }));
     await fs.writeFile(configPath, `port: 8000\ndataRoot: ${JSON.stringify(root)}\n`);
 
     const transport = new StdioClientTransport({

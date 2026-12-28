@@ -104,7 +104,7 @@ test('Stage 1.2 contract: tools/list exposes exactly 53 orthogonal 3.0 tools, 0 
   await fs.mkdir(userDataRoot, { recursive: true });
   await fs.mkdir(stRoot, { recursive: true });
   await fs.mkdir(path.dirname(configPath), { recursive: true });
-  await fs.writeFile(path.join(stRoot, 'package.json'), JSON.stringify({ name: 'sillytavern', version: '1.19.1' }));
+  await fs.writeFile(path.join(stRoot, 'package.json'), JSON.stringify({ name: 'sillytavern', version: '1.20.1' }));
   await fs.writeFile(configPath, `port: 8000\ndataRoot: ${JSON.stringify(dataRoot)}\nlisten: false\n`);
 
   const transport = new StdioClientTransport({
@@ -620,7 +620,7 @@ test('RP-17 blind-test fixes: st.variables.manage dot-path & no-allowSecretWrite
     JSON.stringify({ api_key_custom: 'sk-active-live-key-9999' }),
   );
 
-  // Helper simulating ST 1.19.1 recursive merge-attributes with '__@@UNSET@@__' sentinel
+  // Helper simulating ST 1.20.1 recursive merge-attributes with '__@@UNSET@@__' sentinel
   function applyStMerge(target, patch) {
     for (const [k, v] of Object.entries(patch)) {
       if (v === '__@@UNSET@@__') {

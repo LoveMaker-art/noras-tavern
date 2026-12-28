@@ -650,7 +650,7 @@ test('Stage 1.4 (3): st.variables.manage — scope:character (object + tuple pre
     assert.equal(tupleCard.data.extensions.tavern_helper.find((e) => e[0] === 'scripts')[1][0].id, 's-keep');
     assert.equal('customSub' in tupleCard.data.extensions.tavern_helper.find((e) => e[0] === 'variables')[1], false);
 
-    // 4. Object tavern_helper delete MUST send ST 1.19.1 '__@@UNSET@@__' sentinel & preserve scripts + sibling keys
+    // 4. Object tavern_helper delete MUST send ST 1.20.1 '__@@UNSET@@__' sentinel & preserve scripts + sibling keys
     mergePayloads.length = 0;
     const delObj = await plane.manageVariables({
         action: 'delete',
@@ -1031,7 +1031,7 @@ test('Stage 1.4 (6): stdio MCP server.ts wires all new Stage 1 schemas (variable
     ]) {
         await fs.mkdir(dir, { recursive: true });
     }
-    await fs.writeFile(path.join(stRoot, 'package.json'), JSON.stringify({ name: 'sillytavern', version: '1.19.1' }));
+    await fs.writeFile(path.join(stRoot, 'package.json'), JSON.stringify({ name: 'sillytavern', version: '1.20.1' }));
     await fs.writeFile(
         path.join(userDataRoot, 'OpenAI Settings', 'Base.json'),
         JSON.stringify({
@@ -1077,7 +1077,7 @@ test('Stage 1.4 (6): stdio MCP server.ts wires all new Stage 1 schemas (variable
     });
     const srv = http.createServer(async (req, res) => {
         res.setHeader('content-type', 'application/json');
-        if (req.url === '/version') { res.end(JSON.stringify({ pkgVersion: '1.19.1' })); return; }
+        if (req.url === '/version') { res.end(JSON.stringify({ pkgVersion: '1.20.1' })); return; }
         if (req.url === '/csrf-token') { res.end(JSON.stringify({ token: 't1' })); return; }
         const raw = await readBody(req);
         const body = raw ? JSON.parse(raw) : {};

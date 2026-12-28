@@ -10,7 +10,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 
 const mcpRoot = fileURLToPath(new URL('..', import.meta.url));
 
-test('Stdio st-mcp -> vanilla ST 1.19.1 end-to-end exercises new control planes, confirm gates, reserved-ext guard, and audit log', async t => {
+test('Stdio st-mcp -> vanilla ST 1.20.1 end-to-end exercises new control planes, confirm gates, reserved-ext guard, and audit log', async t => {
     const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'st-mcp-e2e-')));
     t.after(() => fs.rm(root, { recursive: true, force: true }));
     const dataRoot = path.join(root, 'vanilla-st');
@@ -30,7 +30,7 @@ test('Stdio st-mcp -> vanilla ST 1.19.1 end-to-end exercises new control planes,
     ]) {
         await fs.mkdir(dir, { recursive: true });
     }
-    await fs.writeFile(path.join(stRoot, 'package.json'), JSON.stringify({ name: 'sillytavern', version: '1.19.1' }));
+    await fs.writeFile(path.join(stRoot, 'package.json'), JSON.stringify({ name: 'sillytavern', version: '1.20.1' }));
     await fs.writeFile(path.join(userDataRoot, 'secrets.json'), JSON.stringify({ api_key_openai: 'sk-super-secret-e2e' }));
     await fs.writeFile(
         path.join(userDataRoot, 'chats', 'Alice', 'session.jsonl'),
@@ -73,7 +73,7 @@ test('Stdio st-mcp -> vanilla ST 1.19.1 end-to-end exercises new control planes,
     const srv = http.createServer(async (req, res) => {
         if (req.url === '/version') {
             res.setHeader('content-type', 'application/json');
-            res.end(JSON.stringify({ pkgVersion: '1.19.1', gitBranch: 'release' }));
+            res.end(JSON.stringify({ pkgVersion: '1.20.1', gitBranch: 'release' }));
             return;
         }
         if (req.url === '/csrf-token') {
@@ -200,7 +200,7 @@ test('Regression: st.chat.authors_note action:get works in read-only mode while 
     for (const dir of [path.join(userDataRoot, 'chats', 'Alice'), stRoot, logsDir, path.dirname(configPath)]) {
         await fs.mkdir(dir, { recursive: true });
     }
-    await fs.writeFile(path.join(stRoot, 'package.json'), JSON.stringify({ name: 'sillytavern', version: '1.19.1' }));
+    await fs.writeFile(path.join(stRoot, 'package.json'), JSON.stringify({ name: 'sillytavern', version: '1.20.1' }));
     const chatPath = path.join(userDataRoot, 'chats', 'Alice', 'session.jsonl');
     const initialChat = [
         JSON.stringify({ user_name: 'Player', character_name: 'Alice', chat_metadata: { note_prompt: 'Read-only note', note_depth: 3, note_interval: 1 } }),
@@ -211,7 +211,7 @@ test('Regression: st.chat.authors_note action:get works in read-only mode while 
     const srv = http.createServer((req, res) => {
         res.setHeader('content-type', 'application/json');
         if (req.url === '/version') {
-            res.end(JSON.stringify({ pkgVersion: '1.19.1', gitBranch: 'release' }));
+            res.end(JSON.stringify({ pkgVersion: '1.20.1', gitBranch: 'release' }));
             return;
         }
         if (req.url === '/csrf-token') {

@@ -72,7 +72,7 @@ test('Stdio integration: st.card.create enforces read-only hiding, CONFIRMATION_
     for (const dir of [userDataRoot, stRoot, uploadRoot, logsDir, path.dirname(configPath)]) {
         await fs.mkdir(dir, { recursive: true });
     }
-    await fs.writeFile(path.join(stRoot, 'package.json'), JSON.stringify({ name: 'sillytavern', version: '1.19.1' }));
+    await fs.writeFile(path.join(stRoot, 'package.json'), JSON.stringify({ name: 'sillytavern', version: '1.20.1' }));
 
     const characters = new Map();
     const worldbooks = new Map();
@@ -93,7 +93,7 @@ test('Stdio integration: st.card.create enforces read-only hiding, CONFIRMATION_
     const srv = http.createServer(async (req, res) => {
         if (req.url === '/version') {
             res.setHeader('content-type', 'application/json');
-            res.end(JSON.stringify({ pkgVersion: '1.19.1', gitBranch: 'release' }));
+            res.end(JSON.stringify({ pkgVersion: '1.20.1', gitBranch: 'release' }));
             return;
         }
         if (req.url === '/csrf-token') {

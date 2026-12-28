@@ -479,6 +479,21 @@ server.tool(
   },
 );
 
+const worldbookCharacterFilterItemSchema = z.object({
+  type: z.enum(["character", "tag", "persona"]),
+  name: z.string().min(1).max(260),
+  state: z.enum(["oneOf", "required", "excluded"]),
+});
+
+const worldbookCharacterFilterSchema = z.union([
+  z.array(worldbookCharacterFilterItemSchema).max(200),
+  z.object({
+    isExclude: z.boolean().optional(),
+    names: z.array(z.string().min(1).max(260)).max(200).optional(),
+    tags: z.array(z.string().min(1).max(260)).max(200).optional(),
+  }),
+]);
+
 const worldbookEntryFields = {
   uid: z.number().int().min(0).optional().describe("Existing entry uid to update (omit to append a new entry)."),
   key: z.array(z.string().max(500)).max(200).optional().describe("Primary trigger keywords."),
@@ -500,6 +515,7 @@ const worldbookEntryFields = {
   delay: z.number().int().min(0).max(1000).optional().describe("Minimum chat length before entry can trigger."),
   probability: z.number().int().min(0).max(100).optional().describe("Activation probability (0..100)."),
   useProbability: z.boolean().optional().describe("Enable probability gating when true."),
+  characterFilter: worldbookCharacterFilterSchema.optional().describe("ST 1.20.1 three-state filter [{type:'character'|'tag'|'persona', name, state:'oneOf'|'required'|'excluded'}] or legacy 1.19 {isExclude?, names?, tags?}."),
 };
 
 server.tool(
@@ -683,7 +699,7 @@ server.tool(
     name: z.string().min(1).max(200).describe("Target preset name to create or update."),
     apiId: presetApiEnum.optional().describe("Preset category (default 'openai')."),
     basePresetName: z.string().trim().min(1).max(200).optional().describe("Clone base preset name: pass 'Default' to start clean, or an existing community preset name to clone losslessly without overwriting the original."),
-    preset: stPresetPatchSchema.optional().describe("Typed ST preset fields to merge (validated against ST 1.19.1 keys; secrets rejected)."),
+    preset: stPresetPatchSchema.optional().describe("Typed ST preset fields to merge (validated against ST 1.20.1 keys; secrets rejected)."),
     sampling: z.object({
       temperature: z.number().min(0).max(5).optional(),
       top_p: z.number().min(0).max(1).optional(),
@@ -695,6 +711,7 @@ server.tool(
       presence_penalty: z.number().min(-2).max(2).optional(),
       openai_max_tokens: z.number().int().min(1).max(128000).optional(),
       openai_max_context: z.number().int().min(512).max(2000000).optional(),
+      openai_token_limit_parameter: z.enum(["auto", "max_tokens", "max_completion_tokens"]).optional(),
       stream_openai: z.boolean().optional(),
       reasoning_effort: reasoningEffortEnum.optional(),
       show_thoughts: z.boolean().optional(),
@@ -1143,6 +1160,7 @@ server.tool(
     customCss: z.string().max(50000).optional().describe(
       "Safe custom CSS merged into power_user.custom_css. When lifting the mobile bottom input bar above Android virtual nav buttons, write ':root { --nora-safe-bottom-override: 52px; }' (auto-resets to 0px when soft keyboard opens; set 0px to restore) and never modify #chat .mes_text.",
     ),
+    customCssEnabled: z.boolean().optional().describe("Toggle power_user.custom_css_enabled without modifying custom_css text."),
     colors: z.record(z.string()).optional().describe("Whitelisted ST *_color keys (e.g. main_text_color, smart_theme_color)."),
     confirm: z.boolean().optional(),
   },
@@ -1155,7 +1173,7 @@ server.tool(
   {
     action: z.enum(["list", "get", "save", "delete", "apply"]).describe("Operation: 'list'/'get' (read-only) or 'save'/'delete'/'apply'."),
     name: z.string().min(1).max(160).optional().describe("Theme name."),
-    theme: stThemeSchema.optional().describe("Typed ST 1.19.1 theme fields for action='save'."),
+    theme: stThemeSchema.optional().describe("Typed ST 1.20.1 theme fields for action='save'."),
     importFilePath: z.string().min(1).optional().describe("Local theme JSON path (<=2 MiB) for action='save'."),
     apply: z.boolean().optional().describe("Immediately apply theme after action='save'."),
     confirm: z.boolean().optional(),
@@ -1656,7 +1674,7 @@ server.tool(
   "Read or update ST Summarize settings & chat header memory (0 LLM calls).",
   {
     action: z.enum(["get_settings", "update_settings", "get_chat_memory", "set_chat_memory"]).describe("Operation: read-only get_* or write update_settings/set_chat_memory."),
-    patch: stSummarizePatchSchema.optional().describe("Typed ST 1.19.1 Summarize settings patch."),
+    patch: stSummarizePatchSchema.optional().describe("Typed ST 1.20.1 Summarize settings patch."),
     avatar: z.string().min(1).max(200).optional().describe("Character avatar for chat memory actions."),
     chatFile: z.string().min(1).max(260).optional().describe("Chat filename for chat memory actions."),
     isGroup: z.boolean().optional().describe("Set true for group chat memory."),
@@ -1672,7 +1690,7 @@ server.tool(
   "Read/update ST Vector Storage settings and list, delete, or purge indices.",
   {
     action: z.enum(["get_settings", "update_settings", "list", "delete", "purge", "purge_all"]).describe("Operation: 'get_settings'/'list' (read-only) or write/purge actions."),
-    patch: stVectorsPatchSchema.optional().describe("Typed non-secret ST 1.19.1 Vector Storage settings patch."),
+    patch: stVectorsPatchSchema.optional().describe("Typed non-secret ST 1.20.1 Vector Storage settings patch."),
     collectionId: z.string().min(1).max(260).optional().describe("Vector collection ID for list/delete/purge."),
     source: z.string().min(1).max(80).optional().describe("Embedding source filter."),
     hashes: z.array(z.union([z.number(), z.string()])).max(1000).optional().describe("Chunk hashes to remove in action='delete'."),
@@ -1688,7 +1706,7 @@ server.tool(
   "Read or update non-secret ST Translate settings (zero external calls).",
   {
     action: z.enum(["get_settings", "update_settings"]).describe("Operation: 'get_settings' (read-only) or 'update_settings'."),
-    patch: stTranslatePatchSchema.optional().describe("Typed non-secret ST 1.19.1 Translate settings patch."),
+    patch: stTranslatePatchSchema.optional().describe("Typed non-secret ST 1.20.1 Translate settings patch."),
     maxChars: z.number().int().min(500).max(16000).optional().describe("Response character budget."),
     confirm: z.boolean().optional(),
   },

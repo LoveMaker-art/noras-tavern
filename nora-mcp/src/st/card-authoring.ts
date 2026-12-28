@@ -5,7 +5,14 @@ import zlib from "node:zlib";
 import { NoraRequestError } from "../errors.js";
 import type { NoraHttpClient } from "../http.js";
 import { assertSafeRelativeSegment, resolveInsideRoot } from "./path-guard.js";
-import { asStringArray, assertNoSensitiveFields, classifyCardProfile, isRecord, isSensitiveKeyName } from "./st-helpers.js";
+import {
+  asStringArray,
+  assertNoSensitiveFields,
+  classifyCardProfile,
+  isRecord,
+  isSensitiveKeyName,
+  normalizeWorldbookCharacterFilter,
+} from "./st-helpers.js";
 
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 export const NORA_PLACEHOLDER_AVATAR_KEYWORD = "nora_placeholder_avatar";
@@ -544,7 +551,7 @@ export function buildAuthoredSlug(name: string): string {
 }
 
 /**
- * Upstream SillyTavern 1.19.1 `public/scripts/world-info.js` `convertCharacterBook` 1:1 port.
+ * Upstream SillyTavern 1.20.1 `public/scripts/world-info.js` `convertCharacterBook` 1:1 port.
  */
 export function convertCharacterBookToWorldInfo(characterBook: unknown): ConvertedWorldInfoBook | null {
   if (!isRecord(characterBook)) return null;
@@ -584,7 +591,7 @@ export function convertCharacterBookToWorldInfo(characterBook: unknown): Convert
       ? entry.insertion_order
       : (typeof entry.order === "number" && Number.isFinite(entry.order) ? entry.order : 100);
 
-    // Match ST 1.19.1: entry.extensions?.position ?? (entry.position === 'before_char' ? 0 : 1)
+    // Match ST 1.20.1: entry.extensions?.position ?? (entry.position === 'before_char' ? 0 : 1)
     let position: number;
     if (typeof ext.position === "number" && Number.isFinite(ext.position)) {
       position = ext.position;
@@ -597,6 +604,11 @@ export function convertCharacterBookToWorldInfo(characterBook: unknown): Convert
     const disable = entry.enabled !== undefined
       ? !Boolean(entry.enabled)
       : Boolean(entry.disable);
+
+    const rawCharacterFilter = entry.character_filter ?? ext.character_filter ?? entry.characterFilter ?? ext.characterFilter;
+    const normalizedCharacterFilter = rawCharacterFilter !== undefined
+      ? normalizeWorldbookCharacterFilter(rawCharacterFilter)
+      : undefined;
 
     entries[idKey] = {
       uid,
@@ -641,6 +653,7 @@ export function convertCharacterBookToWorldInfo(characterBook: unknown): Convert
       extensions: structuredClone(ext),
       triggers: Array.isArray(ext.triggers) ? asStringArray(ext.triggers) : [],
       ignoreBudget: Boolean(ext.ignore_budget ?? false),
+      ...(normalizedCharacterFilter !== undefined ? { characterFilter: normalizedCharacterFilter } : {}),
     };
   });
 
@@ -688,6 +701,9 @@ export function computeWorldbookEntriesDigest(entries: unknown): string {
     delay: normalizeOptionalTiming(e.delay),
     triggers: asStringArray(e.triggers).sort(),
     ignoreBudget: Boolean(e.ignoreBudget),
+    characterFilter: normalizeWorldbookCharacterFilter(e.characterFilter)
+      .map((item) => `${item.type}:${item.state}:${item.name}`)
+      .sort(),
   }));
 
   const serialized = canonical.map((item) => JSON.stringify(item)).sort();
@@ -1274,7 +1290,7 @@ export interface SeedInitialChatResult {
 }
 
 /**
- * 1:1 port of SillyTavern 1.19.1 `humanizedDateTime(timestamp)` used for default chat IDs and create_date.
+ * 1:1 port of SillyTavern 1.20.1 `humanizedDateTime(timestamp)` used for default chat IDs and create_date.
  */
 export function formatStHumanizedDateTime(timestamp = Date.now()): string {
   const date = new Date(timestamp);
@@ -1298,7 +1314,7 @@ export function buildInitialChatFileBaseName(characterName: string, timestamp = 
 }
 
 /**
- * Construct official SillyTavern 1.19.1 floor-0 `.jsonl` lines:
+ * Construct official SillyTavern 1.20.1 floor-0 `.jsonl` lines:
  * - Line 1: standard `chat_metadata` header with integrity UUID
  * - Line 2: floor-0 character greeting with complete `swipes` & `swipe_info` covering `first_mes` + `alternate_greetings`
  */

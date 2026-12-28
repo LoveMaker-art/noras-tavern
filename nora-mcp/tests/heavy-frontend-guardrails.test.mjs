@@ -599,7 +599,7 @@ test('Stage 1 (5): MCP server.ts passes through L2 parameters for all 11 read-on
     ]) {
         await fs.mkdir(dir, { recursive: true });
     }
-    await fs.writeFile(path.join(stRoot, 'package.json'), JSON.stringify({ name: 'sillytavern', version: '1.19.1' }));
+    await fs.writeFile(path.join(stRoot, 'package.json'), JSON.stringify({ name: 'sillytavern', version: '1.20.1' }));
 
     const heavyCard = buildHeavyFrontendCard();
     const longCss = '.box { color: red; }\n'.repeat(200);
@@ -653,7 +653,7 @@ test('Stage 1 (5): MCP server.ts passes through L2 parameters for all 11 read-on
 
     const srv = http.createServer(async (req, res) => {
         res.setHeader('content-type', 'application/json');
-        if (req.url === '/version') { res.end(JSON.stringify({ pkgVersion: '1.19.1', gitBranch: 'release' })); return; }
+        if (req.url === '/version') { res.end(JSON.stringify({ pkgVersion: '1.20.1', gitBranch: 'release' })); return; }
         if (req.url === '/csrf-token') { res.end(JSON.stringify({ token: 'csrf-11' })); return; }
         if (req.url === '/api/extensions/discover') { res.end(JSON.stringify([{ name: 'third-party/JS-Slash-Runner' }])); return; }
         const raw = await readBody(req);
@@ -1061,7 +1061,7 @@ test('Stage 2 (9): MCP stdio server.ts wires enable_card_runtime and allowDisabl
     for (const dir of [userDataRoot, stRoot, logsDir, path.dirname(configPath)]) {
         await fs.mkdir(dir, { recursive: true });
     }
-    await fs.writeFile(path.join(stRoot, 'package.json'), JSON.stringify({ name: 'sillytavern', version: '1.19.1' }));
+    await fs.writeFile(path.join(stRoot, 'package.json'), JSON.stringify({ name: 'sillytavern', version: '1.20.1' }));
 
     const heavyCard = buildHeavyFrontendCard({ avatar: '时雨不终-太阁立志.png', helperFormat: 'object' });
     const cards = new Map([['时雨不终-太阁立志.png', structuredClone(heavyCard)]]);
@@ -1080,7 +1080,7 @@ test('Stage 2 (9): MCP stdio server.ts wires enable_card_runtime and allowDisabl
 
     const srv = http.createServer(async (req, res) => {
         res.setHeader('content-type', 'application/json');
-        if (req.url === '/version') { res.end(JSON.stringify({ pkgVersion: '1.19.1', gitBranch: 'release' })); return; }
+        if (req.url === '/version') { res.end(JSON.stringify({ pkgVersion: '1.20.1', gitBranch: 'release' })); return; }
         if (req.url === '/csrf-token') { res.end(JSON.stringify({ token: 'csrf-s2' })); return; }
         if (req.url === '/api/extensions/discover') { res.end(JSON.stringify([{ name: 'third-party/JS-Slash-Runner' }])); return; }
         const raw = await readBody(req);
@@ -1167,7 +1167,7 @@ test('Stage 2 (9): MCP stdio server.ts wires enable_card_runtime and allowDisabl
     assert.equal(allowed.data.enabled, false);
 });
 
-test('Bugfix (1): st.character.import handles ST 1.19.1 lazyLoadCharacters shallow:true cards and preserves user-disabled global switches', async t => {
+test('Bugfix (1): st.character.import handles ST 1.20.1 lazyLoadCharacters shallow:true cards and preserves user-disabled global switches', async t => {
     const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'lazy-shallow-import-')));
     t.after(() => fs.rm(root, { recursive: true, force: true }));
     const uploadRoot = path.join(root, 'imports');

@@ -17,7 +17,7 @@ function resolveVanillaStArchive() {
     const explicit = process.env.NORA_VANILLA_ST_ARCHIVE || '';
     if (explicit) return path.resolve(explicit);
     const cacheDir = process.env.NORA_VANILLA_ST_CACHE || path.join(repoRoot, '.cache', 'vanilla-st');
-    return path.join(cacheDir, 'nora-vanilla-st-1.19.1.tar.gz');
+    return path.join(cacheDir, 'nora-vanilla-st-1.20.1.tar.gz');
 }
 
 function resolveTemplateDir() {
@@ -80,19 +80,19 @@ async function waitForStReady(baseUrl, child, getLogs, timeoutMs = 30000) {
     throw new Error(`Timed out waiting for real SillyTavern at ${baseUrl}:\n${getLogs()}`);
 }
 
-test('US-005 Real blank-instance ST 1.19.1 end-to-end gate (vanilla_st_template.py + live ST 1.19.1 + stdio st-mcp)', { timeout: 120000 }, async (t) => {
+test('US-005 Real blank-instance ST 1.20.1 end-to-end gate (vanilla_st_template.py + live ST 1.20.1 + stdio st-mcp)', { timeout: 120000 }, async (t) => {
     const archivePath = resolveVanillaStArchive();
-    assert.ok(fsSync.existsSync(archivePath), `Locked ST 1.19.1 archive must exist at ${archivePath}`);
+    assert.ok(fsSync.existsSync(archivePath), `Locked ST 1.20.1 archive must exist at ${archivePath}`);
     const templateDir = resolveTemplateDir();
     const pythonBin = resolvePythonBin();
 
     const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'st-mcp-real-blank-')));
     t.after(() => fs.rm(root, { recursive: true, force: true }));
 
-    // 1. Extract locked ST 1.19.1 archive & install production deps (zero modifications)
+    // 1. Extract locked ST 1.20.1 archive & install production deps (zero modifications)
     execFileSync('tar', ['-xzf', archivePath, '-C', root], { stdio: 'pipe' });
-    const stRoot = path.join(root, 'SillyTavern-1.19.1');
-    assert.ok(fsSync.existsSync(path.join(stRoot, 'server.js')), 'Extracted ST 1.19.1 must contain server.js');
+    const stRoot = path.join(root, 'SillyTavern-1.20.1');
+    assert.ok(fsSync.existsSync(path.join(stRoot, 'server.js')), 'Extracted ST 1.20.1 must contain server.js');
 
     const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
     execFileSync(
@@ -132,7 +132,7 @@ provision_vanilla_st_data(
         { stdio: 'pipe', timeout: 30000 },
     );
 
-    // 3. Boot real SillyTavern 1.19.1 process
+    // 3. Boot real SillyTavern 1.20.1 process
     let stLogs = '';
     const stProc = spawn(
         process.execPath,
@@ -156,7 +156,7 @@ provision_vanilla_st_data(
 
     const baseUrl = `http://127.0.0.1:${port}`;
     const version = await waitForStReady(baseUrl, stProc, () => stLogs);
-    assert.equal(version.pkgVersion, '1.19.1');
+    assert.equal(version.pkgVersion, '1.20.1');
 
     // 4. Connect real stdio st-mcp client in vanilla-st operator mode
     const client = new Client({ name: 'real-blank-baseline-test', version: '1.0.0' });
@@ -542,7 +542,7 @@ provision_vanilla_st_data(
     });
     assert.equal(reimportedChat.isError, false, JSON.stringify(reimportedChat.data));
 
-    // === H. st.play.snapshot 1-call 4-layer snapshot + spoiler shield against real ST 1.19.1 ===
+    // === H. st.play.snapshot 1-call 4-layer snapshot + spoiler shield against real ST 1.20.1 ===
     const secretTwist = '灯塔地下埋藏着早已沉没的秘银舱，只有触发剧情后才揭晓';
     const addSecretEntry = await call('st.worldbook.entry', {
         action: 'upsert',
@@ -567,7 +567,7 @@ provision_vanilla_st_data(
     assert.equal(snap.data.sessionAndPreset.latestChat.recentMessages.length, 1);
     assert.equal(snap.data.sessionAndPreset.activePreset.name, 'Default');
 
-    // === I. Real ST 1.19.1 Stage 1.5: disabled worldbook authorGuide, character variable set/delete (__@@UNSET@@__), & preset atomic surgery ===
+    // === I. Real ST 1.20.1 Stage 1.5: disabled worldbook authorGuide, character variable set/delete (__@@UNSET@@__), & preset atomic surgery ===
     const addAuthorFaq = await call('st.worldbook.entry', {
         action: 'upsert',
         book: '新港灯塔档案',
@@ -588,7 +588,7 @@ provision_vanilla_st_data(
     );
     assert.equal(JSON.stringify(snapWithFaq.data).includes(secretTwist), false);
 
-    // Character variable set + get (masked) + delete via real ST 1.19.1 /api/characters/merge-attributes (__@@UNSET@@__)
+    // Character variable set + get (masked) + delete via real ST 1.20.1 /api/characters/merge-attributes (__@@UNSET@@__)
     const setCharVar = await call('st.variables.manage', {
         action: 'set',
         scope: 'character',
@@ -645,7 +645,7 @@ provision_vanilla_st_data(
     assert.equal(surgicalPreset.isError, false, JSON.stringify(surgicalPreset.data));
     assert.deepEqual(surgicalPreset.data.promptPatchesApplied, ['main']);
 
-    // === J. Real ST 1.19.1 shallow:true /api/characters/all + st.character.manage(enable_card_runtime, all: true) ===
+    // === J. Real ST 1.20.1 shallow:true /api/characters/all + st.character.manage(enable_card_runtime, all: true) ===
     const statusBarCard = await call('st.card.create', {
         name: '雾港观察员',
         description: '携带原生状态栏正则的测试角色。',
@@ -663,7 +663,7 @@ provision_vanilla_st_data(
     const regexCardAvatar = statusBarCard.data.avatar;
     assert.equal(regexCardAvatar, '雾港观察员.png');
 
-    // Verify real ST 1.19.1 /api/characters/all returns shallow:true stripped entries
+    // Verify real ST 1.20.1 /api/characters/all returns shallow:true stripped entries
     const csrfRes = await fetch(`${baseUrl}/csrf-token`);
     assert.equal(csrfRes.ok, true);
     const { token: csrfToken } = await csrfRes.json();
@@ -683,7 +683,7 @@ provision_vanilla_st_data(
     const allCharsPayload = await allCharsRes.json();
     const shallowRegexCard = allCharsPayload.find((c) => c.avatar === regexCardAvatar);
     assert.ok(shallowRegexCard, 'Newly created regex card must appear in /api/characters/all');
-    assert.equal(shallowRegexCard.shallow, true, 'Real ST 1.19.1 /api/characters/all must return shallow:true');
+    assert.equal(shallowRegexCard.shallow, true, 'Real ST 1.20.1 /api/characters/all must return shallow:true');
     assert.equal(shallowRegexCard.data?.extensions?.regex_scripts, undefined, 'Real ST shallow entry strips regex_scripts');
 
     // Clear character_allowed_regex in real ST so enable_card_runtime(all: true) must re-authorize from scratch
@@ -736,7 +736,7 @@ provision_vanilla_st_data(
         'Plain text card must not be persisted in character_allowed_regex',
     );
 
-    // === K. Phase 1 Real ST 1.19.1 E2E: 6-plane state radar, scriptCarriers, lossless tuple script patch + chat bookmark preservation, chat switch & reload-rev ===
+    // === K. Phase 1 Real ST 1.20.1 E2E: 6-plane state radar, scriptCarriers, lossless tuple script patch + chat bookmark preservation, chat switch & reload-rev ===
     const { buildAuthoredCardPng } = await import('../../dist/st/card-authoring.js');
     const longWorkshopCode = `// ST创意工坊真机测试脚本\nconst tag = "ST创意工坊面板";\n${'/* body */\n'.repeat(2000)}`;
     const workshopCardV2 = {
@@ -846,7 +846,7 @@ provision_vanilla_st_data(
         `Expected workshop card in scriptCarriers: ${JSON.stringify(extRegWithCarriers.data.scriptCarriers)}`,
     );
 
-    // 3. st.character.update(characterScriptPatch) disables ST创意工坊 on live ST 1.19.1, preserving 2D tuple, long content, variables, and richChatStem bookmark
+    // 3. st.character.update(characterScriptPatch) disables ST创意工坊 on live ST 1.20.1, preserving 2D tuple, long content, variables, and richChatStem bookmark
     const revBefore = JSON.parse(await fs.readFile(path.join(logsDir, 'mcp-reload-rev.json'), 'utf8')).rev;
     const patchRes = await call('st.character.update', {
         avatar: workshopAvatar,
@@ -902,4 +902,56 @@ provision_vanilla_st_data(
     assert.equal(liveStats.schema, 'nora-mcp-stats/2');
     assert.ok(liveStats.stateSearchCount >= 2, `Expected stateSearchCount >= 2: ${JSON.stringify(liveStats)}`);
     assert.ok(liveStats.configHelpSuccess >= 4, `Expected configHelpSuccess >= 4: ${JSON.stringify(liveStats)}`);
+
+    // === L. ST 1.20.1 US-002 E2E: three-state worldbook characterFilter, customCssEnabled lossless toggle, & vectors.llamacpp_model ===
+    const filteredEntry = await call('st.worldbook.entry', {
+        action: 'upsert',
+        book: '新港灯塔档案',
+        comment: '马甲限定暗语',
+        key: ['暗语'],
+        content: '只有测绘员马甲在沈明澜对话中可见。',
+        characterFilter: [
+            { type: 'character', name: '沈明澜改.png', state: 'oneOf' },
+            { type: 'persona', name: 'user-default.png', state: 'required' },
+            { type: 'tag', name: 'tag-spoiler', state: 'excluded' },
+        ],
+    });
+    assert.equal(filteredEntry.isError, false, JSON.stringify(filteredEntry.data));
+    assert.deepEqual(filteredEntry.data.entry.characterFilter, [
+        { type: 'character', name: '沈明澜改', state: 'oneOf' },
+        { type: 'persona', name: 'user-default.png', state: 'required' },
+        { type: 'tag', name: 'tag-spoiler', state: 'excluded' },
+    ]);
+
+    const wbEntriesView = await call('st.worldbook.inspect', {
+        book: '新港灯塔档案',
+        entriesOnly: true,
+        uid: filteredEntry.data.uid,
+    });
+    assert.equal(wbEntriesView.isError, false, JSON.stringify(wbEntriesView.data));
+    assert.deepEqual(wbEntriesView.data.entries[0].characterFilter, [
+        { type: 'character', name: '沈明澜改', state: 'oneOf' },
+        { type: 'persona', name: 'user-default.png', state: 'required' },
+        { type: 'tag', name: 'tag-spoiler', state: 'excluded' },
+    ]);
+
+    const cssSave = await call('st.appearance.update', {
+        customCss: '/* nora 1.20.1 css */',
+        customCssEnabled: false,
+    });
+    assert.equal(cssSave.isError, false, JSON.stringify(cssSave.data));
+    assert.equal(cssSave.data.changes.custom_css_enabled?.after, false);
+    const cssReadback = await call('st.appearance.get', { full: true });
+    assert.equal(cssReadback.isError, false, JSON.stringify(cssReadback.data));
+    assert.equal(cssReadback.data.appearance.custom_css_enabled, false);
+    assert.equal(cssReadback.data.appearance.custom_css, '/* nora 1.20.1 css */');
+
+    const vecLlamacpp = await call('st.vectors.manage', {
+        action: 'update_settings',
+        patch: { llamacpp_model: 'bge-m3-live' },
+    });
+    assert.equal(vecLlamacpp.isError, false, JSON.stringify(vecLlamacpp.data));
+    const vecReadback = await call('st.vectors.manage', { action: 'get_settings' });
+    assert.equal(vecReadback.isError, false, JSON.stringify(vecReadback.data));
+    assert.equal(vecReadback.data.settings.llamacpp_model, 'bge-m3-live');
 });
