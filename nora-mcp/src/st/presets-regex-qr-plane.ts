@@ -1535,6 +1535,22 @@ export class StPresetsRegexQrPlane {
         l1Result.promptDirectory = enabledOnlyObjDiag.promptDirectory;
       }
 
+      const compactExtensionsSummary = () => {
+        if (!isRecord(l1Result.extensionsSummary)) return;
+        const extSum = l1Result.extensionsSummary;
+        if (isRecord(extSum.tavernHelperScripts) && Array.isArray(extSum.tavernHelperScripts.scripts)) {
+          extSum.tavernHelperScripts.scripts = (extSum.tavernHelperScripts.scripts as Array<Record<string, unknown>>)
+            .slice(0, 8)
+            .map(({ preview: _p, ...rest }) => rest);
+        }
+        if (isRecord(extSum.regexScripts) && Array.isArray(extSum.regexScripts.scripts)) {
+          const allRegexSummaries = extSum.regexScripts.scripts as Array<Record<string, unknown>>;
+          const heavy = allRegexSummaries.filter((item) => item.isHeavyFrontendHtml === true);
+          const others = allRegexSummaries.filter((item) => item.isHeavyFrontendHtml !== true);
+          extSum.regexScripts.scripts = [...heavy, ...others].slice(0, 8);
+        }
+      };
+
       // Pass 4: Compact single-line format keeping ALL items (up to 400) WITH enabled-block previews (26 chars)
       if (measureJsonChars(l1Result) > maxBudget) {
         const compactWithPreviewDiag = buildPresetL1Diagnostics(sanitizedObj, {
@@ -1548,6 +1564,11 @@ export class StPresetsRegexQrPlane {
         l1Result.promptDirectoryFormat = "+/- identifier|name|role?(if!=system)|chars|preview?(if enabled)";
         if (measureJsonChars(l1Result) > maxBudget) {
           foldPresetToRemainingBudget();
+        }
+        // Deduplicate verbose extensionsSummary script/regex objects (already listed in presetScriptDirectory/presetRegexDirectory)
+        // before ever dropping enabled-block previews in Pass 5
+        if (measureJsonChars(l1Result) > maxBudget) {
+          compactExtensionsSummary();
         }
       }
 
@@ -1565,15 +1586,7 @@ export class StPresetsRegexQrPlane {
           foldPresetToRemainingBudget();
         }
       }
-      // Pass 6: Only if even compact-line + folded preset still exceeds maxBudget (e.g. tiny custom maxChars), trim script previews or slice directory
-      if (measureJsonChars(l1Result) > maxBudget && isRecord(l1Result.extensionsSummary)) {
-        const extSum = l1Result.extensionsSummary;
-        if (isRecord(extSum.tavernHelperScripts) && Array.isArray(extSum.tavernHelperScripts.scripts)) {
-          extSum.tavernHelperScripts.scripts = (extSum.tavernHelperScripts.scripts as Array<Record<string, unknown>>)
-            .slice(0, 8)
-            .map(({ preview: _p, ...rest }) => rest);
-        }
-      }
+      // Pass 6: Only if even compact-line + folded preset still exceeds maxBudget (e.g. tiny custom maxChars), slice directory
       if (measureJsonChars(l1Result) > maxBudget && Array.isArray(l1Result.promptDirectory)) {
         const dir = l1Result.promptDirectory as unknown[];
         let keep = dir.length;

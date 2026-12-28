@@ -80,7 +80,7 @@ test('US-003 Scene 3.1b: 120-block (45 enabled) & 240-block (65 enabled) megapre
     const oaiDir = path.join(userDataRoot, 'OpenAI Settings');
     await fs.mkdir(oaiDir, { recursive: true });
 
-    const makeMegaPreset = (totalBlocks, enabledCount) => {
+    const makeMegaPreset = (totalBlocks, enabledCount, { regexCount = 6, scriptCount = 0 } = {}) => {
         const prompts = Array.from({ length: totalBlocks }, (_, i) => ({
             identifier: `blk_${String(i).padStart(3, '0')}`,
             name: `社区模块_${i}`,
@@ -89,6 +89,24 @@ test('US-003 Scene 3.1b: 120-block (45 enabled) & 240-block (65 enabled) megapre
                 ? '核心世界观|禁止输出\n保持沉浸式文风与角色一致性。' + '详细规则段落。'.repeat(20)
                 : `正文标记_${i}：严格遵守叙事节奏与状态栏格式。` + '扩展设定说明。'.repeat(25),
         }));
+        const regexScripts = Array.from({ length: regexCount }, (_, idx) => ({
+            id: `rx-uuid-0000-0000-0000-${String(idx).padStart(12, '0')}`,
+            scriptName: idx < 2 ? `重前端状态栏与交互界面美化_${idx}` : `正文排版与思考链清理正则规则_${idx}`,
+            findRegex: `/<tag${idx}>/g`,
+            replaceString: idx < 2
+                ? `<div class="ui-panel"><style>.ui-panel{color:#fff}</style>${'x'.repeat(2200)}</div>`
+                : `<div>ok_${idx}</div>`,
+            disabled: false,
+            placement: [2],
+        }));
+        const tavernHelperScripts = scriptCount > 0
+            ? Array.from({ length: scriptCount }, (_, idx) => ({
+                id: `th-uuid-0000-0000-0000-${String(idx).padStart(12, '0')}`,
+                name: `酒馆助手扩展交互脚本_${idx}`,
+                enabled: idx % 2 === 0,
+                content: `// helper script ${idx}\nconsole.log(${idx});\n` + '/* pad */'.repeat(20),
+            }))
+            : [];
         return {
             temperature: 0.9,
             top_p: 0.95,
@@ -101,21 +119,15 @@ test('US-003 Scene 3.1b: 120-block (45 enabled) & 240-block (65 enabled) megapre
                 order: prompts.map((p, idx) => ({ identifier: p.identifier, enabled: idx < enabledCount })),
             }],
             extensions: {
-                regex_scripts: Array.from({ length: 6 }, (_, idx) => ({
-                    id: `rx_${idx}`,
-                    scriptName: `美化规则_${idx}`,
-                    findRegex: `/<tag${idx}>/g`,
-                    replaceString: `<div>ok_${idx}</div>`,
-                    disabled: false,
-                    placement: [2],
-                })),
+                regex_scripts: regexScripts,
+                ...(tavernHelperScripts.length > 0 ? { tavern_helper: { scripts: tavernHelperScripts } } : {}),
                 SPreset: { enabled: true, extraBlob: 'X'.repeat(8000) },
             },
         };
     };
 
     const preset120 = makeMegaPreset(120, 45);
-    const preset240 = makeMegaPreset(240, 65);
+    const preset240 = makeMegaPreset(240, 65, { regexCount: 55, scriptCount: 20 });
     await fs.writeFile(path.join(oaiDir, 'Community120.json'), JSON.stringify(preset120));
     await fs.writeFile(path.join(oaiDir, 'Community240.json'), JSON.stringify(preset240));
 
@@ -183,10 +195,19 @@ test('US-003 Scene 3.1b: 120-block (45 enabled) & 240-block (65 enabled) megapre
     const l1_120 = await plane.inspectPreset({ name: 'Community120', apiId: 'openai' });
     assertAllEnabledHavePreview(l1_120, 120, 45, 'Community120');
 
-    // 240-block (65 enabled) default L1 -> compact lines WITH enabled previews
+    // 240-block (65 enabled) + 55 regex_scripts + 20 tavern_helper scripts default L1 -> compact lines WITH enabled previews
     const l1_240 = await plane.inspectPreset({ name: 'Community240', apiId: 'openai' });
     assertAllEnabledHavePreview(l1_240, 240, 65, 'Community240');
     assert.equal(l1_240.promptDirectoryFormat, '+/- identifier|name|role?(if!=system)|chars|preview?(if enabled)');
+    assert.equal(l1_240.omittedPromptDirectoryCount, undefined);
+    assert.equal(l1_240.presetRegexDirectory.length, 55);
+    assert.equal(l1_240.presetScriptDirectory.length, 20);
+    assert.equal(l1_240.extensionsSummary.regexScripts.count, 55);
+    assert.equal(l1_240.extensionsSummary.tavernHelperScripts.count, 20);
+    assert.ok(l1_240.extensionsSummary.regexScripts.scripts.length <= 8);
+    assert.ok(l1_240.extensionsSummary.regexScripts.scripts.some((r) => r.id === 'rx-uuid-0000-0000-0000-000000000000' && r.isHeavyFrontendHtml === true));
+    assert.ok(l1_240.extensionsSummary.regexScripts.scripts.some((r) => r.id === 'rx-uuid-0000-0000-0000-000000000001' && r.isHeavyFrontendHtml === true));
+    assert.ok(l1_240.extensionsSummary.tavernHelperScripts.scripts.length <= 8);
 
     // Extreme small custom maxChars (2000) still honors budget via final omitPreview fallback
     const extreme = await plane.inspectPreset({ name: 'Community240', apiId: 'openai', maxChars: 2000 });
