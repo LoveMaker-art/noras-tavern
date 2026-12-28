@@ -1,4 +1,4 @@
-# 20：Advanced Preset 与花瓣预设 Petals v7 深度机制（ST 1.19.1）
+# 20：Advanced Preset 与花瓣预设 Petals v7 深度机制（ST 1.20.1）
 
 > **定位与职责**：本篇唯一承载云端第 3 个预装保留基线扩展 **`Advanced Preset`（`1.13.0`，MIT）** 与内置 **`花瓣预设 Petals`（`7.13.0`，CC0 1.0）** 的 7 层完整机制事实：Freesia / Petals 双角色内核与载体合并公式（含**四大互斥组显式置 `false` 硬规则**）、10 套推荐配置档与 Gemini / `custom` 反代排障、写作三模式（扩写/续写/扩写后续写）与防抢话、6 套文风与节奏防油腻、写作参数 `params` 与 5 大输出结构开关、4 种工作流与输入框 5 快捷图标/`@Freesia` 记忆/`#支线` 平行故事线与变量冻结、以及省 Token / 粘性缓存 / 我的模组 6 锚点 / 多模型与多模态边界。
 
@@ -63,8 +63,8 @@
 | **`deepseek-tool`** | DeepSeek 经中转站 / 平台默认线路 / `custom` 兼容源（云端新机默认） | `transport: "tool-single"`，`reasoning_effort: "auto"`，`show_thoughts: false` |
 | **`deepseek-prefill`** | 仅限 DeepSeek 官方直连 API（支持预填充） | `transport: "prefill"`，`reasoning_effort: "auto"`，`show_thoughts: false` |
 | **`deepseek-claude-legacy`** | Claude 4.5 及之前版本 | `transport: "prefill"`，`reasoning_effort: "auto"`，`show_thoughts: false` |
-| **`claude-4-6-5`** | Claude 4.6 至 Claude 5 | `transport: "plaintext"`，`reasoning_effort: "auto"`，`show_thoughts: true` |
-| **`claude-5-5-plus`** | Claude 5.5 及之后版本（原生推理） | `transport: "tool-single"`，`parallelTools: true`，`forceTool: false`，`reasoning_effort: "low"`，`show_thoughts: true`，`modules: { "content-policy": true, "native-reasoning": true }` |
+| **`claude-4-6-5`** | Claude 4.6 至 Claude 5（含 Claude Opus 4.7 / 4.8） | `transport: "plaintext"`，`reasoning_effort: "auto"`，`show_thoughts: true` |
+| **`claude-5-5-plus`** | Claude 5.5 及之后版本（含 Claude Fable 5.x，原生推理） | `transport: "tool-single"`，`parallelTools: true`，`forceTool: false`，`reasoning_effort: "low"`，`show_thoughts: true`，`modules: { "content-policy": true, "native-reasoning": true }` |
 | **`gemini`** | 请求实际到达 **Vertex AI** 的 Gemini（与前端选何反代无关） | `transport: "tool-single"`，`sendThoughtSignature: "vertex"`，`parallelTools: true`，`syntheticTurn: "init-skip-thought"`，`use_sysprompt: false`，`modules: { "skip-thought": true }` |
 | **`gemini-aistudio`** | 请求实际到达 **AI Studio** 的 Gemini | 同上，但 `sendThoughtSignature: "aistudio"` |
 | **`gemini-other`** | 不确定底层渠道或拒绝签名的 Gemini 中转 | 同上，但**不发送** `sendThoughtSignature` |

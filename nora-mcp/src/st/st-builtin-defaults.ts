@@ -4,7 +4,7 @@ import type { PresetApiId } from "./presets-regex-qr-plane.js";
 import { isRecord } from "./st-helpers.js";
 
 /**
- * Single source of truth for SillyTavern 1.19.1 built-in settings defaults,
+ * Single source of truth for SillyTavern 1.20.1 built-in settings defaults,
  * explicit typed Zod schemas, and unknown-key validators across all 7 built-in
  * settings tools:
  *   1. st.summarize.manage   (extension_settings.memory)
@@ -15,7 +15,7 @@ import { isRecord } from "./st-helpers.js";
  *   6. st.theme.manage       (themes/*.json)
  *   7. st.preset.save        (presets across 8 apiId categories)
  *
- * All default keys are reconciled against the locked upstream ST 1.19.1 tarball
+ * All default keys are reconciled against the locked upstream ST 1.20.1 tarball
  * in `nora-mcp/tests/st-builtin-typed-defaults.test.mjs`.
  */
 
@@ -161,6 +161,7 @@ export const ST_VECTORS_DEFAULT_SETTINGS = {
   cohere_model: "embed-english-v3.0",
   ollama_model: "mxbai-embed-large",
   ollama_keep: false,
+  llamacpp_model: "",
   vllm_model: "",
   webllm_model: "",
   google_model: "text-embedding-005",
@@ -222,6 +223,7 @@ export const stVectorsPatchSchema = z.object({
   cohere_model: z.string().max(200).optional(),
   ollama_model: z.string().max(200).optional(),
   ollama_keep: z.boolean().optional(),
+  llamacpp_model: z.string().max(200).optional(),
   vllm_model: z.string().max(200).optional(),
   webllm_model: z.string().max(200).optional(),
   google_model: z.string().max(200).optional(),
@@ -825,7 +827,7 @@ export function validateThemePayload(theme: Record<string, unknown>): void {
 }
 
 // ============================================================================
-// 7. Presets (8 apiId categories) — ST 1.19.1 openai.js & default/content/presets/*
+// 7. Presets (8 apiId categories) — ST 1.20.1 openai.js & default/content/presets/*
 // ============================================================================
 
 export const ST_PRESET_ALLOWED_KEYS_BY_API: Record<PresetApiId, readonly string[]> = Object.freeze({
@@ -843,6 +845,7 @@ export const ST_PRESET_ALLOWED_KEYS_BY_API: Record<PresetApiId, readonly string[
     "group_models",
     "sort_models",
     "openai_model",
+    "openai_token_limit_parameter",
     "claude_model",
     "openrouter_model",
     "openrouter_use_fallback",
@@ -1005,6 +1008,8 @@ export const ST_PRESET_ALLOWED_KEYS_BY_API: Record<PresetApiId, readonly string[
     "typical_p",
     "xtc_probability",
     "xtc_threshold",
+    "adaptive_target",
+    "adaptive_decay",
     "extensions",
   ]),
   novel: Object.freeze([
@@ -1130,7 +1135,7 @@ const presetPostProcessingEnum = z.enum([
 ]);
 
 /**
- * Strongly typed preset patch schema covering common fields across all 8 ST 1.19.1
+ * Strongly typed preset patch schema covering common fields across all 8 ST 1.20.1
  * preset categories. Per-apiId exact key validation is enforced in `validatePresetPayload()`.
  */
 export const stPresetPatchSchema = z.object({
@@ -1148,6 +1153,9 @@ export const stPresetPatchSchema = z.object({
   presence_penalty: z.number().min(-2).max(2).optional(),
   openai_max_tokens: z.number().int().min(1).max(128000).optional(),
   openai_max_context: z.number().int().min(512).max(2000000).optional(),
+  openai_token_limit_parameter: z.enum(["auto", "max_tokens", "max_completion_tokens"]).optional(),
+  group_models: z.boolean().optional(),
+  sort_models: z.string().max(40).optional(),
   max_tokens: z.number().int().min(1).max(128000).optional(),
   max_context: z.number().int().min(1).max(2000000).optional(),
   max_length: z.number().int().min(1).max(2000000).optional(),
@@ -1198,6 +1206,8 @@ export const stPresetPatchSchema = z.object({
   add_bos_token: z.boolean().optional(),
   ban_eos_token: z.boolean().optional(),
   skip_special_tokens: z.boolean().optional(),
+  adaptive_target: z.number().optional(),
+  adaptive_decay: z.number().optional(),
   // Instruct
   input_sequence: z.string().max(2000).optional(),
   input_suffix: z.string().max(2000).optional(),

@@ -25,12 +25,14 @@ import {
   inspectCardRuntimeReadiness,
   isHeavyFrontendRegexScript,
   isRecord,
+  normalizeWorldbookCharacterFilter,
   readStSettings,
   resolveCharacterAvatar,
   resolvePreservedChatBookmark,
   resolveSnapshotStateRoot,
   saveStSettings,
   stripSensitiveFields,
+  type WorldbookCharacterFilterInput,
 } from "./st-helpers.js";
 
 const MAX_WORLDBOOK_IMPORT_BYTES = 10 * 1024 * 1024;
@@ -173,6 +175,7 @@ export interface WorldbookEntryInput {
   delay?: number;
   probability?: number;
   useProbability?: boolean;
+  characterFilter?: WorldbookCharacterFilterInput;
 }
 
 function defaultWorldbookEntry(uid: number): Record<string, unknown> {
@@ -237,6 +240,9 @@ function mergeWorldbookEntryFields(
   if (input.delay !== undefined) next.delay = input.delay;
   if (input.probability !== undefined) next.probability = input.probability;
   if (input.useProbability !== undefined) next.useProbability = input.useProbability;
+  if (input.characterFilter !== undefined) {
+    next.characterFilter = normalizeWorldbookCharacterFilter(input.characterFilter);
+  }
   return next;
 }
 
@@ -246,7 +252,11 @@ function normalizeEntriesObject(input: unknown): Record<string, Record<string, u
     input.forEach((item, index) => {
       if (!isRecord(item)) return;
       const uid = typeof item.uid === "number" && Number.isInteger(item.uid) && item.uid >= 0 ? item.uid : index;
-      result[String(uid)] = { ...defaultWorldbookEntry(uid), ...item, uid };
+      const normalized: Record<string, unknown> = { ...defaultWorldbookEntry(uid), ...item, uid };
+      if (item.characterFilter !== undefined) {
+        normalized.characterFilter = normalizeWorldbookCharacterFilter(item.characterFilter);
+      }
+      result[String(uid)] = normalized;
     });
     return result;
   }
@@ -257,7 +267,11 @@ function normalizeEntriesObject(input: unknown): Record<string, Record<string, u
       const uid = typeof item.uid === "number" && Number.isInteger(item.uid) && item.uid >= 0
         ? item.uid
         : (Number.isInteger(numeric) && numeric >= 0 ? numeric : Object.keys(result).length);
-      result[String(uid)] = { ...defaultWorldbookEntry(uid), ...item, uid };
+      const normalized: Record<string, unknown> = { ...defaultWorldbookEntry(uid), ...item, uid };
+      if (item.characterFilter !== undefined) {
+        normalized.characterFilter = normalizeWorldbookCharacterFilter(item.characterFilter);
+      }
+      result[String(uid)] = normalized;
     }
   }
   return result;

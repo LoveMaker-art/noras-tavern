@@ -45,7 +45,7 @@ exports.Client = class {{
     if (req.name !== 'nora.status') throw Error('Maintenance must only call nora.status');
     return {{content: [{{type: 'text', text: JSON.stringify({{
       ok: true, vanillaStVerified: true, instanceMatches: true,
-      userDataRoot: {json.dumps(target_root)}, pkgVersion: '1.19.1'
+      userDataRoot: {json.dumps(target_root)}, pkgVersion: '1.20.1'
     }})}}]}};
   }}
   async close() {{ require('node:fs').writeFileSync(process.env.PROBE_CLOSE_PATH, 'closed'); }}
@@ -62,7 +62,7 @@ exports.Client = class {{
         class VersionHandler(BaseHTTPRequestHandler):
             def do_GET(self):
                 requests.append(self.path)
-                data = json.dumps({'pkgVersion': '1.19.1', 'gitBranch': 'release'}).encode()
+                data = json.dumps({'pkgVersion': '1.20.1', 'gitBranch': 'release'}).encode()
                 self.send_response(200)
                 self.send_header('Content-Type', 'application/json')
                 self.send_header('Content-Length', str(len(data)))

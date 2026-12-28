@@ -1,6 +1,6 @@
 # st-mcp 0.4.0（兼容包名 `nora-mcp`）
 
-面向官方原版 SillyTavern `1.19.1` 的 **53 工具正交自描述**受控 stdio→回环 HTTP MCP 控制面。逻辑与运行身份统一为 `st-mcp`，同时保留 `nora-mcp` bin 别名与 `NORA_MCP_*` 环境变量平滑回退；全部 1.x 旧工具与 `legacy` 运行分支已按 [ADR 0024](../docs/adr/0024-nora-five-module-architecture-overhaul-and-edge-reload-pill.md) 彻底清零。
+面向官方原版 SillyTavern `1.20.1` 的 **53 工具正交自描述**受控 stdio→回环 HTTP MCP 控制面。逻辑与运行身份统一为 `st-mcp`，同时保留 `nora-mcp` bin 别名与 `NORA_MCP_*` 环境变量平滑回退；全部 1.x 旧工具与 `legacy` 运行分支已按 [ADR 0024](../docs/adr/0024-nora-five-module-architecture-overhaul-and-edge-reload-pill.md) 彻底清零，`1.20.1` 强类型与控制面对账见 [ADR 0027](../docs/adr/0027-upgrade-vanilla-st-1-20-1-and-three-state-worldbook-filter.md)。
 
 公开能力与安全边界见 [Nora 运行边界](../docs/product/nora.md#authorized-management) 与 [插件与扩展边界](../docs/product/nora.md#plugins)；实际实例可用工具清单始终以运行时 `tools/list` 为准。
 
@@ -8,11 +8,11 @@
 
 | 领域 | 正交工具集合与核心能力 |
 | --- | --- |
-| 实例、人设与遥测 | `nora.status`（核验原版 ST `1.19.1` 实例状态与 `livewareUrl`）、`nora.persona.soul`（`read`/`update` 受控维护 `SOUL.md`）、`nora.telemetry.manage`（纯数字匿名留存统计查看与开关） |
+| 实例、人设与遥测 | `nora.status`（核验原版 ST `1.20.1` 实例状态与 `livewareUrl`）、`nora.persona.soul`（`read`/`update` 受控维护 `SOUL.md`）、`nora.telemetry.manage`（纯数字匿名留存统计查看与开关） |
 | 角色卡、找卡与导玩 | `st.play.snapshot`（一步 `<= 12,000` 字五载体导玩与排障快照，附结构化 `suggestedAction` 与 `all: true` 多卡概览）、`st.card.create`（一步原子建卡、可选零插件 `<StatusData>` 状态栏与锁卡 `userPersona`）、`st.card.preflight`（附 `suggestedAction`）、`st.card.public`（`search`/`fetch`）、`st.character.{list,inspect,import,update,manage}`（`update` 支持无损 `characterScriptPatch` / `characterRegexPatch`、`extensions` 同名子键安全合并与 `chat` 主存档书签自动保活；`manage` 覆盖 `create`/`rename`/`duplicate`/`edit_avatar`/`favorite`/`enable_card_runtime(all:true)`/`delete`/`export`/`chats`） |
-| 世界书与标签 | `st.worldbook.{list,inspect,manage,entry,settings}`（覆盖建书/改名/复制/导出/删除/条目增删改，`settings` 含 `get`/`update`/`set_global`/`mvu_settings`/`mvu_entries`）、`st.tag.manage`（`list`/`create`/`update`/`delete`/`assign`/`unassign`/`set_favorite`） |
-| 预设、主题与外观 | `st.preset.{list,inspect,save,manage}`（`save` 返回 `{ before, after }` `changes` 并支持 `basePresetName`/`promptPatches`/`presetRegexPatch`/`presetScriptPatch`/`removeExtensionKeys`；`manage` 合并 `apply`/`restore`/`export`/`rename`/`delete`）、`st.appearance.{get,update}`（`update` 返回 `{ before, after }` `changes`）、`st.theme.manage`、`st.background.manage`、`st.advanced_ui.manage` |
-| 连接配置与读聊／群聊 | `st.connection.{get,configure,profile_manage}`（`get` 内含脱敏 `secretHandles`、`connectionProfiles` 及服务端内存零明文 `includeModels`/`probe`/`testGenerate`；`configure` 8 秒探测与默认 `preset` 留空；`profile_manage` 支持 `switch`/`upsert`/`delete`）、`st.chat.{read_recent,search,authors_note,manage}`（`manage` 合并 `recent`/`switch`（切换绑定角色默认主存档书签，缺省自动选取最丰富历史 `.jsonl`）/`bookmarks_list`/`bookmarks_create`/`import`/`rename`/`export`/`delete`/`delete_tail`）、`st.group.manage` |
+| 世界书与标签 | `st.worldbook.{list,inspect,manage,entry,settings}`（覆盖建书/改名/复制/导出/删除/条目增删改，全链路支持 ST `1.20.1` 三态 `characterFilter`（角色/标签/玩家马甲 × `oneOf`/`required`/`excluded`，自动兼容旧 `1.19` 对象归一化）与 `entriesOnly` 非空透出；`settings` 含 `get`/`update`/`set_global`/`mvu_settings`/`mvu_entries`）、`st.tag.manage`（`list`/`create`/`update`/`delete`/`assign`/`unassign`/`set_favorite`） |
+| 预设、主题与外观 | `st.preset.{list,inspect,save,manage}`（`save` 返回 `{ before, after }` `changes` 并支持 `basePresetName`/`promptPatches`/`presetRegexPatch`/`presetScriptPatch`/`removeExtensionKeys` 及 `1.20.1` `openai_token_limit_parameter` / `group_models` / `sort_models` / `adaptive_target` / `adaptive_decay`；`manage` 合并 `apply`/`restore`/`export`/`rename`/`delete`）、`st.appearance.{get,update}`（`update` 支持无损 `customCssEnabled` 开关并返回 `{ before, after }` `changes`）、`st.theme.manage`、`st.background.manage`、`st.advanced_ui.manage` |
+| 连接配置与读聊／群聊 | `st.connection.{get,configure,profile_manage}`（`get` 内含脱敏 `secretHandles`、`connectionProfiles` 及服务端内存零明文 `includeModels`/`probe`/`testGenerate`，兼容 `1.20.1` `custom-connection` 快照与跨分类密钥引用；`configure` 8 秒探测、清理残留 `custom_provider_state.active`、默认 `preset` 留空与 `claude-fable` 花瓣对齐；`profile_manage` 支持 `switch`/`upsert`/`delete`）、`st.chat.{read_recent,search,authors_note,manage}`（`manage` 合并 `recent`/`switch`（切换绑定角色默认主存档书签，缺省自动选取最丰富历史 `.jsonl`）/`bookmarks_list`/`bookmarks_create`/`import`/`rename`/`export`/`delete`/`delete_tail`）、`st.group.manage` |
 | 扩展、正则、快捷回复与媒体 | `st.extension.{registry,manage}`（`registry` 合并服务端插件清单并附三层有界 `scriptCarriers`：全局/激活预设/角色卡活跃脚本与正则载体；`manage` 覆盖 `install`/`set_enabled`/`update`/`uninstall`/`git_version`/`git_branches`/`git_switch_branch`/`settings_get`/`settings_update`）、`st.regex.{registry,manage}`、`st.quick_reply.manage`、`st.user_persona.manage`、`st.variables.manage`（支持 `$NORA_ACTIVE_API_*` 服务端免明文代填；`scope="local"` 单聊支持省略 `chatFile` 自动定位当前/最新存档，`action="get"` 同步返回最新楼层脱敏 `messageVariables` 并在 `key` 点路径未命中 `chat_metadata.variables` 时自动回退）、`st.summarize.manage`、`st.databank.manage`、`st.vectors.manage`、`st.sprites.manage`、`st.gallery.manage`、`st.assets.manage`、`st.translate.manage` |
 | 诊断、日志与快照 | `st.config.inspect`（未传 `query` 时返回脱敏 `config.yaml`；传 `query` 进入 `state-search` 模式，有界并发内存解码检索全馆 6 大闭合用户数据平面并严格跳过凭据文件，见 [ADR 0026](../docs/adr/0026-cross-plane-st-state-radar-and-graceful-gateway-drain.md)）、`st.logs.read`（读取脱敏后端日志，并经本机回环短超时可选附带边车 `/__nora_edge/generation-activity` 在途与最近 10 条生成流状态 `generationActivity`，不可达时静默置 `null`）、`st.tokenizer.count`、`st.snapshot.manage` |
 
@@ -68,4 +68,4 @@ npm --prefix nora-mcp test
 npm --prefix nora-mcp run test:integration
 ```
 
-单元测试与 stdio→HTTP 集成测试（含基于 `vanilla_st_template.py` + 锁定 ST `1.19.1` 真实进程的空白出厂基线端到端门禁）均使用隔离临时目录与本地回环端口，不触碰真实用户数据或付费模型。
+单元测试与 stdio→HTTP 集成测试（含基于 `vanilla_st_template.py` + 锁定 ST `1.20.1` 真实进程的空白出厂基线端到端门禁）均使用隔离临时目录与本地回环端口，不触碰真实用户数据或付费模型。

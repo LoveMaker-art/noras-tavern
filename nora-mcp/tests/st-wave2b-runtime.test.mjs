@@ -662,7 +662,7 @@ test('Domain 6: MCP stdio read-only policy allows read-only sub-actions and bloc
     const userDataRoot = path.join(nativeDataRoot, 'default-user');
     await fs.mkdir(userDataRoot, { recursive: true });
     await fs.mkdir(stRoot, { recursive: true });
-    await fs.writeFile(path.join(stRoot, 'package.json'), JSON.stringify({ name: 'sillytavern', version: '1.19.1' }), 'utf8');
+    await fs.writeFile(path.join(stRoot, 'package.json'), JSON.stringify({ name: 'sillytavern', version: '1.20.1' }), 'utf8');
     const configPath = path.join(tmp, 'config.yaml');
     await fs.writeFile(configPath, `dataRoot: ${nativeDataRoot}\n`, 'utf8');
 
@@ -681,7 +681,7 @@ test('Domain 6: MCP stdio read-only policy allows read-only sub-actions and bloc
         }
         if (req.url === '/version') {
             res.writeHead(200, { 'content-type': 'application/json' });
-            res.end(JSON.stringify({ pkgVersion: '1.19.1' }));
+            res.end(JSON.stringify({ pkgVersion: '1.20.1' }));
             return;
         }
         let raw = '';

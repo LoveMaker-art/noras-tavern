@@ -1,4 +1,4 @@
-# 重型 MVU 与自定义 HTML 前端 CLI 工程指南（原版 SillyTavern 1.19.1）
+# 重型 MVU 与自定义 HTML 前端 CLI 工程指南（原版 SillyTavern 1.20.1）
 
 仅用于需要第三方 **`MagVarUpdate`（MVU）** 多变量程序结算、完整自定义 HTML 阅读前端或纯离线构建交付的重型项目；日常新建角色卡（含零插件 `<StatusData>` 轻量状态栏）直接走主技能 `st.card.create` 两步快车道。
 

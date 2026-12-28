@@ -8,7 +8,7 @@
  *    `HERMES_HOME/config.yaml`. Non-ClawNest local installs or `NORA_SKIP_DEFAULT_ST_API=1`
  *    are strict no-ops.
  * 3. Seeds blank SillyTavern instances (new clones and upgraded blank beta instances)
- *    using official ST 1.19.1 `SecretManager` multi-secret format (`_migrated: []`,
+ *    using official ST 1.20.1 `SecretManager` multi-secret format (`_migrated: []`,
  *    `api_key_custom` array, `0o600` atomic write) + incremental `settings.json` merge.
  * 4. Guarantees 100% protection for veteran users with any existing Chat Completion key,
  *    `custom_url`, `reverse_proxy`, or Connection Profile — zero bytes modified, permanently
@@ -963,7 +963,7 @@ export function ensureDefaultVanillaStApi(options = {}) {
       return { status: "overridden", reason: "existing_user_config", state: overriddenState };
     }
 
-    // Blank instance or stripped platform-default clone: seed ST 1.19.1 secrets + settings + state
+    // Blank instance or stripped platform-default clone: seed ST 1.20.1 secrets + settings + state
     const reusableProfile = settingsEval.reusableDefaultProfile;
     const seededProfileId =
       typeof reusableProfile?.id === "string" && reusableProfile.id.trim()

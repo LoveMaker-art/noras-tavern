@@ -1,4 +1,4 @@
-# 11：对话总结、数据库与向量存储（ST 1.19.1）
+# 11：对话总结、数据库与向量存储（ST 1.20.1）
 
 > **定位与职责**：本篇唯一承载顶栏左 7【三个立体小方块 `fa-cubes` · `扩展程序`】下的三大内置记忆与 RAG 检索扩展——**`总结`**（Summarize）、**`数据库`**（Data Bank）与 **`向量存储`**（Vector Storage）。世界书机制详见 [10-world-info.md](10-world-info.md)。
 
@@ -68,7 +68,7 @@
 ### 3.1 `向量化源`（Embedding 后端）
 
 - **零外部密钥方案**：**`本地（Transformers）`**（本机内置向量模型）或 **`WebLLM 扩展程序`**；
-- **云端与自托管向量源**：`OpenAI`、`OpenRouter`、`SiliconFlow`、`Chutes`、`NanoGPT`、`Electron Hub`、`Cloudflare Workers AI`、`NomicAI`、以及本机 `Ollama` / `vLLM` / `llama.cpp`（需推理服务端开启 `--embedding` 标志）与 `次级向量化端点 URL`。
+- **云端与自托管向量源**：`OpenAI`、`OpenRouter`、`SiliconFlow`、`Chutes`、`NanoGPT`、`Electron Hub`、`Cloudflare Workers AI`、`NomicAI`、以及本机 `Ollama` / `vLLM` / `llama.cpp`（需推理服务端开启 `--embedding` 标志，ST `1.20.1` 起支持在 `llama.cpp` 向量源中单独指定专用模型名 `llamacpp_model`）与 `次级向量化端点 URL`。
 
 ### 3.2 核心检索参数与三大检索域
 

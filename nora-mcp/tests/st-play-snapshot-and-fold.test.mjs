@@ -207,7 +207,7 @@ test('st.character.list hydrates shallow /api/characters/all from local PNG (15 
         });
         await fs.writeFile(path.join(charsDir, '冷脸同桌.png'), pngBuf);
 
-        // Shallow /api/characters/all omits alternate_greetings and first_mes (mirrors real ST 1.19.1)
+        // Shallow /api/characters/all omits alternate_greetings and first_mes (mirrors real ST 1.20.1)
         const shallowAll = [
             {
                 avatar: '冷脸同桌.png',
@@ -552,7 +552,7 @@ test('st.play.snapshot aggregates 4 layers in one call <=12KB, <150ms, auto-reso
     ]) {
         await fs.mkdir(dir, { recursive: true });
     }
-    await fs.writeFile(path.join(stRoot, 'package.json'), JSON.stringify({ name: 'sillytavern', version: '1.19.1' }));
+    await fs.writeFile(path.join(stRoot, 'package.json'), JSON.stringify({ name: 'sillytavern', version: '1.20.1' }));
 
     const heavyCss = `<style>${'.panel { border: 1px solid #333; margin: 2px; }\n'.repeat(260)}</style>`;
     const firstMes = `${heavyCss}<div class="nav"><h1>云端备忘录导航页</h1><p>开局请翻页选路线，0/30/31号世界书为可选开关。</p></div>`;
@@ -680,7 +680,7 @@ test('st.play.snapshot aggregates 4 layers in one call <=12KB, <150ms, auto-reso
 
     const srv = http.createServer(async (req, res) => {
         res.setHeader('content-type', 'application/json');
-        if (req.url === '/version') { res.end(JSON.stringify({ pkgVersion: '1.19.1', gitBranch: 'release' })); return; }
+        if (req.url === '/version') { res.end(JSON.stringify({ pkgVersion: '1.20.1', gitBranch: 'release' })); return; }
         if (req.url === '/csrf-token') { res.end(JSON.stringify({ token: 'csrf-snap' })); return; }
         if (req.url === '/api/extensions/discover') { res.end(JSON.stringify([{ name: 'third-party/JS-Slash-Runner' }])); return; }
         const raw = await readBody(req);

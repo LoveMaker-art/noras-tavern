@@ -550,11 +550,11 @@ test('Stdio st-mcp exposes st.card.search_public & st.card.fetch_public, blocks 
     for (const dir of [userDataRoot, stRoot, logsDir, path.dirname(configPath)]) {
         await fs.mkdir(dir, { recursive: true });
     }
-    await fs.writeFile(path.join(stRoot, 'package.json'), JSON.stringify({ name: 'sillytavern', version: '1.19.1' }));
+    await fs.writeFile(path.join(stRoot, 'package.json'), JSON.stringify({ name: 'sillytavern', version: '1.20.1' }));
 
     const srv = http.createServer((req, res) => {
         res.setHeader('content-type', 'application/json');
-        if (req.url === '/version') return res.end(JSON.stringify({ pkgVersion: '1.19.1', gitBranch: 'release' }));
+        if (req.url === '/version') return res.end(JSON.stringify({ pkgVersion: '1.20.1', gitBranch: 'release' }));
         if (req.url === '/csrf-token') return res.end(JSON.stringify({ token: 'csrf-ext' }));
         res.statusCode = 404;
         res.end(JSON.stringify({ error: 'not found' }));

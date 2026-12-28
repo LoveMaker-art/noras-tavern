@@ -151,6 +151,7 @@ export interface SavePresetRequest {
     presence_penalty?: number;
     openai_max_tokens?: number;
     openai_max_context?: number;
+    openai_token_limit_parameter?: "auto" | "max_tokens" | "max_completion_tokens";
     stream_openai?: boolean;
     reasoning_effort?: string;
     show_thoughts?: boolean;
@@ -352,6 +353,7 @@ const CORE_PRESET_SETTING_KEYS = [
   "presence_penalty",
   "openai_max_context",
   "openai_max_tokens",
+  "openai_token_limit_parameter",
   "max_context_unlocked",
   "stream_openai",
   "function_calling",

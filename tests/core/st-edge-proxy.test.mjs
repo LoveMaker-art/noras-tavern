@@ -20,7 +20,7 @@ import {
   scanModulePreloads,
 } from "../../deployment/runtime/st-edge-proxy.mjs";
 
-function createFakeStTree(root, { version = "1.19.1", configYaml = null } = {}) {
+function createFakeStTree(root, { version = "1.20.1", configYaml = null } = {}) {
   const pub = path.join(root, "public");
   fs.mkdirSync(path.join(pub, "css"), { recursive: true });
   fs.mkdirSync(path.join(pub, "lib"), { recursive: true });
@@ -171,7 +171,7 @@ test("createEdgeProxyServer bundles CSS, accelerates core static assets, invalid
   let edgeServer;
   try {
     const { stRoot, configPath } = createFakeStTree(tmp, {
-      version: "1.19.1",
+      version: "1.20.1",
       configYaml: "basicAuthMode: false\nenableUserAccounts: false\n",
     });
     const telemetryLogPath = path.join(tmp, "logs", "edge-telemetry.jsonl");
@@ -185,7 +185,7 @@ test("createEdgeProxyServer bundles CSS, accelerates core static assets, invalid
     const rootRes = await httpRequest({ port: edgePort, reqPath: "/?_lw=1", headers: { "Accept-Encoding": "br, gzip" } });
     assert.equal(rootRes.status, 200);
     assert.equal(rootRes.headers["content-encoding"], "br");
-    assert.match(String(rootRes.headers["set-cookie"] || ""), /nora_st_ver=1\.19\.1/);
+    assert.match(String(rootRes.headers["set-cookie"] || ""), /nora_st_ver=1\.20\.1/);
     assert.equal(rootRes.headers["clear-site-data"], undefined);
     const html = zlib.brotliDecompressSync(rootRes.body).toString("utf8");
     assert.ok(edge.bundle.bootCssPath);
@@ -205,7 +205,7 @@ test("createEdgeProxyServer bundles CSS, accelerates core static assets, invalid
     });
     assert.equal(upgradeRes.status, 200);
     assert.equal(upgradeRes.headers["clear-site-data"], '"cache"');
-    assert.match(String(upgradeRes.headers["set-cookie"] || ""), /nora_st_ver=1\.19\.1/);
+    assert.match(String(upgradeRes.headers["set-cookie"] || ""), /nora_st_ver=1\.20\.1/);
 
     // 3. Boot CSS served immutable + Brotli with inlined @import and rewritten urls
     const cssRes = await httpRequest({
@@ -363,7 +363,7 @@ test("buildEdgeBundle bundles classic lib/*.js into one immutable script, preser
     const port = edgeServer.address().port;
 
     assert.equal(bundle.bundledLibsCount, 2);
-    assert.match(bundle.bootLibsPath, /^\/__nora_edge\/libs\.1\.19\.1\.[a-f0-9]{12}\.js$/);
+    assert.match(bundle.bootLibsPath, /^\/__nora_edge\/libs\.1\.20\.1\.[a-f0-9]{12}\.js$/);
     const html = bundle.htmlVariants.raw.toString("utf8");
     assert.ok(html.includes(`<script src="${bundle.bootLibsPath}"></script>`));
     assert.ok(!html.includes(`<script src="lib/a.js"></script>`));
@@ -440,7 +440,7 @@ test("buildBootPack bundles templates, system extension manifests/html, and stat
     await new Promise((r) => edgeServer.listen(0, "127.0.0.1", r));
     const port = edgeServer.address().port;
 
-    assert.match(bundle.bootPackPath, /^\/__nora_edge\/boot-pack\.1\.19\.1\.[a-f0-9]{12}\.json$/);
+    assert.match(bundle.bootPackPath, /^\/__nora_edge\/boot-pack\.1\.20\.1\.[a-f0-9]{12}\.json$/);
     const res = await httpRequest({ port, reqPath: bundle.bootPackPath, headers: { "Accept-Encoding": "gzip" } });
     assert.equal(res.status, 200);
     assert.equal(res.headers["x-nora-edge"], "boot-pack");
@@ -1555,7 +1555,7 @@ test("/lib.js edge precompressed cache: single-flight upstream gzip decode, immu
   let edgeServer;
   let authServer;
   try {
-    const { stRoot } = createFakeStTree(tmp, { version: "1.19.1" });
+    const { stRoot } = createFakeStTree(tmp, { version: "1.20.1" });
     const edge = createEdgeProxyServer({ stRoot, upstreamPort });
     edgeServer = edge.server;
     await new Promise((r) => edgeServer.listen(0, "127.0.0.1", r));
@@ -1643,7 +1643,7 @@ test("third-party extension non-manifest assets hit mtime-fingerprinted ext-cach
 
   let edgeServer;
   try {
-    const { stRoot, publicRoot } = createFakeStTree(tmp, { version: "1.19.1" });
+    const { stRoot, publicRoot } = createFakeStTree(tmp, { version: "1.20.1" });
     const dataRoot = path.join(tmp, "data");
     const fooDir = path.join(dataRoot, "default-user", "extensions", "Foo");
     fs.mkdirSync(fooDir, { recursive: true });
@@ -1684,7 +1684,7 @@ test("third-party extension non-manifest assets hit mtime-fingerprinted ext-cach
     assert.equal(res1.headers.vary, "Accept-Encoding");
     assert.equal(res1.headers["content-encoding"], "br");
     assert.ok(res1.headers.etag && !res1.headers.etag.startsWith("W/"), "ext-cache must emit strong ETag");
-    assert.ok(res1.headers.etag.includes("1.19.1"));
+    assert.ok(res1.headers.etag.includes("1.20.1"));
     assert.ok(res1.headers.etag.includes(String(stat1.size)));
     assert.ok(res1.headers.etag.includes(String(Math.trunc(stat1.mtimeMs))));
     assert.equal(zlib.brotliDecompressSync(res1.body).toString("utf8"), v1Content);
@@ -1899,7 +1899,7 @@ test("US-001 startup background /lib.js prewarm populates RAM cache and silently
 
   let edgeServer;
   try {
-    const { stRoot } = createFakeStTree(tmp, { version: "1.19.1" });
+    const { stRoot } = createFakeStTree(tmp, { version: "1.20.1" });
     const edge = createEdgeProxyServer({ stRoot, upstreamPort, telemetry: false });
     assert.equal(typeof edge.prewarmLibJs, "function", "createEdgeProxyServer must expose prewarmLibJs()");
     edgeServer = edge.server;
@@ -1927,7 +1927,7 @@ test("US-001 startup background /lib.js prewarm populates RAM cache and silently
 
     // 4. End-to-end CLI startup: after waitForUpstreamReady(), proxy prewarms /lib.js automatically before any client connects
     const cliRoot = path.join(tmp, "cli-st");
-    const { stRoot: cliStRoot } = createFakeStTree(cliRoot, { version: "1.19.1" });
+    const { stRoot: cliStRoot } = createFakeStTree(cliRoot, { version: "1.20.1" });
     const hitsFile = path.join(tmp, "cli-lib-hits.txt");
     fs.writeFileSync(
       path.join(cliStRoot, "server.js"),
@@ -1939,7 +1939,7 @@ test("US-001 startup background /lib.js prewarm populates RAM cache and silently
         `const hitsFile = ${JSON.stringify(hitsFile)};`,
         "const body = '/* cli-lib */\\n' + 'x'.repeat(2048);",
         "const srv = http.createServer((req, res) => {",
-        "  if (req.url === '/version') { res.writeHead(200); res.end('1.19.1'); return; }",
+        "  if (req.url === '/version') { res.writeHead(200); res.end('1.20.1'); return; }",
         "  if (req.url === '/lib.js') { fs.appendFileSync(hitsFile, '1\\n'); res.writeHead(200, { 'Content-Type': 'application/javascript' }); res.end(body); return; }",
         "  res.writeHead(200); res.end('ok');",
         "});",
@@ -2008,7 +2008,7 @@ test("Stage 1.1 passive reload pill: /__nora_edge/rev endpoint, Set-Cookie nora_
     fs.mkdirSync(runtimeDir, { recursive: true });
     fs.mkdirSync(logsDir, { recursive: true });
     fs.mkdirSync(stDir, { recursive: true });
-    const { stRoot } = createFakeStTree(stDir, { version: "1.19.1" });
+    const { stRoot } = createFakeStTree(stDir, { version: "1.20.1" });
     const configPath = path.join(runtimeDir, "config.yaml");
     fs.writeFileSync(configPath, "basicAuthMode: false\nenableUserAccounts: false\n");
     const revFile = path.join(logsDir, "mcp-reload-rev.json");
@@ -2040,7 +2040,7 @@ test("Stage 1.1 passive reload pill: /__nora_edge/rev endpoint, Set-Cookie nora_
     const setCookies = Array.isArray(rootRes.headers["set-cookie"])
       ? rootRes.headers["set-cookie"]
       : [String(rootRes.headers["set-cookie"] || "")];
-    assert.ok(setCookies.some((c) => /nora_st_ver=1\.19\.1/.test(c)), `expected nora_st_ver cookie, got ${JSON.stringify(setCookies)}`);
+    assert.ok(setCookies.some((c) => /nora_st_ver=1\.20\.1/.test(c)), `expected nora_st_ver cookie, got ${JSON.stringify(setCookies)}`);
     assert.ok(setCookies.some((c) => /nora_mcp_rev=1700000123/.test(c)), `expected nora_mcp_rev cookie, got ${JSON.stringify(setCookies)}`);
 
     const html = rootRes.body.toString("utf8");

@@ -264,6 +264,152 @@ const SECRET_KEY_TO_SOURCE = new Map<string, string>(
   Object.values(CHAT_COMPLETION_SOURCE_CONFIG).map((cfg) => [cfg.secretKey, cfg.source]),
 );
 
+export const CUSTOM_CONNECTION_FIELDS = Object.freeze([
+  "custom_url",
+  "custom_model",
+  "custom_include_headers",
+  "custom_include_body",
+  "custom_exclude_body",
+  "custom_prompt_post_processing",
+] as const);
+
+const CUSTOM_CREDENTIAL_KEYS = new Set<string>([
+  "api_key_openai",
+  "api_key_claude",
+  "api_key_openrouter",
+  "api_key_ai21",
+  "api_key_makersuite",
+  "api_key_vertexai",
+  "api_key_mistralai",
+  "api_key_custom",
+  "api_key_cohere",
+  "api_key_perplexity",
+  "api_key_groq",
+  "api_key_chutes",
+  "api_key_electronhub",
+  "api_key_nanogpt",
+  "api_key_deepseek",
+  "api_key_aimlapi",
+  "api_key_xai",
+  "api_key_fireworks",
+  "api_key_minimax",
+  "api_key_moonshot",
+  "api_key_cometapi",
+  "api_key_azure_openai",
+  "api_key_zai",
+  "api_key_siliconflow",
+  "api_key_pollinations",
+  "api_key_workers_ai",
+]);
+
+export interface ExtractedCustomConnection {
+  snapshot: Record<string, unknown>;
+  settings: Partial<Record<(typeof CUSTOM_CONNECTION_FIELDS)[number], string>>;
+  hasAllSixFields: boolean;
+  customUrl: string;
+  customModel: string;
+  provider: Record<string, unknown> | null;
+  credential:
+    | { mode: "reference"; secretKey: string; secretId: string; endpoint: string }
+    | { mode: "legacy-custom"; secretKey: "api_key_custom"; secretId: string }
+    | null;
+}
+
+export function clearActiveCustomProviderState(oai: Record<string, unknown>): void {
+  if (isRecord(oai.custom_provider_state)) {
+    oai.custom_provider_state = {
+      ...oai.custom_provider_state,
+      active: null,
+    };
+  }
+}
+
+export function clearStaleProfileCustomConnection(profile: Record<string, unknown>): void {
+  if (!Object.prototype.hasOwnProperty.call(profile, "custom-connection")) return;
+  const cc = profile["custom-connection"];
+  const isExplicitExcluded = isRecord(cc) && cc.version === 1 && cc.excluded === true;
+  if (!isExplicitExcluded) {
+    delete profile["custom-connection"];
+  }
+}
+
+function parseCustomCredentialBinding(
+  rawCredential: unknown,
+): ExtractedCustomConnection["credential"] {
+  if (!isRecord(rawCredential)) return null;
+  if (
+    rawCredential.mode === "reference"
+    && typeof rawCredential.key === "string"
+    && CUSTOM_CREDENTIAL_KEYS.has(rawCredential.key.trim())
+    && typeof rawCredential.id === "string"
+    && rawCredential.id.trim()
+  ) {
+    return {
+      mode: "reference",
+      secretKey: rawCredential.key.trim(),
+      secretId: rawCredential.id.trim(),
+      endpoint: typeof rawCredential.endpoint === "string" ? rawCredential.endpoint.trim() : "",
+    };
+  }
+  if (
+    rawCredential.mode === "legacy-custom"
+    && typeof rawCredential.id === "string"
+    && rawCredential.id.trim()
+  ) {
+    return {
+      mode: "legacy-custom",
+      secretKey: "api_key_custom",
+      secretId: rawCredential.id.trim(),
+    };
+  }
+  return null;
+}
+
+export function extractProfileCustomConnection(
+  profile: Record<string, unknown> | null | undefined,
+): ExtractedCustomConnection | null {
+  if (!isRecord(profile)) return null;
+  const cc = profile["custom-connection"];
+  if (!isRecord(cc) || cc.excluded === true) return null;
+  const rawSettings = isRecord(cc.settings) ? cc.settings : null;
+  const extractedSettings: Partial<Record<(typeof CUSTOM_CONNECTION_FIELDS)[number], string>> = {};
+  let hasAllSixFields = Boolean(rawSettings);
+  if (rawSettings) {
+    for (const field of CUSTOM_CONNECTION_FIELDS) {
+      if (typeof rawSettings[field] === "string") {
+        extractedSettings[field] = rawSettings[field] as string;
+      } else {
+        hasAllSixFields = false;
+      }
+    }
+  }
+  const customUrl = typeof extractedSettings.custom_url === "string" ? extractedSettings.custom_url.trim() : "";
+  const customModel = typeof extractedSettings.custom_model === "string" ? extractedSettings.custom_model.trim() : "";
+  const provider = isRecord(cc.provider) ? cc.provider : null;
+  const credential = parseCustomCredentialBinding(cc.credential);
+  return {
+    snapshot: cc,
+    settings: extractedSettings,
+    hasAllSixFields,
+    customUrl,
+    customModel,
+    provider,
+    credential,
+  };
+}
+
+function readSecretIdsForKey(rawState: unknown, secretKey: string): Array<{ id: string; active: boolean }> {
+  if (!isRecord(rawState)) return [];
+  const entries = rawState[secretKey];
+  if (!Array.isArray(entries)) return [];
+  const out: Array<{ id: string; active: boolean }> = [];
+  for (const entry of entries) {
+    if (!isRecord(entry) || typeof entry.id !== "string" || !entry.id.trim()) continue;
+    out.push({ id: entry.id.trim(), active: Boolean(entry.active) });
+  }
+  return out;
+}
+
 const BLOCKED_HOSTNAMES = new Set([
   "localhost",
   "localhost.localdomain",
@@ -1306,7 +1452,7 @@ export async function listConnectionSecrets(
 
   const allSecrets = parseSanitizedSecretState(rawSecretState);
   const secrets = request?.source ? parseSanitizedSecretState(rawSecretState, request.source) : allSecrets;
-  const secretLabelById = new Map<string, string>(secrets.map((s) => [s.id, s.label]));
+  const secretLabelById = new Map<string, string>(allSecrets.map((s) => [s.id, s.label]));
 
   const oai = isRecord(settings.oai_settings) ? settings.oai_settings : {};
   const extSettings = isRecord(settings.extension_settings) ? settings.extension_settings : {};
@@ -1336,15 +1482,24 @@ export async function listConnectionSecrets(
     .filter((p) => !filterNorm || String(p.api || "").trim().toLowerCase() === filterNorm)
     .map((p) => {
       const id = typeof p.id === "string" ? p.id : "";
-      const secretId = typeof p["secret-id"] === "string" && p["secret-id"] ? p["secret-id"] : null;
+      const cc = extractProfileCustomConnection(p);
+      const secretId = (typeof p["secret-id"] === "string" && p["secret-id"].trim())
+        ? p["secret-id"].trim()
+        : (cc?.credential?.secretId ?? null);
+      const rawApiUrl = (typeof p["api-url"] === "string" && p["api-url"].trim())
+        ? p["api-url"]
+        : (cc?.customUrl ?? "");
+      const model = (typeof p.model === "string" && p.model.trim())
+        ? p.model
+        : (cc?.customModel ?? "");
       return {
         id,
         name: typeof p.name === "string" ? redactSecrets(p.name) : "",
         mode: typeof p.mode === "string" ? p.mode : "",
         api: typeof p.api === "string" ? p.api : "",
-        model: typeof p.model === "string" ? p.model : "",
+        model,
         preset: typeof p.preset === "string" ? p.preset : "",
-        apiUrl: typeof p["api-url"] === "string" ? redactSecrets(p["api-url"]) : null,
+        apiUrl: rawApiUrl ? redactSecrets(rawApiUrl) : null,
         isActive: Boolean(id && activeConnectionProfile === id),
         hasSecretHandle: Boolean(secretId),
         secretLabel: secretId ? (secretLabelById.get(secretId) ?? null) : null,
@@ -1385,7 +1540,7 @@ const PETALS_TOOL_PROFILES = new Set([
 const CLAUDE_LEGACY_RE =
   /claude-3|claude-(?:opus|sonnet|haiku)-4(?:[.-][0-5](?:$|[^0-9])|-20\d{6}|$)|claude-4(?:[.-][0-5](?:$|[^0-9])|$|[-_](?![6-9](?:$|[^0-9])|[1-9]\d(?:$|[^0-9])))/;
 const CLAUDE_5_5_PLUS_RE =
-  /claude-(?:(?:opus|sonnet|haiku)[-_.])?(?:5[.-][5-9]|[6-9](?:$|[-_.]))/;
+  /claude-(?:fable(?:$|[-_.])|(?:(?:opus|sonnet|haiku)[-_.])?(?:5[.-][5-9]|[6-9](?:$|[-_.])))/;
 
 function classifyClaudePetalsProfile(lowerModel: string): string {
   if (CLAUDE_LEGACY_RE.test(lowerModel)) {
@@ -1684,6 +1839,7 @@ export async function configureConnection(
     nextOai[sourceCfg.modelKey] = model;
     if (sourceCfg.source === "custom" && normalizedCustomUrl) {
       nextOai.custom_url = normalizedCustomUrl;
+      clearActiveCustomProviderState(nextOai);
     } else if (sourceCfg.supportsReverseProxy) {
       nextOai.reverse_proxy = normalizedCustomUrl || "";
     }
@@ -1723,6 +1879,7 @@ export async function configureConnection(
       if (explicitPreset !== undefined) {
         updatedProfile.preset = explicitPreset;
       }
+      clearStaleProfileCustomConnection(updatedProfile);
       existingProfiles[existingIdx] = updatedProfile;
     } else {
       profileAction = "create";
@@ -1905,6 +2062,7 @@ export async function manageConnectionProfile(
     }
 
     const existing = existingIdx !== -1 ? profiles[existingIdx] : null;
+    const existingCc = extractProfileCustomConnection(existing);
     const profileAction: "create" | "update" = existing ? "update" : "create";
     const resolvedName = wantName || (existing && typeof existing.name === "string" ? existing.name.trim() : "");
     if (!resolvedName || resolvedName === "<None>") {
@@ -1921,6 +2079,9 @@ export async function manageConnectionProfile(
     const sourceCfg = getSourceConfig(rawSource);
 
     let normalizedCustomUrl: string | null = null;
+    const existingProfileUrl = (existing && typeof existing["api-url"] === "string" && existing["api-url"].trim())
+      ? existing["api-url"].trim()
+      : (existingCc?.customUrl || "");
     if (request.customUrl !== undefined) {
       const trimmedUrl = request.customUrl.trim();
       if (trimmedUrl) {
@@ -1934,10 +2095,9 @@ export async function manageConnectionProfile(
       } else if (sourceCfg.source === "custom") {
         throw new NoraRequestError("customUrl is required when source is 'custom'.", "NORA_CONNECTION_URL_REQUIRED");
       }
-    } else if (existing && typeof existing["api-url"] === "string" && existing["api-url"].trim()) {
-      const prevUrl = existing["api-url"].trim();
+    } else if (existingProfileUrl) {
       if (sourceCfg.source === "custom" || sourceCfg.supportsReverseProxy) {
-        normalizedCustomUrl = validateSafeEndpointUrl(prevUrl, options);
+        normalizedCustomUrl = validateSafeEndpointUrl(existingProfileUrl, options);
       }
     } else if (sourceCfg.source === "custom") {
       throw new NoraRequestError("customUrl is required when source is 'custom'.", "NORA_CONNECTION_URL_REQUIRED");
@@ -1945,7 +2105,9 @@ export async function manageConnectionProfile(
 
     const resolvedModel = request.model !== undefined
       ? request.model.trim()
-      : (existing && typeof existing.model === "string" ? existing.model.trim() : "");
+      : ((existing && typeof existing.model === "string" && existing.model.trim())
+        ? existing.model.trim()
+        : (existingCc?.customModel || ""));
     if (!resolvedModel) {
       throw new NoraRequestError("A non-empty model name is required.", "NORA_CONNECTION_MODEL_REQUIRED");
     }
@@ -2017,6 +2179,7 @@ export async function manageConnectionProfile(
     } else {
       delete upsertedProfile["api-url"];
     }
+    clearStaleProfileCustomConnection(upsertedProfile);
 
     if (existingIdx !== -1) {
       profiles[existingIdx] = upsertedProfile;
@@ -2036,6 +2199,7 @@ export async function manageConnectionProfile(
       nextOai[sourceCfg.modelKey] = resolvedModel;
       if (sourceCfg.source === "custom" && normalizedCustomUrl) {
         nextOai.custom_url = normalizedCustomUrl;
+        clearActiveCustomProviderState(nextOai);
       } else if (sourceCfg.supportsReverseProxy) {
         nextOai.reverse_proxy = normalizedCustomUrl || "";
       }
@@ -2177,11 +2341,16 @@ export async function manageConnectionProfile(
     }
 
     const target = matches[0];
+    const targetCc = extractProfileCustomConnection(target);
     const targetId = String(target.id || "");
     const targetName = typeof target.name === "string" ? redactSecrets(target.name) : "";
     const targetApi = typeof target.api === "string" ? target.api.trim().toLowerCase() : "";
-    const targetModel = typeof target.model === "string" ? target.model.trim() : "";
-    const targetApiUrl = typeof target["api-url"] === "string" ? target["api-url"].trim() : "";
+    const targetModel = (typeof target.model === "string" && target.model.trim())
+      ? target.model.trim()
+      : (targetCc?.customModel || "");
+    const targetApiUrl = (typeof target["api-url"] === "string" && target["api-url"].trim())
+      ? target["api-url"].trim()
+      : (targetCc?.customUrl || "");
     const targetSecretId = typeof target["secret-id"] === "string" ? target["secret-id"].trim() : "";
     const wasActive = String(connMgr.selectedProfile || "") === targetId;
 
@@ -2198,21 +2367,56 @@ export async function manageConnectionProfile(
       let expectedReverseProxy: string | null = null;
       if (targetApi) {
         nextOai.chat_completion_source = targetApi;
-        if (targetModel && sourceCfg) {
-          nextOai[sourceCfg.modelKey] = targetModel;
-        }
-        if (targetApiUrl) {
-          const safeUrl = validateSafeEndpointUrl(targetApiUrl, options);
-          if (targetApi === "custom") {
-            nextOai.custom_url = safeUrl;
-            expectedCustomUrl = safeUrl;
-          } else if (sourceCfg?.supportsReverseProxy) {
-            nextOai.reverse_proxy = safeUrl;
-            expectedReverseProxy = safeUrl;
+        if (targetApi === "custom" && targetCc && targetCc.hasAllSixFields) {
+          for (const field of CUSTOM_CONNECTION_FIELDS) {
+            const val = targetCc.settings[field] ?? "";
+            if (field === "custom_url" && val.trim()) {
+              const safeUrl = validateSafeEndpointUrl(val.trim(), options);
+              nextOai.custom_url = safeUrl;
+              expectedCustomUrl = safeUrl;
+            } else {
+              nextOai[field] = val;
+            }
           }
-        } else if (sourceCfg?.supportsReverseProxy) {
-          nextOai.reverse_proxy = "";
-          expectedReverseProxy = "";
+          if (targetModel) {
+            nextOai.custom_model = targetModel;
+          }
+          if (targetCc.provider !== null) {
+            const prevState = isRecord(nextOai.custom_provider_state) ? nextOai.custom_provider_state : {};
+            nextOai.custom_provider_state = {
+              version: 1,
+              manual: prevState.manual ?? null,
+              drafts: isRecord(prevState.drafts) ? structuredClone(prevState.drafts) : {},
+              active: {
+                provider: structuredClone(targetCc.provider),
+                models: structuredClone(targetCc.snapshot.models ?? { mode: "discover", suggestions: [] }),
+                auth: structuredClone(targetCc.snapshot.auth ?? { mode: "bearer", required: false }),
+                credential: structuredClone(targetCc.snapshot.credential ?? { mode: "unbound" }),
+              },
+            };
+          } else {
+            clearActiveCustomProviderState(nextOai);
+          }
+        } else {
+          if (targetModel && sourceCfg) {
+            nextOai[sourceCfg.modelKey] = targetModel;
+          }
+          if (targetApiUrl) {
+            const safeUrl = validateSafeEndpointUrl(targetApiUrl, options);
+            if (targetApi === "custom") {
+              nextOai.custom_url = safeUrl;
+              expectedCustomUrl = safeUrl;
+            } else if (sourceCfg?.supportsReverseProxy) {
+              nextOai.reverse_proxy = safeUrl;
+              expectedReverseProxy = safeUrl;
+            }
+          } else if (sourceCfg?.supportsReverseProxy) {
+            nextOai.reverse_proxy = "";
+            expectedReverseProxy = "";
+          }
+          if (targetApi === "custom") {
+            clearActiveCustomProviderState(nextOai);
+          }
         }
       }
 
@@ -2234,12 +2438,20 @@ export async function manageConnectionProfile(
 
       let secretRotated = false;
       let priorActiveSecretId: string | null = null;
-      if (targetSecretId && sourceCfg) {
-        const currentSecrets = parseSanitizedSecretState(await http.post("/api/secrets/read", {}), sourceCfg.source);
+      const rotateSecretKey = (targetSecretId && sourceCfg)
+        ? sourceCfg.secretKey
+        : (targetCc?.credential?.secretKey ?? null);
+      const rotateSecretId = (targetSecretId && sourceCfg)
+        ? targetSecretId
+        : (targetCc?.credential?.secretId ?? null);
+
+      if (rotateSecretKey && rotateSecretId) {
+        const rawSecrets = await http.post("/api/secrets/read", {});
+        const currentSecrets = readSecretIdsForKey(rawSecrets, rotateSecretKey);
         const activePrior = currentSecrets.find((s) => s.active);
         priorActiveSecretId = activePrior ? activePrior.id : null;
-        if (currentSecrets.some((s) => s.id === targetSecretId)) {
-          await http.post("/api/secrets/rotate", { key: sourceCfg.secretKey, id: targetSecretId }, { acceptTextOk: true });
+        if (currentSecrets.some((s) => s.id === rotateSecretId)) {
+          await http.post("/api/secrets/rotate", { key: rotateSecretKey, id: rotateSecretId }, { acceptTextOk: true });
           secretRotated = true;
         }
       }
@@ -2247,8 +2459,8 @@ export async function manageConnectionProfile(
       try {
         await saveStSettings(http, nextSettings);
       } catch (error) {
-        if (secretRotated && sourceCfg && priorActiveSecretId && priorActiveSecretId !== targetSecretId) {
-          await http.post("/api/secrets/rotate", { key: sourceCfg.secretKey, id: priorActiveSecretId }, { acceptTextOk: true }).catch(() => {});
+        if (secretRotated && rotateSecretKey && priorActiveSecretId && priorActiveSecretId !== rotateSecretId) {
+          await http.post("/api/secrets/rotate", { key: rotateSecretKey, id: priorActiveSecretId }, { acceptTextOk: true }).catch(() => {});
         }
         throw error;
       }
@@ -2598,15 +2810,20 @@ export async function resolveConnectionTargetInMemory(
     ? matchedProfile.id.trim()
     : "";
 
+  const matchedCc = extractProfileCustomConnection(matchedProfile);
+  const profileModel = (matchedProfile && typeof matchedProfile.model === "string" && matchedProfile.model.trim())
+    ? matchedProfile.model.trim()
+    : (matchedCc?.customModel || "");
+
   // Resolve model
   let model: string | null = options.modelOverride?.trim() || null;
   if (!model) {
-    if (isExplicitProfile && matchedProfile && typeof matchedProfile.model === "string" && matchedProfile.model.trim()) {
-      model = matchedProfile.model.trim();
+    if (isExplicitProfile && profileModel) {
+      model = profileModel;
     } else if (sourceCfg && typeof oai[sourceCfg.modelKey] === "string" && (oai[sourceCfg.modelKey] as string).trim()) {
       model = (oai[sourceCfg.modelKey] as string).trim();
-    } else if (matchedProfile && typeof matchedProfile.model === "string" && matchedProfile.model.trim()) {
-      model = matchedProfile.model.trim();
+    } else if (profileModel) {
+      model = profileModel;
     } else if (defaultApiState && typeof defaultApiState.model === "string" && defaultApiState.model.trim()) {
       model = defaultApiState.model.trim();
     }
@@ -2614,7 +2831,9 @@ export async function resolveConnectionTargetInMemory(
 
   // Resolve URL
   let rawUrl = "";
-  const profileUrl = matchedProfile && typeof matchedProfile["api-url"] === "string" ? matchedProfile["api-url"].trim() : "";
+  const profileUrl = (matchedProfile && typeof matchedProfile["api-url"] === "string" && matchedProfile["api-url"].trim())
+    ? matchedProfile["api-url"].trim()
+    : (matchedCc?.customUrl || "");
   if (isExplicitProfile) {
     if (profileUrl) {
       rawUrl = profileUrl;
@@ -2658,11 +2877,24 @@ export async function resolveConnectionTargetInMemory(
     && profileMatchesSeeded,
   );
 
-  // Resolve API key strictly in server memory
-  const secretKeyName = sourceCfg?.secretKey ?? "api_key_custom";
-  const boundSecretId = matchedProfile && typeof matchedProfile["secret-id"] === "string"
+  // Resolve API key strictly in server memory (supporting ST 1.20.1 custom-connection cross-category references)
+  const topBoundSecretId = matchedProfile && typeof matchedProfile["secret-id"] === "string"
     ? matchedProfile["secret-id"].trim()
     : "";
+  const activeCustomCredential = !isExplicitProfile
+    && rawSource === "custom"
+    && isRecord(oai.custom_provider_state)
+    && isRecord(oai.custom_provider_state.active)
+    ? parseCustomCredentialBinding(oai.custom_provider_state.active.credential)
+    : null;
+  const ccCredential = matchedCc?.credential ?? activeCustomCredential;
+
+  let secretKeyName = sourceCfg?.secretKey ?? "api_key_custom";
+  let boundSecretId = topBoundSecretId;
+  if (!boundSecretId && ccCredential) {
+    secretKeyName = ccCredential.secretKey;
+    boundSecretId = ccCredential.secretId;
+  }
   const preferredSecretIds = boundSecretId
     ? [boundSecretId]
     : (matchesSeeded && seededSecretId ? [seededSecretId] : []);
@@ -2705,7 +2937,7 @@ export async function resolveConnectionTargetInMemory(
         id: typeof matchedProfile.id === "string" ? matchedProfile.id : "",
         name: typeof matchedProfile.name === "string" ? redactSecrets(matchedProfile.name) : "",
         api: typeof matchedProfile.api === "string" ? matchedProfile.api : "",
-        model: typeof matchedProfile.model === "string" ? matchedProfile.model : "",
+        model: profileModel,
         preset: typeof matchedProfile.preset === "string" ? matchedProfile.preset : "",
         apiUrl: profileUrl ? redactSecrets(profileUrl) : null,
       }

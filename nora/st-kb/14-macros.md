@@ -1,12 +1,12 @@
-# 14：ST 1.19.1 宏系统与 STscript 斜杠脚本（ST 1.19.1）
+# 14：ST 1.20.1 宏系统与 STscript 斜杠脚本（ST 1.20.1）
 
-> **定位与职责**：本篇唯一承载 SillyTavern `1.19.1` 的内置 `{{宏}}` 系统、`自动补全设置` 与 `ST脚本设置`、STscript 脚本语法核心（管道 `|`、闭包 `{: ... :}`、作用域变量 `/let`/`/var`、流程控制 `/if`/`/while`/`/times`/`/break`/`/return`、`/breakpoint` 断点调试）及真实已注册分域 `/斜杠命令` 速查。正则表达式详见 [12-regex.md](12-regex.md)，快速回复按钮详见 [13-quick-replies.md](13-quick-replies.md)。
+> **定位与职责**：本篇唯一承载 SillyTavern `1.20.1` 的内置 `{{宏}}` 系统、`自动补全设置` 与 `ST脚本设置`、STscript 脚本语法核心（管道 `|`、闭包 `{: ... :}`、作用域变量 `/let`/`/var`、流程控制 `/if`/`/while`/`/times`/`/break`/`/return`、`/breakpoint` 断点调试）及真实已注册分域 `/斜杠命令` 速查。正则表达式详见 [12-regex.md](12-regex.md)，快速回复按钮详见 [13-quick-replies.md](13-quick-replies.md)。
 
 ---
 
-## 1. ST 1.19.1 内置 `{{宏}}` 分类大全
+## 1. ST 1.20.1 内置 `{{宏}}` 分类大全
 
-以下全部宏名均对照 SillyTavern `1.19.1` 源码宏注册表核验，可在角色卡、预设、世界书、作者注释、快速回复与 STscript 中按需动态求值：
+以下全部宏名均对照 SillyTavern `1.20.1` 源码宏注册表核验，可在角色卡、预设、世界书、作者注释、快速回复与 STscript 中按需动态求值：
 
 | 分类 | 常用已注册内置宏 | 作用说明 |
 | --- | --- | --- |
@@ -44,7 +44,7 @@ STscript 是 SillyTavern 内置的聊天自动化脚本语言，可在输入框�
 
 ---
 
-## 4. 分域高频内置 `/斜杠命令` 速查（经 ST 1.19.1 注册表核验）
+## 4. 分域高频内置 `/斜杠命令` 速查（经 ST 1.20.1 注册表核验）
 
 | 功能域 | 常用已注册内置斜杠命令 |
 | --- | --- |
@@ -52,5 +52,5 @@ STscript 是 SillyTavern 内置的聊天自动化脚本语言，可在输入框�
 | **对话与楼层操作** | `/send`、`/sendas`、`/sys`（插本地系统提示）、`/continue`、`/regenerate`、`/impersonate`、`/swipe`、`/addswipe`、`/delswipe`、`/hide`、`/unhide`、`/cut`、`/del`、`/chat-jump`、`/chat-reload` |
 | **会话、检查点与作者注释** | `/newchat`、`/closechat`、`/tempchat`、`/renamechat`、`/chat-manager`、`/checkpoint-create`、`/checkpoint-go`、`/checkpoint-list`、`/checkpoint-parent`、`/checkpoint-exit`、`/branch-create`、`/note`、`/note-depth`、`/note-frequency`、`/note-position`、`/note-role` |
 | **角色、人设与标签** | `/go`（切换角色）、`/char-find`、`/char-get`、`/char-update`、`/persona`（`/persona-set`）、`/persona-get`、`/persona-lock`、`/persona-sync`、`/tag-list`、`/tag-add`、`/tag-remove` |
-| **世界书、预设与连接** | `/world`、`/getglobalbooks`、`/getcharbook`、`/getchatbook`、`/createentry`、`/findentry`、`/getentryfield`、`/setentryfield`、`/wi-set-timed-effect`、`/preset`、`/profile`、`/profile-list`、`/api`、`/model`、`/proxy`、`/prompt-post-processing`、`/reasoning-get`、`/reasoning-set` |
-| **扩展、媒体与界面** | `/regex`、`/regex-preset`、`/regex-toggle`、`/qr`、`/qr-set`、`/qr-create`、`/summarize`、`/db`、`/db-search`、`/vector-query`、`/translate`、`/speak`、`/imagine`、`/caption`、`/expression-set`、`/show-gallery`、`/count`、`/bg`、`/lockbg`、`/unlockbg`、`/autobg`、`/theme`、`/movingui`、`/resetpanels`、`/tools-list`、`/reload-page` |
+| **世界书、预设与连接** | `/world`、`/getglobalbooks`、`/getcharbook`、`/getchatbook`、`/createentry`、`/findentry`、`/getentryfield`、`/setentryfield`、`/wi-set-timed-effect`、`/preset`、`/profile`、`/profile-list`、`/api`、`/model`、`/proxy`、`/openrouter-providers`（管理 OpenRouter 提供商路由列表）、`/prompt-post-processing`、`/reasoning-get`、`/reasoning-set` |
+| **扩展、媒体与界面** | `/regex`、`/regex-preset`、`/regex-toggle`、`/qr`、`/qr-set`、`/qr-create`、`/summarize`、`/db`、`/db-search`、`/vector-query`、`/translate`、`/speak`、`/imagine`、`/caption`、`/expression-set`、`/show-gallery`、`/count`、`/bg`、`/lockbg`、`/unlockbg`、`/autobg`、`/theme`、`/custom-css`（无损开关或切换自定义 CSS 生效状态）、`/movingui`、`/resetpanels`、`/tools-list`、`/reload-page` |

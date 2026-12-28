@@ -352,7 +352,7 @@ test('Stage 1.6 (2): st.character.manage(action: enable_card_runtime) supports a
     assert.equal(emptyAllRes.reloadRequired, false);
 });
 
-test('Regression: st.character.manage(action: enable_card_runtime, all: true) hydrates ST 1.19.1 shallow:true /api/characters/all entries with bounded concurrency', async (t) => {
+test('Regression: st.character.manage(action: enable_card_runtime, all: true) hydrates ST 1.20.1 shallow:true /api/characters/all entries with bounded concurrency', async (t) => {
     const { StCharacterWorldbookPlane } = await import('../dist/st/character-worldbook-plane.js');
 
     const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'st-shallow-card-runtime-')));
@@ -425,7 +425,7 @@ test('Regression: st.character.manage(action: enable_card_runtime, all: true) hy
         },
     ];
 
-    // Mirrors real ST 1.19.1 toShallow(character): shallow:true + non-empty shallow data object stripped of regex_scripts/tavern_helper/first_mes/alternate_greetings
+    // Mirrors real ST 1.20.1 toShallow(character): shallow:true + non-empty shallow data object stripped of regex_scripts/tavern_helper/first_mes/alternate_greetings
     const shallowAll = fullCards.map((c) => ({
         ...(c.avatar === 'StrippedNoFlag.png' ? {} : { shallow: true }),
         name: c.name,

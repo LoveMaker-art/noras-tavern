@@ -210,7 +210,7 @@ test("NoraControlPlane.status exposes verified livewareUrl or null without affec
   const fakeHttp = { csrf: async () => "token" };
   const plane = new NoraControlPlane(config, fakeHttp);
 
-  const withoutLiveware = await plane.status(undefined, async () => ({ pkgVersion: "1.19.1" }));
+  const withoutLiveware = await plane.status(undefined, async () => ({ pkgVersion: "1.20.1" }));
   assert.equal(withoutLiveware.ok, true);
   assert.equal(withoutLiveware.livewareUrl, null);
 
@@ -218,7 +218,7 @@ test("NoraControlPlane.status exposes verified livewareUrl or null without affec
     path.join(stateRoot, "liveware-entry-notice.json"),
     JSON.stringify({ url: "https://tavern-live.apps.clawling.io/" }),
   );
-  const withLiveware = await plane.status(undefined, async () => ({ pkgVersion: "1.19.1" }));
+  const withLiveware = await plane.status(undefined, async () => ({ pkgVersion: "1.20.1" }));
   assert.equal(withLiveware.ok, true);
   assert.equal(withLiveware.livewareUrl, "https://tavern-live.apps.clawling.io/");
 });

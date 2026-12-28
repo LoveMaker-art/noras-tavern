@@ -15,7 +15,7 @@
 | `source-layout.json` / `layout.mjs` | v3.0 在役 | 源码路径到 `ops/` 交付路径唯一映射及冲突／缺失校验 |
 | `run.mjs` | v3.0 在役 | 生成一次性临时交付布局并运行部署／集成命令，结束后自清理 |
 | `maintenance-input.mjs` / `maintenance-input.lock.json` | v3.0 在役 | 拉取、校验并物化外部共享维护执行闭包 |
-| `vanilla-st-input.mjs` / `vanilla-st-upstream.lock.json` | v3.0 在役 | 拉取、确定性重打并校验官方原版 SillyTavern `1.19.1` 离线包 |
+| `vanilla-st-input.mjs` / `vanilla-st-upstream.lock.json` | v3.0 在役 | 拉取、确定性重打并校验官方原版 SillyTavern `1.20.1` 离线包 |
 | `eslint-owned.cjs` | 历史待清理 | 旧 v2.x 魔改前端浏览器 JS 的 ESLint 配置（暂留兼容投影） |
 
 ### `tooling/checks/`

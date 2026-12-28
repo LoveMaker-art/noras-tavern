@@ -6,7 +6,7 @@
 
 1. **进程与端口健康**：通过受管入口检查实例状态（不直接扫描源码目录）：
    - `"$TAVERN_PYTHON" -B "$HERMES_HOME/scripts/nora-instance.py" status`
-   - 本地回环检查 `http://127.0.0.1:8000/version`（`st-edge-proxy.mjs` 透传至官方原版 ST `1.19.1`）。
+   - 本地回环检查 `http://127.0.0.1:8000/version`（`st-edge-proxy.mjs` 透传至官方原版 ST `1.20.1`）。
 2. **站内日志、活跃生成流与配置核验**：在诺拉对话中使用 `st.logs.read` 与 `st.config.inspect` 查看脱敏运行日志、边车原始 HTTP 生成流状态（`generationActivity`，由 `st-edge-proxy.mjs` 经本机直连回环只读端点 `/__nora_edge/generation-activity` 提供；携带 `X-Forwarded-For` / `X-Real-IP` / `Forwarded` 转发头的公网隧道访问一律返回 `404`，边车不可达时静默置 `null`）和基线配置；`502` 响应表示上游原版 ST 仍在启动或未监听内部端口。
 3. **云端默认 API 状态**：查看 `<stateRoot>/vanilla-st-default-api.json`（仅记录脱敏 `keySha256`、`seededBy`、`userOverridden` 与 `overriddenReason`，绝不含明文密钥；详见 [ADR 0016](../adr/0016-cloud-default-st-api-seeding-and-user-override.md)）。
 4. **匿名留存遥测状态**：通过 `nora.telemetry.manage` 查询或开关状态；检查 `<stateRoot>/telemetry-config.json` 与环境变量 `NORA_TELEMETRY=0` / `DO_NOT_TRACK=1`。
@@ -14,7 +14,7 @@
 <a id="mvu-tracing"></a>
 ## MVU 与卡片脚本诊断
 
-- **v3.0 原版 ST 路径**：原版 ST `1.19.1` 预装 `JS-Slash-Runner`、`ST-Prompt-Template` 与 `Advanced Preset`（内置 `花瓣预设 Petals v7`）三条基线扩展运行 MVU 与卡片前端脚本。排查异常时优先通过 `st-mcp` 只读核验：
+- **v3.0 原版 ST 路径**：原版 ST `1.20.1` 预装 `JS-Slash-Runner`、`ST-Prompt-Template` 与 `Advanced Preset`（内置 `花瓣预设 Petals v7`）三条基线扩展运行 MVU 与卡片前端脚本。排查异常时优先通过 `st-mcp` 只读核验：
   - `st.play.snapshot`：一步检查角色开局、组件运行态、世界书与当前激活预设；
   - `st.worldbook.settings`（`action="mvu_settings"` / `action="mvu_entries"`）：检查 MVU 配置与条目；
   - `st.regex.registry` / `st.extension.registry`：核对角色卡正则白名单与基线／第三方扩展启停状态（已启用重前端正则受 `HEAVY_FRONTEND_REGEX_PROTECTED` 双写保护）；

@@ -728,7 +728,7 @@ test('Stdio MCP end-to-end: st.connection.configure / secrets_list / profile_man
     for (const dir of [userDataRoot, stRoot, logsDir, path.dirname(configPath)]) {
         await fs.mkdir(dir, { recursive: true });
     }
-    await fs.writeFile(path.join(stRoot, 'package.json'), JSON.stringify({ name: 'sillytavern', version: '1.19.1' }));
+    await fs.writeFile(path.join(stRoot, 'package.json'), JSON.stringify({ name: 'sillytavern', version: '1.20.1' }));
 
     const mock = createStSecretsAndSettingsMock();
     const readBody = (req) => new Promise((resolve) => {
@@ -740,7 +740,7 @@ test('Stdio MCP end-to-end: st.connection.configure / secrets_list / profile_man
     const srv = http.createServer(async (req, res) => {
         if (req.url === '/version') {
             res.setHeader('content-type', 'application/json');
-            res.end(JSON.stringify({ pkgVersion: '1.19.1', gitBranch: 'release' }));
+            res.end(JSON.stringify({ pkgVersion: '1.20.1', gitBranch: 'release' }));
             return;
         }
         if (req.url === '/csrf-token') {
@@ -879,7 +879,7 @@ test('Audit & LLM02 regression: probe failures record ok=false + errorCode and r
     for (const dir of [userDataRoot, stRoot, logsDir, path.dirname(configPath)]) {
         await fs.mkdir(dir, { recursive: true });
     }
-    await fs.writeFile(path.join(stRoot, 'package.json'), JSON.stringify({ name: 'sillytavern', version: '1.19.1' }));
+    await fs.writeFile(path.join(stRoot, 'package.json'), JSON.stringify({ name: 'sillytavern', version: '1.20.1' }));
     await fs.writeFile(configPath, `port: 8000\ndataRoot: ${JSON.stringify(dataRoot)}\nlisten: false\n`);
 
     let stubMode = '401';
@@ -900,7 +900,7 @@ test('Audit & LLM02 regression: probe failures record ok=false + errorCode and r
     const httpWithVerify = {
         ...mock.http,
         async get(route) {
-            if (route === '/version') return { pkgVersion: '1.19.1', gitBranch: 'release' };
+            if (route === '/version') return { pkgVersion: '1.20.1', gitBranch: 'release' };
             return mock.http.get(route);
         },
         async csrf() {
@@ -1518,7 +1518,12 @@ test('Beta.20 audit: alignPetalsPresetForConnection auto-aligns AP · Petals Pre
         { source: 'claude', model: 'claude-sonnet-4-6', expectedId: 'claude-4-6-5', expectAssumeTool: false },
         { source: 'claude', model: 'claude-4-6', expectedId: 'claude-4-6-5', expectAssumeTool: false },
         { source: 'claude', model: 'claude-opus-4-6-20260301', expectedId: 'claude-4-6-5', expectAssumeTool: false },
+        { source: 'claude', model: 'claude-opus-4-7', expectedId: 'claude-4-6-5', expectAssumeTool: false },
+        { source: 'claude', model: 'claude-opus-4-8', expectedId: 'claude-4-6-5', expectAssumeTool: false },
         { source: 'claude', model: 'claude-sonnet-5-0', expectedId: 'claude-4-6-5', expectAssumeTool: false },
+        { source: 'claude', model: 'claude-fable-5-1', expectedId: 'claude-5-5-plus', expectAssumeTool: false },
+        { source: 'claude', model: 'claude-fable-5-2', expectedId: 'claude-5-5-plus', expectAssumeTool: false },
+        { source: 'custom', model: 'anthropic/claude-fable-5-1', expectedId: 'claude-5-5-plus', expectAssumeTool: true },
         { source: 'claude', model: 'claude-opus-5-5', expectedId: 'claude-5-5-plus', expectAssumeTool: false },
         { source: 'claude', model: 'claude-5.6-sonnet', expectedId: 'claude-5-5-plus', expectAssumeTool: false },
         { source: 'claude', model: 'claude-6-0', expectedId: 'claude-5-5-plus', expectAssumeTool: false },
@@ -1697,4 +1702,248 @@ test('Beta.20 audit: alignPetalsPresetForConnection auto-aligns AP · Petals Pre
         assert.equal(res.ok, true);
         assert.equal(JSON.stringify(mock.getSettings().extension_settings.advancedPreset), beforeAp);
     }
+});
+
+test('ST 1.20.1 US-002: custom_provider_state conflict cleanup, custom-connection snapshot probe & switch with cross-category secret reference', async (t) => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'st-conn-1201-')));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const userDataRoot = path.join(root, 'vanilla-st', 'default-user');
+    await fs.mkdir(userDataRoot, { recursive: true });
+
+    const crossCategorySecret = 'sk-or-v1-cross-cat-secret-8899';
+    const stubAuthSeen = [];
+    const stub = await startLocalProbeStub(t, (req, res) => {
+        stubAuthSeen.push({ url: req.url, auth: req.headers.authorization || '' });
+        res.statusCode = 200;
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ data: [{ id: 'or-via-custom-model' }] }));
+    });
+
+    await fs.writeFile(
+        path.join(userDataRoot, 'secrets.json'),
+        JSON.stringify({
+            api_key_custom: [
+                { id: 'sec-custom-1', value: 'sk-custom-old-1111', label: '测试中转', active: true },
+            ],
+            api_key_openrouter: [
+                { id: 'sec-or-1', value: 'sk-or-unused-0000', label: 'OR Inactive', active: true },
+                { id: 'sec-or-ref-2', value: crossCategorySecret, label: 'OR Shared Key', active: false },
+            ],
+        }),
+    );
+
+    const mock = createStSecretsAndSettingsMock();
+    mock.getSecrets().api_key_openrouter = [
+        { id: 'sec-or-1', value: 'sk-or-unused-0000', label: 'OR Inactive', active: true },
+        { id: 'sec-or-ref-2', value: crossCategorySecret, label: 'OR Shared Key', active: false },
+    ];
+
+    const customSnapshot = {
+        version: 1,
+        settings: {
+            custom_url: stub.baseUrl,
+            custom_model: 'or-via-custom-model',
+            custom_include_headers: 'X-Provider: test-ext',
+            custom_include_body: 'reasoning:\n  effort: low',
+            custom_exclude_body: '- presence_penalty',
+            custom_prompt_post_processing: 'merge',
+        },
+        provider: { id: 'ext-my-relay', label: 'My Relay Provider' },
+        models: { mode: 'discover', suggestions: [] },
+        auth: { mode: 'bearer', required: true },
+        credential: {
+            mode: 'reference',
+            key: 'api_key_openrouter',
+            id: 'sec-or-ref-2',
+            endpoint: stub.baseUrl,
+        },
+    };
+
+    const settings = mock.getSettings();
+    settings.oai_settings.chat_completion_source = 'custom';
+    settings.oai_settings.custom_url = 'https://provider-a.example.com/v1';
+    settings.oai_settings.custom_model = 'provider-a-model';
+    settings.oai_settings.custom_provider_state = {
+        version: 1,
+        active: {
+            provider: { id: 'ext-provider-a', label: 'Provider A' },
+            models: { mode: 'discover', suggestions: [] },
+            auth: { mode: 'bearer', required: true },
+            credential: {
+                mode: 'reference',
+                key: 'api_key_openrouter',
+                id: 'sec-or-ref-2',
+                endpoint: 'https://provider-a.example.com/v1',
+            },
+        },
+        manual: null,
+        drafts: {},
+    };
+
+    settings.extension_settings.connectionManager.profiles = [
+        {
+            id: 'prof-custom-stale',
+            name: '旧快照档',
+            mode: 'cc',
+            api: 'custom',
+            model: 'provider-a-model',
+            'api-url': 'https://provider-a.example.com/v1',
+            'custom-connection': structuredClone(customSnapshot),
+        },
+        {
+            id: 'prof-custom-excluded',
+            name: '显式排除档',
+            mode: 'cc',
+            api: 'custom',
+            model: 'manual-excluded-model',
+            'api-url': 'https://old-excluded.example.com/v1',
+            'secret-id': 'sec-custom-1',
+            'custom-connection': { version: 1, excluded: true },
+        },
+        {
+            id: 'prof-cc-ref',
+            name: '扩展提供商跨类密钥档',
+            mode: 'cc',
+            api: 'custom',
+            // Intentionally omit top-level api-url, model, secret-id so reader must fall back to custom-connection!
+            'custom-connection': structuredClone(customSnapshot),
+        },
+        {
+            id: 'prof-manual-plain',
+            name: '纯手动中转档',
+            mode: 'cc',
+            api: 'custom',
+            model: 'plain-manual-model',
+            'api-url': 'https://manual-plain.example.com/v1',
+            'secret-id': 'sec-custom-1',
+        },
+    ];
+
+    const plane = new StChatGroupBgConnPlane(
+        { stateRoot: root, userDataRoot, uploadRoot: root },
+        mock.http,
+        { allowLoopbackForTest: true },
+    );
+
+    // 1. st.connection.get(profileName, probe: true) reads custom-connection URL/model/cross-category reference secret without leaking key
+    const probed = await plane.getConnection({
+        profileName: '扩展提供商跨类密钥档',
+        probe: true,
+    });
+    assert.equal(probed.ok, true);
+    assert.equal(probed.probeStatus, 'ok');
+    assert.equal(probed.targetProfile?.apiUrl, stub.baseUrl);
+    assert.equal(probed.targetProfile?.model, 'or-via-custom-model');
+    assert.equal(probed.availableModels.includes('or-via-custom-model'), true);
+    assert.equal(stubAuthSeen.at(-1)?.auth, `Bearer ${crossCategorySecret}`);
+    assert.equal(JSON.stringify(probed).includes(crossCategorySecret), false, 'Probed output must never leak cross-category secret');
+
+    const listedProfile = probed.connectionProfiles.find((p) => p.id === 'prof-cc-ref');
+    assert.equal(listedProfile?.apiUrl, stub.baseUrl);
+    assert.equal(listedProfile?.model, 'or-via-custom-model');
+
+    // 2. st.connection.profile_manage(switch) to custom-connection snapshot restores all 6 CUSTOM_CONNECTION_FIELDS, rotates cross-category secret, and syncs custom_provider_state.active
+    const swRef = await plane.manageConnectionProfile({
+        action: 'switch',
+        profileName: '扩展提供商跨类密钥档',
+        confirm: true,
+    });
+    assert.equal(swRef.ok, true);
+    assert.equal(swRef.secretRotated, true);
+    const oaiAfterRef = mock.getSettings().oai_settings;
+    assert.equal(oaiAfterRef.custom_url, stub.baseUrl);
+    assert.equal(oaiAfterRef.custom_model, 'or-via-custom-model');
+    assert.equal(oaiAfterRef.custom_include_headers, 'X-Provider: test-ext');
+    assert.equal(oaiAfterRef.custom_include_body, 'reasoning:\n  effort: low');
+    assert.equal(oaiAfterRef.custom_exclude_body, '- presence_penalty');
+    assert.equal(oaiAfterRef.custom_prompt_post_processing, 'merge');
+    assert.equal(oaiAfterRef.custom_provider_state?.active?.provider?.id, 'ext-my-relay');
+    assert.equal(oaiAfterRef.custom_provider_state?.active?.credential?.key, 'api_key_openrouter');
+    assert.equal(oaiAfterRef.custom_provider_state?.active?.credential?.id, 'sec-or-ref-2');
+    assert.equal(
+        mock.getSecrets().api_key_openrouter.find((s) => s.id === 'sec-or-ref-2')?.active,
+        true,
+        'Cross-category api_key_openrouter secret must be rotated active on switch',
+    );
+
+    // 3. Switch to manual custom profile without custom-connection -> clears custom_provider_state.active to null
+    const swManual = await plane.manageConnectionProfile({
+        action: 'switch',
+        profileName: '纯手动中转档',
+        confirm: true,
+    });
+    assert.equal(swManual.ok, true);
+    assert.equal(mock.getSettings().oai_settings.custom_url, 'https://manual-plain.example.com/v1');
+    assert.equal(mock.getSettings().oai_settings.custom_provider_state?.active, null);
+
+    // 4. Re-activate provider state, then configureConnection on '旧快照档' -> clears active=null AND deletes stale profile['custom-connection']
+    mock.getSettings().oai_settings.custom_provider_state.active = structuredClone(customSnapshot);
+    const cfgManual = await plane.configureConnection({
+        source: 'custom',
+        customUrl: stub.baseUrl,
+        apiKey: 'sk-new-manual-key-7777',
+        model: 'manual-fresh-model',
+        profileName: '旧快照档',
+        confirm: true,
+    });
+    assert.equal(cfgManual.ok, true);
+    assert.equal(mock.getSettings().oai_settings.custom_provider_state?.active, null);
+    const updatedStaleProf = mock.getSettings().extension_settings.connectionManager.profiles.find((p) => p.id === 'prof-custom-stale');
+    assert.equal('custom-connection' in updatedStaleProf, false, 'Stale custom-connection snapshot must be removed on configureConnection');
+
+    // 5. configureConnection on '显式排除档' preserves explicit { version: 1, excluded: true }
+    const cfgExcluded = await plane.configureConnection({
+        source: 'custom',
+        customUrl: stub.baseUrl,
+        apiKey: 'sk-new-manual-key-8888',
+        model: 'manual-excl-model',
+        profileName: '显式排除档',
+        confirm: true,
+    });
+    assert.equal(cfgExcluded.ok, true);
+    const updatedExclProf = mock.getSettings().extension_settings.connectionManager.profiles.find((p) => p.id === 'prof-custom-excluded');
+    assert.deepEqual(updatedExclProf['custom-connection'], { version: 1, excluded: true });
+
+    // 6. manageConnectionProfile(upsert, activate: true) clears active=null and deletes stale custom-connection (while preserving explicit excluded)
+    mock.getSettings().oai_settings.custom_provider_state.active = structuredClone(customSnapshot);
+    mock.getSettings().extension_settings.connectionManager.profiles.find((p) => p.id === 'prof-custom-stale')['custom-connection'] = structuredClone(customSnapshot);
+    const upRes = await plane.manageConnectionProfile({
+        action: 'upsert',
+        profileId: 'prof-custom-stale',
+        source: 'custom',
+        customUrl: stub.baseUrl,
+        model: 'upsert-fresh-model',
+        secretId: 'sec-custom-1',
+        activate: true,
+        confirm: true,
+    });
+    assert.equal(upRes.ok, true);
+    assert.equal(mock.getSettings().oai_settings.custom_provider_state?.active, null);
+    const upStaleProf = mock.getSettings().extension_settings.connectionManager.profiles.find((p) => p.id === 'prof-custom-stale');
+    assert.equal('custom-connection' in upStaleProf, false, 'Stale custom-connection must be removed on profile upsert');
+
+    const upExcl = await plane.manageConnectionProfile({
+        action: 'upsert',
+        profileId: 'prof-custom-excluded',
+        source: 'custom',
+        customUrl: stub.baseUrl,
+        model: 'upsert-excl-model',
+        secretId: 'sec-custom-1',
+        activate: false,
+        confirm: true,
+    });
+    assert.equal(upExcl.ok, true);
+    const upExclProf = mock.getSettings().extension_settings.connectionManager.profiles.find((p) => p.id === 'prof-custom-excluded');
+    assert.deepEqual(upExclProf['custom-connection'], { version: 1, excluded: true });
+
+    // 7. updateConnection writing manual customUrl clears custom_provider_state.active to null
+    mock.getSettings().oai_settings.custom_provider_state.active = structuredClone(customSnapshot);
+    const updRes = await plane.updateConnection({
+        chatCompletionSource: 'custom',
+        customUrl: 'https://updated-manual.example.com/v1',
+        model: 'updated-manual-model',
+        confirm: true,
+    });
+    assert.equal(updRes.ok, true);
+    assert.equal(mock.getSettings().oai_settings.custom_provider_state?.active, null);
 });

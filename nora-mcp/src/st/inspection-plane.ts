@@ -26,6 +26,7 @@ import {
   inspectCardRuntimeReadiness,
   isHeavyFrontendRegexScript,
   measureJsonChars,
+  normalizeWorldbookCharacterFilter,
   resolveCharacterAvatar,
   stripSensitiveFields,
   truncateText,
@@ -750,6 +751,9 @@ export class StInspectionPlane {
         : truncateText(rawContent, contentCap);
       if (contentRes.truncated) truncated = true;
 
+      const normalizedFilter = entry.characterFilter !== undefined
+        ? normalizeWorldbookCharacterFilter(entry.characterFilter)
+        : [];
       const record: Record<string, unknown> = {
         uid: Number(uid),
         comment: entry.comment,
@@ -760,6 +764,7 @@ export class StInspectionPlane {
         position: entry.position,
         depth: entry.depth,
         role: entry.role,
+        ...(normalizedFilter.length > 0 ? { characterFilter: normalizedFilter } : {}),
         content: contentRes.text,
         ...(contentRes.truncated ? { contentLength: contentRes.totalChars, contentTruncated: true } : {}),
       };

@@ -899,14 +899,14 @@ test('Stdio MCP policy gate: read-only allows st.theme.manage(list) & blocks mut
     const themesDir = path.join(userDataRoot, 'themes');
     await fs.mkdir(stRoot, { recursive: true });
     await fs.mkdir(themesDir, { recursive: true });
-    await fs.writeFile(path.join(stRoot, 'package.json'), JSON.stringify({ name: 'sillytavern', version: '1.19.1' }), 'utf8');
+    await fs.writeFile(path.join(stRoot, 'package.json'), JSON.stringify({ name: 'sillytavern', version: '1.20.1' }), 'utf8');
     await fs.writeFile(path.join(tmp, 'config.yaml'), `dataRoot: ${dataRoot}\n`, 'utf8');
     await fs.writeFile(path.join(themesDir, 'Default.json'), JSON.stringify({ name: 'Default' }), 'utf8');
 
     const srv = http.createServer((req, res) => {
         if (req.url === '/version') {
             res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ pkgVersion: '1.19.1' }));
+            res.end(JSON.stringify({ pkgVersion: '1.20.1' }));
             return;
         }
         if (req.url === '/csrf-token') {

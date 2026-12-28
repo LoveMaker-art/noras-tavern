@@ -730,7 +730,7 @@ test('Stdio MCP Wave 2C policy: read-only mode allows read actions & st.config.i
     await fs.mkdir(userDataRoot, { recursive: true });
     await fs.mkdir(path.dirname(configPath), { recursive: true });
 
-    await fs.writeFile(path.join(stRoot, 'package.json'), JSON.stringify({ name: 'sillytavern', version: '1.19.1' }), 'utf8');
+    await fs.writeFile(path.join(stRoot, 'package.json'), JSON.stringify({ name: 'sillytavern', version: '1.20.1' }), 'utf8');
 
     let settings = {
         oai_settings: { bias_preset_selected: 'Default (none)', bias_presets: { 'Default (none)': [] } },
@@ -755,7 +755,7 @@ test('Stdio MCP Wave 2C policy: read-only mode allows read actions & st.config.i
             const url = req.url || '/';
             if (url === '/version') {
                 res.writeHead(200, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ pkgVersion: '1.19.1', gitBranch: 'release' }));
+                res.end(JSON.stringify({ pkgVersion: '1.20.1', gitBranch: 'release' }));
                 return;
             }
             if (url === '/csrf-token') {

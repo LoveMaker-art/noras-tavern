@@ -1,4 +1,4 @@
-"""Zero-dependency Hermes plugin: L1/L2 progressive BM25 search over standalone SillyTavern 1.19.1 Wiki (st-kb)."""
+"""Zero-dependency Hermes plugin: L1/L2 progressive BM25 search over standalone SillyTavern 1.20.1 Wiki (st-kb)."""
 from __future__ import annotations
 
 from collections import Counter
@@ -27,7 +27,7 @@ _MIN_VALID_SCORE = 1.6
 
 _ST_KB_REL = Path("st-kb")
 _TOOL_DESCRIPTION = (
-    "检索 SillyTavern 1.19.1 与诺拉云端酒馆 20 篇权威百科（st-kb）的渐进式知识卡片。"
+    "检索 SillyTavern 1.20.1 与诺拉云端酒馆 20 篇权威百科（st-kb）的渐进式知识卡片。"
     "L1 按 query/queries 搜索精准小节原文并附同篇其余小节目录脚标；"
     "L2 传 doc（可选 section）定向查看专篇目录树或指定小节完整原文。"
 )
@@ -97,7 +97,7 @@ _BROAD_OVERVIEW_PATTERNS = (
     re.compile(r"^(?:help|overview|guide|menu|icons|ui)$", re.I),
 )
 
-# Colloquial player slang -> canonical ST 1.19.1 & Nora cloud terminology expansion table.
+# Colloquial player slang -> canonical ST 1.20.1 & Nora cloud terminology expansion table.
 _SYNONYM_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
     (
         ("马甲", "皮套", "玩家人设", "防串戏", "串戏", "绑定人设", "绑角色卡"),
@@ -281,6 +281,31 @@ _SYNONYM_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
     (
         ("updatevariable", "jsonpatch", "变量不更新", "票数不更新"),
         "advanced preset 花瓣预设 petals mvu magvarupdate updatevariable jsonpatch plaintext output-structure submit_workflow status-bar options",
+    ),
+    # ST 1.20.1 new feature synonym rules
+    (
+        ("三态过滤", "三态", "人设过滤", "马甲过滤", "角色过滤", "标签过滤", "characterfilter", "oneof"),
+        "世界书 三态 实体过滤 角色 标签 用户设定 玩家马甲 其中之一 oneOf 必需 required 排除 excluded 单向升级 1.19",
+    ),
+    (
+        (
+            "附加参数", "请求头", "请求标头", "include_headers", "include_body", "exclude_body",
+            "max_completion_tokens", "openai_token_limit_parameter", "token限制参数", "token 限制参数",
+            "custom-connection", "deepseek-flash",
+        ),
+        "附加参数 全聊天补全来源 include_body exclude_body include_headers 请求标头 计数徽标 Token 限制参数 openai_token_limit_parameter max_tokens max_completion_tokens 命名 Custom 提供商 模型分组 排序 连接配置 custom-connection openrouter-providers",
+    ),
+    (
+        ("启用自定义css", "启用自定义 css", "关掉自定义css", "关闭自定义css", "停用自定义css", "临时关掉自定义", "custom_css_enabled", "/custom-css", "/openrouter-providers"),
+        "启用自定义 CSS custom_css_enabled 无损 临时开关 排障 自定义CSS /custom-css /openrouter-providers",
+    ),
+    (
+        ("llamacpp_model", "llama.cpp"),
+        "向量存储 向量化源 llama.cpp 专用模型 llamacpp_model embedding",
+    ),
+    (
+        ("claude-fable", "fable", "opus 4.7", "opus 4.8"),
+        "花瓣预设 推荐配置档 claude-5-5-plus claude-4-6-5 Claude Fable Opus 4.7 4.8",
     ),
 )
 
@@ -776,7 +801,7 @@ def _render_fallback(index: _WikiIndex, reason: str) -> str:
         entries.append(
             (
                 "README.md",
-                "SillyTavern 1.19.1 与诺拉云端酒馆 20 篇功能百科总目录",
+                "SillyTavern 1.20.1 与诺拉云端酒馆 20 篇功能百科总目录",
                 _extract_readme_module_table(index.readme_text),
             )
         )

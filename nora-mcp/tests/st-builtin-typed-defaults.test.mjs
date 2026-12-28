@@ -163,14 +163,14 @@ function readTarGzFiles(archivePath) {
     return files;
 }
 
-test('ST 1.19.1 Tarball truth reconciliation: built-in defaults match locked upstream ST 1.19.1 source', async () => {
+test('ST 1.20.1 Tarball truth reconciliation: built-in defaults match locked upstream ST 1.20.1 source', async () => {
     const explicitArchive = process.env.NORA_VANILLA_ST_ARCHIVE || '';
     const cacheDir = process.env.NORA_VANILLA_ST_CACHE || path.join(REPO_ROOT, '.cache/vanilla-st');
     const archivePath = explicitArchive
         ? path.resolve(explicitArchive)
-        : path.join(cacheDir, 'nora-vanilla-st-1.19.1.tar.gz');
+        : path.join(cacheDir, 'nora-vanilla-st-1.20.1.tar.gz');
     if (!fsSync.existsSync(archivePath)) {
-        assert.fail(`Locked ST 1.19.1 tarball missing at ${archivePath}`);
+        assert.fail(`Locked ST 1.20.1 tarball missing at ${archivePath}`);
     }
     const files = readTarGzFiles(archivePath);
 
@@ -192,7 +192,7 @@ test('ST 1.19.1 Tarball truth reconciliation: built-in defaults match locked ups
     for (const key of memKeys) {
         assert.ok(
             Object.prototype.hasOwnProperty.call(ST_SUMMARIZE_DEFAULT_SETTINGS, key),
-            `ST_SUMMARIZE_DEFAULT_SETTINGS missing upstream ST 1.19.1 key '${key}'`,
+            `ST_SUMMARIZE_DEFAULT_SETTINGS missing upstream ST 1.20.1 key '${key}'`,
         );
     }
 
@@ -202,7 +202,7 @@ test('ST 1.19.1 Tarball truth reconciliation: built-in defaults match locked ups
     for (const key of vecKeys) {
         assert.ok(
             Object.prototype.hasOwnProperty.call(ST_VECTORS_DEFAULT_SETTINGS, key),
-            `ST_VECTORS_DEFAULT_SETTINGS missing upstream ST 1.19.1 key '${key}'`,
+            `ST_VECTORS_DEFAULT_SETTINGS missing upstream ST 1.20.1 key '${key}'`,
         );
     }
 
@@ -212,7 +212,7 @@ test('ST 1.19.1 Tarball truth reconciliation: built-in defaults match locked ups
     for (const key of trKeys) {
         assert.ok(
             Object.prototype.hasOwnProperty.call(ST_TRANSLATE_DEFAULT_SETTINGS, key),
-            `ST_TRANSLATE_DEFAULT_SETTINGS missing upstream ST 1.19.1 key '${key}'`,
+            `ST_TRANSLATE_DEFAULT_SETTINGS missing upstream ST 1.20.1 key '${key}'`,
         );
     }
 
@@ -223,7 +223,7 @@ test('ST 1.19.1 Tarball truth reconciliation: built-in defaults match locked ups
     for (const key of exprRefs) {
         assert.ok(
             Object.prototype.hasOwnProperty.call(ST_SPRITES_DEFAULT_SETTINGS, key),
-            `ST_SPRITES_DEFAULT_SETTINGS missing upstream ST 1.19.1 key '${key}'`,
+            `ST_SPRITES_DEFAULT_SETTINGS missing upstream ST 1.20.1 key '${key}'`,
         );
     }
 
@@ -233,7 +233,7 @@ test('ST 1.19.1 Tarball truth reconciliation: built-in defaults match locked ups
     for (const key of cfgRefs) {
         assert.ok(
             Object.prototype.hasOwnProperty.call(ST_CFG_DEFAULT_SETTINGS, key),
-            `ST_CFG_DEFAULT_SETTINGS missing upstream ST 1.19.1 key '${key}'`,
+            `ST_CFG_DEFAULT_SETTINGS missing upstream ST 1.20.1 key '${key}'`,
         );
     }
 
@@ -249,7 +249,7 @@ test('ST 1.19.1 Tarball truth reconciliation: built-in defaults match locked ups
     for (const key of themeKeys) {
         assert.ok(
             Object.prototype.hasOwnProperty.call(ST_THEME_DEFAULT_SETTINGS, key),
-            `ST_THEME_DEFAULT_SETTINGS missing upstream ST 1.19.1 theme key '${key}'`,
+            `ST_THEME_DEFAULT_SETTINGS missing upstream ST 1.20.1 theme key '${key}'`,
         );
     }
 
@@ -284,6 +284,12 @@ test('ST 1.19.1 Tarball truth reconciliation: built-in defaults match locked ups
             }
         }
     }
+
+    // Explicit ST 1.20.1 key probes (vectors.llamacpp_model, openai_token_limit_parameter, textgen adaptive_*)
+    assert.equal(ST_VECTORS_DEFAULT_SETTINGS.llamacpp_model, '');
+    assert.ok(ST_PRESET_ALLOWED_KEYS_BY_API.openai.includes('openai_token_limit_parameter'));
+    assert.ok(ST_PRESET_ALLOWED_KEYS_BY_API.textgenerationwebui.includes('adaptive_target'));
+    assert.ok(ST_PRESET_ALLOWED_KEYS_BY_API.textgenerationwebui.includes('adaptive_decay'));
 });
 
 test('server.ts static gate: no bare z.record(z.unknown()) on built-in st.* settings tools', async () => {
@@ -344,7 +350,9 @@ test('All 7 built-in ST settings tools: blank-instance in-memory hydration (zero
             }
             if (route === '/api/presets/save') {
                 saveCalls += 1;
-                const dir = body.apiId === 'instruct' ? 'instruct' : 'OpenAI Settings';
+                const dir = body.apiId === 'instruct'
+                    ? 'instruct'
+                    : (body.apiId === 'textgenerationwebui' ? 'TextGen Settings' : 'OpenAI Settings');
                 await fs.writeFile(path.join(userDataRoot, dir, `${body.name}.json`), JSON.stringify(body.preset));
                 return { name: body.name };
             }
@@ -482,7 +490,7 @@ test('All 7 built-in ST settings tools: blank-instance in-memory hydration (zero
 
     assert.equal(saveCalls, 0, 'Unknown-key rejections must NEVER write dirty keys to settings.json / themes / presets');
 
-    // Partial update_cfg on blank instance must still preserve ST 1.19.1 cfg.global.guidance_scale so cfg-scale.js never crashes
+    // Partial update_cfg on blank instance must still preserve ST 1.20.1 cfg.global.guidance_scale so cfg-scale.js never crashes
     const cfgPartial = await adv.manageAdvancedUi({
         action: 'update_cfg',
         cfg: { global: { negative_prompt: 'cliche' } },
@@ -492,6 +500,45 @@ test('All 7 built-in ST settings tools: blank-instance in-memory hydration (zero
     assert.equal(settings.extension_settings.cfg.global.guidance_scale, 1);
     assert.equal(settings.extension_settings.cfg.global.negative_prompt, 'cliche');
     assert.deepEqual(settings.extension_settings.cfg.chara, []);
+
+    // ST 1.20.1 new typed fields: vectors.llamacpp_model, preset openai_token_limit_parameter, textgen adaptive_target/adaptive_decay, appearance customCssEnabled
+    const vecUpdate = await adv.manageVectors({
+        action: 'update_settings',
+        patch: { source: 'llamacpp', llamacpp_model: 'bge-m3-q8' },
+        confirm: true,
+    });
+    assert.equal(vecUpdate.ok, true);
+    assert.equal(settings.extension_settings.vectors.llamacpp_model, 'bge-m3-q8');
+
+    const presetTokenLimit = await prq.savePreset({
+        name: 'TokenLimit1201',
+        apiId: 'openai',
+        sampling: { openai_token_limit_parameter: 'max_completion_tokens' },
+        confirm: true,
+    });
+    assert.equal(presetTokenLimit.ok, true);
+    assert.equal(presetTokenLimit.changes.openai_token_limit_parameter?.after, 'max_completion_tokens');
+    const savedOpenAiPreset = JSON.parse(await fs.readFile(path.join(userDataRoot, 'OpenAI Settings', 'TokenLimit1201.json'), 'utf8'));
+    assert.equal(savedOpenAiPreset.openai_token_limit_parameter, 'max_completion_tokens');
+
+    await fs.mkdir(path.join(userDataRoot, 'TextGen Settings'), { recursive: true });
+    const textgenAdaptive = await prq.savePreset({
+        name: 'Adaptive1201',
+        apiId: 'textgenerationwebui',
+        preset: { adaptive_target: 0.5, adaptive_decay: 0.85 },
+        confirm: true,
+    });
+    assert.equal(textgenAdaptive.ok, true);
+
+    settings.power_user = { custom_css: 'body { color: #fff; }', custom_css_enabled: true };
+    const cssDisabled = await vanilla.updateAppearance({ customCssEnabled: false, confirm: true });
+    assert.equal(cssDisabled.ok, true);
+    assert.equal(cssDisabled.reloadRequired, true);
+    assert.equal(settings.power_user.custom_css_enabled, false);
+    assert.equal(settings.power_user.custom_css, 'body { color: #fff; }');
+    assert.deepEqual(cssDisabled.changes.custom_css_enabled, { before: true, after: false });
+    const appearanceReadback = await vanilla.getAppearance();
+    assert.equal(appearanceReadback.appearance.custom_css_enabled, false);
 });
 
 test('st.card.create: worldbook.entries[].title maps to comment, default cover carries nora_placeholder_avatar, inspect flips false after edit_avatar', async (t) => {
@@ -644,7 +691,7 @@ test('Stdio MCP tool schemas: st.card.create is slim creator contract and st.sum
     await fs.mkdir(stRoot, { recursive: true });
     await fs.mkdir(userDataRoot, { recursive: true });
     await fs.mkdir(uploadRoot, { recursive: true });
-    await fs.writeFile(path.join(stRoot, 'package.json'), JSON.stringify({ name: 'sillytavern', version: '1.19.1' }));
+    await fs.writeFile(path.join(stRoot, 'package.json'), JSON.stringify({ name: 'sillytavern', version: '1.20.1' }));
 
     let settings = {};
     const server = httpMod.createServer(async (req, res) => {
@@ -653,7 +700,7 @@ test('Stdio MCP tool schemas: st.card.create is slim creator contract and st.sum
         const bodyText = Buffer.concat(chunks).toString('utf8');
         if (req.url === '/version') {
             res.writeHead(200, { 'content-type': 'application/json' });
-            return res.end(JSON.stringify({ pkgVersion: '1.19.1', gitBranch: 'release' }));
+            return res.end(JSON.stringify({ pkgVersion: '1.20.1', gitBranch: 'release' }));
         }
         if (req.url === '/csrf-token') {
             res.writeHead(200, { 'content-type': 'application/json' });

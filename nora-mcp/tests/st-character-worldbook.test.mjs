@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { StCharacterWorldbookPlane } from '../dist/st/character-worldbook-plane.js';
+import { StInspectionPlane } from '../dist/st/inspection-plane.js';
 
 function createMockEnv(t) {
     const characters = new Map([
@@ -255,7 +256,7 @@ test('Worldbook create, entry CRUD (full ST 1.19 fields), globalSelect toggle, a
     assert.equal(updated.entry.content, 'Updated mana lore.');
     assert.deepEqual(updated.entry.key, ['mana', 'leyline']);
 
-    // Global worldbook toggle writes ST 1.19.1 world_info_settings.world_info.globalSelect and preserves all engine fields
+    // Global worldbook toggle writes ST 1.20.1 world_info_settings.world_info.globalSelect and preserves all engine fields
     const globalRes = await plane.setGlobalWorldbooks({ add: ['Arcane'], confirm: true });
     assert.equal(globalRes.ok, true);
     assert.deepEqual(globalRes.globalSelect, ['Realm', 'Arcane']);
@@ -350,6 +351,113 @@ test('st.worldbook.create accepts book alias, matching name+book, and rejects co
     assert.match(personaBlock[0], /placeholder.*PNG|PNG.*placeholder/i);
 });
 
+test('ST 1.20.1 US-002: worldbook three-state characterFilter normalization, legacy 1.19 migration, partial-edit preservation, and entriesOnly inspection', async t => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'st-wb-filter-1201-')));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const uploadRoot = path.join(root, 'imports');
+    await fs.mkdir(uploadRoot, { recursive: true });
+
+    const mock = createMockEnv(t);
+    const plane = new StCharacterWorldbookPlane(
+        { stateRoot: root, userDataRoot: path.join(root, 'default-user'), uploadRoot },
+        mock.http,
+    );
+    const insp = new StInspectionPlane(
+        { baseUrl: 'http://127.0.0.1:8000', configPath: path.join(root, 'config.yaml'), mcpRoot: root, projectRoot: root, stRoot: root },
+        mock.http,
+    );
+
+    // 1. Create worldbook with 1.20.1 three-state array (strips .png ONLY on character, preserves *.png on persona, deduplicates (type, name))
+    const created = await plane.createWorldbook({
+        name: 'FilterLore',
+        entries: [
+            {
+                key: ['secret'],
+                content: 'Only for detective persona and Alice.',
+                characterFilter: [
+                    { type: 'character', name: 'Alice.png', state: 'oneOf' },
+                    { type: 'character', name: 'Alice', state: 'required' }, // duplicate (character, Alice) deduped
+                    { type: 'persona', name: 'detective.png', state: 'required' },
+                    { type: 'tag', name: 'tag-noir', state: 'excluded' },
+                ],
+            },
+            {
+                key: ['legacy-exclude'],
+                content: 'Legacy 1.19 excluded filter',
+                characterFilter: {
+                    isExclude: true,
+                    names: ['Bob.png'],
+                    tags: ['tag-comedy'],
+                },
+            },
+        ],
+        confirm: true,
+    });
+    assert.equal(created.ok, true);
+    const storedBook = mock.worldbooks.get('FilterLore');
+    assert.deepEqual(storedBook.entries['0'].characterFilter, [
+        { type: 'character', name: 'Alice', state: 'oneOf' },
+        { type: 'persona', name: 'detective.png', state: 'required' },
+        { type: 'tag', name: 'tag-noir', state: 'excluded' },
+    ]);
+    assert.deepEqual(storedBook.entries['1'].characterFilter, [
+        { type: 'character', name: 'Bob', state: 'excluded' },
+        { type: 'tag', name: 'tag-comedy', state: 'excluded' },
+    ]);
+
+    // 2. Partial edit of content only MUST preserve existing three-state characterFilter verbatim
+    const partialEdit = await plane.upsertWorldbookEntry({
+        book: 'FilterLore',
+        uid: 0,
+        content: 'Updated body only.',
+        confirm: true,
+    });
+    assert.equal(partialEdit.ok, true);
+    assert.equal(partialEdit.entry.content, 'Updated body only.');
+    assert.deepEqual(partialEdit.entry.characterFilter, [
+        { type: 'character', name: 'Alice', state: 'oneOf' },
+        { type: 'persona', name: 'detective.png', state: 'required' },
+        { type: 'tag', name: 'tag-noir', state: 'excluded' },
+    ]);
+
+    // 3. Upsert with legacy 1.19 include object (names + tags -> names oneOf, tags required per upstream world-info-character-filter.js)
+    const legacyInclude = await plane.upsertWorldbookEntry({
+        book: 'FilterLore',
+        key: ['legacy-include'],
+        content: 'Legacy include names + tags',
+        characterFilter: {
+            isExclude: false,
+            names: ['Carol.png'],
+            tags: ['tag-mystery'],
+        },
+        confirm: true,
+    });
+    assert.equal(legacyInclude.ok, true);
+    assert.deepEqual(legacyInclude.entry.characterFilter, [
+        { type: 'character', name: 'Carol', state: 'oneOf' },
+        { type: 'tag', name: 'tag-mystery', state: 'required' },
+    ]);
+
+    // 4. Add entry without characterFilter and verify entriesOnly: true surfaces non-empty characterFilter and omits empty
+    const noFilter = await plane.upsertWorldbookEntry({
+        book: 'FilterLore',
+        key: ['general'],
+        content: 'Applies everywhere.',
+        confirm: true,
+    });
+    assert.equal(noFilter.ok, true);
+
+    const inspected = await insp.listWorldbookEntries('FilterLore');
+    const e0 = inspected.entries.find((e) => e.uid === 0);
+    const eNoFilter = inspected.entries.find((e) => e.uid === noFilter.uid);
+    assert.deepEqual(e0.characterFilter, [
+        { type: 'character', name: 'Alice', state: 'oneOf' },
+        { type: 'persona', name: 'detective.png', state: 'required' },
+        { type: 'tag', name: 'tag-noir', state: 'excluded' },
+    ]);
+    assert.equal('characterFilter' in eNoFilter, false);
+});
+
 test('character update syncs V1 creatorcomment + V2 creator_notes; listCharacters is compact; listCharacterChats handles missing chat dir', async () => {
     const { StInspectionPlane } = await import('../dist/st/inspection-plane.js');
     const { NoraRequestError } = await import('../dist/errors.js');
@@ -392,7 +500,7 @@ test('character update syncs V1 creatorcomment + V2 creator_notes; listCharacter
                 return { ok: true };
             }
             if (route === '/api/characters/chats') {
-                // Real ST 1.19.1 returns HTTP 200 { error: true } when chats/<char> dir doesn't exist yet
+                // Real ST 1.20.1 returns HTTP 200 { error: true } when chats/<char> dir doesn't exist yet
                 throw new NoraRequestError('POST /api/characters/chats failed (HTTP 200)', 'NORA_HTTP_FAILED', 200, 'rejected');
             }
             throw new Error(`Unexpected ${route}`);

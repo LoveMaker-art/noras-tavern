@@ -69,7 +69,7 @@ const BUILTIN_EXCLUDED_CHAT_FOLDERS = new Set(["default_assistant"]);
 const BUILTIN_EXCLUDED_PRESET_FILES = new Set([
   "default.json",
   "ap · petals preset.json",
-  // Official SillyTavern 1.19.1 default/content/index.json seeded presets
+  // Official SillyTavern 1.20.1 default/content/index.json seeded presets
   "deterministic.json",
   "neutral.json",
   "recoveredruins.json",

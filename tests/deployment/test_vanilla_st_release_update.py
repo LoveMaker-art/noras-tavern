@@ -75,13 +75,13 @@ def make_tar_gz(path: Path, entries: list[tuple[str, bytes | None, str, int]]) -
 def build_vanilla_st_archive(
     release_dir: Path,
     *,
-    version: str = "1.19.1",
-    top_prefix: str = "SillyTavern-1.19.1/",
-    commit: str = "82b64a45c34facbc98ff4b9f33c067d3ccab6a17",
-    archive_name: str = "nora-vanilla-st-1.19.1.tar.gz",
+    version: str = "1.20.1",
+    top_prefix: str = "SillyTavern-1.20.1/",
+    commit: str = "591f1ebe607ef8939317be695b4c6235b98ae4fc",
+    archive_name: str = "nora-vanilla-st-1.20.1.tar.gz",
     dependencies: dict | None = None,
     bundle_node_modules: bool = False,
-    server_js_body: bytes = b"// official vanilla SillyTavern 1.19.1\n",
+    server_js_body: bytes = b"// official vanilla SillyTavern 1.20.1\n",
 ) -> dict:
     pkg_obj = {
         "name": "sillytavern",
@@ -272,7 +272,7 @@ class BundleAndBootstrapVanillaStTests(unittest.TestCase):
             release = Path(tmp) / "release"
             manifest, manifest_sha = build_release_bundle(release, include_vanilla_st=True)
             parsed = BUNDLE.read_bundle(release, manifest_sha, candidate=True)
-            self.assertEqual(parsed["vanillaSt"]["version"], "1.19.1")
+            self.assertEqual(parsed["vanillaSt"]["version"], "1.20.1")
             self.assertEqual(parsed["vanillaSt"]["schema"], "nora-vanilla-st-archive/1")
 
             # Mutate individual invalid fields and confirm rejection
@@ -311,8 +311,8 @@ class BundleAndBootstrapVanillaStTests(unittest.TestCase):
             self.assertTrue((dest / "server.js").is_file())
             self.assertTrue((dest / "package.json").is_file())
             self.assertTrue((dest / "public/index.html").is_file())
-            self.assertFalse((dest / "SillyTavern-1.19.1").exists())
-            self.assertEqual(info["version"], "1.19.1")
+            self.assertFalse((dest / "SillyTavern-1.20.1").exists())
+            self.assertEqual(info["version"], "1.20.1")
 
             # Tampered archive fails SHA-256/size verification
             tampered = base / "tampered"
@@ -324,28 +324,28 @@ class BundleAndBootstrapVanillaStTests(unittest.TestCase):
 
             # Unsafe member cases: traversal, absolute path, symlink, hardlink, fifo
             unsafe_cases = [
-                ("traversal", [("SillyTavern-1.19.1/../evil.js", b"x", "file", 0o644)]),
+                ("traversal", [("SillyTavern-1.20.1/../evil.js", b"x", "file", 0o644)]),
                 ("absolute", [("/etc/passwd", b"x", "file", 0o644)]),
-                ("symlink", [("SillyTavern-1.19.1/link", b"/etc/passwd", "symlink", 0o777)]),
-                ("hardlink", [("SillyTavern-1.19.1/hlink", b"SillyTavern-1.19.1/server.js", "hardlink", 0o644)]),
-                ("fifo", [("SillyTavern-1.19.1/pipe", None, "fifo", 0o644)]),
+                ("symlink", [("SillyTavern-1.20.1/link", b"/etc/passwd", "symlink", 0o777)]),
+                ("hardlink", [("SillyTavern-1.20.1/hlink", b"SillyTavern-1.20.1/server.js", "hardlink", 0o644)]),
+                ("fifo", [("SillyTavern-1.20.1/pipe", None, "fifo", 0o644)]),
             ]
             for label, extra in unsafe_cases:
                 with self.subTest(case=label):
                     bad_rel = base / f"unsafe-{label}"
                     bad_rel.mkdir()
                     entries = [
-                        ("SillyTavern-1.19.1/server.js", b"// ok\n", "file", 0o644),
-                        ("SillyTavern-1.19.1/package.json", b'{"name":"sillytavern","version":"1.19.1"}\n', "file", 0o644),
+                        ("SillyTavern-1.20.1/server.js", b"// ok\n", "file", 0o644),
+                        ("SillyTavern-1.20.1/package.json", b'{"name":"sillytavern","version":"1.20.1"}\n', "file", 0o644),
                         *extra,
                     ]
-                    arc_name = "nora-vanilla-st-1.19.1.tar.gz"
+                    arc_name = "nora-vanilla-st-1.20.1.tar.gz"
                     arc_sha, arc_size = make_tar_gz(bad_rel / arc_name, entries)
                     bad_manifest = {
                         "vanillaSt": {
                             "schema": "nora-vanilla-st-archive/1",
-                            "version": "1.19.1",
-                            "upstreamCommit": "82b64a45c34facbc98ff4b9f33c067d3ccab6a17",
+                            "version": "1.20.1",
+                            "upstreamCommit": "591f1ebe607ef8939317be695b4c6235b98ae4fc",
                             "archive": arc_name,
                             "sha256": arc_sha,
                             "size": arc_size,
@@ -416,7 +416,7 @@ class BundleAndBootstrapVanillaStTests(unittest.TestCase):
             (home / "tavern-state/vanilla-st-runtime").mkdir(parents=True)
             (home / "apps/sillytavern-vanilla").mkdir(parents=True)
             (home / "apps/sillytavern-vanilla/server.js").write_text("// st\n", encoding="utf-8")
-            (home / "apps/sillytavern-vanilla/package.json").write_text('{"name":"sillytavern","version":"1.19.1"}\n', encoding="utf-8")
+            (home / "apps/sillytavern-vanilla/package.json").write_text('{"name":"sillytavern","version":"1.20.1"}\n', encoding="utf-8")
             (home / "nora-instance.json").write_text(json.dumps({
                 "schema": 1,
                 "deployment": "core",
@@ -750,7 +750,7 @@ class UpdateVanillaStLifecycleTests(unittest.TestCase):
                 return {"ok": True, "status": "updated"}
 
             def fake_health(port: int, **_kw):
-                return {"ok": True, "version": "1.19.1", "csrf": True}
+                return {"ok": True, "version": "1.20.1", "csrf": True}
 
             mig_mod = load_module("test_real_vanilla_mig_1", "ops/updater/vanilla_st_migration.py")
             orig_migrate = mig_mod.migrate_to_vanilla_st
@@ -891,7 +891,7 @@ class UpdateVanillaStLifecycleTests(unittest.TestCase):
                 version="2.5.0",
                 commit="1" * 40,
                 include_vanilla_st=True,
-                vanilla_st_kwargs={"server_js_body": b"// vanilla st 1.19.1 build 1\n"},
+                vanilla_st_kwargs={"server_js_body": b"// vanilla st 1.20.1 build 1\n"},
             )
             # v2 has same package-lock.json -> should reuse existing node_modules (zero npm ci!)
             release_v2 = base / "release-v2"
@@ -900,7 +900,7 @@ class UpdateVanillaStLifecycleTests(unittest.TestCase):
                 version="2.6.0",
                 commit="2" * 40,
                 include_vanilla_st=True,
-                vanilla_st_kwargs={"server_js_body": b"// vanilla st 1.19.1 build 2\n"},
+                vanilla_st_kwargs={"server_js_body": b"// vanilla st 1.20.1 build 2\n"},
                 ops_marker=b"# ops-2.6.0\n",
                 mcp_marker=b"// mcp-2.6.0\n",
                 agents_content=b"# Managed Nora AGENTS 2.6.0\n",
@@ -917,7 +917,7 @@ class UpdateVanillaStLifecycleTests(unittest.TestCase):
                 stdout = io.StringIO()
                 stack.enter_context(mock.patch.dict(os.environ, {}, clear=False))
                 stack.enter_context(mock.patch.object(UPDATER, "discover_vanilla_st_service", return_value=service1))
-                stack.enter_context(mock.patch.object(UPDATER, "verify_vanilla_st_health", return_value={"ok": True, "version": "1.19.1", "csrf": True}))
+                stack.enter_context(mock.patch.object(UPDATER, "verify_vanilla_st_health", return_value={"ok": True, "version": "1.20.1", "csrf": True}))
                 stack.enter_context(mock.patch.object(UPDATER, "refresh_liveware", return_value={"status": "updated", "mode": "vanilla-st"}))
                 stack.enter_context(mock.patch.object(UPDATER, "install_update_check", return_value={"status": "installed"}))
                 stack.enter_context(mock.patch.object(UPDATER, "_run_vanilla_npm_ci", npm_mock))
@@ -939,7 +939,7 @@ class UpdateVanillaStLifecycleTests(unittest.TestCase):
             self.assertEqual(out1["dependencies"]["vanillaSt"], "reused")
             npm_mock.assert_not_called()
             self.assertTrue(BUNDLE.vanilla_st_matches(home1, manifest_v2))
-            self.assertEqual((home1 / "apps/sillytavern-vanilla/server.js").read_bytes(), b"// vanilla st 1.19.1 build 2\n")
+            self.assertEqual((home1 / "apps/sillytavern-vanilla/server.js").read_bytes(), b"// vanilla st 1.20.1 build 2\n")
             self.assertTrue((home1 / "apps/sillytavern-vanilla/node_modules/express/package.json").is_file())
             # Must NEVER install legacy apps/tavern-runtime
             self.assertFalse((home1 / "apps/tavern-runtime").exists())
@@ -989,7 +989,7 @@ class UpdateVanillaStLifecycleTests(unittest.TestCase):
                     ))
 
             self.assertTrue(BUNDLE.vanilla_st_matches(home2, manifest_v1))
-            self.assertEqual((home2 / "apps/sillytavern-vanilla/server.js").read_bytes(), b"// vanilla st 1.19.1 build 1\n")
+            self.assertEqual((home2 / "apps/sillytavern-vanilla/server.js").read_bytes(), b"// vanilla st 1.20.1 build 1\n")
             self.assertEqual((home2 / "apps/tavern-ops/marker.txt").read_bytes(), b"# ops-2.0.0\n")
             self.assertEqual((home2 / "apps/nora-mcp/dist/server.js").read_bytes(), b"// mcp-2.0.0\n")
             self.assertIn("restore", service2.events)
@@ -1073,7 +1073,7 @@ class UpdateVanillaStLifecycleTests(unittest.TestCase):
                 version="2.7.3",
                 commit="3" * 40,
                 include_vanilla_st=True,
-                vanilla_st_kwargs={"server_js_body": b"// official 1.19.1\n"},
+                vanilla_st_kwargs={"server_js_body": b"// official 1.20.1\n"},
             )
             fx = self._seed_vanilla_20_instance(base, release, manifest)
             home = fx["home"]
@@ -1098,7 +1098,7 @@ class UpdateVanillaStLifecycleTests(unittest.TestCase):
             stdout = io.StringIO()
             stack.enter_context(mock.patch.dict(os.environ, {}, clear=False))
             stack.enter_context(mock.patch.object(UPDATER, "discover_vanilla_st_service", return_value=fake_service))
-            stack.enter_context(mock.patch.object(UPDATER, "verify_vanilla_st_health", return_value={"ok": True, "version": "1.19.1", "csrf": True}))
+            stack.enter_context(mock.patch.object(UPDATER, "verify_vanilla_st_health", return_value={"ok": True, "version": "1.20.1", "csrf": True}))
             stack.enter_context(mock.patch.object(UPDATER, "refresh_liveware", return_value={"status": "updated"}))
             stack.enter_context(mock.patch.object(UPDATER, "install_update_check", return_value={"status": "installed"}))
             stack.enter_context(mock.patch.object(UPDATER, "_run_vanilla_npm_ci", side_effect=AssertionError("should reuse node_modules from sillytavern-standalone")))
@@ -1431,7 +1431,7 @@ class UpdateVanillaStLifecycleTests(unittest.TestCase):
                 kwargs.pop("ops_root", None)
                 kwargs.setdefault("service_manager", fake_service)
                 kwargs.setdefault("port_check_fn", lambda _p: True)
-                kwargs.setdefault("health_check_fn", lambda _p, **_k: {"ok": True, "version": "1.19.1", "csrf": True})
+                kwargs.setdefault("health_check_fn", lambda _p, **_k: {"ok": True, "version": "1.20.1", "csrf": True})
                 kwargs.setdefault("liveware_fn", fake_liveware)
                 return orig_migrate(**kwargs)
 
@@ -1891,7 +1891,7 @@ class VanillaStStateMachineTests(unittest.TestCase):
             with (
                 mock.patch.dict(os.environ, {"NORA_OPERATION_ID": "op-attempt-2"}, clear=False),
                 mock.patch.object(UPDATER, "discover_vanilla_st_service", return_value=fake_service),
-                mock.patch.object(UPDATER, "verify_vanilla_st_health", return_value={"ok": True, "version": "1.19.1", "csrf": True}),
+                mock.patch.object(UPDATER, "verify_vanilla_st_health", return_value={"ok": True, "version": "1.20.1", "csrf": True}),
                 mock.patch.object(UPDATER, "install_update_check", return_value={"status": "installed"}),
                 mock.patch.object(UPDATER, "refresh_liveware", return_value={"status": "updated"}),
                 mock.patch.object(UPDATER, "restart_hermes_gateway_if_safe", return_value={"status": "skipped"}),
@@ -1963,7 +1963,7 @@ class VanillaStStateMachineTests(unittest.TestCase):
             # recover_standalone routes to recover_vanilla_st and restores everything cleanly
             with (
                 mock.patch.object(UPDATER, "discover_vanilla_st_service", return_value=fake_service),
-                mock.patch.object(UPDATER, "verify_vanilla_st_health", return_value={"ok": True, "version": "1.19.1"}),
+                mock.patch.object(UPDATER, "verify_vanilla_st_health", return_value={"ok": True, "version": "1.20.1"}),
                 mock.patch.object(UPDATER, "standalone_port", return_value=8000),
             ):
                 rec = UPDATER.recover_standalone(home, home)
@@ -2007,7 +2007,7 @@ class VanillaStStateMachineTests(unittest.TestCase):
 
             with (
                 mock.patch.object(UPDATER, "discover_vanilla_st_service", return_value=fake_service),
-                mock.patch.object(UPDATER, "verify_vanilla_st_health", return_value={"ok": True, "version": "1.19.1"}),
+                mock.patch.object(UPDATER, "verify_vanilla_st_health", return_value={"ok": True, "version": "1.20.1"}),
                 mock.patch.object(UPDATER, "standalone_port", return_value=8000),
             ):
                 res = UPDATER.recover_standalone(home, home)
@@ -2076,7 +2076,7 @@ class VanillaStStateMachineTests(unittest.TestCase):
             with (
                 mock.patch.dict(os.environ, {"NORA_OPERATION_ID": "op-base-1"}, clear=False),
                 mock.patch.object(UPDATER, "discover_vanilla_st_service", return_value=fake_service),
-                mock.patch.object(UPDATER, "verify_vanilla_st_health", return_value={"ok": True, "version": "1.19.1", "csrf": True}),
+                mock.patch.object(UPDATER, "verify_vanilla_st_health", return_value={"ok": True, "version": "1.20.1", "csrf": True}),
                 mock.patch.object(UPDATER, "install_update_check", return_value={"status": "installed"}),
                 mock.patch.object(UPDATER, "refresh_liveware", return_value={"status": "updated"}),
                 mock.patch.object(UPDATER, "restart_hermes_gateway_if_safe", return_value={"status": "restarted", "previousPid": 1}),
@@ -2098,7 +2098,7 @@ class VanillaStStateMachineTests(unittest.TestCase):
             with (
                 mock.patch.dict(os.environ, {"NORA_OPERATION_ID": "op-plugin-only"}, clear=False),
                 mock.patch.object(UPDATER, "discover_vanilla_st_service", return_value=fake_service),
-                mock.patch.object(UPDATER, "verify_vanilla_st_health", return_value={"ok": True, "version": "1.19.1", "csrf": True}),
+                mock.patch.object(UPDATER, "verify_vanilla_st_health", return_value={"ok": True, "version": "1.20.1", "csrf": True}),
                 mock.patch.object(UPDATER, "install_update_check", return_value={"status": "installed"}),
                 mock.patch.object(UPDATER, "refresh_liveware", return_value={"status": "unchanged"}),
                 mock.patch.object(
@@ -2137,7 +2137,7 @@ class VanillaStStateMachineTests(unittest.TestCase):
             with (
                 mock.patch.dict(os.environ, {"NORA_OPERATION_ID": "op-b17"}, clear=False),
                 mock.patch.object(UPDATER, "discover_vanilla_st_service", return_value=fake_service),
-                mock.patch.object(UPDATER, "verify_vanilla_st_health", return_value={"ok": True, "version": "1.19.1", "csrf": True}),
+                mock.patch.object(UPDATER, "verify_vanilla_st_health", return_value={"ok": True, "version": "1.20.1", "csrf": True}),
                 mock.patch.object(UPDATER, "install_update_check", return_value={"status": "installed"}),
                 mock.patch.object(UPDATER, "refresh_liveware", return_value={"status": "updated"}),
                 mock.patch.object(UPDATER, "restart_hermes_gateway_if_safe", return_value={"status": "skipped"}),
@@ -2159,7 +2159,7 @@ class VanillaStStateMachineTests(unittest.TestCase):
             with (
                 mock.patch.dict(os.environ, {"NORA_OPERATION_ID": "op-b18-bump"}, clear=False),
                 mock.patch.object(UPDATER, "discover_vanilla_st_service", return_value=fake_service),
-                mock.patch.object(UPDATER, "verify_vanilla_st_health", return_value={"ok": True, "version": "1.19.1", "csrf": True}),
+                mock.patch.object(UPDATER, "verify_vanilla_st_health", return_value={"ok": True, "version": "1.20.1", "csrf": True}),
                 mock.patch.object(UPDATER, "install_update_check", return_value={"status": "installed"}),
                 mock.patch.object(UPDATER, "refresh_liveware", return_value={"status": "unchanged"}),
                 mock.patch.object(UPDATER, "restart_hermes_gateway_if_safe", return_value={"status": "not-required"}),
@@ -2187,7 +2187,7 @@ class VanillaStStateMachineTests(unittest.TestCase):
             with (
                 mock.patch.object(UPDATER._operation_control, "require_operation", return_value=fake_gate),
                 mock.patch.object(sys, "_nora_operation_delegate", fake_gate, create=True),
-                mock.patch.object(UPDATER, "verify_vanilla_st_health", return_value={"ok": True, "version": "1.19.1"}),
+                mock.patch.object(UPDATER, "verify_vanilla_st_health", return_value={"ok": True, "version": "1.20.1"}),
                 mock.patch.object(UPDATER, "standalone_port", return_value=8000),
             ):
                 verified = tb.verify_committed(args_b18, UPDATER)
@@ -2275,7 +2275,7 @@ class VanillaStStateMachineTests(unittest.TestCase):
                 def fake_health(port, **_kw):
                     health_calls.append(port)
                     if port == 8000:
-                        return {"ok": True, "version": "1.19.1", "csrf": True}
+                        return {"ok": True, "version": "1.20.1", "csrf": True}
                     return {"ok": legacy_healthy_on_rb, "error": None if legacy_healthy_on_rb else "8799 down"}
 
                 def run_migration(**kwargs):
@@ -2374,7 +2374,7 @@ class VanillaStStateMachineTests(unittest.TestCase):
 
                 with (
                     mock.patch.object(UPDATER, "discover_vanilla_st_service", return_value=fake_service),
-                    mock.patch.object(UPDATER, "verify_vanilla_st_health", return_value={"ok": True, "version": "1.19.1"}),
+                    mock.patch.object(UPDATER, "verify_vanilla_st_health", return_value={"ok": True, "version": "1.20.1"}),
                     mock.patch.object(UPDATER, "standalone_port", return_value=8000),
                 ):
                     with self.assertRaises(RuntimeError) as ctx:
@@ -2408,7 +2408,7 @@ class VanillaStStateMachineTests(unittest.TestCase):
                 # 4. Re-invoking recover_vanilla_st MUST be rejected AND MUST NOT delete the restored live directory
                 with (
                     mock.patch.object(UPDATER, "discover_vanilla_st_service", return_value=fake_service),
-                    mock.patch.object(UPDATER, "verify_vanilla_st_health", return_value={"ok": True, "version": "1.19.1"}),
+                    mock.patch.object(UPDATER, "verify_vanilla_st_health", return_value={"ok": True, "version": "1.20.1"}),
                     mock.patch.object(UPDATER, "standalone_port", return_value=8000),
                 ):
                     with self.assertRaisesRegex(RuntimeError, "不支持自动恢复"):

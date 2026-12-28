@@ -727,7 +727,7 @@ test('US-003 & metadata: st.card.create(userPersona) binds exclusive character p
         logDirs: [],
         inboundMediaRoots: [],
     }, http);
-    const status = await nora.status(undefined, async () => ({ pkgVersion: '1.19.1' }));
+    const status = await nora.status(undefined, async () => ({ pkgVersion: '1.20.1' }));
     assert.equal(status.runtimeMode, 'vanilla-st');
     assert.equal(status.vanillaStVerified, true);
     assert.equal(typeof nora.controlMap, 'undefined', '1.x controlMap meta tool must be deleted');

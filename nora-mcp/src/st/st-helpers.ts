@@ -401,7 +401,7 @@ export function deepMergePlainObjects(
 }
 
 /**
- * Non-connection Chat Completion preset keys mapped to their ST 1.19.1 `oai_settings`
+ * Non-connection Chat Completion preset keys mapped to their ST 1.20.1 `oai_settings`
  * counterparts (derived from ST `public/scripts/openai.js` `settingsToUpdate` where `is_connection === false`).
  * Connection/endpoint/model/secret keys are intentionally excluded so activating a preset
  * never overwrites user connection configuration or API keys.
@@ -591,6 +591,93 @@ const HEAVY_FRONTEND_HTML_PATTERN = /<(?:!doctype|html|script|style|div|iframe)\
 
 function stripPngSuffix(value: string): string {
   return value.replace(/\.png$/i, "");
+}
+
+export type WorldbookCharacterFilterType = "character" | "tag" | "persona";
+export type WorldbookCharacterFilterState = "oneOf" | "required" | "excluded";
+
+export interface WorldbookCharacterFilterItem {
+  type: WorldbookCharacterFilterType;
+  name: string;
+  state: WorldbookCharacterFilterState;
+}
+
+export type WorldbookCharacterFilterInput =
+  | WorldbookCharacterFilterItem[]
+  | {
+    isExclude?: boolean;
+    names?: string[];
+    tags?: string[];
+  };
+
+const VALID_WORLDBOOK_FILTER_TYPES = new Set<WorldbookCharacterFilterType>(["character", "tag", "persona"]);
+const VALID_WORLDBOOK_FILTER_STATES = new Set<WorldbookCharacterFilterState>(["oneOf", "required", "excluded"]);
+
+function normalizeWorldbookFilterEntityName(type: WorldbookCharacterFilterType, rawName: string): string {
+  const trimmed = rawName.trim();
+  if (!trimmed) return "";
+  // Upstream ST 1.20.1 stores character names without .png, while persona avatar IDs KEEP *.png verbatim!
+  return type === "character" ? stripPngSuffix(trimmed) : trimmed;
+}
+
+/**
+ * Pure ST 1.20.1 `world-info-character-filter.js` normalizer:
+ * - Accepts 1.20.1 three-state array `Array<{ type, name, state }>` (dedupes `(type, name)`, strips `.png` ONLY on `type === "character"`, keeps `*.png` on `type === "persona"`).
+ * - Accepts legacy 1.19 `{ isExclude?, names?, tags? }` object and migrates identically to ST 1.20.1 `migrateCharacterFilter`.
+ */
+export function normalizeWorldbookCharacterFilter(raw: unknown): WorldbookCharacterFilterItem[] {
+  const out: WorldbookCharacterFilterItem[] = [];
+  const seen = new Set<string>();
+
+  const pushItem = (
+    type: WorldbookCharacterFilterType,
+    rawName: string,
+    state: WorldbookCharacterFilterState,
+  ): void => {
+    const name = normalizeWorldbookFilterEntityName(type, rawName);
+    if (!name) return;
+    const dedupeKey = `${type}\0${name}`;
+    if (seen.has(dedupeKey)) return;
+    seen.add(dedupeKey);
+    out.push({ type, name, state });
+  };
+
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (!isRecord(item)) continue;
+      if (typeof item.type !== "string" || !VALID_WORLDBOOK_FILTER_TYPES.has(item.type as WorldbookCharacterFilterType)) {
+        continue;
+      }
+      if (typeof item.name !== "string") continue;
+      const type = item.type as WorldbookCharacterFilterType;
+      const state: WorldbookCharacterFilterState =
+        typeof item.state === "string" && VALID_WORLDBOOK_FILTER_STATES.has(item.state as WorldbookCharacterFilterState)
+          ? (item.state as WorldbookCharacterFilterState)
+          : (item.exclude === true ? "excluded" : "oneOf");
+      pushItem(type, item.name, state);
+    }
+    return out;
+  }
+
+  if (isRecord(raw)) {
+    const names = Array.isArray(raw.names) ? asStringArray(raw.names).map((n) => n.trim()).filter(Boolean) : [];
+    const tags = Array.isArray(raw.tags) ? asStringArray(raw.tags).map((t) => t.trim()).filter(Boolean) : [];
+    const isExclude = Boolean(raw.isExclude);
+
+    if (isExclude) {
+      for (const name of names) pushItem("character", name, "excluded");
+      for (const tag of tags) pushItem("tag", tag, "excluded");
+    } else if (names.length > 0 && tags.length > 0) {
+      // Upstream ST 1.20.1 migrateCharacterFilter: names -> oneOf, tags -> required (preserves AND between groups)
+      for (const name of names) pushItem("character", name, "oneOf");
+      for (const tag of tags) pushItem("tag", tag, "required");
+    } else {
+      for (const name of names) pushItem("character", name, "oneOf");
+      for (const tag of tags) pushItem("tag", tag, "oneOf");
+    }
+  }
+
+  return out;
 }
 
 function isValidCharacterCardResponse(value: unknown): value is Record<string, unknown> {
@@ -1076,7 +1163,7 @@ export async function inspectCardRuntimeReadiness(
   if ((profile.hasCharacterRegex || profile.hasTavernHelperScripts) && inGroups.length > 0) {
     blockingIssues.push({
       code: "CHARACTER_IN_GROUP_CHAT",
-      message: `Character is a member of group chat(s) (${inGroups.join(", ")}). By design in SillyTavern 1.19.1, group chats do not execute character-scoped regex scripts or character tavern_helper scripts (they only run in 1-on-1 single character chats). Tell the user directly to switch to a 1-on-1 chat with this character—do not inspect SillyTavern source code.`,
+      message: `Character is a member of group chat(s) (${inGroups.join(", ")}). By design in SillyTavern 1.20.1, group chats do not execute character-scoped regex scripts or character tavern_helper scripts (they only run in 1-on-1 single character chats). Tell the user directly to switch to a 1-on-1 chat with this character—do not inspect SillyTavern source code.`,
     });
   }
 
