@@ -4,7 +4,7 @@ Start with the [source map](docs/REPOSITORY.md) and the commands below. Installa
 
 Maintainer governance files (`AGENTS.md`, `CONTEXT.md`, `.sdd.json`, `pm/`, `ops/`, `specs/`, and root `product/`) stay local via `.git/info/exclude` and must not be force-added. `nora/AGENTS.md` is product runtime content and remains tracked.
 
-Edit authored core source only. `tooling/source-layout.json` projects it to the installed `ops/` compatibility layout; generated views are not editable copies. Shared maintenance executors are pinned in `tooling/maintenance-input.lock.json`, and the official unmodified SillyTavern `1.19.1` runtime is pinned in `tooling/vanilla-st-upstream.lock.json` (see [ADR 0015](docs/adr/0015-retire-modded-tavern-and-streamline-v3-release.md)).
+Edit authored core source only. `tooling/source-layout.json` projects it to the installed `ops/` compatibility layout; generated views are not editable copies. Shared maintenance executors are pinned in `tooling/maintenance-input.lock.json`, and the official unmodified SillyTavern `1.20.1` runtime is pinned in `tooling/vanilla-st-upstream.lock.json` (see [ADR 0015](docs/adr/0015-retire-modded-tavern-and-streamline-v3-release.md) and [ADR 0027](docs/adr/0027-upgrade-vanilla-st-1-20-1-and-three-state-worldbook-filter.md)).
 
 <a id="prepare"></a>
 ## Prepare
@@ -41,7 +41,7 @@ npm.cmd --prefix nora-mcp ci --ignore-scripts
 
 - `NORA_TEST_PYTHON` selects the Python 3.11 test interpreter.
 - `NORA_MAINTENANCE_CACHE` optionally points to a verified maintenance artifact cache (never a source checkout).
-- `NORA_VANILLA_ST_ARCHIVE` or `NORA_VANILLA_ST_CACHE` optionally points to a verified offline `nora-vanilla-st-1.19.1.tar.gz` archive/cache.
+- `NORA_VANILLA_ST_ARCHIVE` or `NORA_VANILLA_ST_CACHE` optionally points to a verified offline `nora-vanilla-st-1.20.1.tar.gz` archive/cache.
 
 ## Local run and debug
 
@@ -52,7 +52,7 @@ node tooling/vanilla-st-input.mjs verify
 npm --prefix nora-mcp run build
 ```
 
-For local edge-proxy or `st-mcp` development, always point at an isolated state directory and a free loopback port rather than live user data. To launch the `st-edge-proxy.mjs` sidecar against an unpacked official SillyTavern `1.19.1` tree, pass `--st-root`, `--data-root`, and `--port` (for example port `18000`); for `st-mcp` stdio configuration, see [nora-mcp/README.md](nora-mcp/README.md#实例配置).
+For local edge-proxy or `st-mcp` development, always point at an isolated state directory and a free loopback port rather than live user data. To launch the `st-edge-proxy.mjs` sidecar against an unpacked official SillyTavern `1.20.1` tree, pass `--st-root`, `--data-root`, and `--port` (for example port `18000`); for `st-mcp` stdio configuration, see [nora-mcp/README.md](nora-mcp/README.md#实例配置).
 
 <a id="test-and-run"></a>
 ## Test and run
@@ -70,7 +70,7 @@ Pick the suite that matches your change (see [deployment test navigation](tests/
 | `npm --prefix nora-mcp run test:integration` | `st-mcp` stdio→loopback-HTTP integration tests against isolated fixtures | Console |
 | `node tooling/checks/verify-core.mjs` | Deployment `.test.cjs`/`.test.mjs` and Python consumer suites on one projected source view | `.cache/core-source-result.json` |
 | `node tooling/checks/core-source-gate.mjs` | Full core source qualification: backup safety, core & delivery tests, deployment consumers, MCP unit/integration, Story Profile, and spec/doc checks | `.cache/core-qualification.json` |
-| `node tooling/release/build-core-components.mjs --output NEW_DIRECTORY --require-vanilla-st` | Committed source, fixed inputs, official ST `1.19.1` archive, and Linux cloud component packaging | Component acceptance receipt |
+| `node tooling/release/build-core-components.mjs --output NEW_DIRECTORY --require-vanilla-st` | Committed source, fixed inputs, official ST `1.20.1` archive, and Linux cloud component packaging | Component acceptance receipt |
 
 Common commands:
 
@@ -150,7 +150,7 @@ node tooling/vanilla-st-input.mjs fetch
 node tooling/release/build-core-components.mjs --output "$PWD/.cache/accepted-core-components-new" --require-vanilla-st
 ```
 
-This builds `nora-tavern-app.tar.gz`, `nora-tavern-ops.tar.gz`, `nora-tavern-nora-mcp.tar.gz`, embeds `nora-vanilla-st-1.19.1.tar.gz`, and writes source/package digests (matching `.github/workflows/core-build.yml` on Ubuntu 24.04).
+This builds `nora-tavern-app.tar.gz`, `nora-tavern-ops.tar.gz`, `nora-tavern-nora-mcp.tar.gz`, embeds `nora-vanilla-st-1.20.1.tar.gz`, and writes source/package digests (matching `.github/workflows/core-build.yml` on Ubuntu 24.04).
 
 ## Build
 

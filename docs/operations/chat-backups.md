@@ -5,7 +5,7 @@
 <a id="accepted-outcome"></a>
 ## Accepted Outcome
 
-- **v3.0 `st-mcp` 写前 5 份零密钥滚动快照**：凡经 `st-mcp` 对官方原版 SillyTavern `1.19.1` 执行写操作前，自动保存零密钥滚动快照（最多保留 5 份），供 `st.snapshot.manage` 随时列出与安全恢复；快照严禁包含 `secrets.json` 或明文 API Key。
+- **v3.0 `st-mcp` 写前 5 份零密钥滚动快照**：凡经 `st-mcp` 对官方原版 SillyTavern `1.20.1` 执行写操作前，自动保存零密钥滚动快照（最多保留 5 份），供 `st.snapshot.manage` 随时列出与安全恢复；快照严禁包含 `secrets.json` 或明文 API Key。
 - **1.x → 3.0 升级与迁移保护**：老实例升级至 3.0 时，原 `tavern-state/native` 保持只读留存；核心更新自动备份位于 `<酒馆安装目录>/tavern-backups/`（可能含密钥与私人聊天，切勿上传），升级后 60 秒健康检查失败自动回滚。
 - **历史 1.x/2.x 滚动聊天备份归档说明**：早期魔改引擎的 `nora.backup.*` 工具与 `chat-backup-store.js` 已随 [ADR 0015](../adr/0015-retire-modded-tavern-and-streamline-v3-release.md) 与 [ADR 0024](../adr/0024-nora-five-module-architecture-overhaul-and-edge-reload-pill.md) 退役归档（`archive/v2-modded-tavern-final`）；3.0 `st-mcp` 统一通过写前 5 份零密钥滚动快照与 `st.snapshot.manage` 提供受控恢复。
 

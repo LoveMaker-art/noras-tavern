@@ -2,7 +2,7 @@
   "name": "nora-cardforge",
   "version": "3.2.0",
   "noraAdapterRevision": "vanilla-st-pure-3.0",
-  "description": "Official SillyTavern 1.19.1 (V2/V3) character card forge for Nora.",
+  "description": "Official SillyTavern 1.20.1 (V2/V3) character card forge for Nora.",
   "license": "GPL-3.0-or-later",
   "type": "commonjs",
   "bin": {

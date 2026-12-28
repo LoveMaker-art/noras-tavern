@@ -4,8 +4,8 @@
 
 ## 构建与交付原则
 
-1. 固定干净源码提交、组件版本（`app/.tavern-release-version`）、共享维护输入（`tooling/maintenance-input.lock.json`）与官方原版 SillyTavern `1.19.1` 上游锁（`tooling/vanilla-st-upstream.lock.json`），先通过完整源码门禁再构建。
-2. 云端核心组件发布仅产出 `tavern-release/v2` 核心三包（`nora-tavern-app.tar.gz`、`nora-tavern-ops.tar.gz`、`nora-tavern-nora-mcp.tar.gz`）与 `nora-vanilla-st-1.19.1.tar.gz`（不再重复打包或上传 440 MB 老桌面启动器 ZIP；参见 [ADR 0015](adr/0015-retire-modded-tavern-and-streamline-v3-release.md)）。
+1. 固定干净源码提交、组件版本（`app/.tavern-release-version`）、共享维护输入（`tooling/maintenance-input.lock.json`）与官方原版 SillyTavern `1.20.1` 上游锁（`tooling/vanilla-st-upstream.lock.json`），先通过完整源码门禁再构建。
+2. 云端核心组件发布仅产出 `tavern-release/v2` 核心三包（`nora-tavern-app.tar.gz`、`nora-tavern-ops.tar.gz`、`nora-tavern-nora-mcp.tar.gz`）与 `nora-vanilla-st-1.20.1.tar.gz`（不再重复打包或上传 440 MB 老桌面启动器 ZIP；参见 [ADR 0015](adr/0015-retire-modded-tavern-and-streamline-v3-release.md)）。
 3. 打包器仅负责构造并标记 `packaging-only`，正式发布须经前置源码门禁与目标环境确认。
 4. 正式发布仅推送验收通过的同一批文件；推送、打标签、上传与渠道切换均需明确授权。
 
@@ -14,11 +14,11 @@
 
 ### `core-ci.yml`
 
-推送、PR 或手动触发后，在 **Ubuntu 24.04** 准备 Node 24、Python 3.11、固定维护输入、官方原版 SillyTavern `1.19.1` 固定输入与 `nora-mcp` 依赖，执行 `node tooling/checks/core-source-gate.mjs`（覆盖备份安全、核心与交付合同、部署消费者、MCP 单元／集成、Story Profile 及文档／规格校验），不自动构建或发布。
+推送、PR 或手动触发后，在 **Ubuntu 24.04** 准备 Node 24、Python 3.11、固定维护输入、官方原版 SillyTavern `1.20.1` 固定输入与 `nora-mcp` 依赖，执行 `node tooling/checks/core-source-gate.mjs`（覆盖备份安全、核心与交付合同、部署消费者、MCP 单元／集成、Story Profile 及文档／规格校验），不自动构建或发布。
 
 ### `core-build.yml`
 
-手动触发后，在 **Ubuntu 24.04** 先拉取校验固定维护输入与官方原版 SillyTavern `1.19.1` 固定输入（`node tooling/vanilla-st-input.mjs fetch`）并通过完整源码门禁，最后调用 `node tooling/release/build-core-components.mjs --output "$RUNNER_TEMP/core-batch" --require-vanilla-st` 构建云端核心组件，产出 `core-accepted-batch`（保留 30 天）。
+手动触发后，在 **Ubuntu 24.04** 先拉取校验固定维护输入与官方原版 SillyTavern `1.20.1` 固定输入（`node tooling/vanilla-st-input.mjs fetch`）并通过完整源码门禁，最后调用 `node tooling/release/build-core-components.mjs --output "$RUNNER_TEMP/core-batch" --require-vanilla-st` 构建云端核心组件，产出 `core-accepted-batch`（保留 30 天）。
 
 ### `core-publish.yml`
 

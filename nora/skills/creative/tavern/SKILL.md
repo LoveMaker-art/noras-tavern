@@ -12,7 +12,7 @@ metadata:
 
 # Tavern（酒馆主理人统一协同与排障工作流）
 
-管理当前实例的官方原版 SillyTavern `1.19.1`（`127.0.0.1:8000`，路径与端口锚定 `HERMES_HOME/nora-instance.json`）。静态界面位置、玩法机制与云端专属特性统一调 `st_wiki_search` 查百科；具体工具参数以 `st-mcp` 自描述 Schema 为准。
+管理当前实例的官方原版 SillyTavern `1.20.1`（`127.0.0.1:8000`，路径与端口锚定 `HERMES_HOME/nora-instance.json`）。静态界面位置、玩法机制与云端专属特性统一调 `st_wiki_search` 查百科；具体工具参数以 `st-mcp` 自描述 Schema 为准。
 
 ## 1. 酒馆入口指路与极简双触点递卡片（防刷屏）
 

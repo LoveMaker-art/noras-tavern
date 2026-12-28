@@ -352,7 +352,7 @@ class NoraStWikiPluginTests(unittest.TestCase):
 
             dynamic_file = kb_dir / "99-test.md"
             dynamic_file.write_text(
-                "# 99：量子折跃实验室（ST 1.19.1）\n\n"
+                "# 99：量子折跃实验室（ST 1.20.1）\n\n"
                 "## 1. 折跃引擎控制\n\n"
                 "点击 **`量子折跃门开关`** 并启用 `quantum_warp_mode` 即可开启跨星系跳转。\n",
                 encoding="utf-8",
@@ -363,7 +363,7 @@ class NoraStWikiPluginTests(unittest.TestCase):
 
             old_stat = dynamic_file.stat()
             dynamic_file.write_text(
-                "# 99：量子折跃实验室（ST 1.19.1）\n\n"
+                "# 99：量子折跃实验室（ST 1.20.1）\n\n"
                 "## 1. 折跃引擎控制\n\n"
                 "点击 **`量子折跃门开关`**。\n\n"
                 "## 2. 星际锚点校准\n\n"
@@ -569,6 +569,63 @@ class NoraStWikiPluginTests(unittest.TestCase):
             result = tool["handler"]({"query": "翡翠罗盘指令"})
         self.assertIn("st-kb/88-custom.md", result)
         self.assertIn("emerald_compass_cmd", result)
+
+    def test_st_1201_new_features_retrieval_and_facts(self):
+        _, tool, _ = self._register_handler("test_nora_st_wiki_1201")
+        self.assertIn("1.20.1", tool["description"])
+        manifest_text = self.plugin_yaml.read_text(encoding="utf-8")
+        self.assertIn("1.20.1", manifest_text)
+
+        with mock.patch.dict(os.environ, {"NORA_ST_WIKI_DIR": str(self.real_st_kb)}):
+            cases = (
+                (
+                    "世界书 人设 三态过滤 角色 标签 马甲 排除",
+                    "st-kb/10-world-info.md",
+                    ("oneOf", "required", "excluded", "单向"),
+                ),
+                (
+                    "附加参数 请求头 max_completion_tokens openai_token_limit_parameter",
+                    "st-kb/02-api.md",
+                    ("include_headers", "max_completion_tokens"),
+                ),
+                (
+                    "启用自定义 CSS 临时关掉自定义样式不删代码",
+                    "st-kb/15-appearance.md",
+                    ("启用自定义 CSS", "custom_css_enabled"),
+                ),
+                (
+                    "/custom-css /openrouter-providers 斜杠命令",
+                    "st-kb/14-macros.md",
+                    ("/custom-css", "/openrouter-providers"),
+                ),
+                (
+                    "llama.cpp 向量源 专用模型 llamacpp_model",
+                    "st-kb/11-memory.md",
+                    ("llamacpp_model",),
+                ),
+                (
+                    "Claude Fable 5 花瓣预设 推荐档位 Opus 4.7",
+                    "st-kb/20-advanced-preset-and-petals.md",
+                    ("claude-5-5-plus", "claude-4-6-5", "Fable"),
+                ),
+            )
+            for query, expected_doc, expected_tokens in cases:
+                with self.subTest(query=query):
+                    res = tool["handler"]({"query": query, "top_k": 3})
+                    self.assertIn(
+                        expected_doc,
+                        res,
+                        f"Expected {expected_doc} for {query!r}, got:\n{res[:600]}",
+                    )
+                    for token in expected_tokens:
+                        self.assertIn(
+                            token,
+                            res,
+                            f"Expected {token!r} in result for {query!r}, got:\n{res[:600]}",
+                        )
+
+            fallback = tool["handler"]({"query": ""})
+            self.assertIn("1.20.1", fallback)
 
 
 class NoraStWikiDeploymentIntegrationTests(unittest.TestCase):

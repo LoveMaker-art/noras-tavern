@@ -1,4 +1,4 @@
-# 02：API 模型接入与连接配置（ST 1.19.1）
+# 02：API 模型接入与连接配置（ST 1.20.1）
 
 > **定位与职责**：本篇唯一承载顶栏左 2【插头 `fa-plug-circle-exclamation` · `API 连接`】的完整功能，包括 5 大 API 类型、26 种 `聊天补全来源` 与自定义端点、15 种本地/云端文本补全后端、`管理 API 密钥`、`代理预设`、`提示词后处理` 8 档模式、`附加参数`、状态检测与测试消息、`API 连接配置`（Connection Profiles）及 5 步亮绿灯流程。
 
@@ -25,16 +25,18 @@
 ### 2.1 主流官方与聚合来源
 
 - **直连国际大厂**：`OpenAI`、`Claude`、`Google AI Studio`、`Google Vertex AI`（支持 `快速模式（API 密钥）` 与 `完整版本（Service Account）` JSON 验证及 `地区：` 选择）、`Azure OpenAI`（`Azure 基础 URL`、`部署名称`、`API 版本`、`Azure API 密钥`）、`xAI (Grok)`、`MistralAI`、`Cohere`、`AI21`、`Perplexity`、`Groq`、`Cloudflare Workers AI`（需 `Cloudflare Account ID`）。
-- **主流中文与国内友好源**：`DeepSeek`、`Moonshot AI`（Kimi）、`SiliconFlow`（支持 `Global (siliconflow.com)` 与 `China (siliconflow.cn)` 端点切换）、`MiniMax`（支持 `Global (minimax.io)` 与 `China (minimaxi.com)` 端点切换）、`Z.AI (GLM)`（支持 `通用 API` 与 `编码 API` 端点切换）。
-- **聚合与路由平台**：`OpenRouter`（支持 OAuth `授权`、`查看剩余额度`、`允许后备提供商`、`模型提供商`与`模型量化`筛选，及模型列表`按字母顺序`/`上下文长度`/`按厂商分组`排序）、`NanoGPT`（支持按量付费开关）、`Fireworks AI`、`Chutes`、`Electron Hub`、`CometAPI`、`AI/ML API`、`Pollinations`（支持匿名或密钥认证）。
+- **主流中文与国内友好源**：`DeepSeek`（官方来源默认模型示例含 `deepseek-flash` / `deepseek-chat`）、`Moonshot AI`（Kimi）、`SiliconFlow`（支持 `Global (siliconflow.com)` 与 `China (siliconflow.cn)` 端点切换）、`MiniMax`（支持 `Global (minimax.io)` 与 `China (minimaxi.com)` 端点切换）、`Z.AI (GLM)`（支持 `通用 API` 与 `编码 API` 端点切换）。
+- **聚合与路由平台及统一模型整理**：`OpenRouter`（支持 OAuth `授权`、`查看剩余额度`、`允许后备提供商`、`模型提供商`与`模型量化`筛选）、`NanoGPT`（支持按量付费开关）、`Fireworks AI`、`Chutes`、`Electron Hub`、`CometAPI`、`AI/ML API`、`Pollinations`（支持匿名或密钥认证）；ST `1.20.1` 将模型列表的 **统一模型分组与排序**（`group_models` 按厂商分组 / `sort_models` 按名称或上下文等排序）统一推广至支持模型列表的聊天补全来源。
 
-### 2.2 `自定义（兼容 OpenAI）` 第三方中转站与本地网关
+### 2.2 `自定义（兼容 OpenAI）` 第三方中转站、扩展命名提供商与本地网关
 
 若使用阿里云百炼、火山方舟、第三方中转站或本地 OpenAI 兼容代理（如 LM Studio、One-API / New-API），将 **`聊天补全来源`** 选为 **`自定义（兼容 OpenAI）`**，填写三项核心字段：
 
 1. **`自定义端点（基础 URL）`**（例如 `http://localhost:1234/v1` 或服务商给出的 `https://.../v1`）；
 2. **`自定义 API 密钥`**（本地无鉴权网关可留空）；
 3. **`模型 ID`**（例如 `gpt-4o`、`deepseek-chat`，或点击底部 `连接` 后在模型下拉框直接选择）。
+
+- **扩展注册命名 Custom 提供商（ST 1.20.1）**：第三方扩展可在自定义源下注册独立的命名 Custom 提供商并复用其他官方来源已保存的密钥引用；若从命名提供商切回手动填写的自定义端点，务必重新确认并保存端点地址与密钥避免出现 API 根地址变更冲突。
 
 ---
 
@@ -74,12 +76,13 @@
 7. **`严格（强制对话角色交替、用户最先）`**（无工具调用）；
 8. **`单一用户消息（无工具）`**（将整段提示词压平为单条用户消息发送，适合仅接受单条输入的特殊接口）。
 
-### 4.4 `附加参数`、状态检查与测试消息
+### 4.4 全来源 `附加参数`、OpenAI `Token 限制参数`、状态检查与测试消息
 
-- **`附加参数`**（`Additional Parameters`）：面向自定义/兼容端点的高级弹窗，支持三项 YAML 精细控制：
-  - **`包括主体参数`**（如追加 `top_k: 20`、`repetition_penalty: 1.1`）；
-  - **`排除主体参数`**（如排除不支持的 `frequency_penalty`、`presence_penalty`）；
-  - **`包含请求标头`**（追加自定义 HTTP Header）。
+- **全聊天补全来源统一开放 `附加参数`（`Additional Parameters`，ST 1.20.1）**：不再局限于自定义端点，**全部聊天补全来源**均可点开高级弹窗按 YAML 精细覆写请求，面板按钮旁同时显示**生效计数徽标**提示当前已生效的参数与标头条数：
+  - **`包括主体参数`**（`include_body`：如追加 `top_k: 20`、`repetition_penalty: 1.1`）；
+  - **`排除主体参数`**（`exclude_body`：如排除不支持的 `frequency_penalty`、`presence_penalty`）；
+  - **`包含请求标头`**（`include_headers`：追加自定义 HTTP Header）。
+- **OpenAI `Token 限制参数`（`openai_token_limit_parameter`，ST 1.20.1）**：在 OpenAI 聊天补全来源与预设中可切换 **`自动`**（`auto`）、**`max_tokens`** 或 **`max_completion_tokens`**，方便兼容 OpenAI 推理系列模型或强制要求 `max_completion_tokens` 的兼容接口（亦见 [08-presets.md](08-presets.md)）。
 - **`自动连接到上次的服务器`**：刷新或重启页面后自动重连上次成功使用的 API。
 - **`绕过 API 状态检查`** 与 **`显示外部模型（由 API 提供）`**：当中转站未实现 `/models` 检测接口导致卡在无连接时，可勾选绕过状态检查直接通信。
 - **`发送测试消息`**（`Test Message`）：向模型发一条极短测试请求验证实际出字是否正常；**注意界面明确提示：发送测试消息会真实消耗对应 API 的额度！**
@@ -90,7 +93,7 @@
 
 ### 5.1 连接配置档 6 个管理按钮
 
-抽屉上部的 **`API 连接配置`** 栏可将当前 API 大类、来源、端点、模型、密钥引用、提示词后处理及关联预设打包成一键切换方案，右侧按钮依次为：
+抽屉上部的 **`API 连接配置`** 栏可将当前 API 大类、来源、端点、模型、密钥引用、提示词后处理、关联预设，以及 ST `1.20.1` 新增捕获的 **`附加参数`**（`include_body`/`exclude_body`/`include_headers`）、**`openrouter-providers`** 与 **`custom-connection`**（自定义连接完整快照与跨分类密钥引用）打包成一键切换方案，右侧按钮依次为：
 
 1. **`查看 API 连接配置详情`**（`i` 图标）：查看该方案包含及排除的所有设置字段；
 2. **`新建一个 API连接配置`**（**文件带加号 `fa-file-circle-plus`**）：把当前连接状态另存为全新独立方案，点击字段名可将其从方案中排除；
@@ -105,7 +108,7 @@
 
 1. **打开插头抽屉**：点顶栏左起第 2 个**【插头 `fa-plug-circle-exclamation` · `API 连接`】**；
 2. **选对大类与来源**：顶层 `API` 选 **`聊天补全`**；下方 **`聊天补全来源`** 选对应服务商（第三方中转站选 **`自定义（兼容 OpenAI）`** 并填 `自定义端点（基础 URL）`）；
-3. **填 Key 并选模型**：粘贴 **`API 密钥`**，在模型下拉框选好模型（例如 DeepSeek 跑日常/古风剧情优先选更快更省的 `deepseek-chat`）；
+3. **填 Key 并选模型**：粘贴 **`API 密钥`**，在模型下拉框选好模型（例如官方 DeepSeek 来源默认示例 `deepseek-flash` 或日常常用的 `deepseek-chat`）；
 4. **点底部【`连接`】看亮绿点**：必须点击抽屉底部的 **`连接`** 按钮，等状态指示圆点**变绿**显示已连接才算接通（只粘贴不点连接不会生效）；
 5. **点【文件带加号】另存新档保住原有配置档**：
    - 回到上部 **`API 连接配置`** 栏，点下拉框右侧的**【文件带加号 · `新建一个 API连接配置`】**起名保存（如“DeepSeek 日常”）；
