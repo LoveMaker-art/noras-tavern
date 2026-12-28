@@ -417,27 +417,61 @@ def latest_release() -> tuple[str, str]:
                 if isinstance(reason, (ssl.SSLCertVerificationError, ssl.CertificateError)) or index == len(urls) - 1:
                     raise
         raise RuntimeError("所有版本来源均不可用")
-    payload, selected = read(RELEASE_URLS)
     if CHANNEL == 'beta':
+        stable_payload = None
+        stable_error = None
+        if not LOCAL_RELEASE_URL:
+            stable_urls = tuple(source_candidates(f"https://api.github.com/repos/{REPO}/releases/latest", channel="stable"))
+            try:
+                candidate, _ = read(stable_urls)
+                if (isinstance(candidate, dict) and not candidate.get('draft')
+                        and not candidate.get('prerelease')
+                        and isinstance(candidate.get('tag_name'), str)
+                        and re.fullmatch(r'v?\d+\.\d+\.\d+', candidate['tag_name'])):
+                    stable_payload = candidate
+            except Exception as error:
+                reason = getattr(error, "reason", error)
+                if isinstance(reason, (ssl.SSLCertVerificationError, ssl.CertificateError)):
+                    raise
+                stable_error = error
         candidates = []
-        for page in range(1, 11):  # Preserve the watcher's 100-release bound.
-            if not isinstance(payload, list):
-                raise RuntimeError('Beta 版本信息格式无效')
-            canonical = f'https://api.github.com/repos/{REPO}/releases?per_page=10&page={page}'
-            complete = bool(LOCAL_RELEASE_URL) or selected != canonical
-            if len(payload) > 10 and not complete:
-                raise RuntimeError('Beta 发布分页超出约定范围')
-            candidates.extend(payload)
-            if len(payload) < 10 or complete or page == 10:
-                break
-            payload, selected = read((f'https://api.github.com/repos/{REPO}/releases?per_page=10&page={page+1}',))
+        beta_error = None
+        try:
+            payload, selected = read(RELEASE_URLS)
+            for page in range(1, 11):  # Preserve the watcher's 100-release bound.
+                if not isinstance(payload, list):
+                    raise RuntimeError('Beta 版本信息格式无效')
+                canonical = f'https://api.github.com/repos/{REPO}/releases?per_page=10&page={page}'
+                complete = bool(LOCAL_RELEASE_URL) or selected != canonical
+                if len(payload) > 10 and not complete:
+                    raise RuntimeError('Beta 发布分页超出约定范围')
+                candidates.extend(payload)
+                if len(payload) < 10 or complete or page == 10:
+                    break
+                payload, selected = read((f'https://api.github.com/repos/{REPO}/releases?per_page=10&page={page+1}',))
+        except Exception as error:
+            reason = getattr(error, "reason", error)
+            if isinstance(reason, (ssl.SSLCertVerificationError, ssl.CertificateError)) or stable_payload is None:
+                raise
+            beta_error = error
         releases = [item for item in candidates if isinstance(item, dict) and not item.get('draft')
                     and item.get('prerelease') and re.fullmatch(r'v?\d+\.\d+\.\d+-beta\.\d+', item.get('tag_name', ''))]
+        if stable_payload is not None:
+            releases.append(stable_payload)
         if not releases:
+            if beta_error is not None:
+                raise beta_error
+            if stable_error is not None:
+                raise stable_error
             raise RuntimeError('尚未发布 Beta 测试版本')
         payload = max(releases, key=lambda item: version_key(normalize_version(item['tag_name'])))
-    if not isinstance(payload, dict) or payload.get('draft') or bool(payload.get('prerelease')) != (CHANNEL == 'beta'):
-        raise RuntimeError('版本信息与更新渠道不符')
+        allowed_prerelease = (True,) if LOCAL_RELEASE_URL else (True, False)
+        if not isinstance(payload, dict) or payload.get('draft') or bool(payload.get('prerelease')) not in allowed_prerelease:
+            raise RuntimeError('版本信息与更新渠道不符')
+    else:
+        payload, _ = read(RELEASE_URLS)
+        if not isinstance(payload, dict) or payload.get('draft') or bool(payload.get('prerelease')):
+            raise RuntimeError('版本信息与更新渠道不符')
     value = core_release_version(payload, deadline)
     version_key(value)
     return value, release_summary(payload.get("body"))

@@ -295,6 +295,57 @@ class YamlCompatRuamelTests(unittest.TestCase):
         self.assertNotIn("import hermes_cli, yaml,", text)
         self.assertIn("import ruamel.yaml", text)
 
+    def test_bootstrap_registers_yaml_compat_and_linux_ofd_constants_for_legacy_2x_instance_script(self):
+        fake_ruamel = _make_fake_ruamel_modules()
+        fake_fcntl = types.ModuleType("fcntl")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            home = root / "hermes"
+            (home / "scripts").mkdir(parents=True)
+            (home / "config.yaml").write_text(
+                f"nora_tavern:\n  installRoot: {home}\n  stateRoot: {home / 'tavern-state'}\n",
+                encoding="utf-8",
+            )
+            # Simulate a legacy 2.x scripts/nora-instance.py that directly imports yaml and reads fcntl.F_OFD_SETLK
+            (home / "scripts" / "nora-instance.py").write_text(
+                "import fcntl\n"
+                "import yaml\n"
+                "from pathlib import Path\n"
+                "def verify_hermes_python():\n"
+                "    return True\n"
+                "def existing_configuration(h):\n"
+                "    cfg = yaml.safe_load((Path(h) / 'config.yaml').read_text(encoding='utf-8'))\n"
+                "    assert fcntl.F_OFD_GETLK == 36\n"
+                "    assert fcntl.F_OFD_SETLK == 37\n"
+                "    assert fcntl.F_OFD_SETLKW == 38\n"
+                "    return {\n"
+                "        'installRoot': cfg['nora_tavern']['installRoot'],\n"
+                "        'stateRoot': cfg['nora_tavern']['stateRoot'],\n"
+                "        'appRoot': str(Path(h) / 'apps/tavern-runtime'),\n"
+                "        'hermesHome': str(Path(h)),\n"
+                "        'noraHome': str(Path(h)),\n"
+                "        'desktopManaged': False,\n"
+                "        'port': 8799,\n"
+                "    }\n",
+                encoding="utf-8",
+            )
+            bootstrap_path = _resolve_file("deployment/update/bootstrap.py", "ops/updater/bootstrap.py")
+            with mock.patch.object(sys, "platform", "linux"), \
+                 mock.patch.dict(sys.modules, {"yaml": None, "fcntl": fake_fcntl, **fake_ruamel}):
+                mod = _load_module_from("_test_bootstrap_py314_compat", bootstrap_path)
+                self.assertIsNotNone(sys.modules.get("yaml"))
+                self.assertEqual(getattr(fake_fcntl, "F_OFD_GETLK", None), 36)
+                self.assertEqual(getattr(fake_fcntl, "F_OFD_SETLK", None), 37)
+                self.assertEqual(getattr(fake_fcntl, "F_OFD_SETLKW", None), 38)
+                # Ensure instance_paths does not hit shipped ops/scripts/nora-instance.py before home/scripts/nora-instance.py
+                isolated_bootstrap = root / "standalone" / "updater" / "bootstrap.py"
+                isolated_bootstrap.parent.mkdir(parents=True)
+                isolated_bootstrap.write_text(bootstrap_path.read_text(encoding="utf-8"), encoding="utf-8")
+                iso_mod = _load_module_from("_test_bootstrap_py314_isolated", isolated_bootstrap)
+                result = iso_mod.instance_paths(home)
+                self.assertEqual(result["installRoot"], str(home))
+                self.assertEqual(result["port"], 8799)
+
 
 if __name__ == "__main__":
     unittest.main()

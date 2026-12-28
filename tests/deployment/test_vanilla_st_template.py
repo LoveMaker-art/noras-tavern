@@ -420,10 +420,26 @@ class VanillaStTemplateTests(unittest.TestCase):
             r"script:[A-Za-z0-9_$]+\(\{enabled:[A-Za-z0-9_$]+\(\{global:[A-Za-z0-9_$]+\(\)\.default\(!0\)",
         )
 
-        # Because JS-Slash-Runner defaults already enable frontend rendering, the first-install template stays lean.
+        # v3.0.1 US-002: template explicitly sets safe heavy-frontend render defaults
+        # (use_blob_url=true, depth=3) while keeping script defaults lean (relying on upstream script.enabled.global=true).
         template_path = mod._template_path(manifest["settingsTemplateFile"])
         template_settings = json.loads(template_path.read_text(encoding="utf-8"))
-        self.assertNotIn("tavern_helper", template_settings.get("extension_settings", {}))
+        tpl_th = template_settings.get("extension_settings", {}).get("tavern_helper")
+        self.assertIsInstance(tpl_th, dict)
+        self.assertNotIn("script", tpl_th)
+        self.assertEqual(
+            tpl_th.get("render"),
+            {
+                "enabled": True,
+                "collapse_code_block": "frontend_only",
+                "allow_streaming": False,
+                "use_blob_url": True,
+                "use_cleanup_protector": False,
+                "optimize_hljs": True,
+                "depth": 3,
+                "depth_ignore_hidden": False,
+            },
+        )
 
     @staticmethod
     def _resolve_vanilla_st_archive() -> Path:
@@ -1055,6 +1071,139 @@ class VanillaStTemplateTests(unittest.TestCase):
             }
             res_vm = mod._reconcile_unmodified_upstream_fallbacks(with_voicemap, tpl_settings)
             self.assertEqual(res_vm["extension_settings"]["tts"]["currentProvider"], "ElevenLabs")
+
+    def test_v301_us002_heavy_frontend_safe_render_baseline_and_veteran_reconciliation(self):
+        """v3.0.1 US-002: fresh install sets chat_truncation=30 + tavern_helper.render(use_blob_url=true, depth=3);
+        veteran upgrade reconciles only unmodified upstream defaults (100 / use_blob_url=false+depth=0) and preserves user custom values."""
+        mod = load_template_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "src"
+            for rel in (
+                "app/native-extensions/JS-Slash-Runner-vanilla",
+                "app/native-extensions/ST-Prompt-Template",
+                "app/native-extensions/advanced-preset",
+            ):
+                (src / rel).mkdir(parents=True, exist_ok=True)
+                (src / rel / "manifest.json").write_text('{"display_name":"ext","js":"index.js"}', encoding="utf-8")
+
+            # 1. Fresh install baseline
+            fresh_data = root / "fresh"
+            mod.provision_vanilla_st_data(
+                fresh_data,
+                source_root=src,
+                port=8000,
+                config_path=root / "fresh.yaml",
+            )
+            fresh_settings = json.loads((fresh_data / "default-user/settings.json").read_text(encoding="utf-8"))
+            self.assertEqual(fresh_settings["power_user"]["chat_truncation"], 30)
+            self.assertEqual(
+                fresh_settings["extension_settings"]["tavern_helper"]["render"],
+                {
+                    "enabled": True,
+                    "collapse_code_block": "frontend_only",
+                    "allow_streaming": False,
+                    "use_blob_url": True,
+                    "use_cleanup_protector": False,
+                    "optimize_hljs": True,
+                    "depth": 3,
+                    "depth_ignore_hidden": False,
+                },
+            )
+
+            # 2. Veteran with unmodified upstream defaults (chat_truncation=100, render={enabled:true, use_blob_url:false, depth:0})
+            #    and custom sibling keys under tavern_helper (script, variables, macro, builtin)
+            vet_default_data = root / "vet-default"
+            vet_default_user = vet_default_data / "default-user"
+            vet_default_user.mkdir(parents=True)
+            (vet_default_user / "settings.json").write_text(
+                json.dumps({
+                    "main_api": "openai",
+                    "power_user": {
+                        "chat_truncation": 100,
+                    },
+                    "extension_settings": {
+                        "tavern_helper": {
+                            "render": {
+                                "enabled": True,
+                                "use_blob_url": False,
+                                "depth": 0,
+                            },
+                            "script": {"enabled": {"global": True, "characters": ["Hero.png"]}},
+                            "variables": {"global": {"gold": 99}},
+                            "macro": {"enabled": True},
+                            "builtin": {"custom": "keep"},
+                        },
+                    },
+                    "oai_settings": {"preset_settings_openai": "Default"},
+                }),
+                encoding="utf-8",
+            )
+            mod.provision_vanilla_st_data(
+                vet_default_data,
+                source_root=src,
+                port=8000,
+                config_path=root / "vet-default.yaml",
+                existing_mode="incremental",
+            )
+            vet_default_after = json.loads((vet_default_user / "settings.json").read_text(encoding="utf-8"))
+            self.assertEqual(vet_default_after["power_user"]["chat_truncation"], 30)
+            th_after = vet_default_after["extension_settings"]["tavern_helper"]
+            self.assertIs(th_after["render"]["use_blob_url"], True)
+            self.assertEqual(th_after["render"]["depth"], 3)
+            self.assertEqual(th_after["render"]["collapse_code_block"], "frontend_only")
+            self.assertIs(th_after["render"]["optimize_hljs"], True)
+            self.assertEqual(th_after["script"], {"enabled": {"global": True, "characters": ["Hero.png"]}})
+            self.assertEqual(th_after["variables"], {"global": {"gold": 99}})
+            self.assertEqual(th_after["macro"], {"enabled": True})
+            self.assertEqual(th_after["builtin"], {"custom": "keep"})
+
+            # 3. Veteran with user-customized chat_truncation and render settings -> 100% preserved
+            for case_name, custom_trunc, custom_render in (
+                ("custom-depth", 20, {"enabled": True, "use_blob_url": False, "depth": 5}),
+                ("custom-blob-and-depth", 50, {"enabled": True, "use_blob_url": True, "depth": 2}),
+                ("custom-blob-true-depth-0", 150, {"enabled": True, "use_blob_url": True, "depth": 0}),
+            ):
+                vet_custom_data = root / f"vet-{case_name}"
+                vet_custom_user = vet_custom_data / "default-user"
+                vet_custom_user.mkdir(parents=True)
+                (vet_custom_user / "settings.json").write_text(
+                    json.dumps({
+                        "main_api": "openai",
+                        "power_user": {"chat_truncation": custom_trunc},
+                        "extension_settings": {
+                            "tavern_helper": {"render": custom_render},
+                        },
+                        "oai_settings": {"preset_settings_openai": "Default"},
+                    }),
+                    encoding="utf-8",
+                )
+                mod.provision_vanilla_st_data(
+                    vet_custom_data,
+                    source_root=src,
+                    port=8000,
+                    config_path=root / f"vet-{case_name}.yaml",
+                    existing_mode="incremental",
+                )
+                after = json.loads((vet_custom_user / "settings.json").read_text(encoding="utf-8"))
+                self.assertEqual(after["power_user"]["chat_truncation"], custom_trunc, case_name)
+                self.assertIs(after["extension_settings"]["tavern_helper"]["render"]["use_blob_url"], custom_render["use_blob_url"], case_name)
+                self.assertEqual(after["extension_settings"]["tavern_helper"]["render"]["depth"], custom_render["depth"], case_name)
+
+            # 4. Direct helper edge case: bool chat_truncation or missing render/tavern_helper
+            manifest = mod.load_manifest()
+            tpl_settings = json.loads(mod._template_path(manifest["settingsTemplateFile"]).read_text(encoding="utf-8"))
+            direct = mod._reconcile_unmodified_upstream_fallbacks(
+                {
+                    "power_user": {"chat_truncation": True},
+                    "extension_settings": {"tavern_helper": {"script": {"ok": 1}}},
+                },
+                tpl_settings,
+            )
+            self.assertIs(direct["power_user"]["chat_truncation"], True)
+            self.assertIs(direct["extension_settings"]["tavern_helper"]["render"]["use_blob_url"], True)
+            self.assertEqual(direct["extension_settings"]["tavern_helper"]["render"]["depth"], 3)
+            self.assertEqual(direct["extension_settings"]["tavern_helper"]["script"], {"ok": 1})
 
 
 if __name__ == "__main__":

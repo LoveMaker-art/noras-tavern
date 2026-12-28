@@ -480,6 +480,81 @@ class StandaloneReleaseSources(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "无效"):
                     module_at("ops/scripts/nora-tavern-update-check.py", JIHULAB)
 
+    def test_v301_checker_beta_channel_graduates_to_higher_stable_and_handles_errors(self):
+        home = self.directory / "beta-grad-home"
+        (home / "tavern-updates").mkdir(parents=True)
+        (home / "tavern-updates/installed.json").write_text(json.dumps({"version": "3.0.0-beta.20"}))
+        with patch.dict(os.environ, {"HERMES_HOME": str(home), "TAVERN_DATA_ROOT": str(home)}, clear=True):
+            checker = module_at("ops/scripts/nora-tavern-update-check.py", JIHULAB)
+        self.assertEqual(checker.CHANNEL, "beta")
+
+        beta_url = JIHULAB["mirrors"][0]["channelBaseUrl"] + "channels/beta.json"
+        stable_url = JIHULAB["mirrors"][0]["channelBaseUrl"] + "channels/stable.json"
+        beta_rows = [{"tag_name": "v3.0.0-beta.20", "draft": False, "prerelease": True, "body": "beta notes"}]
+        stable_row = {"tag_name": "v3.0.1", "draft": False, "prerelease": False, "body": "stable notes"}
+
+        # 1. Higher stable v3.0.1 beats v3.0.0-beta.20
+        seen = []
+
+        def query_both(url, _timeout):
+            seen.append(url)
+            if url == beta_url:
+                return beta_rows
+            if url == stable_url:
+                return stable_row
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        with patch.object(checker, "query_release", side_effect=query_both):
+            self.assertEqual(checker.latest_release(), ("3.0.1", "stable notes"))
+        self.assertIn(beta_url, seen)
+        self.assertIn(stable_url, seen)
+
+        # 2. Higher beta v3.0.2-beta.1 beats stable v3.0.1
+        def query_higher_beta(url, _timeout):
+            if url == beta_url:
+                return [{"tag_name": "v3.0.2-beta.1", "draft": False, "prerelease": True, "body": "new beta"}]
+            if url == stable_url:
+                return stable_row
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        with patch.object(checker, "query_release", side_effect=query_higher_beta):
+            self.assertEqual(checker.latest_release(), ("3.0.2-beta.1", "new beta"))
+
+        # 3. Network error on stable probe is non-fatal when beta candidate exists
+        def query_stable_network_fail(url, _timeout):
+            if url == beta_url:
+                return beta_rows
+            raise urllib.error.URLError("temporary network issue")
+
+        with patch.object(checker, "query_release", side_effect=query_stable_network_fail):
+            self.assertEqual(checker.latest_release(), ("3.0.0-beta.20", "beta notes"))
+
+        # 4. SSL certificate error on stable probe is NEVER swallowed
+        def query_stable_ssl_fail(url, _timeout):
+            if url == beta_url:
+                return beta_rows
+            raise urllib.error.URLError(ssl.SSLCertVerificationError("bad cert"))
+
+        with patch.object(checker, "query_release", side_effect=query_stable_ssl_fail):
+            with self.assertRaises(urllib.error.URLError):
+                checker.latest_release()
+
+        # 5. Explicit LOCAL_RELEASE_URL (file://) does NOT probe online stable channel
+        local_file = home / "local-beta.json"
+        local_file.write_text(json.dumps(beta_rows), encoding="utf-8")
+        with patch.dict(os.environ, {"HERMES_HOME": str(home), "TAVERN_DATA_ROOT": str(home), "TAVERN_RELEASE_API_URL": local_file.as_uri()}, clear=True):
+            local_checker = module_at("ops/scripts/nora-tavern-update-check.py", JIHULAB)
+        local_seen = []
+
+        def query_local(url, _timeout):
+            local_seen.append(url)
+            self.assertEqual(url, local_file.as_uri())
+            return beta_rows
+
+        with patch.object(local_checker, "query_release", side_effect=query_local):
+            self.assertEqual(local_checker.latest_release(), ("3.0.0-beta.20", "beta notes"))
+        self.assertEqual(local_seen, [local_file.as_uri()])
+
 
 if __name__ == "__main__":
     unittest.main()

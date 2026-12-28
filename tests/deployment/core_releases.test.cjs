@@ -771,3 +771,137 @@ test('US-006: explicit tag rejected by channel reports exact channel mismatch in
     },
   );
 });
+
+test('v3.0.1 US-001: updater client on beta channel graduates to higher stable release without breaking desktop or explicit tag', async t => {
+  const f = fixture(t);
+  const sha = value => crypto.createHash('sha256').update(value).digest('hex');
+  const commit = 'c'.repeat(40);
+  const betaRelease = {
+    tag_name: 'v3.0.0-beta.20',
+    draft: false,
+    prerelease: true,
+    assets: [],
+  };
+  const stableManifest = JSON.stringify({
+    schema: 'tavern-release/v2',
+    commit,
+    launcherCapabilities: capabilities,
+    versions: { tavern: '3.0.1' },
+    bootstrap: { sha256: sha('updater'), managedComponents: 1, minimumLauncherVersion: '0.1.0' },
+  });
+  const stableRelease = {
+    tag_name: 'v3.0.1',
+    draft: false,
+    prerelease: false,
+    assets: [
+      {
+        name: 'release-manifest.json',
+        state: 'uploaded',
+        size: Buffer.byteLength(stableManifest),
+        digest: 'sha256:' + sha(stableManifest),
+        browser_download_url: 'https://github.com/LoveMaker-art/noras-tavern/releases/download/v3.0.1/release-manifest.json',
+      },
+    ],
+  };
+
+  const primary = sourceConfiguration.mirrors.find(item => item.id === sourceConfiguration.primary);
+  const betaUrl = new URL('channels/beta.json', primary.channelBaseUrl).href;
+  const stableUrl = new URL('channels/stable.json', primary.channelBaseUrl).href;
+  const manifestUrl = new URL('v3.0.1/release-manifest.json', primary.baseUrl).href;
+
+  const requested = [];
+  let stableOffline = false;
+  const fetcher = async address => {
+    const url = String(address);
+    requested.push(url);
+    if (url === betaUrl) return fixtureResponse(JSON.stringify([betaRelease]), url);
+    if (url === stableUrl) {
+      if (stableOffline) return fixtureResponse('offline', url, { status: 503 });
+      return fixtureResponse(JSON.stringify(stableRelease), url);
+    }
+    if (url === manifestUrl) return fixtureResponse(stableManifest, url);
+    throw new Error('Unexpected test URL: ' + url);
+  };
+
+  // 1. Updater client on beta without explicit tag graduates to v3.0.1
+  fs.mkdirSync(path.join(f.root, 'tavern-updates'), { recursive: true });
+  fs.writeFileSync(path.join(f.root, 'tavern-updates/installed.json'), JSON.stringify({ version: '3.0.0-beta.20' }));
+  const updaterOpts = {
+    installRoot: f.root,
+    platform: 'linux',
+    arch: 'x64',
+    channel: 'beta',
+    client: 'updater',
+    updaterCapabilities: capabilities,
+    fetcher,
+    networkPolicy: { maxAttempts: 1, totalBudgetMs: 3000, attemptTimeoutMs: 1000 },
+  };
+  const checked = await releases.check(updaterOpts);
+  assert.equal(checked.state, 'available');
+  assert.equal(checked.available, true);
+  assert.equal(checked.latest, 'v3.0.1');
+  assert.equal(checked.releaseTag, 'v3.0.1');
+  assert.ok(requested.includes(betaUrl));
+  assert.ok(requested.includes(stableUrl));
+
+  // selectPlan + validatePlan + sealPlan all accept graduated stable release under beta channel for updater without tag
+  const plan = await releases.selectPlan(updaterOpts);
+  assert.equal(plan.tag, 'v3.0.1');
+  assert.equal(plan.channel, 'beta');
+  assert.equal(plan.client, 'updater');
+  const opDir = path.join(f.root, 'operations', '11111111-1111-4111-8111-111111111111');
+  fs.mkdirSync(opDir, { recursive: true });
+  const sealed = releases.sealPlan(plan, { ...updaterOpts, operationDirectory: opDir, assertOwner: () => {} });
+  const revalidated = releases.validatePlan(sealed, { ...updaterOpts, operationDirectory: opDir });
+  assert.equal(revalidated.tag, 'v3.0.1');
+
+  // 2. Non-fatal fallback to beta if stable probe fails (not aborted)
+  stableOffline = true;
+  const fallback = await releases.latest(fetcher, undefined, 'beta', undefined, {
+    client: 'updater',
+    networkPolicy: { maxAttempts: 1, totalBudgetMs: 3000, attemptTimeoutMs: 1000 },
+  });
+  assert.equal(fallback.tag_name, 'v3.0.0-beta.20');
+  stableOffline = false;
+
+  // 3. Desktop/non-updater client on beta MUST NOT probe stable.json or accept stable release
+  requested.length = 0;
+  const desktopOnly = await releases.latest(fetcher, undefined, 'beta');
+  assert.equal(desktopOnly.tag_name, 'v3.0.0-beta.20');
+  assert.deepEqual(requested, [betaUrl]);
+  assert.equal(releases.accepts(stableRelease, 'beta'), false);
+
+  // 4. Explicit conflicting tag on beta STILL rejects even for updater client
+  await assert.rejects(
+    releases.latest(async url => fixtureResponse(JSON.stringify(stableRelease), url), undefined, 'beta', 'v3.0.1', { client: 'updater' }),
+    err => {
+      assert.match(err.message, /v3\.0\.1/);
+      assert.match(err.message, /正式|stable/);
+      assert.match(err.message, /beta/);
+      assert.match(err.message, /不匹配/);
+      return true;
+    },
+  );
+
+  // 5. Higher beta still wins over lower stable
+  const higherBeta = { tag_name: 'v3.0.2-beta.1', draft: false, prerelease: true, assets: [] };
+  const betaWins = await releases.latest(async address => {
+    const url = String(address);
+    if (url === betaUrl) return fixtureResponse(JSON.stringify([higherBeta]), url);
+    if (url === stableUrl) return fixtureResponse(JSON.stringify(stableRelease), url);
+    throw new Error('Unexpected URL: ' + url);
+  }, undefined, 'beta', undefined, { client: 'updater' });
+  assert.equal(betaWins.tag_name, 'v3.0.2-beta.1');
+
+  // 6. Abort signal during stable probe propagates cancellation instead of swallowing
+  const abortController = new AbortController();
+  await assert.rejects(
+    releases.latest(async address => {
+      const url = String(address);
+      if (url === betaUrl) return fixtureResponse(JSON.stringify([betaRelease]), url);
+      abortController.abort();
+      throw abortController.signal.reason;
+    }, abortController.signal, 'beta', undefined, { client: 'updater' }),
+    { name: 'AbortError' },
+  );
+});
