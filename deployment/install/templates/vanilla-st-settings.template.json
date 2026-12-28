@@ -15,6 +15,7 @@
   },
   "power_user": {
     "auto_connect": true,
+    "chat_truncation": 30,
     "theme": "Nora Mobile Comfort",
     "font_scale": 1.05,
     "chat_width": 72,
@@ -60,6 +61,18 @@
     "tts": {
       "ttsEnabled": false,
       "currentProvider": "System"
+    },
+    "tavern_helper": {
+      "render": {
+        "enabled": true,
+        "collapse_code_block": "frontend_only",
+        "allow_streaming": false,
+        "use_blob_url": true,
+        "use_cleanup_protector": false,
+        "optimize_hljs": true,
+        "depth": 3,
+        "depth_ignore_hidden": false
+      }
     },
     "advancedPreset": {
       "formatVersion": 1,

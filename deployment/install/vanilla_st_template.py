@@ -349,14 +349,21 @@ def _reconcile_unmodified_upstream_fallbacks(merged_settings: dict, template_set
     1) Restores the full official ``Default`` context template when ``power_user.context`` still
        holds the unhydrated ``power-user.js`` fallback ``story_string`` verbatim (1 char edited or
        non-Default preset is untouched).
-    2) Resets disabled, unconfigured ``ElevenLabs`` TTS fallback to ``System`` (enabled TTS, any
+    2) Resets unmodified upstream ``power_user.chat_truncation`` (missing or ``100``, excluding bool)
+       to the safe template default (``30``); any user-customized integer is untouched.
+    3) Resets disabled, unconfigured ``ElevenLabs`` TTS fallback to ``System`` (enabled TTS, any
        ElevenLabs params, or non-empty ``voiceMap`` is untouched).
+    4) Sets/reconciles ``extension_settings.tavern_helper.render`` when missing or still at upstream
+       JS-Slash-Runner unmodified defaults (``use_blob_url is False and depth == 0``) to safe cloud
+       rendering defaults (``use_blob_url = True``, ``depth = 3``), preserving all sibling keys and
+       any user-customized render settings.
     """
     if not isinstance(merged_settings, dict):
         return merged_settings
 
+    tpl_pu = template_settings.get("power_user") if isinstance(template_settings, dict) else None
     power_user = merged_settings.get("power_user")
-    tpl_context = (template_settings.get("power_user") or {}).get("context") if isinstance(template_settings, dict) else None
+    tpl_context = tpl_pu.get("context") if isinstance(tpl_pu, dict) else None
     if isinstance(power_user, dict) and isinstance(tpl_context, dict):
         ctx = power_user.get("context")
         if (
@@ -365,6 +372,12 @@ def _reconcile_unmodified_upstream_fallbacks(merged_settings: dict, template_set
             and ctx.get("story_string") == _UPSTREAM_UNHYDRATED_DEFAULT_STORY_STRING
         ):
             power_user["context"] = copy.deepcopy(tpl_context)
+
+    tpl_trunc = tpl_pu.get("chat_truncation") if isinstance(tpl_pu, dict) else None
+    if isinstance(power_user, dict) and isinstance(tpl_trunc, int) and not isinstance(tpl_trunc, bool):
+        cur_trunc = power_user.get("chat_truncation")
+        if cur_trunc is None or (not isinstance(cur_trunc, bool) and cur_trunc == 100):
+            power_user["chat_truncation"] = tpl_trunc
 
     ext_settings = merged_settings.get("extension_settings")
     if isinstance(ext_settings, dict):
@@ -377,6 +390,26 @@ def _reconcile_unmodified_upstream_fallbacks(merged_settings: dict, template_set
             and not str(tts.get("voiceMap") or "").strip()
         ):
             tts["currentProvider"] = "System"
+
+        tpl_ext = template_settings.get("extension_settings") if isinstance(template_settings, dict) else None
+        tpl_th = tpl_ext.get("tavern_helper") if isinstance(tpl_ext, dict) else None
+        tpl_render = tpl_th.get("render") if isinstance(tpl_th, dict) else None
+        if isinstance(tpl_render, dict):
+            th = ext_settings.get("tavern_helper")
+            if th is None:
+                ext_settings["tavern_helper"] = {"render": copy.deepcopy(tpl_render)}
+            elif isinstance(th, dict):
+                render = th.get("render")
+                if render is None:
+                    th["render"] = copy.deepcopy(tpl_render)
+                elif isinstance(render, dict):
+                    cur_blob = render.get("use_blob_url")
+                    cur_depth = render.get("depth")
+                    if cur_blob is False and (not isinstance(cur_depth, bool) and cur_depth == 0):
+                        for key, val in tpl_render.items():
+                            render.setdefault(key, copy.deepcopy(val))
+                        render["use_blob_url"] = tpl_render["use_blob_url"]
+                        render["depth"] = tpl_render["depth"]
 
     return merged_settings
 

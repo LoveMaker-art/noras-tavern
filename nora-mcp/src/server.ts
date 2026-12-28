@@ -159,7 +159,7 @@ server.tool(
 
 server.tool(
   "st.logs.read",
-  "Read redacted ST backend logs for troubleshooting; {tailLines?}.",
+  "Read redacted ST backend logs & live edge generation activity; {tailLines?}.",
   {
     file: z.string().min(1).max(260).optional().describe("Specific log filename inside configured logDirs; omit for newest log."),
     tailLines: z.number().int().min(1).max(300).optional().describe("Number of trailing lines to read (1..300)."),
@@ -1506,9 +1506,9 @@ server.tool(
   "Read/write chat, global, or character sub-API vars ($NORA_ACTIVE_API_*).",
   {
     action: z.enum(["get", "set", "delete"]).describe("Operation: 'get' (read-only, masks sensitive fields as '<REDACTED>'), 'set', or 'delete'."),
-    scope: z.enum(["global", "local", "character"]).optional().describe("Variable scope: 'global', 'local' (chat), or 'character' (tavern_helper.variables, e.g. in-card phone sub-API settings)."),
+    scope: z.enum(["global", "local", "character"]).optional().describe("Variable scope: 'global', 'local' (chat metadata + latest floor message.variables on get), or 'character' (tavern_helper.variables, e.g. in-card phone sub-API settings)."),
     avatar: z.string().min(1).max(200).optional().describe("Character avatar filename (required for scope='character' or single-chat scope='local')."),
-    chatFile: z.string().min(1).max(260).optional().describe("Chat filename for scope='local'."),
+    chatFile: z.string().min(1).max(260).optional().describe("Chat filename for scope='local' (optional for single-character chats when avatar is provided; auto-resolves active/latest chat)."),
     isGroup: z.boolean().optional().describe("Set true for group chat scope='local'."),
     key: z.string().min(1).max(200).optional().describe("Variable key or dot-path for existing nested objects (e.g. 'subApi.apiurl'; required for 'set'/'delete', optional filter for 'get')."),
     value: z.unknown().optional().describe("Value for action='set'. For character sub-API fields (e.g. phone widget), pass server-side secret-free placeholders '$NORA_ACTIVE_API_URL', '$NORA_ACTIVE_API_KEY', or '$NORA_ACTIVE_API_MODEL' to inherit the active ST connection without exposing plaintext keys."),

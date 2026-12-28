@@ -211,7 +211,8 @@ function validateAssetIntegrity(release,name,expected) {
 // Resolve routing at that same tag; never replace or re-seal the selected plan.
 async function resolvePlanAssets(fixed,{fetcher,signal,metadataCache,networkPolicy,onEvent,client,updaterCapabilities,allowCandidate,explicitLocalRelease}) {
   if (fixed.release.assetIndexText !== undefined || !fixed.release.assets.some(item=>item.name===ASSET_INDEX)) return fixed.release;
-  const resolved = await latest(fetcher,signal,fixed.channel,fixed.tag,{metadataCache,networkPolicy});
+  const resolvedChannel = fixed.channel === 'beta' && updaterClient({client}) && accepts(fixed.release, 'stable') ? 'stable' : fixed.channel;
+  const resolved = await latest(fetcher,signal,resolvedChannel,fixed.tag,{metadataCache,networkPolicy,client});
   const physical = resolved.assets.filter(item=>!item.asset_release_tag);
   if (physical.length !== fixed.release.assets.length || fixed.release.assets.some(item=>{
     const current=physical.find(asset=>asset.name===item.name);
@@ -232,11 +233,17 @@ async function requestJson(url, fetcher, signal, options = {}) {
   const result=await metadataJson(url,{fetcher,signal,metadataCache:options.metadataCache,channel:options.channel,policy:options.networkPolicy,conditionIdentity:options.conditionIdentity});
   return options.withEvidence ? result : result.value;
 }
-function accepts(release, channel) {
-  if (!['stable', 'beta'].includes(channel) || release.draft || !version(release.tag_name)) return false;
+function allowsBetaGraduation(channel, options = {}) {
+  return channel === 'beta' && updaterClient(options) && !options.tag;
+}
+function accepts(release, channel, options = {}) {
+  if (!['stable', 'beta'].includes(channel) || !release || release.draft || !version(release.tag_name)) return false;
   const pre = semver.prerelease(release.tag_name);
-  return channel === 'beta' ? release.prerelease === true && pre?.[0] === 'beta'
-    : !release.prerelease && !pre;
+  if (channel === 'beta') {
+    if (release.prerelease === true && pre?.[0] === 'beta') return true;
+    return allowsBetaGraduation(channel, options) && !release.prerelease && !pre;
+  }
+  return !release.prerelease && !pre;
 }
 async function latest(fetcher = fetch, signal, channel = 'stable', tag, options = {}) {
   options={...options,networkPolicy:operationNetworkPolicy(options.networkPolicy)};
@@ -248,19 +255,40 @@ async function latest(fetcher = fetch, signal, channel = 'stable', tag, options 
     release = await read(`https://api.github.com/repos/${REPO}/releases/tags/${encodeURIComponent(tag)}`);
   } else if (channel === 'beta') {
     const candidates = [];
-    for (let page = 1; page <= RELEASE_MAX_PAGES; page++) {
-      const rows = await read(releaseListUrl(page));
-      if (!Array.isArray(rows)||rows.length>RELEASE_PAGE_SIZE&&evidence.at(-1)?.catalogueComplete!==true) throw new Error('测试发布列表无效。');
-      candidates.push(...rows.filter(item => accepts(item, channel)));
-      // A build-owned static channel is a complete catalogue, not a page of
-      // GitHub's list endpoint. Never fall back to API pagination after it.
-      if (rows.length < RELEASE_PAGE_SIZE || evidence.at(-1)?.catalogueComplete === true) break;
+    const graduate = allowsBetaGraduation(channel, { ...options, tag });
+    let betaError = null;
+    try {
+      for (let page = 1; page <= RELEASE_MAX_PAGES; page++) {
+        const rows = await read(releaseListUrl(page));
+        if (!Array.isArray(rows)||rows.length>RELEASE_PAGE_SIZE&&evidence.at(-1)?.catalogueComplete!==true) throw new Error('测试发布列表无效。');
+        candidates.push(...rows.filter(item => accepts(item, channel, { ...options, tag })));
+        // A build-owned static channel is a complete catalogue, not a page of
+        // GitHub's list endpoint. Never fall back to API pagination after it.
+        if (rows.length < RELEASE_PAGE_SIZE || evidence.at(-1)?.catalogueComplete === true) break;
+      }
+    } catch (error) {
+      if (!graduate || signal?.aborted || error?.name === 'AbortError' || error?.code === 'CANCELLED') throw error;
+      betaError = error;
     }
+    if (graduate) {
+      try {
+        const stablePolicy = { ...options.networkPolicy, sourceContext: createReleaseSourceContext() };
+        const item = await requestJson(API, fetcher, signal, { ...options, networkPolicy: stablePolicy, channel: 'stable', withEvidence: true });
+        if (item.value && accepts(item.value, 'stable')) {
+          evidence.push(item);
+          candidates.push(item.value);
+        }
+      } catch (error) {
+        if (signal?.aborted || error?.name === 'AbortError' || error?.code === 'CANCELLED') throw error;
+        if (!candidates.length) throw betaError || error;
+      }
+    }
+    if (!candidates.length && betaError) throw betaError;
     release = candidates.sort((a, b) => compare(b.tag_name, a.tag_name))[0];
   } else {
     release = await read(API);
   }
-  if (!release || !accepts(release, channel)) {
+  if (!release || !accepts(release, channel, { ...options, tag })) {
     if (tag && release && !release.draft && version(release.tag_name)) {
       const pre = semver.prerelease(release.tag_name);
       if (channel === 'stable' && (release.prerelease === true || pre?.[0] === 'beta')) {
@@ -499,7 +527,7 @@ function validatePlan(plan, {launcherVersion,platform = process.platform,arch = 
   if (!plan || plan.schema !== 'nora-release-plan/1' || plan.planId !== planDigest(plan)
     || (plan.client==='updater')!==updater || plan.client!==undefined&&plan.client!=='updater' || updater&&plan.launcherManifest
     || plan.platform !== platform || plan.arch !== arch || plan.channel !== channel || (tag && plan.tag !== tag)
-    || !['update','install'].includes(plan.mode) || (mode && plan.mode !== mode) || plan.tag !== plan.release?.tag_name || !accepts(plan.release,channel)
+    || !['update','install'].includes(plan.mode) || (mode && plan.mode !== mode) || plan.tag !== plan.release?.tag_name || !accepts(plan.release,channel,{client,tag})
     || !Number.isFinite(Date.parse(plan.checkedAt))) throw new Error('固定发布计划无效或与当前目标不符，未修改当前安装。');
   const parsed = JSON.parse(plan.releaseManifestText);
   if (canonical(parsed) !== canonical(plan.releaseManifest) || plan.commit!==plan.releaseManifest.commit
@@ -528,9 +556,9 @@ async function selectPlanWithMetadata({fetcher = fetch,signal,launcherVersion,pl
   const updater=updaterClient({client});
   networkPolicy={...operationNetworkPolicy(networkPolicy),deadlineAt:networkPolicy?.deadlineAt ?? (networkPolicy?.now || Date.now)()+(networkPolicy?.totalBudgetMs ?? 100000)};
   const lookup=releaseEvidence || (selectedRelease ? {release:selectedRelease,checkedAt:new Date().toISOString(),source:'selected',latestConfirmed:false}
-    : await latest(fetcher,signal,channel,tag,{metadataCache,networkPolicy,withEvidence:true}));
+    : await latest(fetcher,signal,channel,tag,{metadataCache,networkPolicy,withEvidence:true,client}));
   const release = lookup.release;
-  if (!accepts(release,channel) || (tag && release.tag_name !== tag)) throw new Error('所选发布与目标渠道不符。');
+  if (!accepts(release,channel,{client,tag}) || (tag && release.tag_name !== tag)) throw new Error('所选发布与目标渠道不符。');
   if (!['update','install'].includes(mode)) throw new Error('固定发布计划的操作类型无效。');
   networkPolicy.sourceContext.bindTarget(release.tag_name);
   const systemManifest=mode==='install' ? await requestJson(assetUrl(release,`nora-system-${platform}-${arch}.json`),fetcher,signal,
@@ -549,9 +577,10 @@ async function selectPlanWithMetadata({fetcher = fetch,signal,launcherVersion,pl
       // No desktop environment was published for this host. Resolve the
       // independently published shared core instead of requiring a GUI bundle.
       const corePolicy={...networkPolicy,sourceContext:createReleaseSourceContext()};
-      const anchor=await latest(fetcher,signal,channel,ref.tag,{metadataCache,networkPolicy:corePolicy,withEvidence:true});
+      const anchorChannel=channel==='beta'&&accepts(release,'stable')?'stable':channel;
+      const anchor=await latest(fetcher,signal,anchorChannel,ref.tag,{metadataCache,networkPolicy:corePolicy,withEvidence:true,client});
       const original=await requestJson(releaseManifestAsset(anchor.release,{mode:'update'}),fetcher,signal,
-        {withEvidence:true,metadataCache,networkPolicy:corePolicy,channel});
+        {withEvidence:true,metadataCache,networkPolicy:corePolicy,channel:anchorChannel});
       const value=verifiedManifest(anchor.release,original);
       if(value.coreRelease||value.commit!==ref.commit||value.versions?.tavern!==metadata.value.versions?.tavern
         ||publicationTag(value)!==ref.tag)throw new Error('原始核心身份与发布引用不一致。');
@@ -585,7 +614,7 @@ async function check({ installRoot, launcherVersion, fetcher = fetch, platform, 
   };
   try {
     networkPolicy={...networkPolicy,deadlineAt:networkPolicy?.deadlineAt ?? (networkPolicy?.now || Date.now)()+(networkPolicy?.totalBudgetMs ?? 100000)};
-    let lookup = await latest(fetcher,signal,channel,undefined,{metadataCache,networkPolicy,withEvidence:true}),release=lookup.release;
+    let lookup = await latest(fetcher,signal,channel,undefined,{metadataCache,networkPolicy,withEvidence:true,client}),release=lookup.release;
     let system = null, compatibilityError = '', requestError = '', requestFailed = false, diagnosticError, releasePlan;
     try {
       releasePlan = await selectPlan({releaseEvidence:lookup,launcherVersion,fetcher,platform,arch,channel,metadataCache,networkPolicy,signal,client,updaterCapabilities,allowCandidate,explicitLocalRelease});
@@ -627,7 +656,8 @@ async function prepareUpdate({ cacheRoot, launcherVersion, fetcher = fetch, sign
   if(coreReference(manifest,platform,arch)){
     // Reuse the complete-system resolver. It authenticates the platform's
     // original core bytes instead of installing the publication's APP runner.
-    return prepare({cacheRoot,launcherVersion,fetcher,signal,onEvent,channel,tag:fixed.tag,
+    const resolvedChannel=channel==='beta'&&updaterClient({client})&&accepts(release,'stable')?'stable':channel;
+    return prepare({cacheRoot,launcherVersion,fetcher,signal,onEvent,channel:resolvedChannel,tag:fixed.tag,
       platform,arch,selectedRelease:release,metadataCache,networkPolicy,client,updaterCapabilities,allowCandidate,explicitLocalRelease});
   }
   const root = path.join(cacheRoot, `components-${release.tag_name}-${manifest.commit.slice(0, 12)}`);
@@ -682,8 +712,8 @@ async function prepare({ cacheRoot, bundledRoot, launcherVersion, platform = pro
   signal?.throwIfAborted();
   const fixed=selectedPlan ? validatePlan(selectedPlan,{launcherVersion,platform,arch,channel,tag,mode:'install',operationDirectory,client,updaterCapabilities,allowCandidate,explicitLocalRelease}) : null;
   const release = fixed ? await resolvePlanAssets(fixed,{fetcher,signal,metadataCache,networkPolicy,onEvent,client,updaterCapabilities,allowCandidate,explicitLocalRelease})
-    : selectedRelease || await latest(fetcher, signal, channel, tag,{metadataCache,networkPolicy});
-  if (!accepts(release, channel) || tag && release.tag_name!==tag) throw new Error('所选发布与安装渠道或固定目标不符。');
+    : selectedRelease || await latest(fetcher, signal, channel, tag,{metadataCache,networkPolicy,client});
+  if (!accepts(release, channel, {client,tag}) || tag && release.tag_name!==tag) throw new Error('所选发布与安装渠道或固定目标不符。');
   networkPolicy.sourceContext.bindTarget(release.tag_name);
   const system = fixed?.systemManifest || await systemFor(release, { platform, arch, launcherVersion, fetcher, signal, channel,metadataCache,networkPolicy,client,updaterCapabilities,allowCandidate,explicitLocalRelease });
   if(!system) throw new Error('完整安装计划缺少系统清单。');
@@ -721,7 +751,7 @@ async function prepareInstall(options) {
   const networkPolicy={...options.networkPolicy,deadlineAt:options.networkPolicy?.deadlineAt
     ?? (options.networkPolicy?.now || Date.now)()+(options.networkPolicy?.totalBudgetMs ?? 100000)};
   let lookup;
-  try { lookup = await latest(fetcher, signal, channel, options.tag,{metadataCache:options.metadataCache,networkPolicy,withEvidence:true}); }
+  try { lookup = await latest(fetcher, signal, channel, options.tag,{metadataCache:options.metadataCache,networkPolicy,withEvidence:true,client:options.client}); }
   catch (error) {
     signal?.throwIfAborted();
     // Only a failed release lookup can offer the offline package. A discovered

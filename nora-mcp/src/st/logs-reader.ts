@@ -11,6 +11,14 @@ const DEFAULT_TAIL_LINES = 100;
 const MAX_READ_BYTES = 2 * 1024 * 1024; // Read at most last 2 MiB of a log file
 const MAX_RETURN_CHARS = 12000;
 const DEFAULT_RETURN_CHARS = 8000;
+const GENERATION_ACTIVITY_TIMEOUT_MS = 750;
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+
+export interface EdgeGenerationActivitySnapshot {
+  activeCount: number;
+  active: unknown[];
+  recent: unknown[];
+}
 
 export interface ReadLogsRequest {
   file?: string;
@@ -18,6 +26,51 @@ export interface ReadLogsRequest {
   maxChars?: number;
   filter?: string;
   includeLines?: boolean;
+}
+
+async function probeEdgeGenerationActivity(baseUrl?: string): Promise<EdgeGenerationActivitySnapshot | null> {
+  if (!baseUrl || !baseUrl.trim()) return null;
+  let targetUrl: string;
+  try {
+    const parsed = new URL(baseUrl.trim());
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    if (!LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) return null;
+    targetUrl = new URL("/__nora_edge/generation-activity", parsed.origin).toString();
+  } catch {
+    return null;
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), GENERATION_ACTIVITY_TIMEOUT_MS);
+  try {
+    const response = await fetch(targetUrl, {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      signal: controller.signal,
+    });
+    if (!response.ok) return null;
+    const data = await response.json();
+    if (
+      !data
+      || typeof data !== "object"
+      || Array.isArray(data)
+      || typeof (data as Record<string, unknown>).activeCount !== "number"
+      || !Array.isArray((data as Record<string, unknown>).active)
+      || !Array.isArray((data as Record<string, unknown>).recent)
+    ) {
+      return null;
+    }
+    const record = data as Record<string, unknown>;
+    return {
+      activeCount: record.activeCount as number,
+      active: record.active as unknown[],
+      recent: record.recent as unknown[],
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function existingDirs(dirs: string[]): Promise<string[]> {
@@ -123,7 +176,7 @@ async function readTailSlice(filePath: string): Promise<{ text: string; bytesTru
  * Hard-blocks secrets.json / .env / symlinks / path traversal and redacts sk-*, Bearer, eyJ*.
  */
 export async function readVanillaStLogs(
-  config: Pick<NoraMcpConfig, "stateRoot" | "userDataRoot" | "logDirs">,
+  config: Pick<NoraMcpConfig, "stateRoot" | "userDataRoot" | "logDirs"> & Partial<Pick<NoraMcpConfig, "baseUrl">>,
   request: ReadLogsRequest = {},
 ): Promise<Record<string, unknown>> {
   const tailLines = Math.max(1, Math.min(MAX_TAIL_LINES, Math.floor(request.tailLines ?? DEFAULT_TAIL_LINES)));
@@ -139,7 +192,10 @@ export async function readVanillaStLogs(
     ];
 
   const resolvedFile = await resolveTargetLogFile(logDirs, request.file);
-  const { text, bytesTruncated } = await readTailSlice(resolvedFile);
+  const [{ text, bytesTruncated }, generationActivity] = await Promise.all([
+    readTailSlice(resolvedFile),
+    probeEdgeGenerationActivity(config.baseUrl),
+  ]);
 
   let lines = text.split(/\r?\n/);
   if (bytesTruncated && lines.length > 1) {
@@ -187,6 +243,7 @@ export async function readVanillaStLogs(
     returnedChars: content.length,
     truncated,
     content,
+    generationActivity,
     ...(request.includeLines ? { lines: boundedLines } : {}),
   };
 }

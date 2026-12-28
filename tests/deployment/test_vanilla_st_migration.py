@@ -2122,7 +2122,10 @@ class VanillaStMigrationTests(unittest.TestCase):
             )
             self.assertTrue(res_plain["ok"], res_plain)
             settings_plain = json.loads((fx["vanilla_data"] / "default-user/settings.json").read_text(encoding="utf-8"))
-            self.assertNotIn("tavern_helper", settings_plain.get("extension_settings", {}))
+            th_plain = settings_plain.get("extension_settings", {}).get("tavern_helper", {})
+            self.assertNotIn("script", th_plain)
+            self.assertIs(th_plain.get("render", {}).get("use_blob_url"), True)
+            self.assertEqual(th_plain.get("render", {}).get("depth"), 3)
 
 
 if __name__ == "__main__":

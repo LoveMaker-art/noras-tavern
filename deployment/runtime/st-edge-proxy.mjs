@@ -40,6 +40,9 @@ const MAX_IMPORT_DEPTH = 2;
 const MAX_TELEMETRY_BODY_BYTES = 64 * 1024;
 const MAX_TELEMETRY_LOG_BYTES = 2 * 1024 * 1024;
 const MAX_STREAM_SNIFF_BYTES = 32;
+const MAX_RECENT_GENERATION_ACTIVITIES = 10;
+const MAX_ACTIVE_GENERATION_ACTIVITIES = 64;
+const GENERATION_ACTIVITY_PATH = "/__nora_edge/generation-activity";
 const STREAM_SNIFF_PATHS = new Set([
   "/api/backends/chat-completions/generate",
   "/api/backends/text-completions/generate",
@@ -1670,6 +1673,54 @@ export function createEdgeProxyServer({
   let libCacheInflight = null;
   const extStaticCache = new Map();
   let extStaticCacheBytes = 0;
+  let nextGenActivitySeq = 1;
+  const activeGenerations = new Map();
+  const recentGenerations = [];
+
+  function isDirectLoopbackRequest(req) {
+    const remote = String(req.socket?.remoteAddress || "").trim().toLowerCase();
+    const isLoopbackAddr = remote === "127.0.0.1" || remote === "::1" || remote === "::ffff:127.0.0.1";
+    if (!isLoopbackAddr) return false;
+    const headers = req.headers || {};
+    if (
+      headers["x-forwarded-for"] !== undefined
+      || headers["x-real-ip"] !== undefined
+      || headers["forwarded"] !== undefined
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  function formatGenerationActivity(entry, nowPerf) {
+    const refPerf = entry.finishedPerfMs !== null ? entry.finishedPerfMs : nowPerf;
+    return {
+      id: entry.id,
+      method: entry.method,
+      path: entry.path,
+      state: entry.state,
+      startedAt: entry.startedAt,
+      elapsedMs: Math.max(0, Math.round(refPerf - entry.startedPerfMs)),
+      status: entry.status,
+      ttfbMs: entry.ttfbMs,
+      isStream: entry.isStream,
+      bytesReceived: entry.bytesReceived,
+      lastChunkAgoMs: entry.lastChunkPerfMs !== null ? Math.max(0, Math.round(refPerf - entry.lastChunkPerfMs)) : null,
+    };
+  }
+
+  function snapshotGenerationActivity() {
+    const nowPerf = performance.now();
+    const active = [];
+    for (const entry of activeGenerations.values()) {
+      active.push(formatGenerationActivity(entry, nowPerf));
+    }
+    return {
+      activeCount: active.length,
+      active,
+      recent: recentGenerations.slice(),
+    };
+  }
   let swSeedCompressed = null;
 
   function getSwSeedVariants() {
@@ -2033,7 +2084,8 @@ export function createEdgeProxyServer({
     const started = performance.now();
     const reqMethod = req.method || "GET";
     const isTrackedTelemetry = telemetryCollector?.isTrackedHttpPath?.(reqMethod, urlPath) ?? false;
-    const shouldSniffStream = isTrackedTelemetry && STREAM_SNIFF_PATHS.has(urlPath);
+    const isGenerationPath = STREAM_SNIFF_PATHS.has(urlPath);
+    const shouldSniffStream = isGenerationPath;
     let ttfbMs = null;
     let resBytes = 0;
     let upstreamStatus = 0;
@@ -2042,7 +2094,50 @@ export function createEdgeProxyServer({
     let sniffBuf = null;
     let sniffDone = true;
     let upstreamEnded = false;
+    let upstreamResRef = null;
+    let clientAborted = false;
     let telemetryRecorded = false;
+    let genActivity = null;
+    let genActivityFinalized = false;
+    if (isGenerationPath) {
+      const genId = `gen-${nextGenActivitySeq}`;
+      nextGenActivitySeq += 1;
+      genActivity = {
+        id: genId,
+        method: reqMethod,
+        path: urlPath,
+        state: "waiting_headers",
+        startedAt: new Date().toISOString(),
+        startedPerfMs: started,
+        status: null,
+        ttfbMs: null,
+        isStream: false,
+        bytesReceived: 0,
+        lastChunkPerfMs: null,
+        finishedPerfMs: null,
+      };
+      if (activeGenerations.size >= MAX_ACTIVE_GENERATION_ACTIVITIES) {
+        const oldestKey = activeGenerations.keys().next().value;
+        if (oldestKey !== undefined) activeGenerations.delete(oldestKey);
+      }
+      activeGenerations.set(genId, genActivity);
+    }
+    const finalizeGenerationActivity = (finalState) => {
+      if (!genActivity || genActivityFinalized) return;
+      genActivityFinalized = true;
+      activeGenerations.delete(genActivity.id);
+      const finishedPerf = performance.now();
+      genActivity.finishedPerfMs = finishedPerf;
+      genActivity.state = finalState;
+      genActivity.status = upstreamStatus || null;
+      genActivity.ttfbMs = ttfbMs;
+      genActivity.isStream = isStream;
+      genActivity.bytesReceived = resBytes;
+      recentGenerations.unshift(formatGenerationActivity(genActivity, finishedPerf));
+      if (recentGenerations.length > MAX_RECENT_GENERATION_ACTIVITIES) {
+        recentGenerations.length = MAX_RECENT_GENERATION_ACTIVITIES;
+      }
+    };
     const recordProxyTelemetry = (aborted) => {
       sniffDone = true;
       sniffBuf = null;
@@ -2074,11 +2169,23 @@ export function createEdgeProxyServer({
         headers: proxyHeaders,
       },
       (upstreamRes) => {
+        upstreamResRef = upstreamRes;
+        if (clientAborted || res.destroyed || res.writableEnded) {
+          upstreamRes.on("error", () => {});
+          upstreamRes.destroy();
+          return;
+        }
         ttfbMs = Math.round(performance.now() - started);
         upstreamStatus = upstreamRes.statusCode || 502;
         upstreamContentType = String(upstreamRes.headers["content-type"] || "");
         const ctLower = upstreamContentType.toLowerCase();
         isStream = ctLower.includes("text/event-stream");
+        if (genActivity) {
+          genActivity.ttfbMs = ttfbMs;
+          genActivity.status = upstreamStatus;
+          genActivity.isStream = isStream;
+          genActivity.state = upstreamStatus >= 400 ? "upstream_error" : "streaming";
+        }
         const canSniffBody = shouldSniffStream
           && !isStream
           && upstreamStatus >= 200
@@ -2093,6 +2200,10 @@ export function createEdgeProxyServer({
         res.writeHead(upstreamStatus, outHeaders);
         upstreamRes.on("data", (chunk) => {
           resBytes += chunk.length;
+          if (genActivity) {
+            genActivity.bytesReceived = resBytes;
+            genActivity.lastChunkPerfMs = performance.now();
+          }
           if (!sniffDone && chunk.length > 0) {
             const needed = MAX_STREAM_SNIFF_BYTES - sniffBuf.length;
             if (needed > 0) {
@@ -2102,6 +2213,7 @@ export function createEdgeProxyServer({
             const trimmed = sniffBuf.toString("utf8").trimStart();
             if (SSE_FRAME_START_RE.test(trimmed)) {
               isStream = true;
+              if (genActivity) genActivity.isStream = true;
               sniffDone = true;
               sniffBuf = null;
             } else if (
@@ -2115,6 +2227,7 @@ export function createEdgeProxyServer({
         });
         upstreamRes.on("end", () => {
           upstreamEnded = true;
+          finalizeGenerationActivity(upstreamStatus >= 400 ? "upstream_error" : "completed");
           recordProxyTelemetry(false);
           const totalMs = Math.round(performance.now() - started);
           if (shouldLogServerReq(urlPath, totalMs)) {
@@ -2131,20 +2244,36 @@ export function createEdgeProxyServer({
             });
           }
         });
-        upstreamRes.on("aborted", () => recordProxyTelemetry(true));
-        upstreamRes.on("error", () => recordProxyTelemetry(true));
+        upstreamRes.on("aborted", () => {
+          finalizeGenerationActivity("aborted");
+          recordProxyTelemetry(true);
+        });
+        upstreamRes.on("error", () => {
+          finalizeGenerationActivity("aborted");
+          recordProxyTelemetry(true);
+        });
         upstreamRes.pipe(res);
       },
     );
 
     res.on("close", () => {
       if (!upstreamEnded && !res.writableFinished) {
+        clientAborted = true;
+        finalizeGenerationActivity("aborted");
         recordProxyTelemetry(true);
+        if (!upstreamReq.destroyed) {
+          upstreamReq.destroy();
+        }
+        if (upstreamResRef && !upstreamResRef.destroyed) {
+          upstreamResRef.destroy();
+        }
       }
     });
 
     upstreamReq.on("error", () => {
+      if (clientAborted || res.destroyed || res.writableEnded) return;
       if (!upstreamStatus) upstreamStatus = 502;
+      finalizeGenerationActivity("upstream_error");
       recordProxyTelemetry(false);
       if (!res.headersSent) {
         res.writeHead(502, { "Content-Type": "text/plain; charset=utf-8" });
@@ -2210,6 +2339,29 @@ export function createEdgeProxyServer({
       const method = req.method || "GET";
       const parsed = new URL(req.url || "/", "http://127.0.0.1");
       const urlPath = parsed.pathname;
+
+      if (urlPath === GENERATION_ACTIVITY_PATH) {
+        if ((method === "GET" || method === "HEAD") && isDirectLoopbackRequest(req)) {
+          const body = Buffer.from(JSON.stringify(snapshotGenerationActivity()), "utf8");
+          res.writeHead(200, {
+            "Content-Type": "application/json; charset=utf-8",
+            "Content-Length": String(body.length),
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+            "X-Nora-Edge": "generation-activity",
+          });
+          if (method === "HEAD") res.end();
+          else res.end(body);
+          return;
+        }
+        res.writeHead(404, {
+          "Content-Type": "text/plain; charset=utf-8",
+          "Cache-Control": "no-store",
+        });
+        if (method === "HEAD") res.end();
+        else res.end("Not Found");
+        return;
+      }
 
       if (method === "POST" && urlPath === "/__nora_edge/telemetry") {
         handleTelemetryPost(req, res);

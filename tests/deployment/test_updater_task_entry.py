@@ -172,6 +172,138 @@ class UpdaterTaskEntryTests(unittest.TestCase):
             self.assertEqual(payload['operationRequestId'], canonical)
             self.assertNotIn('manifestSha256', payload)
 
+    def test_archives_completed_cli_first_install_operations_and_preserves_incomplete_or_managed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            home, install = root / 'home', root / 'tavern'
+            entry = root / 'ops/installer/desktop/updater-task.js'
+            entry.parent.mkdir(parents=True)
+            entry.write_text('// transport fixture\n')
+            ops_dir = home / 'installer/operations'
+            ops_dir.mkdir(parents=True)
+
+            id_installed = '11111111-1111-4111-8111-111111111111'
+            id_restored = '22222222-2222-4222-8222-222222222222'
+            id_blocked = '33333333-3333-4333-8333-333333333333'
+            id_preparing = '44444444-4444-4444-8444-444444444444'
+            id_has_op = '55555555-5555-4555-8555-555555555555'
+            id_extra_child = '66666666-6666-4666-8666-666666666666'
+            id_wrong_op_id = '77777777-7777-4777-8777-777777777777'
+
+            def make_tx(op_id, status, *, tx_op_id=None, extra_files=(), add_op_json=False):
+                op_dir = ops_dir / op_id
+                fi_dir = op_dir / 'first-install'
+                fi_dir.mkdir(parents=True)
+                (fi_dir / 'transaction.json').write_text(json.dumps({
+                    'schema': 1,
+                    'owner': 'nora-first-install',
+                    'operationId': tx_op_id or op_id,
+                    'status': status,
+                }), encoding='utf-8')
+                if add_op_json:
+                    (op_dir / 'operation.json').write_text(json.dumps({'schema': 'nora-operation/1'}), encoding='utf-8')
+                for rel in extra_files:
+                    target = op_dir / rel
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text('{}', encoding='utf-8')
+
+            make_tx(id_installed, 'installed', extra_files=('first-install-rotation.json', 'evidence/metadata.json', 'attempts/1.json'))
+            make_tx(id_restored, 'restored')
+            make_tx(id_blocked, 'blocked_stop')
+            make_tx(id_preparing, 'preparing')
+            make_tx(id_has_op, 'installed', add_op_json=True)
+            make_tx(id_extra_child, 'installed', extra_files=('unexpected.txt',))
+            make_tx(id_wrong_op_id, 'installed', tx_op_id='99999999-9999-4999-8999-999999999999')
+
+            lock_spec = importlib.util.spec_from_file_location('nora_test_runtime_lock', ROOT / 'ops/updater/runtime_lock.py')
+            lock_mod = importlib.util.module_from_spec(lock_spec)
+            lock_spec.loader.exec_module(lock_mod)
+
+            lock_free_during_node = []
+
+            def fake_node_run(*_args, **_kwargs):
+                # Lock must have been released BEFORE updater-task.js is invoked
+                with lock_mod.installation_lock(ops_dir, '.writer.lock', blocking=False, descriptor=True) as acquired:
+                    lock_free_during_node.append(bool(acquired))
+                return subprocess.CompletedProcess([], 0)
+
+            command = ['task.py', '--apply', '--confirm', '--hermes-home', str(home),
+                       '--install-root', str(install), '--port', '18799', '--runner-root', str(root / 'ops')]
+            with patch.object(sys, 'argv', command),\
+                    patch.object(TASK, 'installation', return_value=(home, install, home)),\
+                    patch.object(TASK, 'node_for', return_value='/verified/node'),\
+                    patch.object(TASK.subprocess, 'run', side_effect=fake_node_run):
+                with self.assertRaises(SystemExit) as result:
+                    TASK.main()
+            self.assertEqual(result.exception.code, 0)
+            self.assertEqual(lock_free_during_node, [True])
+
+            history = install / 'tavern-updates/first-install-history'
+            self.assertFalse((ops_dir / id_installed).exists())
+            self.assertFalse((ops_dir / id_restored).exists())
+            self.assertTrue((history / id_installed / 'first-install/transaction.json').is_file())
+            self.assertTrue((history / id_restored / 'first-install/transaction.json').is_file())
+
+            # Incomplete/failed/operation.json/unexpected/mismatched records MUST remain in place
+            for preserved in (id_blocked, id_preparing, id_has_op, id_extra_child, id_wrong_op_id):
+                self.assertTrue((ops_dir / preserved).is_dir(), f'{preserved} must remain in operations/')
+                self.assertFalse((history / preserved).exists(), f'{preserved} must not be archived')
+
+            # Idempotent second run succeeds cleanly
+            with patch.object(sys, 'argv', command),\
+                    patch.object(TASK, 'installation', return_value=(home, install, home)),\
+                    patch.object(TASK, 'node_for', return_value='/verified/node'),\
+                    patch.object(TASK.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)):
+                with self.assertRaises(SystemExit) as result2:
+                    TASK.main()
+            self.assertEqual(result2.exception.code, 0)
+
+    def test_skips_cli_first_install_archiving_when_launcher_control_exists_or_lock_busy(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            home, install = root / 'home', root / 'tavern'
+            entry = root / 'ops/installer/desktop/updater-task.js'
+            entry.parent.mkdir(parents=True)
+            entry.write_text('// transport fixture\n')
+            ops_dir = home / 'installer/operations'
+            id_installed = '11111111-1111-4111-8111-111111111111'
+            fi_dir = ops_dir / id_installed / 'first-install'
+            fi_dir.mkdir(parents=True)
+            (fi_dir / 'transaction.json').write_text(json.dumps({
+                'schema': 1,
+                'owner': 'nora-first-install',
+                'operationId': id_installed,
+                'status': 'installed',
+            }), encoding='utf-8')
+
+            # Case 1: desktop-managed launcher-control.json present -> never archive
+            launcher_control = home / 'installer/launcher-control.json'
+            launcher_control.write_text('{}', encoding='utf-8')
+            command = ['task.py', '--check', '--hermes-home', str(home),
+                       '--install-root', str(install), '--port', '18799', '--runner-root', str(root / 'ops')]
+            with patch.object(sys, 'argv', command),\
+                    patch.object(TASK, 'installation', return_value=(home, install, home)),\
+                    patch.object(TASK, 'node_for', return_value='/verified/node'),\
+                    patch.object(TASK.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)):
+                with self.assertRaises(SystemExit):
+                    TASK.main()
+            self.assertTrue((ops_dir / id_installed).is_dir())
+            launcher_control.unlink()
+
+            # Case 2: .writer.lock held by another writer -> non-blocking skip, do not move
+            lock_spec = importlib.util.spec_from_file_location('nora_test_runtime_lock2', ROOT / 'ops/updater/runtime_lock.py')
+            lock_mod = importlib.util.module_from_spec(lock_spec)
+            lock_spec.loader.exec_module(lock_mod)
+            with lock_mod.installation_lock(ops_dir, '.writer.lock', blocking=False, descriptor=True) as held:
+                self.assertTrue(held)
+                with patch.object(sys, 'argv', command),\
+                        patch.object(TASK, 'installation', return_value=(home, install, home)),\
+                        patch.object(TASK, 'node_for', return_value='/verified/node'),\
+                        patch.object(TASK.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)):
+                    with self.assertRaises(SystemExit):
+                        TASK.main()
+            self.assertTrue((ops_dir / id_installed).is_dir())
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -2251,3 +2251,262 @@ test("Stage 1.1 passive reload pill: /__nora_edge/rev endpoint, Set-Cookie nora_
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("US-003 Scene 3.3: /__nora_edge/generation-activity tracks live/recent streams with zero content and blocks forwarded headers (404)", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "st-edge-gen-activity-"));
+  let releaseStream = null;
+  let chunkWritten = null;
+  let onUpstreamStreamClose = null;
+  let onUpstreamHeadersHoldArrived = null;
+  let onUpstreamHeadersHoldClose = null;
+  const upstreamPaths = [];
+
+  const upstream = http.createServer((req, res) => {
+    upstreamPaths.push(req.url);
+    if (req.url === "/api/backends/chat-completions/generate" && req.headers["x-test-mode"] === "stream-hold") {
+      res.on("close", () => {
+        if (onUpstreamStreamClose) {
+          const cb = onUpstreamStreamClose;
+          onUpstreamStreamClose = null;
+          cb();
+        }
+      });
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.write("data: {\"secret_story\":\"MUST_NOT_APPEAR\"}\n\n");
+      if (chunkWritten) chunkWritten();
+      releaseStream = () => {
+        res.write("data: [DONE]\n\n");
+        res.end();
+      };
+      return;
+    }
+    if (req.url === "/api/backends/chat-completions/generate" && req.headers["x-test-mode"] === "headers-hold") {
+      res.on("close", () => {
+        if (onUpstreamHeadersHoldClose) {
+          const cb = onUpstreamHeadersHoldClose;
+          onUpstreamHeadersHoldClose = null;
+          cb();
+        }
+      });
+      if (onUpstreamHeadersHoldArrived) {
+        const cb = onUpstreamHeadersHoldArrived;
+        onUpstreamHeadersHoldArrived = null;
+        cb();
+      }
+      return;
+    }
+    if (req.url === "/api/backends/chat-completions/generate" && req.headers["x-test-mode"] === "error-500") {
+      res.writeHead(500, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "upstream fail" }));
+      return;
+    }
+    if (req.url === "/api/backends/text-completions/generate") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "text/plain" });
+    res.end(`upstream:${req.url}`);
+  });
+
+  let edgeServer;
+  try {
+    const { stRoot } = createFakeStTree(tmp);
+    await new Promise((r) => upstream.listen(0, "127.0.0.1", r));
+    const upstreamPort = upstream.address().port;
+
+    const edge = createEdgeProxyServer({ stRoot, upstreamPort, telemetry: false });
+    edgeServer = edge.server;
+    await new Promise((r) => edgeServer.listen(0, "127.0.0.1", r));
+    const edgePort = edgeServer.address().port;
+
+    // 1. Initial direct loopback GET & HEAD return 200 no-store with empty active/recent
+    const initRes = await httpRequest({ port: edgePort, reqPath: "/__nora_edge/generation-activity" });
+    assert.equal(initRes.status, 200);
+    assert.equal(initRes.headers["cache-control"], "no-store");
+    const initData = JSON.parse(initRes.body.toString("utf8"));
+    assert.equal(initData.activeCount, 0);
+    assert.deepEqual(initData.active, []);
+    assert.deepEqual(initData.recent, []);
+
+    const headRes = await httpRequest({ port: edgePort, method: "HEAD", reqPath: "/__nora_edge/generation-activity" });
+    assert.equal(headRes.status, 200);
+    assert.equal(headRes.headers["cache-control"], "no-store");
+    assert.equal(headRes.body.length, 0);
+
+    // 2. Forwarding headers (tunnel simulation) & non-GET/HEAD MUST return 404 without hitting upstream
+    for (const badHeaders of [
+      { "X-Forwarded-For": "203.0.113.10" },
+      { "X-Real-IP": "203.0.113.10" },
+      { Forwarded: "for=203.0.113.10" },
+    ]) {
+      const blocked = await httpRequest({
+        port: edgePort,
+        reqPath: "/__nora_edge/generation-activity",
+        headers: badHeaders,
+      });
+      assert.equal(blocked.status, 404, `Expected 404 for headers ${JSON.stringify(badHeaders)}`);
+    }
+    const postBlocked = await httpRequest({
+      port: edgePort,
+      method: "POST",
+      reqPath: "/__nora_edge/generation-activity",
+      body: "{}",
+    });
+    assert.equal(postBlocked.status, 404);
+    assert.equal(upstreamPaths.includes("/__nora_edge/generation-activity"), false);
+
+    // 3. In-flight streaming request reports state="streaming", ttfbMs, bytesReceived, lastChunkAgoMs, zero body leakage
+    const firstChunkSeen = new Promise((resolve) => { chunkWritten = resolve; });
+    const streamReqPromise = new Promise((resolve, reject) => {
+      const req = http.request(
+        {
+          hostname: "127.0.0.1",
+          port: edgePort,
+          method: "POST",
+          path: "/api/backends/chat-completions/generate",
+          headers: {
+            "Content-Type": "application/json",
+            "x-test-mode": "stream-hold",
+          },
+        },
+        (res) => {
+          const chunks = [];
+          res.on("data", (c) => chunks.push(c));
+          res.on("end", () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString("utf8") }));
+        },
+      );
+      req.on("error", reject);
+      req.end(JSON.stringify({ messages: [{ role: "user", content: "PROMPT_SECRET_NEVER_LOG" }] }));
+    });
+
+    await firstChunkSeen;
+    await new Promise((r) => setTimeout(r, 25));
+
+    const liveRes = await httpRequest({ port: edgePort, reqPath: "/__nora_edge/generation-activity" });
+    assert.equal(liveRes.status, 200);
+    const liveRaw = liveRes.body.toString("utf8");
+    assert.equal(liveRaw.includes("MUST_NOT_APPEAR"), false);
+    assert.equal(liveRaw.includes("PROMPT_SECRET_NEVER_LOG"), false);
+    const liveData = JSON.parse(liveRaw);
+    assert.equal(liveData.activeCount, 1);
+    assert.equal(liveData.active.length, 1);
+    const item = liveData.active[0];
+    assert.equal(item.method, "POST");
+    assert.equal(item.path, "/api/backends/chat-completions/generate");
+    assert.equal(item.state, "streaming");
+    assert.equal(item.status, 200);
+    assert.equal(item.isStream, true);
+    assert.ok(typeof item.ttfbMs === "number" && item.ttfbMs >= 0);
+    assert.ok(typeof item.elapsedMs === "number" && item.elapsedMs >= 0);
+    assert.ok(typeof item.bytesReceived === "number" && item.bytesReceived > 0);
+    assert.ok(typeof item.lastChunkAgoMs === "number" && item.lastChunkAgoMs >= 0);
+
+    // Finish stream -> moves to recent with state="completed"
+    releaseStream();
+    const finished = await streamReqPromise;
+    assert.equal(finished.status, 200);
+
+    const afterStream = JSON.parse((await httpRequest({ port: edgePort, reqPath: "/__nora_edge/generation-activity" })).body.toString("utf8"));
+    assert.equal(afterStream.activeCount, 0);
+    assert.equal(afterStream.recent.length, 1);
+    assert.equal(afterStream.recent[0].state, "completed");
+    assert.equal(afterStream.recent[0].isStream, true);
+
+    // 4. Upstream 500 -> state="upstream_error", client abort -> state="aborted", & recent ring buffer stays capped at 10
+    await httpRequest({
+      port: edgePort,
+      method: "POST",
+      reqPath: "/api/backends/chat-completions/generate",
+      headers: { "x-test-mode": "error-500" },
+      body: "{}",
+    });
+    const afterErr = JSON.parse((await httpRequest({ port: edgePort, reqPath: "/__nora_edge/generation-activity" })).body.toString("utf8"));
+    assert.equal(afterErr.recent[0].state, "upstream_error");
+    assert.equal(afterErr.recent[0].status, 500);
+
+    // Client abort mid-stream -> cascades upstream destroy & moves out of active into recent with state="aborted"
+    const upstreamClosedOnAbort = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("upstream stream was not closed after client abort")), 1000);
+      timer.unref();
+      onUpstreamStreamClose = () => {
+        clearTimeout(timer);
+        resolve(true);
+      };
+    });
+    let clientChunkSeenResolve = null;
+    const clientChunkSeen = new Promise((resolve) => { clientChunkSeenResolve = resolve; });
+    const abortReq = http.request(
+      {
+        hostname: "127.0.0.1",
+        port: edgePort,
+        method: "POST",
+        path: "/api/backends/chat-completions/generate",
+        headers: { "Content-Type": "application/json", "x-test-mode": "stream-hold" },
+      },
+      (res) => {
+        res.on("error", () => {});
+        res.once("data", () => {
+          if (clientChunkSeenResolve) {
+            const cb = clientChunkSeenResolve;
+            clientChunkSeenResolve = null;
+            cb();
+          }
+        });
+      },
+    );
+    abortReq.on("error", () => {});
+    abortReq.end("{}");
+    await clientChunkSeen;
+    abortReq.destroy();
+    await upstreamClosedOnAbort;
+    releaseStream = null;
+    const afterAbort = JSON.parse((await httpRequest({ port: edgePort, reqPath: "/__nora_edge/generation-activity" })).body.toString("utf8"));
+    assert.equal(afterAbort.activeCount, 0);
+    assert.equal(afterAbort.recent[0].state, "aborted");
+
+    // Client abort while waiting for upstream headers -> cascades upstream destroy & keeps state="aborted" (never 502/upstream_error)
+    const headersHoldArrived = new Promise((resolve) => { onUpstreamHeadersHoldArrived = resolve; });
+    const upstreamClosedOnHeaderAbort = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("upstream request was not closed after pre-header client abort")), 1000);
+      timer.unref();
+      onUpstreamHeadersHoldClose = () => {
+        clearTimeout(timer);
+        resolve(true);
+      };
+    });
+    const preHeaderAbortReq = http.request({
+      hostname: "127.0.0.1",
+      port: edgePort,
+      method: "POST",
+      path: "/api/backends/chat-completions/generate",
+      headers: { "Content-Type": "application/json", "x-test-mode": "headers-hold" },
+    });
+    preHeaderAbortReq.on("error", () => {});
+    preHeaderAbortReq.end("{}");
+    await headersHoldArrived;
+    preHeaderAbortReq.destroy();
+    await upstreamClosedOnHeaderAbort;
+    const afterPreHeaderAbort = JSON.parse((await httpRequest({ port: edgePort, reqPath: "/__nora_edge/generation-activity" })).body.toString("utf8"));
+    assert.equal(afterPreHeaderAbort.activeCount, 0);
+    assert.equal(afterPreHeaderAbort.recent[0].state, "aborted");
+
+    for (let i = 0; i < 12; i += 1) {
+      await httpRequest({
+        port: edgePort,
+        method: "POST",
+        reqPath: "/api/backends/text-completions/generate",
+        body: "{}",
+      });
+    }
+    const capped = JSON.parse((await httpRequest({ port: edgePort, reqPath: "/__nora_edge/generation-activity" })).body.toString("utf8"));
+    assert.equal(capped.activeCount, 0);
+    assert.equal(capped.recent.length, 10);
+  } finally {
+    edgeServer?.closeAllConnections?.();
+    if (edgeServer) await new Promise((r) => edgeServer.close(r));
+    upstream.closeAllConnections?.();
+    await new Promise((r) => upstream.close(r));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

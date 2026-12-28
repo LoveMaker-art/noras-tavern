@@ -61,6 +61,30 @@ def _import_yaml():
         return _RuamelYamlCompat
 
 
+try:
+    _yaml_compat = _import_yaml()
+except ModuleNotFoundError:
+    _yaml_compat = None
+if _yaml_compat is not None:
+    if sys.modules.get("yaml") is None:
+        sys.modules["yaml"] = _yaml_compat
+    else:
+        sys.modules.setdefault("yaml", _yaml_compat)
+
+
+def _ensure_linux_ofd_lock_constants():
+    """Polyfill Linux F_OFD_* constants on standalone Python builds lacking glibc >=2.20 headers."""
+    if not sys.platform.startswith("linux"):
+        return
+    import fcntl
+    for name, value in (("F_OFD_GETLK", 36), ("F_OFD_SETLK", 37), ("F_OFD_SETLKW", 38)):
+        if not hasattr(fcntl, name):
+            setattr(fcntl, name, value)
+
+
+_ensure_linux_ofd_lock_constants()
+
+
 def filesystem_path(path):
     """Use extended Windows paths for I/O, never for saved instance bindings."""
     value = os.fspath(path)
