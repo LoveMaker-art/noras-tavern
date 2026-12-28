@@ -6,28 +6,186 @@ import { promisify } from "node:util";
 import type { NoraMcpConfig } from "../config.js";
 import { NoraRequestError } from "../errors.js";
 import { assertNotCredentialPath, assertSafeRelativeSegment, buildAllowedImportRoots, resolveInsideAllowedRoots, resolveInsideRoot } from "./path-guard.js";
-import { redactSecrets } from "./redact.js";
+import { deepRedact, redactSecrets } from "./redact.js";
+import {
+  assertNoUnauthorizedSecrets,
+  collectCandidateSecretStrings,
+  resolveConnectionPlaceholdersInMemory,
+  upgradeClawlingHttpUrl,
+} from "./connection-config.js";
 import {
   asStringArray,
   assertConfirmed,
-  assertNoSensitiveFields,
   boundJsonValue,
   capturePreEditSnapshot,
   deepMergePlainObjects,
+  extractGlobalTavernHelperScripts,
   type HttpSubset,
   isRecord,
+  maskSensitiveFields,
   measureJsonChars,
+  patchTavernHelperGlobalScripts,
   readStSettings,
   RESERVED_EXTENSION_NAMES,
   resolveSnapshotStateRoot,
   saveStSettings,
   stripSensitiveFields,
+  type TavernHelperScriptItemPatch,
+  type TavernHelperScriptPatchChange,
   truncateText,
+  verifyTavernHelperScriptChanges,
 } from "./st-helpers.js";
 
 const execFileAsync = promisify(execFile);
 
 const RESERVED_SETTINGS_KEYS = new Set(["disabledExtensions", "disabled_extensions"]);
+
+const MVU_SHARED_SCHEME_FIELDS = [
+  "api地址",
+  "密钥",
+  "模型名称",
+  "破限方案",
+  "其他预设名称",
+  "随机头部",
+  "应答格式",
+  "关闭thinking",
+  "兼容假流式",
+] as const;
+
+function isUnconfiguredOrLocalPlaceholderUrl(rawUrl: unknown): boolean {
+  if (typeof rawUrl !== "string") return true;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return true;
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    return host === "localhost"
+      || host === "127.0.0.1"
+      || host === "::1"
+      || host === "0.0.0.0"
+      || host.endsWith(".local")
+      || host.endsWith(".localhost");
+  } catch {
+    return true;
+  }
+}
+
+function getMvuSchemeName(entry: Record<string, unknown>): string {
+  for (const k of ["name", "方案名称", "名称"]) {
+    if (typeof entry[k] === "string" && (entry[k] as string).trim()) {
+      return (entry[k] as string).trim();
+    }
+  }
+  return "";
+}
+
+function syncMvuExtraModelSettings(
+  prevMvu: Record<string, unknown>,
+  resolvedPatch: Record<string, unknown>,
+  nextMvu: Record<string, unknown>,
+): void {
+  const patchCfg = isRecord(resolvedPatch["额外模型解析配置"]) ? resolvedPatch["额外模型解析配置"] : null;
+  const cfg = isRecord(nextMvu["额外模型解析配置"]) ? nextMvu["额外模型解析配置"] : null;
+  if (!patchCfg || !cfg) return;
+
+  const prevCfg = isRecord(prevMvu["额外模型解析配置"]) ? prevMvu["额外模型解析配置"] : {};
+
+  // 1. Bidirectional sync between `密钥` and `customApiKey`, and upgrade http://api.clawling.io
+  const hasPatchCnKey = Object.prototype.hasOwnProperty.call(patchCfg, "密钥");
+  const hasPatchEnKey = Object.prototype.hasOwnProperty.call(patchCfg, "customApiKey");
+  if (hasPatchCnKey && !hasPatchEnKey) {
+    cfg.customApiKey = cfg["密钥"];
+  } else if (hasPatchEnKey && !hasPatchCnKey) {
+    cfg["密钥"] = cfg.customApiKey;
+  }
+
+  if (typeof cfg["api地址"] === "string" && cfg["api地址"].trim()) {
+    cfg["api地址"] = upgradeClawlingHttpUrl(cfg["api地址"]);
+  }
+
+  // Upgrade clawling URL inside patched api方案列表 entries if any
+  if (Array.isArray(cfg["api方案列表"])) {
+    for (const item of cfg["api方案列表"]) {
+      if (isRecord(item) && typeof item["api地址"] === "string" && item["api地址"].trim()) {
+        item["api地址"] = upgradeClawlingHttpUrl(item["api地址"]);
+      }
+    }
+  }
+
+  // 2. Default `关闭thinking: true` when initializing extra model from empty/localhost URL without explicit override
+  const configuredModelOrUrl = Boolean(
+    (typeof patchCfg["api地址"] === "string" && patchCfg["api地址"].trim())
+    || (typeof patchCfg["模型名称"] === "string" && patchCfg["模型名称"].trim()),
+  );
+  const explicitCloseThinking = Object.prototype.hasOwnProperty.call(patchCfg, "关闭thinking");
+  if (
+    isUnconfiguredOrLocalPlaceholderUrl(prevCfg["api地址"])
+    && configuredModelOrUrl
+    && !explicitCloseThinking
+  ) {
+    cfg["关闭thinking"] = true;
+  }
+
+  // 3. Bidirectional sync between top-level shared fields and active entry in `api方案列表`
+  const activeSchemeName = typeof cfg["当前api方案"] === "string" && cfg["当前api方案"].trim()
+    ? cfg["当前api方案"].trim()
+    : "默认";
+  if (!Array.isArray(cfg["api方案列表"])) return;
+
+  const schemeList = cfg["api方案列表"] as unknown[];
+  const activeIdx = schemeList.findIndex(
+    (item) => isRecord(item) && getMvuSchemeName(item) === activeSchemeName,
+  );
+  if (activeIdx < 0) return;
+
+  const activeScheme = schemeList[activeIdx] as Record<string, unknown>;
+  const patchedTopShared = MVU_SHARED_SCHEME_FIELDS.some((k) => Object.prototype.hasOwnProperty.call(patchCfg, k))
+    || hasPatchEnKey
+    || Object.prototype.hasOwnProperty.call(patchCfg, "模型来源");
+  const patchedSchemeList = Array.isArray(patchCfg["api方案列表"]);
+  const patchedActiveSchemeName = typeof patchCfg["当前api方案"] === "string" && patchCfg["当前api方案"].trim().length > 0;
+
+  if (!patchedTopShared && (patchedActiveSchemeName || patchedSchemeList)) {
+    // Scheme -> Top-level sync
+    for (const field of MVU_SHARED_SCHEME_FIELDS) {
+      if (activeScheme[field] !== undefined) {
+        cfg[field] = field === "api地址" && typeof activeScheme[field] === "string"
+          ? upgradeClawlingHttpUrl(activeScheme[field])
+          : structuredClone(activeScheme[field]);
+      }
+    }
+    if (activeScheme["密钥"] !== undefined) {
+      cfg.customApiKey = activeScheme["密钥"];
+    } else if (activeScheme.customApiKey !== undefined) {
+      cfg["密钥"] = activeScheme.customApiKey;
+      cfg.customApiKey = activeScheme.customApiKey;
+    }
+    if (activeScheme.backend === "custom") {
+      cfg["模型来源"] = "自定义";
+    }
+  } else if (patchedTopShared) {
+    // Top-level -> Active scheme sync
+    for (const field of MVU_SHARED_SCHEME_FIELDS) {
+      if (cfg[field] !== undefined) {
+        activeScheme[field] = structuredClone(cfg[field]);
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(activeScheme, "customApiKey") && cfg["密钥"] !== undefined) {
+      activeScheme.customApiKey = cfg["密钥"];
+    }
+    if (cfg["模型来源"] === "自定义") {
+      activeScheme.backend = "custom";
+    }
+  }
+}
+
+function resolveSafeSnapshotRoot(config: ConfigSubset): string {
+  const candidate = resolveSnapshotStateRoot(config);
+  if (candidate === path.parse(candidate).root && config.userDataRoot) {
+    return path.resolve(config.userDataRoot);
+  }
+  return candidate;
+}
 const PROTECTED_USER_AVATARS = new Set(["user-default.png"]);
 const ALLOWED_AVATAR_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif"]);
 const MAX_AVATAR_BYTES = 12 * 1024 * 1024;
@@ -249,7 +407,9 @@ export class StExtensionPersonaPlane {
 
   async updateExtensionSettings(request: {
     extensionKey: string;
-    patch: Record<string, unknown>;
+    patch?: Record<string, unknown>;
+    scriptPatch?: TavernHelperScriptItemPatch[];
+    allowSecretWrite?: boolean;
     replace?: boolean;
     confirm?: boolean;
   }): Promise<Record<string, unknown>> {
@@ -261,15 +421,72 @@ export class StExtensionPersonaPlane {
         "NORA_EXTENSION_SETTINGS_RESERVED",
       );
     }
-    if (!isRecord(request.patch)) {
+    const hasScriptPatch = Array.isArray(request.scriptPatch) && request.scriptPatch.length > 0;
+    const hasPatch = request.patch !== undefined;
+    if (!hasPatch && !hasScriptPatch) {
+      throw new NoraRequestError(
+        "Provide 'patch' object or 'scriptPatch' array for settings_update.",
+        "NORA_INVALID_ARGUMENT",
+      );
+    }
+    if (hasPatch && !isRecord(request.patch)) {
       throw new NoraRequestError("Extension settings patch must be a JSON object.", "NORA_EXTENSION_SETTINGS_INVALID");
     }
-    assertNoSensitiveFields(request.patch, safeKey);
+    if (hasScriptPatch && safeKey !== "tavern_helper") {
+      throw new NoraRequestError(
+        "scriptPatch is only supported when extensionKey is 'tavern_helper'.",
+        "NORA_INVALID_ARGUMENT",
+      );
+    }
+    const allowSecretWrite = request.allowSecretWrite === true;
+    if (hasPatch) {
+      assertNoUnauthorizedSecrets(request.patch, safeKey, { allowSecretWrite });
+    }
 
     const { settings } = await readStSettings(this.http);
     const extSettings = isRecord(settings.extension_settings) ? { ...settings.extension_settings } : {};
     const current = isRecord(extSettings[safeKey]) ? extSettings[safeKey] as Record<string, unknown> : {};
-    const nextValue = request.replace ? structuredClone(request.patch) : deepMergePlainObjects(current, request.patch);
+    const snapshotRoot = resolveSafeSnapshotRoot(this.config);
+
+    const extraSecrets: string[] = [];
+    let resolvedPatch: Record<string, unknown> | undefined;
+    if (hasPatch) {
+      const placeholderRes = await resolveConnectionPlaceholdersInMemory(request.patch, settings, {
+        userDataRoot: this.config.userDataRoot,
+        stateRoot: snapshotRoot,
+      });
+      resolvedPatch = isRecord(placeholderRes.resolved) ? placeholderRes.resolved : request.patch;
+      for (const sec of placeholderRes.resolvedSecrets) {
+        if (!extraSecrets.includes(sec)) extraSecrets.push(sec);
+      }
+      collectCandidateSecretStrings(resolvedPatch, extraSecrets);
+    }
+
+    let nextValue: Record<string, unknown> = resolvedPatch
+      ? (request.replace ? structuredClone(resolvedPatch) : deepMergePlainObjects(current, resolvedPatch))
+      : structuredClone(current);
+
+    if (safeKey === "mvu_settings" && resolvedPatch) {
+      syncMvuExtraModelSettings(current, resolvedPatch, nextValue);
+    }
+
+    let scriptChanges: TavernHelperScriptPatchChange[] = [];
+    if (hasScriptPatch) {
+      const patchedGlobal = patchTavernHelperGlobalScripts(nextValue, request.scriptPatch!, {
+        notFoundCode: "NORA_GLOBAL_SCRIPT_NOT_FOUND",
+      });
+      nextValue = patchedGlobal.nextHelper;
+      scriptChanges = patchedGlobal.changes;
+    }
+
+    const preEditSnapshot = await capturePreEditSnapshot({
+      stateRoot: snapshotRoot,
+      domain: "advanced",
+      targetKey: `extension__${safeKey}`,
+      operation: "st.extension.manage:settings_update",
+      state: { extensionKey: safeKey, settings: current },
+    });
+
     extSettings[safeKey] = nextValue;
 
     await saveStSettings(this.http, {
@@ -282,8 +499,20 @@ export class StExtensionPersonaPlane {
     if (!isRecord(afterExt[safeKey])) {
       throw new NoraRequestError("Extension settings update failed readback verification.", "NORA_SETTINGS_VERIFY_FAILED");
     }
-    const { sanitized, redactedKeys } = stripSensitiveFields(afterExt[safeKey]);
-    const updatedKeys = Object.keys(request.patch);
+    if (scriptChanges.length > 0) {
+      verifyTavernHelperScriptChanges(
+        extractGlobalTavernHelperScripts(afterExt[safeKey]),
+        scriptChanges,
+        "NORA_SETTINGS_VERIFY_FAILED",
+      );
+    }
+
+    collectCandidateSecretStrings(afterExt[safeKey], extraSecrets);
+    const { sanitized, redactedKeys } = maskSensitiveFields(afterExt[safeKey], extraSecrets);
+    const updatedKeys = [
+      ...(resolvedPatch ? Object.keys(resolvedPatch) : []),
+      ...(scriptChanges.length > 0 ? ["scriptPatch"] : []),
+    ];
     let prioritizedEcho: unknown = sanitized;
     if (isRecord(sanitized) && updatedKeys.length > 0) {
       const ordered: Record<string, unknown> = {};
@@ -306,7 +535,7 @@ export class StExtensionPersonaPlane {
       maxObjectKeys: 60,
     });
 
-    return {
+    return deepRedact({
       ok: true,
       saved: true,
       verified: true,
@@ -317,7 +546,9 @@ export class StExtensionPersonaPlane {
       truncated: bounded.truncated,
       totalChars: bounded.totalChars,
       settings: bounded.value,
-    };
+      ...(scriptChanges.length > 0 ? { scriptChanges } : {}),
+      preEditSnapshot,
+    }, extraSecrets);
   }
 
   async listUserPersonas(options: {

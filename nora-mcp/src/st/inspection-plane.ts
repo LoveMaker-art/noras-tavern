@@ -18,6 +18,7 @@ import {
 } from "./bounded-fold.js";
 import { assertSafeRelativeSegment, resolveInsideRoot } from "./path-guard.js";
 import type { PresetApiId } from "./presets-regex-qr-plane.js";
+import { redactSecrets } from "./redact.js";
 import { buildScriptCarriers } from "./state-search.js";
 import {
   boundJsonValue,
@@ -251,6 +252,8 @@ export class StInspectionPlane {
         id: matched.id,
         name: matched.name,
         enabled: matched.enabled,
+        buttonEnabled: matched.buttonEnabled,
+        buttons: matched.buttons,
         ...(matched.folder ? { folder: matched.folder } : {}),
         sourceKey: matched.sourceKey,
         contentChars: matched.contentChars,
@@ -1043,6 +1046,7 @@ export class StInspectionPlane {
     const settings = await this.settings();
     const mvuSettings = getPath(settings, "extension_settings.mvu_settings");
     const model = getPath(settings, "extension_settings.mvu_settings.额外模型解析配置");
+    const modelObj = isRecord(model) ? model : null;
     const meta = {
       connectionTool: "st.extension.manage",
       runtimeControlTool: "st.extension.manage",
@@ -1050,6 +1054,54 @@ export class StInspectionPlane {
       configurationAvailable: true,
       requiresLiveClient: false,
     };
+
+    const activeSchemeName = modelObj && typeof modelObj["当前api方案"] === "string" && modelObj["当前api方案"].trim()
+      ? modelObj["当前api方案"].trim()
+      : "默认";
+    const pickNonEmptyKey = (obj: Record<string, unknown> | null): string => {
+      if (!obj) return "";
+      for (const k of ["密钥", "customApiKey", "api密钥"]) {
+        if (typeof obj[k] === "string" && (obj[k] as string).trim()) return (obj[k] as string).trim();
+      }
+      return "";
+    };
+    const topApiKey = pickNonEmptyKey(modelObj);
+    const topUrl = modelObj && typeof modelObj["api地址"] === "string" ? modelObj["api地址"].trim() : "";
+    const topModelName = modelObj && typeof modelObj["模型名称"] === "string" ? modelObj["模型名称"].trim() : "";
+    const topCloseThinking = modelObj && typeof modelObj["关闭thinking"] === "boolean"
+      ? modelObj["关闭thinking"]
+      : null;
+
+    const rawSchemes = modelObj && Array.isArray(modelObj["api方案列表"])
+      ? modelObj["api方案列表"].filter(isRecord)
+      : [];
+    const schemes = rawSchemes.slice(0, 20).map((s, idx) => {
+      const sName = (typeof s.name === "string" && s.name.trim())
+        || (typeof s["方案名称"] === "string" && s["方案名称"].trim())
+        || (typeof s["名称"] === "string" && s["名称"].trim())
+        || `scheme-${idx}`;
+      const sKey = pickNonEmptyKey(s);
+      const sUrl = typeof s["api地址"] === "string" ? s["api地址"].trim() : "";
+      const sModel = typeof s["模型名称"] === "string" ? s["模型名称"].trim() : "";
+      const sClose = typeof s["关闭thinking"] === "boolean" ? s["关闭thinking"] : null;
+      const inSyncWithTopLevel = Boolean(
+        modelObj
+        && sUrl === topUrl
+        && sModel === topModelName
+        && sKey === topApiKey
+        && (sClose === null || topCloseThinking === null || sClose === topCloseThinking),
+      );
+      return {
+        name: sName,
+        isActive: sName === activeSchemeName,
+        backend: typeof s.backend === "string" ? s.backend : null,
+        apiUrl: sUrl ? redactSecrets(sUrl) : null,
+        modelName: sModel || null,
+        closeThinking: sClose,
+        hasApiKey: Boolean(sKey),
+        inSyncWithTopLevel,
+      };
+    });
 
     return {
       schema: "st-mvu-settings/v1",
@@ -1061,15 +1113,19 @@ export class StInspectionPlane {
       configured: isRecord(mvuSettings),
       enabled: isMvuVariableModelEnabled(mvuSettings),
       updateMode: getPath(mvuSettings, "更新方式") ?? null,
-      model: isRecord(model) ? {
-        autoRequest: model["启用自动请求"] ?? null,
-        source: model["模型来源"] ?? null,
-        name: model["模型名称"] ?? null,
-        apiUrl: model["api地址"] ?? null,
-        maxChatHistory: model.max_chat_history ?? null,
-        maxReplyTokens: model["最大回复token数"] ?? null,
-        temperature: model["温度"] ?? null,
+      model: modelObj ? {
+        autoRequest: modelObj["启用自动请求"] ?? null,
+        source: modelObj["模型来源"] ?? null,
+        name: modelObj["模型名称"] ?? null,
+        apiUrl: typeof modelObj["api地址"] === "string" ? redactSecrets(modelObj["api地址"]) : (modelObj["api地址"] ?? null),
+        maxChatHistory: modelObj.max_chat_history ?? null,
+        maxReplyTokens: modelObj["最大回复token数"] ?? null,
+        temperature: modelObj["温度"] ?? null,
+        closeThinking: topCloseThinking,
+        activeSchemeName,
+        hasApiKey: Boolean(topApiKey),
       } : null,
+      schemes,
       // The raw third-party settings can contain API secrets. Return only the
       // explicitly selected, non-secret fields above.
       ...meta,
@@ -1760,6 +1816,8 @@ function summarizeTavernHelperExtension(
     id: s.id,
     name: truncateText(s.name, 80).text,
     enabled: s.enabled,
+    buttonEnabled: s.buttonEnabled,
+    buttons: s.buttons,
     contentChars: s.contentChars,
     ...(s.folder ? { folder: truncateText(s.folder, 60).text } : {}),
   }));

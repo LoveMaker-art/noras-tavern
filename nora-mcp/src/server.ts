@@ -261,8 +261,13 @@ server.tool(
     characterScriptPatch: z.array(z.object({
       id: z.string().min(1).max(200).optional(),
       name: z.string().min(1).max(200).optional(),
-      enabled: z.boolean(),
-    })).min(1).max(100).optional().describe("In-place toggle for embedded data.extensions.tavern_helper scripts by id or name (losslessly preserves object/tuple shape, content & variables)."),
+      enabled: z.boolean().optional(),
+      buttonEnabled: z.boolean().optional(),
+      buttons: z.array(z.object({
+        name: z.string().min(1).max(200),
+        visible: z.boolean(),
+      })).min(1).max(50).optional(),
+    })).min(1).max(100).optional().describe("In-place toggle for embedded data.extensions.tavern_helper scripts and button visibility by id or name (losslessly preserves object/tuple/folder shape, content & variables)."),
     characterRegexPatch: z.array(z.object({
       id: z.string().min(1).max(200).optional(),
       scriptName: z.string().min(1).max(200).optional(),
@@ -757,7 +762,17 @@ server.tool(
       disable: z.array(z.string().min(1).max(200)).max(100).optional(),
       delete: z.array(z.string().min(1).max(200)).max(100).optional(),
       clearAll: z.boolean().optional(),
-    }).optional().describe("Batch enable/disable/delete preset-scoped tavern_helper scripts."),
+      items: z.array(z.object({
+        id: z.string().min(1).max(200).optional(),
+        name: z.string().min(1).max(200).optional(),
+        enabled: z.boolean().optional(),
+        buttonEnabled: z.boolean().optional(),
+        buttons: z.array(z.object({
+          name: z.string().min(1).max(200),
+          visible: z.boolean(),
+        })).min(1).max(50).optional(),
+      })).min(1).max(100).optional(),
+    }).optional().describe("Batch enable/disable/delete or item-level button visibility patch for preset-scoped tavern_helper scripts."),
     removeExtensionKeys: z.array(z.string().min(1).max(120)).max(50).optional().describe("Remove conflicting keys from preset.extensions."),
     allowPresetRuntime: z.boolean().optional().describe("Auto-authorize preset regex/scripts on save (default true)."),
     selectActive: z.boolean().optional().describe("Also switch ST active preset to this saved preset."),
@@ -1247,7 +1262,18 @@ server.tool(
     extensionName: z.string().min(1).max(200).optional().describe("Installed extension name (built-in/reserved extensions cannot be uninstalled)."),
     enabled: z.boolean().optional().describe("Target enabled state for action='set_enabled'."),
     extensionKey: z.string().min(1).max(200).optional().describe("Key under extension_settings for 'settings_get'/'settings_update'."),
-    patch: z.record(z.unknown()).optional().describe("Non-secret config object for action='settings_update'."),
+    patch: z.record(z.unknown()).optional().describe("Config object for action='settings_update' (supports $NORA_ACTIVE_API_* and $NORA_PROFILE_API_*:<profile> server-side placeholders; optional when scriptPatch is provided for tavern_helper)."),
+    scriptPatch: z.array(z.object({
+      id: z.string().min(1).max(200).optional(),
+      name: z.string().min(1).max(200).optional(),
+      enabled: z.boolean().optional(),
+      buttonEnabled: z.boolean().optional(),
+      buttons: z.array(z.object({
+        name: z.string().min(1).max(200),
+        visible: z.boolean(),
+      })).min(1).max(50).optional(),
+    })).min(1).max(100).optional().describe("In-place toggle for global tavern_helper scripts and button visibility when action='settings_update' and extensionKey='tavern_helper'."),
+    allowSecretWrite: z.boolean().optional().describe("Explicit opt-in required only when writing a raw secret literal in action='settings_update' instead of $NORA_ACTIVE_API_KEY / $NORA_PROFILE_API_KEY:<profile>."),
     replace: z.boolean().optional().describe("Replace whole extension_settings.<extensionKey> instead of merging."),
     global: z.boolean().optional().describe("Target global extension directory for git actions."),
     maxChars: z.number().int().min(500).max(32000).optional().describe("Character cap for action='settings_get'."),
@@ -1287,16 +1313,21 @@ server.tool(
           maxChars: request.maxChars,
           full: request.full,
         }));
-      case "settings_update":
-        if (!request.patch || typeof request.patch !== "object") {
-          throw new NoraRequestError("'patch' object is required when action='settings_update'.", "NORA_INVALID_ARGUMENT");
+      case "settings_update": {
+        const hasPatch = Boolean(request.patch && typeof request.patch === "object");
+        const hasScriptPatch = Array.isArray(request.scriptPatch) && request.scriptPatch.length > 0;
+        if (!hasPatch && !hasScriptPatch) {
+          throw new NoraRequestError("'patch' object or 'scriptPatch' array is required when action='settings_update'.", "NORA_INVALID_ARGUMENT");
         }
         return textResult(await extPersona.updateExtensionSettings({
           extensionKey: requireString(request.extensionKey, "extensionKey"),
           patch: request.patch,
+          scriptPatch: request.scriptPatch,
+          allowSecretWrite: request.allowSecretWrite,
           replace: request.replace,
           confirm: request.confirm,
         }));
+      }
       case "git_version":
       case "git_branches":
       case "git_switch_branch":
@@ -1529,8 +1560,8 @@ server.tool(
     chatFile: z.string().min(1).max(260).optional().describe("Chat filename for scope='local' (optional for single-character chats when avatar is provided; auto-resolves active/latest chat)."),
     isGroup: z.boolean().optional().describe("Set true for group chat scope='local'."),
     key: z.string().min(1).max(200).optional().describe("Variable key or dot-path for existing nested objects (e.g. 'subApi.apiurl'; required for 'set'/'delete', optional filter for 'get')."),
-    value: z.unknown().optional().describe("Value for action='set'. For character sub-API fields (e.g. phone widget), pass server-side secret-free placeholders '$NORA_ACTIVE_API_URL', '$NORA_ACTIVE_API_KEY', or '$NORA_ACTIVE_API_MODEL' to inherit the active ST connection without exposing plaintext keys."),
-    allowSecretWrite: z.boolean().optional().describe("Explicit opt-in required only when writing a raw secret literal directly instead of $NORA_ACTIVE_API_KEY."),
+    value: z.unknown().optional().describe("Value for action='set'. For sub-API fields, pass server-side secret-free placeholders '$NORA_ACTIVE_API_URL', '$NORA_ACTIVE_API_KEY', '$NORA_ACTIVE_API_MODEL', '$NORA_ACTIVE_API_SOURCE', or '$NORA_PROFILE_API_{URL,KEY,MODEL,SOURCE}:<profileIdOrName>' without exposing plaintext keys."),
+    allowSecretWrite: z.boolean().optional().describe("Explicit opt-in required only when writing a raw secret literal directly instead of $NORA_ACTIVE_API_KEY / $NORA_PROFILE_API_KEY:<profile>."),
     maxChars: z.number().int().min(500).max(16000).optional().describe("Response character budget for action='get'."),
     confirm: z.boolean().optional(),
   },

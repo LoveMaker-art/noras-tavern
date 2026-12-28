@@ -26,12 +26,16 @@ import {
   isHeavyFrontendRegexScript,
   isRecord,
   normalizeWorldbookCharacterFilter,
+  patchTavernHelperExtensions,
   readStSettings,
   resolveCharacterAvatar,
   resolvePreservedChatBookmark,
   resolveSnapshotStateRoot,
   saveStSettings,
   stripSensitiveFields,
+  type TavernHelperScriptItemPatch,
+  type TavernHelperScriptPatchChange,
+  verifyTavernHelperScriptChanges,
   type WorldbookCharacterFilterInput,
 } from "./st-helpers.js";
 
@@ -140,11 +144,7 @@ export interface CharacterUpdateRequest {
     role?: "system" | "user" | "assistant";
   };
   extensions?: Record<string, unknown>;
-  characterScriptPatch?: Array<{
-    id?: string;
-    name?: string;
-    enabled: boolean;
-  }>;
+  characterScriptPatch?: TavernHelperScriptItemPatch[];
   characterRegexPatch?: Array<{
     id?: string;
     scriptName?: string;
@@ -356,161 +356,25 @@ export class StCharacterWorldbookPlane {
       updatedFields.push("extensions");
     }
 
-    const characterScriptChanges: Array<{
-      id: string;
-      name: string;
-      beforeEnabled: boolean;
-      afterEnabled: boolean;
-    }> = [];
+    let characterScriptChanges: TavernHelperScriptPatchChange[] = [];
     if (Array.isArray(request.characterScriptPatch) && request.characterScriptPatch.length > 0) {
-      for (const patch of request.characterScriptPatch) {
-        if ((!patch.id || !patch.id.trim()) && (!patch.name || !patch.name.trim())) {
-          throw new NoraRequestError(
-            "Each characterScriptPatch entry must provide 'id' or 'name'.",
-            "NORA_INVALID_ARGUMENT",
-          );
-        }
-      }
-
       const workingExts: Record<string, unknown> = structuredClone({
         ...existingExts,
         ...extPatch,
       });
-      const availableScripts = extractTavernHelperScripts(workingExts);
-
-      const applyScriptPatchToNodeList = (
-        nodes: unknown,
-        patch: { id?: string; name?: string; enabled: boolean },
-        exactOnly: boolean,
-        depth = 0,
-      ): number => {
-        if (!Array.isArray(nodes) || depth > 16) return 0;
-        let hitCount = 0;
-        const wantId = patch.id ? patch.id.trim() : "";
-        const wantName = patch.name ? patch.name.trim() : "";
-        const wantIdLower = wantId.toLowerCase();
-        const wantNameLower = wantName.toLowerCase();
-
-        for (const item of nodes) {
-          if (!isRecord(item)) continue;
-          if (item.type === "folder") {
-            hitCount += applyScriptPatchToNodeList(item.scripts, patch, exactOnly, depth + 1);
-            hitCount += applyScriptPatchToNodeList(item.value, patch, exactOnly, depth + 1);
-            continue;
-          }
-
-          let scriptObj: Record<string, unknown> | null = null;
-          let isWrapped = false;
-          if (item.type === "script" && isRecord(item.value)) {
-            scriptObj = item.value;
-            isWrapped = true;
-          } else if (item.type === "script" || "content" in item || "enabled" in item || "script" in item) {
-            scriptObj = item;
-          }
-          if (!scriptObj) continue;
-
-          const ids = [scriptObj.id, item.id, scriptObj.uuid]
-            .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
-            .map((v) => v.trim());
-          const names = [scriptObj.name, item.name, scriptObj.scriptName]
-            .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
-            .map((v) => v.trim());
-
-          const idMatches = !wantId || (exactOnly
-            ? ids.includes(wantId)
-            : ids.some((v) => v.toLowerCase() === wantIdLower));
-          const nameMatches = !wantName || (exactOnly
-            ? names.includes(wantName)
-            : names.some((v) => v.toLowerCase() === wantNameLower));
-
-          if (idMatches && nameMatches) {
-            const beforeEnabled = scriptObj.disabled === true
-              ? false
-              : (scriptObj.enabled !== undefined
-                ? scriptObj.enabled !== false
-                : item.enabled !== false);
-            scriptObj.enabled = patch.enabled;
-            if (Object.prototype.hasOwnProperty.call(scriptObj, "disabled")) {
-              scriptObj.disabled = !patch.enabled;
-            }
-            if (isWrapped) {
-              if (Object.prototype.hasOwnProperty.call(item, "enabled")) {
-                item.enabled = patch.enabled;
-              }
-              if (Object.prototype.hasOwnProperty.call(item, "disabled")) {
-                item.disabled = !patch.enabled;
-              }
-            }
-            characterScriptChanges.push({
-              id: ids[0] || names[0] || "script",
-              name: names[0] || ids[0] || "script",
-              beforeEnabled,
-              afterEnabled: patch.enabled,
-            });
-            hitCount += 1;
-          }
-        }
-        return hitCount;
-      };
-
-      const applyPatchToWorkingExts = (
-        patch: { id?: string; name?: string; enabled: boolean },
-        exactOnly: boolean,
-      ): number => {
-        let hits = 0;
-        if (Object.prototype.hasOwnProperty.call(workingExts, "tavern_helper")) {
-          const helper = workingExts.tavern_helper;
-          if (isRecord(helper) && Array.isArray(helper.scripts)) {
-            hits += applyScriptPatchToNodeList(helper.scripts, patch, exactOnly);
-          } else if (Array.isArray(helper)) {
-            for (const entry of helper) {
-              if (Array.isArray(entry) && entry.length >= 2 && entry[0] === "scripts" && Array.isArray(entry[1])) {
-                hits += applyScriptPatchToNodeList(entry[1], patch, exactOnly);
-              }
-            }
-          }
-        }
-        if (hits === 0 && Array.isArray(workingExts.TavernHelper_scripts)) {
-          hits += applyScriptPatchToNodeList(workingExts.TavernHelper_scripts, patch, exactOnly);
-        }
-        return hits;
-      };
-
-      const missingPatches: Array<{ id?: string; name?: string }> = [];
-      for (const patch of request.characterScriptPatch) {
-        let hits = applyPatchToWorkingExts(patch, true);
-        if (hits === 0) {
-          hits = applyPatchToWorkingExts(patch, false);
-        }
-        if (hits === 0) {
-          missingPatches.push({
-            ...(patch.id ? { id: patch.id } : {}),
-            ...(patch.name ? { name: patch.name } : {}),
-          });
-        }
-      }
-
-      if (missingPatches.length > 0) {
-        throw new NoraRequestError(
-          `Character tavern_helper script not found on '${avatar}'.`,
-          "NORA_CHARACTER_SCRIPT_NOT_FOUND",
-          null,
-          "rejected",
-          {
-            avatar,
-            missing: missingPatches,
-            availableScripts: availableScripts.map((s) => ({
-              id: s.id,
-              name: s.name,
-              enabled: s.enabled,
-            })),
-          },
-        );
-      }
-
-      if (Object.prototype.hasOwnProperty.call(workingExts, "tavern_helper")) {
+      const { changes, touchedKeys } = patchTavernHelperExtensions(
+        workingExts,
+        request.characterScriptPatch,
+        {
+          notFoundCode: "NORA_CHARACTER_SCRIPT_NOT_FOUND",
+          targetLabel: avatar,
+        },
+      );
+      characterScriptChanges = changes;
+      if (touchedKeys.has("tavern_helper") && Object.prototype.hasOwnProperty.call(workingExts, "tavern_helper")) {
         extPatch.tavern_helper = workingExts.tavern_helper;
-      } else if (Object.prototype.hasOwnProperty.call(workingExts, "TavernHelper_scripts")) {
+      }
+      if (touchedKeys.has("TavernHelper_scripts") && Object.prototype.hasOwnProperty.call(workingExts, "TavernHelper_scripts")) {
         extPatch.TavernHelper_scripts = workingExts.TavernHelper_scripts;
       }
       updatedFields.push("characterScriptPatch");
@@ -680,12 +544,7 @@ export class StCharacterWorldbookPlane {
     }
     if (characterScriptChanges.length > 0) {
       const afterScripts = extractTavernHelperScripts(afterExts);
-      for (const change of characterScriptChanges) {
-        const found = afterScripts.find((s) => s.id === change.id || s.name === change.name);
-        if (!found || found.enabled !== change.afterEnabled) {
-          throw new NoraRequestError("Character tavern_helper script patch failed readback verification.", "NORA_CHARACTER_VERIFY_FAILED");
-        }
-      }
+      verifyTavernHelperScriptChanges(afterScripts, characterScriptChanges, "NORA_CHARACTER_VERIFY_FAILED");
     }
     if (characterRegexChanges.length > 0) {
       const afterRegex = Array.isArray(afterExts.regex_scripts) ? afterExts.regex_scripts.filter(isRecord) : [];

@@ -232,11 +232,18 @@ const NON_CREDENTIAL_EXEMPT_KEYS = new Set([
   "vertexai_auth_mode",
 ]);
 
+const CJK_SENSITIVE_KEY_PATTERN = /(?:密钥|秘钥|密码|访问令牌|私密令牌|鉴权令牌)/;
+const CJK_LLM_TOKEN_CONTEXT_PATTERN = /(?:最大|最小|回复|输出|输入|上下文|数量|上限|长度|预算|限制|填充|计数|token数|tokens数)/i;
+const CJK_CREDENTIAL_GUARD_PATTERN = /(?:令牌|密钥|秘钥|密码|鉴权|认证)/;
+
 export function isSensitiveKeyName(key: string): boolean {
-  const normalizedExact = String(key || "").trim().toLowerCase();
+  const raw = String(key || "").trim();
+  const normalizedExact = raw.toLowerCase();
   if (NON_CREDENTIAL_EXEMPT_KEYS.has(normalizedExact)) return false;
 
-  const words = splitKeyWords(key);
+  if (CJK_SENSITIVE_KEY_PATTERN.test(raw)) return true;
+
+  const words = splitKeyWords(raw);
   if (words.length === 0) return false;
 
   if (words.some((w) => ALWAYS_SENSITIVE_WORDS.has(w))) return true;
@@ -247,7 +254,9 @@ export function isSensitiveKeyName(key: string): boolean {
 
   if (words.includes("token") || words.includes("tokens")) {
     if (hasCredentialQualifier) return true;
-    return !words.some((w) => LLM_TOKEN_CONTEXT_WORDS.has(w));
+    if (words.some((w) => LLM_TOKEN_CONTEXT_WORDS.has(w))) return false;
+    if (CJK_LLM_TOKEN_CONTEXT_PATTERN.test(raw) && !CJK_CREDENTIAL_GUARD_PATTERN.test(raw)) return false;
+    return true;
   }
 
   if (words.includes("key") || words.includes("keys")) {
@@ -335,6 +344,38 @@ export function stripSensitiveFields(
         continue;
       }
       out[k] = stripSensitiveFields(v, nextPath, redactedKeys).sanitized;
+    }
+    return { sanitized: out, redactedKeys };
+  }
+  return { sanitized: value, redactedKeys };
+}
+
+export function maskSensitiveFields(
+  value: unknown,
+  extraSecrets?: readonly string[],
+  currentPath = "",
+  redactedKeys: string[] = [],
+): { sanitized: unknown; redactedKeys: string[] } {
+  if (typeof value === "string") {
+    return { sanitized: redactSecrets(value, extraSecrets), redactedKeys };
+  }
+  if (Array.isArray(value)) {
+    const sanitized = value.map(
+      (item, idx) => maskSensitiveFields(item, extraSecrets, `${currentPath}[${idx}]`, redactedKeys).sanitized,
+    );
+    return { sanitized, redactedKeys };
+  }
+  if (isRecord(value)) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      const nextPath = currentPath ? `${currentPath}.${k}` : k;
+      if (isSensitiveKeyName(k)) {
+        redactedKeys.push(nextPath);
+        const isEmpty = v === "" || v === null || v === undefined;
+        out[k] = isEmpty ? v : "<REDACTED>";
+        continue;
+      }
+      out[k] = maskSensitiveFields(v, extraSecrets, nextPath, redactedKeys).sanitized;
     }
     return { sanitized: out, redactedKeys };
   }
@@ -506,10 +547,47 @@ export function extractOpenAiPresetFromOaiSettings(
   return extracted;
 }
 
+export interface TavernHelperScriptButton {
+  name: string;
+  visible: boolean;
+}
+
+export interface TavernHelperScriptButtonPatch {
+  name: string;
+  visible: boolean;
+}
+
+export interface TavernHelperScriptItemPatch {
+  id?: string;
+  name?: string;
+  enabled?: boolean;
+  buttonEnabled?: boolean;
+  buttons?: TavernHelperScriptButtonPatch[];
+}
+
+export interface TavernHelperScriptButtonChange {
+  name: string;
+  beforeVisible: boolean;
+  afterVisible: boolean;
+}
+
+export interface TavernHelperScriptPatchChange {
+  id: string;
+  name: string;
+  beforeEnabled: boolean;
+  afterEnabled: boolean;
+  beforeButtonEnabled?: boolean;
+  afterButtonEnabled?: boolean;
+  buttonChanges?: TavernHelperScriptButtonChange[];
+  afterButtons?: TavernHelperScriptButton[];
+}
+
 export interface TavernHelperScriptInfo {
   id: string;
   name: string;
   enabled: boolean;
+  buttonEnabled: boolean;
+  buttons: TavernHelperScriptButton[];
   content: string;
   contentChars: number;
   folder?: string;
@@ -868,6 +946,31 @@ export async function fetchCharacterCard(
   return { avatar: resolved, card };
 }
 
+const MAX_TAVERN_HELPER_SCRIPT_BUTTONS = 20;
+
+function extractScriptButtonsMeta(
+  scriptObj: Record<string, unknown>,
+  wrapperItem?: Record<string, unknown>,
+): { buttonEnabled: boolean; buttons: TavernHelperScriptButton[] } {
+  const rawButton = isRecord(scriptObj.button)
+    ? scriptObj.button
+    : (wrapperItem && isRecord(wrapperItem.button) ? wrapperItem.button : null);
+  const buttonEnabled = Boolean(rawButton && rawButton.enabled !== false);
+  const rawButtons = rawButton && Array.isArray(rawButton.buttons) ? rawButton.buttons : [];
+  const buttons: TavernHelperScriptButton[] = [];
+  for (const btn of rawButtons) {
+    if (buttons.length >= MAX_TAVERN_HELPER_SCRIPT_BUTTONS) break;
+    if (!isRecord(btn)) continue;
+    const btnName = typeof btn.name === "string" ? btn.name.trim() : "";
+    if (!btnName) continue;
+    buttons.push({
+      name: btnName,
+      visible: btn.visible !== false,
+    });
+  }
+  return { buttonEnabled, buttons };
+}
+
 function collectTavernHelperNodes(
   items: unknown,
   sourceKey: "tavern_helper" | "TavernHelper_scripts",
@@ -919,11 +1022,14 @@ function collectTavernHelperNodes(
     const content = typeof scriptObj.content === "string"
       ? scriptObj.content
       : (typeof scriptObj.script === "string" ? scriptObj.script : "");
+    const { buttonEnabled, buttons } = extractScriptButtonsMeta(scriptObj, item);
 
     out.push({
       id: rawId,
       name: rawName,
       enabled,
+      buttonEnabled,
+      buttons,
       content,
       contentChars: content.length,
       ...(folder ? { folder } : {}),
@@ -960,6 +1066,377 @@ export function extractTavernHelperScripts(extensions: unknown): TavernHelperScr
   }
 
   return out;
+}
+
+export function extractGlobalTavernHelperScripts(rawHelper: unknown): TavernHelperScriptInfo[] {
+  if (!isRecord(rawHelper)) return [];
+  const thScript = isRecord(rawHelper.script) ? rawHelper.script : null;
+  const nodes = thScript && Array.isArray(thScript.scripts)
+    ? thScript.scripts
+    : (Array.isArray(rawHelper.scripts) ? rawHelper.scripts : []);
+  return extractTavernHelperScripts({ tavern_helper: { scripts: nodes } });
+}
+
+export function validateTavernHelperScriptItemPatches(patches: readonly TavernHelperScriptItemPatch[]): void {
+  for (const patch of patches) {
+    if ((!patch.id || !patch.id.trim()) && (!patch.name || !patch.name.trim())) {
+      throw new NoraRequestError(
+        "Each script patch entry must provide 'id' or 'name'.",
+        "NORA_INVALID_ARGUMENT",
+      );
+    }
+    const hasEnabled = patch.enabled !== undefined;
+    const hasButtonEnabled = patch.buttonEnabled !== undefined;
+    const hasButtons = Array.isArray(patch.buttons) && patch.buttons.length > 0;
+    if (!hasEnabled && !hasButtonEnabled && !hasButtons) {
+      throw new NoraRequestError(
+        "Each script patch entry must provide at least one of 'enabled', 'buttonEnabled', or non-empty 'buttons'.",
+        "NORA_INVALID_ARGUMENT",
+      );
+    }
+    if (Array.isArray(patch.buttons)) {
+      for (const btn of patch.buttons) {
+        if (!btn || typeof btn.name !== "string" || !btn.name.trim()) {
+          throw new NoraRequestError(
+            "Each script button patch entry must provide a non-empty 'name'.",
+            "NORA_INVALID_ARGUMENT",
+          );
+        }
+      }
+    }
+  }
+}
+
+function patchTavernHelperNodeList(
+  nodes: unknown,
+  patch: TavernHelperScriptItemPatch,
+  exactOnly: boolean,
+  changes: TavernHelperScriptPatchChange[],
+  depth = 0,
+): number {
+  if (!Array.isArray(nodes) || depth > 16) return 0;
+  let hitCount = 0;
+  const wantId = patch.id ? patch.id.trim() : "";
+  const wantName = patch.name ? patch.name.trim() : "";
+  const wantIdLower = wantId.toLowerCase();
+  const wantNameLower = wantName.toLowerCase();
+
+  for (const item of nodes) {
+    if (!isRecord(item)) continue;
+    if (item.type === "folder") {
+      hitCount += patchTavernHelperNodeList(item.scripts, patch, exactOnly, changes, depth + 1);
+      hitCount += patchTavernHelperNodeList(item.value, patch, exactOnly, changes, depth + 1);
+      continue;
+    }
+
+    let scriptObj: Record<string, unknown> | null = null;
+    let isWrapped = false;
+    if (item.type === "script" && isRecord(item.value)) {
+      scriptObj = item.value;
+      isWrapped = true;
+    } else if (item.type === "script" || "content" in item || "enabled" in item || "script" in item) {
+      scriptObj = item;
+    }
+    if (!scriptObj) continue;
+
+    const ids = [scriptObj.id, item.id, scriptObj.uuid]
+      .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+      .map((v) => v.trim());
+    const names = [scriptObj.name, item.name, scriptObj.scriptName]
+      .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+      .map((v) => v.trim());
+
+    const idMatches = !wantId || (exactOnly
+      ? ids.includes(wantId)
+      : ids.some((v) => v.toLowerCase() === wantIdLower));
+    const nameMatches = !wantName || (exactOnly
+      ? names.includes(wantName)
+      : names.some((v) => v.toLowerCase() === wantNameLower));
+
+    if (!idMatches || !nameMatches) continue;
+
+    const scriptId = ids[0] || names[0] || "script";
+    const scriptName = names[0] || ids[0] || "script";
+    const beforeEnabled = scriptObj.disabled === true
+      ? false
+      : (scriptObj.enabled !== undefined
+        ? scriptObj.enabled !== false
+        : item.enabled !== false);
+    const beforeBtnMeta = extractScriptButtonsMeta(scriptObj, item);
+
+    // Validate & resolve button targets BEFORE mutating
+    const existingBtnObj = isRecord(scriptObj.button) ? scriptObj.button : null;
+    const existingButtonsArr = existingBtnObj && Array.isArray(existingBtnObj.buttons)
+      ? existingBtnObj.buttons.filter(isRecord)
+      : [];
+    const availableButtons = existingButtonsArr
+      .map((b) => (typeof b.name === "string" ? b.name.trim() : ""))
+      .filter(Boolean);
+
+    const resolvedButtonMatches: Array<{ targetBtns: Record<string, unknown>[]; patchBtn: TavernHelperScriptButtonPatch }> = [];
+    if (Array.isArray(patch.buttons) && patch.buttons.length > 0) {
+      for (const patchBtn of patch.buttons) {
+        const wantBtn = patchBtn.name.trim();
+        const wantBtnLower = wantBtn.toLowerCase();
+        let matched = existingButtonsArr.filter(
+          (b) => typeof b.name === "string" && b.name.trim() === wantBtn,
+        );
+        if (matched.length === 0) {
+          matched = existingButtonsArr.filter(
+            (b) => typeof b.name === "string" && b.name.trim().toLowerCase() === wantBtnLower,
+          );
+        }
+        if (matched.length === 0) {
+          throw new NoraRequestError(
+            `Script button '${wantBtn}' not found on script '${scriptName}'.`,
+            "NORA_SCRIPT_BUTTON_NOT_FOUND",
+            null,
+            "rejected",
+            {
+              scriptId,
+              scriptName,
+              missingButton: wantBtn,
+              availableButtons,
+            },
+          );
+        }
+        resolvedButtonMatches.push({ targetBtns: matched, patchBtn });
+      }
+    }
+
+    // Apply enabled toggle
+    if (patch.enabled !== undefined) {
+      scriptObj.enabled = patch.enabled;
+      if (Object.prototype.hasOwnProperty.call(scriptObj, "disabled")) {
+        scriptObj.disabled = !patch.enabled;
+      }
+      if (isWrapped) {
+        if (Object.prototype.hasOwnProperty.call(item, "enabled")) {
+          item.enabled = patch.enabled;
+        }
+        if (Object.prototype.hasOwnProperty.call(item, "disabled")) {
+          item.disabled = !patch.enabled;
+        }
+      }
+    }
+
+    // Apply button visibility & button.enabled updates in-place
+    const buttonChanges: TavernHelperScriptButtonChange[] = [];
+    if (resolvedButtonMatches.length > 0) {
+      for (const { targetBtns, patchBtn } of resolvedButtonMatches) {
+        for (const btnObj of targetBtns) {
+          const beforeVisible = btnObj.visible !== false;
+          btnObj.visible = patchBtn.visible;
+          buttonChanges.push({
+            name: typeof btnObj.name === "string" ? btnObj.name.trim() : patchBtn.name.trim(),
+            beforeVisible,
+            afterVisible: patchBtn.visible,
+          });
+        }
+      }
+    }
+
+    const anyTurnedVisible = Array.isArray(patch.buttons) && patch.buttons.some((b) => b.visible === true);
+    if (patch.buttonEnabled !== undefined) {
+      if (!isRecord(scriptObj.button)) {
+        scriptObj.button = { enabled: patch.buttonEnabled, buttons: [] };
+      } else {
+        scriptObj.button.enabled = patch.buttonEnabled;
+      }
+    } else if (anyTurnedVisible && isRecord(scriptObj.button)) {
+      scriptObj.button.enabled = true;
+    }
+
+    const afterEnabled = patch.enabled !== undefined ? patch.enabled : beforeEnabled;
+    const afterBtnMeta = extractScriptButtonsMeta(scriptObj, item);
+    const touchedButtons = patch.buttonEnabled !== undefined || (Array.isArray(patch.buttons) && patch.buttons.length > 0);
+
+    changes.push({
+      id: scriptId,
+      name: scriptName,
+      beforeEnabled,
+      afterEnabled,
+      ...(touchedButtons
+        ? {
+          beforeButtonEnabled: beforeBtnMeta.buttonEnabled,
+          afterButtonEnabled: afterBtnMeta.buttonEnabled,
+          buttonChanges,
+          afterButtons: afterBtnMeta.buttons,
+        }
+        : {}),
+    });
+    hitCount += 1;
+  }
+  return hitCount;
+}
+
+/**
+ * Unified lossless in-place patch primitive for character / preset `extensions`
+ * carrying `tavern_helper` (object `{ scripts }` or 2D tuple `[["scripts", ...]]`)
+ * and/or legacy `TavernHelper_scripts`, including arbitrarily nested `folder` trees.
+ * Tracks which carrier key(s) were actually mutated so dual-key coexistence writes back cleanly.
+ */
+export function patchTavernHelperExtensions(
+  workingExts: Record<string, unknown>,
+  patches: readonly TavernHelperScriptItemPatch[],
+  options: { notFoundCode: string; targetLabel: string },
+): {
+  changes: TavernHelperScriptPatchChange[];
+  touchedKeys: Set<"tavern_helper" | "TavernHelper_scripts">;
+} {
+  validateTavernHelperScriptItemPatches(patches);
+  const availableScripts = extractTavernHelperScripts(workingExts);
+  const changes: TavernHelperScriptPatchChange[] = [];
+  const touchedKeys = new Set<"tavern_helper" | "TavernHelper_scripts">();
+
+  const applyOne = (patch: TavernHelperScriptItemPatch, exactOnly: boolean): number => {
+    let hits = 0;
+    if (Object.prototype.hasOwnProperty.call(workingExts, "tavern_helper")) {
+      const helper = workingExts.tavern_helper;
+      if (isRecord(helper) && Array.isArray(helper.scripts)) {
+        const n = patchTavernHelperNodeList(helper.scripts, patch, exactOnly, changes);
+        if (n > 0) {
+          touchedKeys.add("tavern_helper");
+          hits += n;
+        }
+      } else if (Array.isArray(helper)) {
+        for (const entry of helper) {
+          if (Array.isArray(entry) && entry.length >= 2 && entry[0] === "scripts" && Array.isArray(entry[1])) {
+            const n = patchTavernHelperNodeList(entry[1], patch, exactOnly, changes);
+            if (n > 0) {
+              touchedKeys.add("tavern_helper");
+              hits += n;
+            }
+          }
+        }
+      }
+    }
+    if (hits === 0 && Array.isArray(workingExts.TavernHelper_scripts)) {
+      const n = patchTavernHelperNodeList(workingExts.TavernHelper_scripts, patch, exactOnly, changes);
+      if (n > 0) {
+        touchedKeys.add("TavernHelper_scripts");
+        hits += n;
+      }
+    }
+    return hits;
+  };
+
+  const missing: Array<{ id?: string; name?: string }> = [];
+  for (const patch of patches) {
+    let hits = applyOne(patch, true);
+    if (hits === 0) {
+      hits = applyOne(patch, false);
+    }
+    if (hits === 0) {
+      missing.push({
+        ...(patch.id ? { id: patch.id } : {}),
+        ...(patch.name ? { name: patch.name } : {}),
+      });
+    }
+  }
+
+  if (missing.length > 0) {
+    throw new NoraRequestError(
+      `Tavern Helper script not found on '${options.targetLabel}'.`,
+      options.notFoundCode,
+      null,
+      "rejected",
+      {
+        target: options.targetLabel,
+        missing,
+        availableScripts: availableScripts.map((s) => ({
+          id: s.id,
+          name: s.name,
+          enabled: s.enabled,
+          buttonEnabled: s.buttonEnabled,
+          buttons: s.buttons,
+        })),
+      },
+    );
+  }
+
+  return { changes, touchedKeys };
+}
+
+/**
+ * Unified lossless in-place patch primitive for global `extension_settings.tavern_helper`
+ * scripts (`script.scripts` primary, `scripts` fallback), preserving all other settings & source code.
+ */
+export function patchTavernHelperGlobalScripts(
+  rawHelper: Record<string, unknown>,
+  patches: readonly TavernHelperScriptItemPatch[],
+  options: { notFoundCode?: string } = {},
+): {
+  nextHelper: Record<string, unknown>;
+  changes: TavernHelperScriptPatchChange[];
+} {
+  validateTavernHelperScriptItemPatches(patches);
+  const nextHelper = structuredClone(rawHelper);
+  const availableScripts = extractGlobalTavernHelperScripts(nextHelper);
+  const changes: TavernHelperScriptPatchChange[] = [];
+
+  const thScript = isRecord(nextHelper.script) ? nextHelper.script : null;
+  const targetNodes = thScript && Array.isArray(thScript.scripts)
+    ? thScript.scripts
+    : (Array.isArray(nextHelper.scripts) ? nextHelper.scripts : []);
+
+  const missing: Array<{ id?: string; name?: string }> = [];
+  for (const patch of patches) {
+    let hits = patchTavernHelperNodeList(targetNodes, patch, true, changes);
+    if (hits === 0) {
+      hits = patchTavernHelperNodeList(targetNodes, patch, false, changes);
+    }
+    if (hits === 0) {
+      missing.push({
+        ...(patch.id ? { id: patch.id } : {}),
+        ...(patch.name ? { name: patch.name } : {}),
+      });
+    }
+  }
+
+  if (missing.length > 0) {
+    throw new NoraRequestError(
+      "Global tavern_helper script not found.",
+      options.notFoundCode || "NORA_GLOBAL_SCRIPT_NOT_FOUND",
+      null,
+      "rejected",
+      {
+        missing,
+        availableScripts: availableScripts.map((s) => ({
+          id: s.id,
+          name: s.name,
+          enabled: s.enabled,
+          buttonEnabled: s.buttonEnabled,
+          buttons: s.buttons,
+        })),
+      },
+    );
+  }
+
+  return { nextHelper, changes };
+}
+
+export function verifyTavernHelperScriptChanges(
+  afterScripts: readonly TavernHelperScriptInfo[],
+  changes: readonly TavernHelperScriptPatchChange[],
+  errorCode: string,
+): void {
+  for (const change of changes) {
+    const found = afterScripts.find((s) => s.id === change.id || s.name === change.name);
+    if (!found || found.enabled !== change.afterEnabled) {
+      throw new NoraRequestError("Tavern Helper script patch failed readback verification.", errorCode);
+    }
+    if (change.afterButtonEnabled !== undefined && found.buttonEnabled !== change.afterButtonEnabled) {
+      throw new NoraRequestError("Tavern Helper script buttonEnabled patch failed readback verification.", errorCode);
+    }
+    for (const btnChange of change.buttonChanges || []) {
+      const btn = found.buttons.find((b) => b.name === btnChange.name)
+        ?? found.buttons.find((b) => b.name.toLowerCase() === btnChange.name.toLowerCase());
+      if (!btn || btn.visible !== btnChange.afterVisible) {
+        throw new NoraRequestError("Tavern Helper script button patch failed readback verification.", errorCode);
+      }
+    }
+  }
 }
 
 /**

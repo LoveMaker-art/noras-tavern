@@ -29,13 +29,17 @@ import { extractTavernHelperVariables } from "./card-guide-extractor.js";
 import { extractActiveMessageVariables } from "./chat-reader.js";
 import {
   alignPetalsPresetForConnection,
+  assertNoUnauthorizedSecrets,
   CHAT_COMPLETION_SOURCE_CONFIG,
   clearActiveCustomProviderState,
+  collectCandidateSecretStrings,
   type ConnectionProbeOptions,
   configureConnection as configureStConnection,
+  containsConnectionPlaceholder,
   CUSTOM_CONNECTION_FIELDS,
   extractProfileCustomConnection,
   type GenerateProbeOutcome,
+  isApiKeyPlaceholder,
   listConnectionSecrets as listStConnectionSecrets,
   manageConnectionProfile as manageStConnectionProfile,
   markPlatformDefaultOverridden,
@@ -43,8 +47,8 @@ import {
   probeChatCompletionGenerate,
   type ProbeOutcome,
   readPlatformDefaultStatus,
-  resolveActiveApiConnectionInMemory,
   resolveBoundOpenAiPresetPatch,
+  resolveConnectionPlaceholdersInMemory,
   resolveConnectionTargetInMemory,
   validateSafeEndpointUrl,
 } from "./connection-config.js";
@@ -2301,73 +2305,10 @@ export class StChatGroupBgConnPlane {
     const scope = request.scope || "global";
     const allowSecretWrite = request.allowSecretWrite === true;
     const UNSET_SENTINEL = "__@@UNSET@@__";
-    const ACTIVE_API_PLACEHOLDERS = new Set([
-      "$NORA_ACTIVE_API_URL",
-      "$NORA_ACTIVE_API_KEY",
-      "$NORA_ACTIVE_API_MODEL",
-      "$NORA_ACTIVE_API_SOURCE",
-    ]);
-    const SECRET_VALUE_RE = /(?:\bsk-[A-Za-z0-9_-]{4,}|\bAIza[A-Za-z0-9_-]{10,}|\bgsk_[A-Za-z0-9_-]{10,}|\bpplx-[A-Za-z0-9_-]{10,}|\bxai-[A-Za-z0-9_-]{10,}|\bhf_[A-Za-z0-9_-]{10,}|\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_.-]+|\bBearer\s+\S+)/i;
-
-    const validateMutationValue = (val: unknown, currentPath: string): void => {
-      if (allowSecretWrite) return;
-      if (typeof val === "string") {
-        if (!ACTIVE_API_PLACEHOLDERS.has(val) && SECRET_VALUE_RE.test(val)) {
-          throw new NoraRequestError(
-            `Credential or secret value is strictly forbidden at '${currentPath || "value"}' unless allowSecretWrite: true or $NORA_ACTIVE_API_KEY placeholder is used.`,
-            "NORA_SENSITIVE_FIELD_DENIED",
-          );
-        }
-        return;
-      }
-      if (Array.isArray(val)) {
-        for (let i = 0; i < val.length; i += 1) {
-          validateMutationValue(val[i], `${currentPath}[${i}]`);
-        }
-        return;
-      }
-      if (isRecord(val)) {
-        for (const [k, v] of Object.entries(val)) {
-          const nextPath = currentPath ? `${currentPath}.${k}` : k;
-          if (isSensitiveKeyName(k)) {
-            if (v !== "$NORA_ACTIVE_API_KEY") {
-              throw new NoraRequestError(
-                `Sensitive credential field '${nextPath}' cannot be written through st-mcp without allowSecretWrite: true or '$NORA_ACTIVE_API_KEY'.`,
-                "NORA_SENSITIVE_FIELD_DENIED",
-              );
-            }
-            continue;
-          }
-          validateMutationValue(v, nextPath);
-        }
-      }
-    };
-
-    const containsPlaceholder = (val: unknown): boolean => {
-      if (typeof val === "string") return ACTIVE_API_PLACEHOLDERS.has(val);
-      if (Array.isArray(val)) return val.some(containsPlaceholder);
-      if (isRecord(val)) return Object.values(val).some(containsPlaceholder);
-      return false;
-    };
 
     const extraSecrets: string[] = [];
     const collectCandidateSecrets = (val: unknown, keyHint?: string): void => {
-      if (typeof val === "string") {
-        const t = val.trim();
-        if (t.length >= 4 && ((keyHint && isSensitiveKeyName(keyHint)) || SECRET_VALUE_RE.test(t))) {
-          extraSecrets.push(t);
-        }
-        return;
-      }
-      if (Array.isArray(val)) {
-        for (const item of val) collectCandidateSecrets(item);
-        return;
-      }
-      if (isRecord(val)) {
-        for (const [k, v] of Object.entries(val)) {
-          collectCandidateSecrets(v, k);
-        }
-      }
+      collectCandidateSecretStrings(val, extraSecrets, keyHint);
     };
 
     const maskSensitiveNode = (
@@ -2517,57 +2458,21 @@ export class StChatGroupBgConnPlane {
       const { key, parts } = parsedRequestKey;
       const leafKey = parts ? parts[parts.length - 1] : key;
       if (request.action === "set") {
-        if (isSensitiveKeyName(leafKey) && !allowSecretWrite && request.value !== "$NORA_ACTIVE_API_KEY") {
+        if (isSensitiveKeyName(leafKey) && !allowSecretWrite && !isApiKeyPlaceholder(request.value)) {
           throw new NoraRequestError(`Sensitive variable key '${key}' is strictly forbidden.`, "NORA_SENSITIVE_FIELD_DENIED");
         }
-        validateMutationValue(request.value, `variables.${key}`);
+        assertNoUnauthorizedSecrets(request.value, `variables.${key}`, { allowSecretWrite });
 
-        if (containsPlaceholder(request.value)) {
-          const active = await resolveActiveApiConnectionInMemory(this.http, {
+        if (containsConnectionPlaceholder(request.value)) {
+          const { settings } = await readStSettings(this.http);
+          const placeholderRes = await resolveConnectionPlaceholdersInMemory(request.value, settings, {
             userDataRoot: this.config.userDataRoot,
             stateRoot: resolveSnapshotStateRoot(this.config),
           });
-          if (active.apiKey) extraSecrets.push(active.apiKey);
-
-          const substitute = (node: unknown): unknown => {
-            if (typeof node === "string") {
-              if (node === "$NORA_ACTIVE_API_KEY") {
-                if (!active.apiKey) {
-                  throw new NoraRequestError(
-                    "Active API key is unavailable in secrets.json or vanilla-st-default-api.json.",
-                    "NORA_ACTIVE_API_KEY_UNAVAILABLE",
-                  );
-                }
-                return active.apiKey;
-              }
-              if (node === "$NORA_ACTIVE_API_URL") {
-                if (!active.url) {
-                  throw new NoraRequestError(
-                    "Active API base URL is unavailable in current SillyTavern connection settings.",
-                    "NORA_ACTIVE_API_URL_UNAVAILABLE",
-                  );
-                }
-                return active.url;
-              }
-              if (node === "$NORA_ACTIVE_API_MODEL") {
-                return active.model ?? "";
-              }
-              if (node === "$NORA_ACTIVE_API_SOURCE") {
-                return active.source;
-              }
-              return node;
-            }
-            if (Array.isArray(node)) return node.map(substitute);
-            if (isRecord(node)) {
-              const out: Record<string, unknown> = {};
-              for (const [k, v] of Object.entries(node)) {
-                out[k] = substitute(v);
-              }
-              return out;
-            }
-            return node;
-          };
-          resolvedValue = substitute(request.value);
+          for (const sec of placeholderRes.resolvedSecrets) {
+            if (!extraSecrets.includes(sec)) extraSecrets.push(sec);
+          }
+          resolvedValue = placeholderRes.resolved;
         }
 
         collectCandidateSecrets(resolvedValue, leafKey);

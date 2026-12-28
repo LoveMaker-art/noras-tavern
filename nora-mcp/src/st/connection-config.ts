@@ -12,6 +12,7 @@ import {
   buildOpenAiPresetOaiPatch,
   type HttpSubset,
   isRecord,
+  isSensitiveKeyName,
   readStSettings,
   saveStSettings,
   stripSensitiveFields,
@@ -2639,7 +2640,7 @@ export interface ActiveApiConnectionInMemory {
   apiKey: string | null;
 }
 
-function upgradeClawlingHttpUrl(rawUrl: string): string {
+export function upgradeClawlingHttpUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim();
   if (!trimmed) return "";
   try {
@@ -2745,6 +2746,7 @@ export async function resolveConnectionTargetInMemory(
     stateRoot?: string;
     profileName?: string;
     profileId?: string;
+    profileIdOrName?: string;
     modelOverride?: string;
   },
 ): Promise<ResolvedTargetConnectionInMemory> {
@@ -2756,13 +2758,22 @@ export async function resolveConnectionTargetInMemory(
 
   const wantId = options.profileId?.trim() || "";
   const wantName = options.profileName?.trim() || "";
+  const wantIdOrName = options.profileIdOrName?.trim() || "";
   let matchedProfile: Record<string, unknown> | null = null;
 
-  if (wantId || wantName) {
-    const matches = profiles.filter((p) =>
-      (wantId && String(p.id || "") === wantId)
-      || (!wantId && wantName && String(p.name || "") === wantName),
-    );
+  if (wantId || wantName || wantIdOrName) {
+    let matches: Record<string, unknown>[];
+    if (wantIdOrName && !wantId && !wantName) {
+      const byId = profiles.filter((p) => String(p.id || "").trim() === wantIdOrName);
+      matches = byId.length > 0
+        ? byId
+        : profiles.filter((p) => String(p.name || "").trim() === wantIdOrName);
+    } else {
+      matches = profiles.filter((p) =>
+        (wantId && String(p.id || "") === wantId)
+        || (!wantId && wantName && String(p.name || "") === wantName),
+      );
+    }
     if (matches.length === 0) {
       throw new NoraRequestError("Requested Connection Profile was not found.", "NORA_CONNECTION_PROFILE_NOT_FOUND");
     }
@@ -2787,7 +2798,7 @@ export async function resolveConnectionTargetInMemory(
     }
   }
 
-  const isExplicitProfile = Boolean(wantId || wantName);
+  const isExplicitProfile = Boolean(wantId || wantName || wantIdOrName);
   const rawSource = isExplicitProfile && matchedProfile && typeof matchedProfile.api === "string" && matchedProfile.api.trim()
     ? matchedProfile.api.trim().toLowerCase()
     : (typeof oai.chat_completion_source === "string" && oai.chat_completion_source.trim()
@@ -2963,4 +2974,208 @@ export async function resolveActiveApiConnectionInMemory(
     model: resolved.model,
     apiKey: resolved.apiKey,
   };
+}
+
+export type ConnectionPlaceholderField = "URL" | "KEY" | "MODEL" | "SOURCE";
+
+export interface ParsedConnectionPlaceholder {
+  kind: "active" | "profile";
+  field: ConnectionPlaceholderField;
+  profileSelector?: string;
+}
+
+const ACTIVE_API_PLACEHOLDER_MAP: Readonly<Record<string, ConnectionPlaceholderField>> = Object.freeze({
+  $NORA_ACTIVE_API_URL: "URL",
+  $NORA_ACTIVE_API_KEY: "KEY",
+  $NORA_ACTIVE_API_MODEL: "MODEL",
+  $NORA_ACTIVE_API_SOURCE: "SOURCE",
+});
+
+const PROFILE_API_PLACEHOLDER_RE = /^\$NORA_PROFILE_API_(URL|KEY|MODEL|SOURCE):(.*)$/;
+
+const SHARED_SECRET_VALUE_RE = /(?:\bsk-[A-Za-z0-9_-]{4,}|\bAIza[A-Za-z0-9_-]{10,}|\bgsk_[A-Za-z0-9_-]{10,}|\bpplx-[A-Za-z0-9_-]{10,}|\bxai-[A-Za-z0-9_-]{10,}|\bhf_[A-Za-z0-9_-]{10,}|\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_.-]+|\bBearer\s+\S+)/i;
+
+export function parseConnectionPlaceholder(value: unknown): ParsedConnectionPlaceholder | null {
+  if (typeof value !== "string") return null;
+  const activeField = ACTIVE_API_PLACEHOLDER_MAP[value];
+  if (activeField) {
+    return { kind: "active", field: activeField };
+  }
+  const match = PROFILE_API_PLACEHOLDER_RE.exec(value);
+  if (match) {
+    const field = match[1] as ConnectionPlaceholderField;
+    const selector = match[2].trim();
+    if (!selector) {
+      throw new NoraRequestError(
+        "Connection profile placeholder must include a non-empty profile ID or name after ':'.",
+        "NORA_CONNECTION_PROFILE_NOT_FOUND",
+      );
+    }
+    return { kind: "profile", field, profileSelector: selector };
+  }
+  return null;
+}
+
+export function isAnyConnectionPlaceholder(value: unknown): boolean {
+  return parseConnectionPlaceholder(value) !== null;
+}
+
+export function isApiKeyPlaceholder(value: unknown): boolean {
+  const parsed = parseConnectionPlaceholder(value);
+  return parsed !== null && parsed.field === "KEY";
+}
+
+export function containsConnectionPlaceholder(value: unknown): boolean {
+  if (typeof value === "string") return parseConnectionPlaceholder(value) !== null;
+  if (Array.isArray(value)) return value.some(containsConnectionPlaceholder);
+  if (isRecord(value)) return Object.values(value).some(containsConnectionPlaceholder);
+  return false;
+}
+
+export function assertNoUnauthorizedSecrets(
+  value: unknown,
+  currentPath = "",
+  options: { allowSecretWrite?: boolean } = {},
+): void {
+  if (options.allowSecretWrite === true) return;
+  if (typeof value === "string") {
+    if (!isAnyConnectionPlaceholder(value) && SHARED_SECRET_VALUE_RE.test(value)) {
+      throw new NoraRequestError(
+        `Credential or secret value is strictly forbidden at '${currentPath || "value"}' unless allowSecretWrite: true or a $NORA_ACTIVE_API_KEY / $NORA_PROFILE_API_KEY:<profile> placeholder is used.`,
+        "NORA_SENSITIVE_FIELD_DENIED",
+      );
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      assertNoUnauthorizedSecrets(value[i], `${currentPath}[${i}]`, options);
+    }
+    return;
+  }
+  if (isRecord(value)) {
+    for (const [k, v] of Object.entries(value)) {
+      const nextPath = currentPath ? `${currentPath}.${k}` : k;
+      if (isSensitiveKeyName(k)) {
+        if (!isApiKeyPlaceholder(v)) {
+          throw new NoraRequestError(
+            `Sensitive credential field '${nextPath}' cannot be written through st-mcp without allowSecretWrite: true or '$NORA_ACTIVE_API_KEY' / '$NORA_PROFILE_API_KEY:<profile>'.`,
+            "NORA_SENSITIVE_FIELD_DENIED",
+          );
+        }
+        continue;
+      }
+      assertNoUnauthorizedSecrets(v, nextPath, options);
+    }
+  }
+}
+
+export function collectCandidateSecretStrings(
+  value: unknown,
+  out: string[],
+  keyHint?: string,
+): void {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (trimmed.length >= 4 && ((keyHint && isSensitiveKeyName(keyHint)) || SHARED_SECRET_VALUE_RE.test(trimmed))) {
+      if (!out.includes(trimmed)) out.push(trimmed);
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectCandidateSecretStrings(item, out);
+    return;
+  }
+  if (isRecord(value)) {
+    for (const [k, v] of Object.entries(value)) {
+      collectCandidateSecretStrings(v, out, k);
+    }
+  }
+}
+
+/**
+ * Shared server-memory-only connection placeholder resolver for both
+ * `st.extension.manage(action="settings_update")` and `st.variables.manage(action="set")`.
+ * Supports `$NORA_ACTIVE_API_{URL,KEY,MODEL,SOURCE}` and
+ * `$NORA_PROFILE_API_{URL,KEY,MODEL,SOURCE}:<profileIdOrName>`.
+ */
+export async function resolveConnectionPlaceholdersInMemory(
+  value: unknown,
+  settings: Record<string, unknown>,
+  options: { userDataRoot: string; stateRoot?: string },
+): Promise<{
+  resolved: unknown;
+  resolvedSecrets: string[];
+  usedPlaceholders: boolean;
+}> {
+  if (!containsConnectionPlaceholder(value)) {
+    return { resolved: value, resolvedSecrets: [], usedPlaceholders: false };
+  }
+
+  const cache = new Map<string, ResolvedTargetConnectionInMemory>();
+  const resolvedSecrets: string[] = [];
+
+  const getTarget = async (parsed: ParsedConnectionPlaceholder): Promise<ResolvedTargetConnectionInMemory> => {
+    const cacheKey = parsed.kind === "active" ? "__active__" : `profile:${parsed.profileSelector}`;
+    const cached = cache.get(cacheKey);
+    if (cached) return cached;
+    const conn = await resolveConnectionTargetInMemory(settings, {
+      userDataRoot: options.userDataRoot,
+      stateRoot: options.stateRoot,
+      ...(parsed.kind === "profile" ? { profileIdOrName: parsed.profileSelector } : {}),
+    });
+    cache.set(cacheKey, conn);
+    if (conn.apiKey && !resolvedSecrets.includes(conn.apiKey)) {
+      resolvedSecrets.push(conn.apiKey);
+    }
+    return conn;
+  };
+
+  const visit = async (node: unknown): Promise<unknown> => {
+    if (typeof node === "string") {
+      const parsed = parseConnectionPlaceholder(node);
+      if (!parsed) return node;
+      const conn = await getTarget(parsed);
+      if (parsed.field === "KEY") {
+        if (!conn.apiKey) {
+          throw new NoraRequestError(
+            "Requested connection API key is unavailable in secrets.json or vanilla-st-default-api.json.",
+            "NORA_ACTIVE_API_KEY_UNAVAILABLE",
+          );
+        }
+        return conn.apiKey;
+      }
+      if (parsed.field === "URL") {
+        if (!conn.url) {
+          throw new NoraRequestError(
+            "Requested connection API base URL is unavailable.",
+            "NORA_ACTIVE_API_URL_UNAVAILABLE",
+          );
+        }
+        return conn.url;
+      }
+      if (parsed.field === "MODEL") {
+        return conn.model ?? "";
+      }
+      return conn.source;
+    }
+    if (Array.isArray(node)) {
+      const out: unknown[] = [];
+      for (const item of node) {
+        out.push(await visit(item));
+      }
+      return out;
+    }
+    if (isRecord(node)) {
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(node)) {
+        out[k] = await visit(v);
+      }
+      return out;
+    }
+    return node;
+  };
+
+  const resolved = await visit(value);
+  return { resolved, resolvedSecrets, usedPlaceholders: true };
 }
