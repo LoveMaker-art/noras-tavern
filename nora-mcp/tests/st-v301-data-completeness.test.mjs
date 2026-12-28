@@ -80,9 +80,11 @@ test('US-003 Scene 3.1b: 120-block (45 enabled) & 240-block (65 enabled) megapre
     const oaiDir = path.join(userDataRoot, 'OpenAI Settings');
     await fs.mkdir(oaiDir, { recursive: true });
 
-    const makeMegaPreset = (totalBlocks, enabledCount, { regexCount = 6, scriptCount = 0 } = {}) => {
+    const makeMegaPreset = (totalBlocks, enabledCount, { regexCount = 6, scriptCount = 0, useUuidIdentifiers = false } = {}) => {
         const prompts = Array.from({ length: totalBlocks }, (_, i) => ({
-            identifier: `blk_${String(i).padStart(3, '0')}`,
+            identifier: useUuidIdentifiers
+                ? `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`
+                : `blk_${String(i).padStart(3, '0')}`,
             name: `社区模块_${i}`,
             role: i % 11 === 0 ? 'user' : 'system',
             content: i === 0
@@ -127,7 +129,7 @@ test('US-003 Scene 3.1b: 120-block (45 enabled) & 240-block (65 enabled) megapre
     };
 
     const preset120 = makeMegaPreset(120, 45);
-    const preset240 = makeMegaPreset(240, 65, { regexCount: 55, scriptCount: 20 });
+    const preset240 = makeMegaPreset(240, 65, { regexCount: 55, scriptCount: 20, useUuidIdentifiers: true });
     await fs.writeFile(path.join(oaiDir, 'Community120.json'), JSON.stringify(preset120));
     await fs.writeFile(path.join(oaiDir, 'Community240.json'), JSON.stringify(preset240));
 
@@ -162,9 +164,9 @@ test('US-003 Scene 3.1b: 120-block (45 enabled) & 240-block (65 enabled) megapre
     };
     const plane = new StPresetsRegexQrPlane({ userDataRoot, stateRoot: root }, fakeHttp);
 
-    const assertAllEnabledHavePreview = (l1, totalBlocks, enabledCount, label) => {
+    const assertAllEnabledHavePreview = (l1, totalBlocks, enabledCount, label, maxExpectedChars = 16000) => {
         const serialized = JSON.stringify(l1);
-        assert.ok(serialized.length <= 16000, `${label}: expected <= 16000 chars, got ${serialized.length}`);
+        assert.ok(serialized.length <= maxExpectedChars, `${label}: expected <= ${maxExpectedChars} chars, got ${serialized.length}`);
         assert.equal(l1.promptCount, totalBlocks);
         assert.equal(l1.promptDirectory.length, totalBlocks, `${label}: expected all ${totalBlocks} entries`);
 
@@ -195,11 +197,12 @@ test('US-003 Scene 3.1b: 120-block (45 enabled) & 240-block (65 enabled) megapre
     const l1_120 = await plane.inspectPreset({ name: 'Community120', apiId: 'openai' });
     assertAllEnabledHavePreview(l1_120, 120, 45, 'Community120');
 
-    // 240-block (65 enabled) + 55 regex_scripts + 20 tavern_helper scripts default L1 -> compact lines WITH enabled previews
+    // 240-block (65 enabled, 36-char UUID identifiers) + 55 regex_scripts + 20 tavern_helper scripts default L1 -> compact lines WITH enabled previews
     const l1_240 = await plane.inspectPreset({ name: 'Community240', apiId: 'openai' });
-    assertAllEnabledHavePreview(l1_240, 240, 65, 'Community240');
+    assertAllEnabledHavePreview(l1_240, 240, 65, 'Community240', 22000);
     assert.equal(l1_240.promptDirectoryFormat, '+/- identifier|name|role?(if!=system)|chars|preview?(if enabled)');
     assert.equal(l1_240.omittedPromptDirectoryCount, undefined);
+    assert.ok(l1_240.promptDirectory[0].startsWith('+ 00000000-0000-4000-8000-000000000000|'));
     assert.equal(l1_240.presetRegexDirectory.length, 55);
     assert.equal(l1_240.presetScriptDirectory.length, 20);
     assert.equal(l1_240.extensionsSummary.regexScripts.count, 55);

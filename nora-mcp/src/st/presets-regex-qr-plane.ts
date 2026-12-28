@@ -445,7 +445,7 @@ export function buildPresetL1Diagnostics(
   } = {},
 ): PresetL1Diagnostics {
   const maxDirectoryItems = Math.max(5, Math.min(400, Math.floor(options.maxDirectoryItems ?? 400)));
-  const maxPreviewChars = Math.max(20, Math.min(100, Math.floor(options.maxPreviewChars ?? 48)));
+  const maxPreviewChars = Math.max(12, Math.min(100, Math.floor(options.maxPreviewChars ?? 48)));
 
   const coreSettings: Record<string, unknown> = {};
   for (const key of CORE_PRESET_SETTING_KEYS) {
@@ -902,7 +902,7 @@ export class StPresetsRegexQrPlane {
         }
       : {};
     const FULL_PRESET_SAFE_CEILING = 36000;
-    const defaultL1Budget = promptCount > 100 ? 16000 : 12000;
+    const defaultL1Budget = promptCount > 180 ? 22000 : (promptCount > 100 ? 16000 : 12000);
     const maxBudget = request.full === true
       ? Math.max(1000, Math.min(FULL_PRESET_SAFE_CEILING, Math.floor(request.maxChars ?? FULL_PRESET_SAFE_CEILING)))
       : Math.max(1000, Math.min(MAX_BOUNDED_FOLD_CHARS, Math.floor(request.maxChars ?? defaultL1Budget)));
@@ -1462,7 +1462,7 @@ export class StPresetsRegexQrPlane {
       preset: boundedPreset,
     };
 
-    // Enforce strict L1 payload budget <= maxBudget (12,000 default; 16,000 for >100-block megapresets)
+    // Enforce strict L1 payload budget <= maxBudget (12,000 default; 16,000 for >100-block; 22,000 for >180-block megapresets)
     // Prefer folding redundant preset fields first, then preserve enabled-block previews across object and
     // compact-line modes, and only omit previews under extreme small custom budgets (e.g. maxChars=2000).
     if (measureJsonChars(l1Result) > maxBudget) {
@@ -1569,6 +1569,17 @@ export class StPresetsRegexQrPlane {
         // before ever dropping enabled-block previews in Pass 5
         if (measureJsonChars(l1Result) > maxBudget) {
           compactExtensionsSummary();
+        }
+        // Pass 4b: Tighten enabled-block compact preview to 16 chars before dropping previews entirely in Pass 5
+        if (measureJsonChars(l1Result) > maxBudget) {
+          const tighterCompactDiag = buildPresetL1Diagnostics(sanitizedObj, {
+            maxDirectoryItems: 400,
+            maxPreviewChars: 16,
+            omitPreview: false,
+            enabledOnlyPreview: true,
+            compactLines: true,
+          });
+          l1Result.promptDirectory = tighterCompactDiag.promptDirectory;
         }
       }
 
