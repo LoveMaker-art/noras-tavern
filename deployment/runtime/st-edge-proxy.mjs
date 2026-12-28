@@ -2094,6 +2094,8 @@ export function createEdgeProxyServer({
     let sniffBuf = null;
     let sniffDone = true;
     let upstreamEnded = false;
+    let upstreamResRef = null;
+    let clientAborted = false;
     let telemetryRecorded = false;
     let genActivity = null;
     let genActivityFinalized = false;
@@ -2167,6 +2169,12 @@ export function createEdgeProxyServer({
         headers: proxyHeaders,
       },
       (upstreamRes) => {
+        upstreamResRef = upstreamRes;
+        if (clientAborted || res.destroyed || res.writableEnded) {
+          upstreamRes.on("error", () => {});
+          upstreamRes.destroy();
+          return;
+        }
         ttfbMs = Math.round(performance.now() - started);
         upstreamStatus = upstreamRes.statusCode || 502;
         upstreamContentType = String(upstreamRes.headers["content-type"] || "");
@@ -2250,12 +2258,20 @@ export function createEdgeProxyServer({
 
     res.on("close", () => {
       if (!upstreamEnded && !res.writableFinished) {
+        clientAborted = true;
         finalizeGenerationActivity("aborted");
         recordProxyTelemetry(true);
+        if (!upstreamReq.destroyed) {
+          upstreamReq.destroy();
+        }
+        if (upstreamResRef && !upstreamResRef.destroyed) {
+          upstreamResRef.destroy();
+        }
       }
     });
 
     upstreamReq.on("error", () => {
+      if (clientAborted || res.destroyed || res.writableEnded) return;
       if (!upstreamStatus) upstreamStatus = 502;
       finalizeGenerationActivity("upstream_error");
       recordProxyTelemetry(false);
