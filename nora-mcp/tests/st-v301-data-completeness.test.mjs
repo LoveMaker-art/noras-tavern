@@ -71,6 +71,129 @@ test('US-003 Scene 3.1: >60-block preset L1 keeps bounded promptDirectory previe
     assert.ok(JSON.stringify(tight).length <= 4000, `Expected tight L1 <= 4000 chars, got ${JSON.stringify(tight).length}`);
 });
 
+test('US-003 Scene 3.1b: 120-block (45 enabled) & 240-block (65 enabled) megapresets keep non-empty previews for ALL enabled blocks under default L1 budget', async (t) => {
+    const { StPresetsRegexQrPlane, buildPresetL1Diagnostics } = await import('../dist/st/presets-regex-qr-plane.js');
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'st-v301-megapreset-')));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+
+    const userDataRoot = path.join(root, 'default-user');
+    const oaiDir = path.join(userDataRoot, 'OpenAI Settings');
+    await fs.mkdir(oaiDir, { recursive: true });
+
+    const makeMegaPreset = (totalBlocks, enabledCount) => {
+        const prompts = Array.from({ length: totalBlocks }, (_, i) => ({
+            identifier: `blk_${String(i).padStart(3, '0')}`,
+            name: `社区模块_${i}`,
+            role: i % 11 === 0 ? 'user' : 'system',
+            content: i === 0
+                ? '核心世界观|禁止输出\n保持沉浸式文风与角色一致性。' + '详细规则段落。'.repeat(20)
+                : `正文标记_${i}：严格遵守叙事节奏与状态栏格式。` + '扩展设定说明。'.repeat(25),
+        }));
+        return {
+            temperature: 0.9,
+            top_p: 0.95,
+            openai_max_context: 65536,
+            openai_max_tokens: 4096,
+            stream_openai: true,
+            prompts,
+            prompt_order: [{
+                character_id: 100001,
+                order: prompts.map((p, idx) => ({ identifier: p.identifier, enabled: idx < enabledCount })),
+            }],
+            extensions: {
+                regex_scripts: Array.from({ length: 6 }, (_, idx) => ({
+                    id: `rx_${idx}`,
+                    scriptName: `美化规则_${idx}`,
+                    findRegex: `/<tag${idx}>/g`,
+                    replaceString: `<div>ok_${idx}</div>`,
+                    disabled: false,
+                    placement: [2],
+                })),
+                SPreset: { enabled: true, extraBlob: 'X'.repeat(8000) },
+            },
+        };
+    };
+
+    const preset120 = makeMegaPreset(120, 45);
+    const preset240 = makeMegaPreset(240, 65);
+    await fs.writeFile(path.join(oaiDir, 'Community120.json'), JSON.stringify(preset120));
+    await fs.writeFile(path.join(oaiDir, 'Community240.json'), JSON.stringify(preset240));
+
+    // Direct buildPresetL1Diagnostics: enabledOnlyPreview + compactLines cleans '|' & newlines and only previews enabled blocks
+    const objEnabledOnly = buildPresetL1Diagnostics(preset120, {
+        maxDirectoryItems: 120,
+        maxPreviewChars: 28,
+        enabledOnlyPreview: true,
+    });
+    assert.ok(typeof objEnabledOnly.promptDirectory[0].preview === 'string' && objEnabledOnly.promptDirectory[0].preview.length > 0);
+    assert.equal(objEnabledOnly.promptDirectory[0].preview.includes('|'), false);
+    assert.equal(objEnabledOnly.promptDirectory[0].preview.includes('\n'), false);
+    assert.equal(objEnabledOnly.promptDirectory[45].preview, undefined, 'disabled block must omit preview when enabledOnlyPreview=true');
+
+    const compactEnabledOnly = buildPresetL1Diagnostics(preset120, {
+        maxDirectoryItems: 120,
+        maxPreviewChars: 26,
+        omitPreview: false,
+        enabledOnlyPreview: true,
+        compactLines: true,
+    });
+    assert.equal(typeof compactEnabledOnly.promptDirectory[0], 'string');
+    assert.ok(compactEnabledOnly.promptDirectory[0].startsWith('+ blk_000|'));
+    assert.ok(compactEnabledOnly.promptDirectory[0].includes('|核心世界观 禁止输出'));
+    assert.equal(typeof compactEnabledOnly.promptDirectory[45], 'string');
+    assert.match(compactEnabledOnly.promptDirectory[45], /^- blk_045\|社区模块_45\|\d+c$/);
+
+    const fakeHttp = {
+        async get() { return []; },
+        async post() { return { settings: JSON.stringify({}) }; },
+        async download() { return Buffer.alloc(0); },
+    };
+    const plane = new StPresetsRegexQrPlane({ userDataRoot, stateRoot: root }, fakeHttp);
+
+    const assertAllEnabledHavePreview = (l1, totalBlocks, enabledCount, label) => {
+        const serialized = JSON.stringify(l1);
+        assert.ok(serialized.length <= 16000, `${label}: expected <= 16000 chars, got ${serialized.length}`);
+        assert.equal(l1.promptCount, totalBlocks);
+        assert.equal(l1.promptDirectory.length, totalBlocks, `${label}: expected all ${totalBlocks} entries`);
+
+        let enabledWithPreview = 0;
+        for (const entry of l1.promptDirectory) {
+            if (typeof entry === 'string') {
+                if (entry.startsWith('+ ')) {
+                    const parts = entry.split('|');
+                    const charsIdx = parts.findIndex((seg) => /^\d+c$/.test(seg));
+                    assert.ok(charsIdx >= 2, `${label}: invalid compact line ${entry}`);
+                    const preview = parts.slice(charsIdx + 1).join('|').trim();
+                    assert.ok(preview.length > 0, `${label}: enabled compact line lost preview: ${entry}`);
+                    enabledWithPreview += 1;
+                } else {
+                    assert.match(entry, /^- [^|]+\|[^|]+(?:\|(?:user|assistant))?\|\d+c$/, `${label}: disabled line should omit preview: ${entry}`);
+                }
+            } else {
+                if (entry.enabled) {
+                    assert.ok(typeof entry.preview === 'string' && entry.preview.trim().length > 0, `${label}: enabled object lost preview: ${entry.identifier}`);
+                    enabledWithPreview += 1;
+                }
+            }
+        }
+        assert.equal(enabledWithPreview, enabledCount, `${label}: all ${enabledCount} enabled blocks must retain non-empty preview`);
+    };
+
+    // 120-block (45 enabled) default L1
+    const l1_120 = await plane.inspectPreset({ name: 'Community120', apiId: 'openai' });
+    assertAllEnabledHavePreview(l1_120, 120, 45, 'Community120');
+
+    // 240-block (65 enabled) default L1 -> compact lines WITH enabled previews
+    const l1_240 = await plane.inspectPreset({ name: 'Community240', apiId: 'openai' });
+    assertAllEnabledHavePreview(l1_240, 240, 65, 'Community240');
+    assert.equal(l1_240.promptDirectoryFormat, '+/- identifier|name|role?(if!=system)|chars|preview?(if enabled)');
+
+    // Extreme small custom maxChars (2000) still honors budget via final omitPreview fallback
+    const extreme = await plane.inspectPreset({ name: 'Community240', apiId: 'openai', maxChars: 2000 });
+    assert.ok(JSON.stringify(extreme).length <= 2000, `Expected extreme small L1 <= 2000 chars, got ${JSON.stringify(extreme).length}`);
+    assert.equal(extreme.promptDirectoryFormat, '+/- identifier|name|role?(if!=system)|chars');
+});
+
 test('US-003 Scene 3.2a: st.chat.read_recent extracts & redacts native floor message.variables (array by swipe_id and plain object)', async (t) => {
     const { readRecentVanillaChat } = await import('../dist/st/chat-reader.js');
     const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'st-v301-chatvars-')));
