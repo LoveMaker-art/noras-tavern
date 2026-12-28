@@ -80,7 +80,7 @@ test("normalizeVerifiedLivewareUrl enforces strict *.apps.clawling.* HTTPS allow
   }
 });
 
-test("resolveVerifiedLivewareUrl prefers liveware-entry-notice.json, falls back to apps.json, checks candidate dirs, and rejects symlinks", async (t) => {
+test("resolveVerifiedLivewareUrl prefers apps.json (sillytavern > vanilla), blocks legacy 1.x fallback, falls back to notice when absent/symlink, and rejects symlinks", async (t) => {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "nora-liveware-url-")));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
 
@@ -96,7 +96,7 @@ test("resolveVerifiedLivewareUrl prefers liveware-entry-notice.json, falls back 
   assert.equal(await resolveVerifiedLivewareUrl({ stateRoot, hermesHome, userDataRoot }), null);
   assert.equal(await resolveVerifiedLivewareUrl({}), null);
 
-  // 2. Falls back to derived userDataRoot parent/parent apps.json with vanilla.domain
+  // 2. Falls back to derived userDataRoot parent/parent apps.json with vanilla.domain (backward compat)
   const derivedState = path.dirname(path.dirname(userDataRoot));
   await fs.writeFile(
     path.join(derivedState, "apps.json"),
@@ -117,27 +117,66 @@ test("resolveVerifiedLivewareUrl prefers liveware-entry-notice.json, falls back 
     "https://hermes-st.apps.clawling.io/",
   );
 
-  // 4. Legacy apps.json without _mode === "vanilla-st" or vanilla.domain is ignored
+  // 4. Legacy 1.x apps.json ({ console: ... }) blocks same-dir liveware-entry-notice.json fallback -> null
   await fs.writeFile(
     path.join(stateRoot, "apps.json"),
-    JSON.stringify({ console: { domain: "legacy-console.apps.clawling.io" } }),
+    JSON.stringify({ console: { domain: "legacy.apps.clawling.io" } }),
+  );
+  await fs.writeFile(
+    path.join(stateRoot, "liveware-entry-notice.json"),
+    JSON.stringify({ url: "https://legacy.apps.clawling.io/?release=old", sent: true }),
   );
   assert.equal(
     await resolveVerifiedLivewareUrl({ stateRoot }),
     null,
   );
+  // Continues checking next candidate dir when stateRoot has legacy 1.x apps.json
+  assert.equal(
+    await resolveVerifiedLivewareUrl({ stateRoot, hermesHome, userDataRoot }),
+    "https://hermes-st.apps.clawling.io/",
+  );
 
-  // 5. stateRoot apps.json with _mode === "vanilla-st" overrides hermesHome
+  // 5. Real 3.0 apps.json (sillytavern.domain) takes precedence over stale liveware-entry-notice.json in same dir
   await fs.writeFile(
     path.join(stateRoot, "apps.json"),
-    JSON.stringify({ _mode: "vanilla-st", vanilla: { domain: "state-apps.apps.clawling.io" } }),
+    JSON.stringify({
+      _mode: "vanilla-st",
+      sillytavern: { app_id: "app-3c26", domain: "app-3c26.apps.clawling.io" },
+    }),
+  );
+  await fs.writeFile(
+    path.join(stateRoot, "liveware-entry-notice.json"),
+    JSON.stringify({ url: "https://app-old.apps.clawling.io/?release=old", sent: true }),
   );
   assert.equal(
     await resolveVerifiedLivewareUrl({ stateRoot, hermesHome, userDataRoot }),
-    "https://state-apps.apps.clawling.io/",
+    "https://app-3c26.apps.clawling.io/",
   );
 
-  // 6. liveware-entry-notice.json takes precedence over apps.json in the same dir and strips query/credentials
+  // 6. apps.vanilla.domain compatibility also takes precedence over stale notice; sillytavern wins over vanilla
+  await fs.writeFile(
+    path.join(stateRoot, "apps.json"),
+    JSON.stringify({ _mode: "vanilla-st", vanilla: { domain: "state-vanilla.apps.clawling.io" } }),
+  );
+  assert.equal(
+    await resolveVerifiedLivewareUrl({ stateRoot, hermesHome, userDataRoot }),
+    "https://state-vanilla.apps.clawling.io/",
+  );
+  await fs.writeFile(
+    path.join(stateRoot, "apps.json"),
+    JSON.stringify({
+      _mode: "vanilla-st",
+      sillytavern: { domain: "state-st.apps.clawling.io" },
+      vanilla: { domain: "state-vanilla.apps.clawling.io" },
+    }),
+  );
+  assert.equal(
+    await resolveVerifiedLivewareUrl({ stateRoot, hermesHome, userDataRoot }),
+    "https://state-st.apps.clawling.io/",
+  );
+
+  // 7. Missing apps.json falls back smoothly to valid liveware-entry-notice.json and strips query/credentials
+  await fs.unlink(path.join(stateRoot, "apps.json"));
   await fs.writeFile(
     path.join(stateRoot, "liveware-entry-notice.json"),
     JSON.stringify({ url: "https://user:pass@notice-st.apps.clawling.io?lang=zh#top", sent: true }),
@@ -147,29 +186,19 @@ test("resolveVerifiedLivewareUrl prefers liveware-entry-notice.json, falls back 
     "https://notice-st.apps.clawling.io/",
   );
 
-  // 7. Invalid domain in liveware-entry-notice.json falls back cleanly to apps.json
-  await fs.writeFile(
-    path.join(stateRoot, "liveware-entry-notice.json"),
-    JSON.stringify({ url: "https://evil.example.com/" }),
-  );
-  assert.equal(
-    await resolveVerifiedLivewareUrl({ stateRoot }),
-    "https://state-apps.apps.clawling.io/",
-  );
-
-  // 8. Symlink rejection: symlinked notice is rejected (falls back to real apps.json); symlinked apps.json is also rejected -> null
+  // 8. Symlink rejection: symlinked apps.json is rejected and falls back smoothly to valid regular notice;
+  //    symlinked notice is also rejected -> null
   const externalNotice = path.join(root, "outside-notice.json");
   const externalApps = path.join(root, "outside-apps.json");
   await fs.writeFile(externalNotice, JSON.stringify({ url: "https://symlink-notice.apps.clawling.io/" }));
-  await fs.writeFile(externalApps, JSON.stringify({ _mode: "vanilla-st", vanilla: { domain: "symlink-apps.apps.clawling.io" } }));
-  await fs.unlink(path.join(stateRoot, "liveware-entry-notice.json"));
-  await fs.symlink(externalNotice, path.join(stateRoot, "liveware-entry-notice.json"));
+  await fs.writeFile(externalApps, JSON.stringify({ _mode: "vanilla-st", sillytavern: { domain: "symlink-apps.apps.clawling.io" } }));
+  await fs.symlink(externalApps, path.join(stateRoot, "apps.json"));
   assert.equal(
     await resolveVerifiedLivewareUrl({ stateRoot }),
-    "https://state-apps.apps.clawling.io/",
+    "https://notice-st.apps.clawling.io/",
   );
-  await fs.unlink(path.join(stateRoot, "apps.json"));
-  await fs.symlink(externalApps, path.join(stateRoot, "apps.json"));
+  await fs.unlink(path.join(stateRoot, "liveware-entry-notice.json"));
+  await fs.symlink(externalNotice, path.join(stateRoot, "liveware-entry-notice.json"));
   assert.equal(
     await resolveVerifiedLivewareUrl({ stateRoot }),
     null,

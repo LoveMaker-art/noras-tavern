@@ -112,6 +112,15 @@ def notify_ready(home, entry, *, hermes_home=None):
         saved = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
         same_target = saved.get("owner") == owner and saved.get("conversation") == conversation
         if same_target and saved.get("sent"):
+            new_url = entry.get("url")
+            if (
+                isinstance(new_url, str)
+                and new_url.strip()
+                and saved.get("url") != new_url
+                and not path.is_symlink()
+            ):
+                saved["url"] = new_url
+                atomic_json(path, saved)
             return {"status": "already-sent", "message_id": saved["message_id"]}
         if not same_target:
             saved = {
