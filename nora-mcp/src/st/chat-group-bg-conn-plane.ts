@@ -26,6 +26,7 @@ import {
   truncateText,
 } from "./st-helpers.js";
 import { extractTavernHelperVariables } from "./card-guide-extractor.js";
+import { extractActiveMessageVariables } from "./chat-reader.js";
 import {
   alignPetalsPresetForConnection,
   CHAT_COMPLETION_SOURCE_CONFIG,
@@ -2754,14 +2755,24 @@ export class StChatGroupBgConnPlane {
       };
     }
 
-    // Local (chat_metadata.variables)
-    if (!request.chatFile || !request.chatFile.trim()) {
-      throw new NoraRequestError("chatFile is required when variable scope is 'local'.", "NORA_CHAT_INVALID");
-    }
+    // Local (chat_metadata.variables + latest floor message.variables on get)
     const isGroup = request.isGroup === true;
+    let resolvedChatFile = typeof request.chatFile === "string" && request.chatFile.trim() ? request.chatFile.trim() : "";
+    if (!resolvedChatFile) {
+      if (isGroup) {
+        throw new NoraRequestError("chatFile is required when variable scope is 'local' for group chats.", "NORA_CHAT_INVALID");
+      }
+      if (!request.avatar || !request.avatar.trim()) {
+        throw new NoraRequestError("chatFile is required when variable scope is 'local' without avatar.", "NORA_CHAT_INVALID");
+      }
+      const avatarUrl = await resolveCharacterAvatar(this.http, request.avatar);
+      const charDirName = assertSafeRelativeSegment(avatarUrl.replace(/\.png$/i, ""), "character folder");
+      const folder = await resolveInsideRoot(path.join(this.config.userDataRoot, "chats"), charDirName, { rejectSymlinkLeaf: true });
+      resolvedChatFile = await this.resolveLatestSingleChatFile(folder, avatarUrl);
+    }
     const loc = await this.resolveChatLocation({
       avatar: request.avatar,
-      chatFile: request.chatFile,
+      chatFile: resolvedChatFile,
       isGroup,
       mustExist: true,
     });
@@ -2770,9 +2781,63 @@ export class StChatGroupBgConnPlane {
     const localVars: Record<string, unknown> = isRecord(meta.variables) ? structuredClone(meta.variables) : {};
 
     if (request.action === "get") {
+      let latestMessageVars: Record<string, unknown> | null = null;
+      let latestMessageIndex: number | null = null;
+      let msgIdx = 0;
+      for (let i = 1; i < lines.length; i += 1) {
+        const trimmed = lines[i].trim();
+        if (!trimmed) continue;
+        let parsedLine: unknown;
+        try {
+          parsedLine = JSON.parse(trimmed);
+        } catch {
+          continue;
+        }
+        if (!isRecord(parsedLine) || typeof parsedLine.mes !== "string") continue;
+        const swipeId = typeof parsedLine.swipe_id === "number" && Number.isFinite(parsedLine.swipe_id)
+          ? parsedLine.swipe_id
+          : null;
+        const floorVars = extractActiveMessageVariables(parsedLine, swipeId);
+        if (floorVars) {
+          latestMessageVars = floorVars;
+          latestMessageIndex = msgIdx;
+        }
+        msgIdx += 1;
+      }
+
       if (parsedRequestKey) {
         const { key: wantKey, parts } = parsedRequestKey;
         const readRes = readVarValue(localVars, wantKey, parts);
+        if (readRes.found) {
+          return {
+            ok: true,
+            readOnly: true,
+            scope: "local",
+            ...(isGroup ? { isGroup: true } : { avatar: loc.avatarUrl }),
+            chatFile: loc.fileName,
+            key: wantKey,
+            found: true,
+            resolvedFrom: "chat_metadata",
+            value: maskValueForKey(readRes.leafKey, readRes.value),
+          };
+        }
+        if (latestMessageVars) {
+          const msgRead = readVarValue(latestMessageVars, wantKey, parts);
+          if (msgRead.found) {
+            return {
+              ok: true,
+              readOnly: true,
+              scope: "local",
+              ...(isGroup ? { isGroup: true } : { avatar: loc.avatarUrl }),
+              chatFile: loc.fileName,
+              key: wantKey,
+              found: true,
+              resolvedFrom: "latest_message",
+              messageIndex: latestMessageIndex,
+              value: maskValueForKey(msgRead.leafKey, msgRead.value),
+            };
+          }
+        }
         return {
           ok: true,
           readOnly: true,
@@ -2780,14 +2845,23 @@ export class StChatGroupBgConnPlane {
           ...(isGroup ? { isGroup: true } : { avatar: loc.avatarUrl }),
           chatFile: loc.fileName,
           key: wantKey,
-          found: readRes.found,
-          value: readRes.found ? maskValueForKey(readRes.leafKey, readRes.value) : null,
+          found: false,
+          value: null,
         };
       }
       const redactedKeys: string[] = [];
       const masked = maskSensitiveNode(localVars, "", redactedKeys, false, 0);
       const safeMap = isRecord(masked) ? masked : {};
-      const bounded = boundJsonValue(safeMap, { maxTotalChars: Math.max(500, Math.min(16000, Math.floor(request.maxChars ?? 8000))) });
+      const safeMsgRaw = latestMessageVars
+        ? maskSensitiveNode(latestMessageVars, "messageVariables", redactedKeys, false, 1)
+        : null;
+      const safeMsgMap = isRecord(safeMsgRaw) && Object.keys(safeMsgRaw).length > 0 ? safeMsgRaw : null;
+      const totalBudget = Math.max(500, Math.min(16000, Math.floor(request.maxChars ?? 8000)));
+      const hasMetaVars = Object.keys(safeMap).length > 0;
+      const metaBudget = safeMsgMap ? (hasMetaVars ? Math.max(250, Math.floor(totalBudget / 2)) : 250) : totalBudget;
+      const msgBudget = hasMetaVars ? Math.max(250, totalBudget - metaBudget) : totalBudget;
+      const bounded = boundJsonValue(safeMap, { maxTotalChars: metaBudget });
+      const boundedMsg = safeMsgMap ? boundJsonValue(safeMsgMap, { maxTotalChars: msgBudget }) : null;
       return {
         ok: true,
         readOnly: true,
@@ -2796,8 +2870,10 @@ export class StChatGroupBgConnPlane {
         chatFile: loc.fileName,
         count: Object.keys(safeMap).length,
         redactedKeys,
-        truncated: bounded.truncated,
+        truncated: bounded.truncated || Boolean(boundedMsg?.truncated),
         variables: bounded.value,
+        messageIndex: safeMsgMap ? latestMessageIndex : null,
+        messageVariables: boundedMsg ? boundedMsg.value : null,
       };
     }
 

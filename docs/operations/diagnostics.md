@@ -7,7 +7,7 @@
 1. **进程与端口健康**：通过受管入口检查实例状态（不直接扫描源码目录）：
    - `"$TAVERN_PYTHON" -B "$HERMES_HOME/scripts/nora-instance.py" status`
    - 本地回环检查 `http://127.0.0.1:8000/version`（`st-edge-proxy.mjs` 透传至官方原版 ST `1.19.1`）。
-2. **站内日志与配置核验**：在诺拉对话中使用 `st.logs.read` 与 `st.config.inspect` 查看脱敏运行日志和基线配置；`502` 响应表示上游原版 ST 仍在启动或未监听内部端口。
+2. **站内日志、活跃生成流与配置核验**：在诺拉对话中使用 `st.logs.read` 与 `st.config.inspect` 查看脱敏运行日志、边车原始 HTTP 生成流状态（`generationActivity`，由 `st-edge-proxy.mjs` 经本机直连回环只读端点 `/__nora_edge/generation-activity` 提供；携带 `X-Forwarded-For` / `X-Real-IP` / `Forwarded` 转发头的公网隧道访问一律返回 `404`，边车不可达时静默置 `null`）和基线配置；`502` 响应表示上游原版 ST 仍在启动或未监听内部端口。
 3. **云端默认 API 状态**：查看 `<stateRoot>/vanilla-st-default-api.json`（仅记录脱敏 `keySha256`、`seededBy`、`userOverridden` 与 `overriddenReason`，绝不含明文密钥；详见 [ADR 0016](../adr/0016-cloud-default-st-api-seeding-and-user-override.md)）。
 4. **匿名留存遥测状态**：通过 `nora.telemetry.manage` 查询或开关状态；检查 `<stateRoot>/telemetry-config.json` 与环境变量 `NORA_TELEMETRY=0` / `DO_NOT_TRACK=1`。
 
@@ -18,7 +18,8 @@
   - `st.play.snapshot`：一步检查角色开局、组件运行态、世界书与当前激活预设；
   - `st.worldbook.settings`（`action="mvu_settings"` / `action="mvu_entries"`）：检查 MVU 配置与条目；
   - `st.regex.registry` / `st.extension.registry`：核对角色卡正则白名单与基线／第三方扩展启停状态（已启用重前端正则受 `HEAVY_FRONTEND_REGEX_PROTECTED` 双写保护）；
-  - `st.logs.read`：读取脱敏服务端日志。
+  - `st.chat.read_recent` / `st.variables.manage`（`scope="local"`）：直读 `.jsonl` 楼层原生 `message.variables`（脱敏且有界；单聊 `scope="local"` 可省略 `chatFile` 自动定位当前/最新存档，`action="get"` 同步返回 `messageVariables` 与 `key` 点路径回退）；
+  - `st.logs.read`：读取脱敏服务端日志及边车实时生成流状态（`generationActivity`）。
 - **历史 v2.x 追踪归档**：早期魔改引擎内置的 `.nora-mvu-trace.json` 与 `/api/nora-mvu-diagnostics/*` 追踪接口已随旧引擎退役，归档实现见 Git 标签 `archive/v2-modded-tavern-final` 下的 `app/engine/sillytavern/src/nora-mvu-trace.js`（参见 [ADR 0015](../adr/0015-retire-modded-tavern-and-streamline-v3-release.md)）。
 
 <a id="liveware-startup"></a>

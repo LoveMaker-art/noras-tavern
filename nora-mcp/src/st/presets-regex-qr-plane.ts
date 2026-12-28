@@ -458,7 +458,7 @@ export function buildPresetL1Diagnostics(
 
   const allPrompts = Array.isArray(sanitizedObj.prompts) ? sanitizedObj.prompts.filter(isRecord) : [];
   const { enabledIds, orderedPrompts } = extractEnabledPromptSet(allPrompts, sanitizedObj.prompt_order);
-  const omitPreview = options.omitPreview === true || orderedPrompts.length > 60;
+  const omitPreview = options.omitPreview === true;
   const compactLines = options.compactLines === true;
 
   const placeholderWarnings: Array<{ identifier: string; name: string; matches: string[] }> = [];
@@ -1399,7 +1399,7 @@ export class StPresetsRegexQrPlane {
     const diagnostics = buildPresetL1Diagnostics(sanitizedObj, {
       maxDirectoryItems: directoryLimit,
       maxPreviewChars: 44,
-      omitPreview: isLargePreset,
+      omitPreview: false,
       compactLines: false,
     });
     const maxPromptChars = Math.max(80, Math.floor(request.maxPromptChars ?? (isLargePreset ? 80 : 160)));
@@ -1460,31 +1460,14 @@ export class StPresetsRegexQrPlane {
     };
 
     // Enforce strict L1 payload budget <= maxBudget (12,000 default; 16,000 for >100-block megapresets)
-    // Preserve full promptDirectory (up to 400 items) by switching to compact single-line entries before ever slicing!
+    // Preserve promptDirectory previews and preset.prompts sample first, then shrink preview length,
+    // and only fall back to compact single-line entries for megapresets (e.g. >100-265 blocks) before ever slicing!
     if (measureJsonChars(l1Result) > maxBudget) {
       truncated = true;
       l1Result.truncated = true;
 
-      // Pass 1: Switch promptDirectory to ultra-compact single-line format keeping ALL items (up to 400)
-      const compactDiag = buildPresetL1Diagnostics(sanitizedObj, {
-        maxDirectoryItems: 400,
-        omitPreview: true,
-        compactLines: true,
-      });
-      l1Result.promptDirectory = compactDiag.promptDirectory;
-      l1Result.promptDirectoryFormat = "+/- identifier|name|role?(if!=system)|chars";
-
-      // Pass 2: Tighten preset.prompts sample if still over budget
-      if (measureJsonChars(l1Result) > maxBudget && Array.isArray(boundedPreset.prompts)) {
-        boundedPreset.prompts = (boundedPreset.prompts as Array<Record<string, unknown>>).slice(0, 2).map((p) => (
-          typeof p.content === "string" && p.content.length > 60
-            ? { ...p, content: truncateText(p.content, 60).text, contentTruncated: true }
-            : p
-        ));
-      }
-      // Pass 3: Fold oversized keys inside boundedPreset so full promptDirectory survives intact
-      if (measureJsonChars(l1Result) > maxBudget) {
-        const overhead = measureJsonChars(l1Result) - measureJsonChars(boundedPreset);
+      const foldPresetToRemainingBudget = () => {
+        const overhead = measureJsonChars(l1Result) - measureJsonChars(l1Result.preset);
         const presetBudget = Math.max(512, maxBudget - overhead - 120);
         const foldedPreset = foldBoundedJson(boundedPreset, {
           maxChars: presetBudget,
@@ -1494,8 +1477,50 @@ export class StPresetsRegexQrPlane {
           previewChars: 60,
         });
         l1Result.preset = foldedPreset.value;
+      };
+
+      // Pass 1: Tighten preset.prompts sample while keeping full promptDirectory previews
+      if (Array.isArray(boundedPreset.prompts)) {
+        boundedPreset.prompts = (boundedPreset.prompts as Array<Record<string, unknown>>).slice(0, 2).map((p) => (
+          typeof p.content === "string" && p.content.length > 60
+            ? { ...p, content: truncateText(p.content, 60).text, contentTruncated: true }
+            : p
+        ));
       }
-      // Pass 4: Only if even compact-line + folded preset still exceeds maxBudget (e.g. tiny custom maxChars), trim regex previews or slice directory
+
+      // Pass 2: Shrink promptDirectory preview chars (still keeping bounded preview on all entries)
+      if (measureJsonChars(l1Result) > maxBudget) {
+        const tighterPreviewDiag = buildPresetL1Diagnostics(sanitizedObj, {
+          maxDirectoryItems: directoryLimit,
+          maxPreviewChars: 24,
+          omitPreview: false,
+          compactLines: false,
+        });
+        l1Result.promptDirectory = tighterPreviewDiag.promptDirectory;
+      }
+
+      // Pass 3: Fold non-focus keys in boundedPreset if enough room remains for preset without collapsing prompts
+      if (measureJsonChars(l1Result) > maxBudget) {
+        const overheadWithoutPreset = measureJsonChars(l1Result) - measureJsonChars(l1Result.preset);
+        if (maxBudget - overheadWithoutPreset >= 900) {
+          foldPresetToRemainingBudget();
+        }
+      }
+
+      // Pass 4: Switch promptDirectory to ultra-compact single-line format keeping ALL items (up to 400) for megapresets
+      if (measureJsonChars(l1Result) > maxBudget) {
+        const compactDiag = buildPresetL1Diagnostics(sanitizedObj, {
+          maxDirectoryItems: 400,
+          omitPreview: true,
+          compactLines: true,
+        });
+        l1Result.promptDirectory = compactDiag.promptDirectory;
+        l1Result.promptDirectoryFormat = "+/- identifier|name|role?(if!=system)|chars";
+        if (measureJsonChars(l1Result) > maxBudget) {
+          foldPresetToRemainingBudget();
+        }
+      }
+      // Pass 5: Only if even compact-line + folded preset still exceeds maxBudget (e.g. tiny custom maxChars), trim regex previews or slice directory
       if (measureJsonChars(l1Result) > maxBudget && isRecord(l1Result.extensionsSummary)) {
         const extSum = l1Result.extensionsSummary;
         if (isRecord(extSum.tavernHelperScripts) && Array.isArray(extSum.tavernHelperScripts.scripts)) {

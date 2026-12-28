@@ -5,7 +5,7 @@ import { NoraRequestError } from "../errors.js";
 import { assertNotCredentialPath, assertSafeRelativeSegment, resolveInsideRoot } from "./path-guard.js";
 import { redactSecrets } from "./redact.js";
 import { foldBoundedJson } from "./bounded-fold.js";
-import { stripSensitiveFields } from "./st-helpers.js";
+import { isSensitiveKeyName, stripSensitiveFields } from "./st-helpers.js";
 
 const DEFAULT_BUDGET_CHARS = 6000;
 const MAX_BUDGET_CHARS = 12000;
@@ -61,6 +61,7 @@ export interface ChatCandidate {
 
 const MAX_REASONING_PER_MESSAGE_CHARS = 3200;
 const MAX_REASONING_MESSAGES = 2;
+const MAX_MESSAGE_VARIABLES_CHARS = 1200;
 
 export interface ChatMessageRuntimeMeta {
   isEmptyText: boolean;
@@ -76,6 +77,8 @@ export interface ChatMessageRuntimeMeta {
   reasoning?: string;
   reasoningTruncated?: boolean;
   customExtra?: Record<string, unknown>;
+  hasVariables: boolean;
+  variables?: Record<string, unknown>;
 }
 
 export interface ParsedChatMessage {
@@ -144,6 +147,47 @@ function detectUnrenderedTags(raw: string): string[] {
     pos = lt + 1;
   }
   return tags;
+}
+
+function redactVariablesNode(value: unknown): unknown {
+  if (typeof value === "string") {
+    return redactSecrets(value);
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => redactVariablesNode(item));
+  }
+  if (isRecord(value)) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (isSensitiveKeyName(k)) {
+        out[k] = v === "" || v === null || v === undefined ? v : "<REDACTED>";
+        continue;
+      }
+      out[k] = redactVariablesNode(v);
+    }
+    return out;
+  }
+  return value;
+}
+
+export function extractActiveMessageVariables(
+  parsed: Record<string, unknown>,
+  swipeId: number | null,
+): Record<string, unknown> | null {
+  const rawVariables = parsed.variables;
+  let candidate: unknown = null;
+  if (Array.isArray(rawVariables)) {
+    const idx = swipeId !== null && swipeId >= 0 ? Math.floor(swipeId) : 0;
+    if (idx < rawVariables.length) {
+      candidate = rawVariables[idx];
+    }
+  } else if (isRecord(rawVariables)) {
+    candidate = rawVariables;
+  }
+  if (!isRecord(candidate) || Object.keys(candidate).length === 0) {
+    return null;
+  }
+  return candidate;
 }
 
 function buildMessageRuntimeMeta(
@@ -218,6 +262,26 @@ function buildMessageRuntimeMeta(
     }
   }
 
+  let hasVariables = false;
+  let variables: Record<string, unknown> | undefined;
+  const rawMessageVars = extractActiveMessageVariables(parsed, swipeId);
+  if (rawMessageVars) {
+    const redactedVars = redactVariablesNode(rawMessageVars);
+    if (isRecord(redactedVars) && Object.keys(redactedVars).length > 0) {
+      const topObjectKeys = Object.keys(redactedVars).filter((k) => isRecord(redactedVars[k]));
+      const folded = foldBoundedJson(redactedVars, {
+        maxChars: MAX_MESSAGE_VARIABLES_CHARS,
+        focusPaths: topObjectKeys,
+        alreadySanitized: true,
+        previewChars: 80,
+      });
+      if (isRecord(folded.value) && Object.keys(folded.value).length > 0) {
+        hasVariables = true;
+        variables = folded.value;
+      }
+    }
+  }
+
   return {
     runtimeMeta: {
       isEmptyText,
@@ -231,6 +295,8 @@ function buildMessageRuntimeMeta(
       reasoningChars,
       ...(reasoningPreview !== undefined ? { reasoningPreview } : {}),
       ...(customExtra !== undefined ? { customExtra } : {}),
+      hasVariables,
+      ...(variables !== undefined ? { variables } : {}),
     },
     fullRedactedReasoning,
   };
@@ -532,6 +598,46 @@ function fitRecentPayloadToBudget(
     }
   }
 
+  // Step 1c: if multiple messages attach floor variables, keep variables on the latest turn first before dropping messages
+  if (selected.some((m) => m.runtimeMeta.variables !== undefined)) {
+    let latestVarIdx = -1;
+    for (let i = selected.length - 1; i >= 0; i -= 1) {
+      if (selected[i].runtimeMeta.variables !== undefined) {
+        latestVarIdx = i;
+        break;
+      }
+    }
+    if (latestVarIdx > 0) {
+      selected = selected.map((m, idx) => {
+        if (idx === latestVarIdx || m.runtimeMeta.variables === undefined) return m;
+        const { variables: _omitVars, ...restMeta } = m.runtimeMeta;
+        return { ...m, runtimeMeta: restMeta };
+      });
+      candidate = build(selected, truncatedCount);
+      if (JSON.stringify(candidate).length <= budget) return candidate;
+    }
+    for (const vCap of [600, 300]) {
+      selected = selected.map((m) => {
+        if (m.runtimeMeta.variables === undefined) return m;
+        const folded = foldBoundedJson(m.runtimeMeta.variables, {
+          maxChars: vCap,
+          alreadySanitized: true,
+          previewChars: 60,
+        });
+        if (!isRecord(folded.value)) return m;
+        return {
+          ...m,
+          runtimeMeta: {
+            ...m.runtimeMeta,
+            variables: folded.value,
+          },
+        };
+      });
+      candidate = build(selected, truncatedCount);
+      if (JSON.stringify(candidate).length <= budget) return candidate;
+    }
+  }
+
   // Step 2: drop oldest messages from the front until within budget
   while (selected.length > 1) {
     selected = selected.slice(1);
@@ -554,6 +660,7 @@ function fitRecentPayloadToBudget(
         api: m0.runtimeMeta.api,
         hasReasoning: m0.runtimeMeta.hasReasoning,
         reasoningChars: m0.runtimeMeta.reasoningChars,
+        hasVariables: m0.runtimeMeta.hasVariables,
       };
       selected[0] = { ...m0, runtimeMeta: compactMeta };
       candidate = build(selected, selected[0].truncated ? 1 : 0);
