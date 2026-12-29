@@ -263,6 +263,7 @@ class CoreSharedLogicTests(unittest.TestCase):
                 value = yaml.safe_load(rendered)
                 self.assertEqual(value['memory'], {
                     'memory_char_limit': 2200,
+                    'memory_enabled': False,
                     'user_char_limit': expected,
                     'user_profile_enabled': True,
                     'provider': '',
