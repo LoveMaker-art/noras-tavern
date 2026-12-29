@@ -11,11 +11,13 @@
  * 3. Accelerates static boot over remote tunnels (e.g. Liveware) without modifying a
  *    single byte of SillyTavern source:
  *    - Combines render-blocking static <head> CSS into one immutable pre-compressed bundle;
+ *    - Injects declarative W3C <script type="importmap" id="nora-edge-importmap"> with
+ *      per-file 10-hex SHA-256 ?v=<h10> URLs for all core & third-party ES modules;
  *    - Injects immediate dark loading indicator on #preloader to eliminate white screen;
- *    - Injects <link rel="modulepreload"> for core ES module graph to flatten waterfalls;
- *    - Serves ST core static assets from RAM cache with tiered Cache-Control
- *      (must-revalidate + strong ETag 304 for unhashed code/CSS/locales and /lib.js;
- *      7d immutable for binary /webfonts/* and /img/*) plus joint SHA-256 SW cache rotation.
+ *    - Injects fingerprinted <link rel="modulepreload"> for core ES module graph;
+ *    - Serves ST core static assets, /lib.js, and third-party extensions from RAM cache
+ *      with 1y immutable on exact ?v=<10hex>, no-store on mismatched 10-hex, and tiered
+ *      must-revalidate/7d-immutable on bare paths, plus fingerprinted SW /__nora_edge/sw.<tag>.js.
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -51,8 +53,9 @@ const STREAM_SNIFF_PATHS = new Set([
   "/api/backends/text-completions/generate",
 ]);
 const SSE_FRAME_START_RE = /^(?:data:|event:|id:|retry:|:)/;
-const SW_PATH = "/nora-edge-sw.js";
+const LEGACY_SW_PATH = "/nora-edge-sw.js";
 const THIRD_PARTY_EXT_PREFIX = "/scripts/extensions/third-party/";
+const VERSION_HASH10_QUERY_RE = /^\?v=([0-9a-f]{10})$/;
 
 const MIME_TYPES = {
   ".js": "application/javascript; charset=utf-8",
@@ -455,16 +458,17 @@ if(baselineRev===null){
 }
 }catch(e){}})();</script>`;
 
-function buildBootTelemetryScript(bootPackPath, cacheTag) {
+function buildBootTelemetryScript(bootPackPath, cacheTag, swPath) {
   const packLiteral = JSON.stringify(bootPackPath || "");
   const tagLiteral = JSON.stringify(cacheTag || "");
+  const swPathLiteral = JSON.stringify(swPath || LEGACY_SW_PATH);
   return `<script id="nora-edge-telemetry">(function(){try{
 if(window.__noraEdgeTelemetryLoaded)return;window.__noraEdgeTelemetryLoaded=1;
 try{if(performance&&typeof performance.setResourceTimingBufferSize==="function")performance.setResourceTimingBufferSize(1000);}catch(e){}
 var sid=Math.random().toString(36).slice(2,10),t0=Date.now(),sent={},done=false,longTasks=[],apis=[],inflight={},errs=[];
 var bootCache={},bootExp=Date.now()+120000,bootActive=true;
 var bootHints=["首次进馆正在缓存界面组件，完成后下次打开即秒进…","酒馆位于海外云端，国内直连较慢时，建议开启魔法后刷新"];
-var packPath=${packLiteral},cacheTag=${tagLiteral},packFiles=null,packMeta=null,packP=null,packHits=0,extPreloadsAdded=false,dclFired=false,preloadedSet={};
+var packPath=${packLiteral},cacheTag=${tagLiteral},swUrl=${swPathLiteral},packFiles=null,packMeta=null,packP=null,packHits=0,extPreloadsAdded=false,dclFired=false,preloadedSet={},importMapCache=null;
 var swInfo={supported:Boolean(navigator&&navigator.serviceWorker),controlled:Boolean(navigator&&navigator.serviceWorker&&navigator.serviceWorker.controller),registered:false,err:null};
 var READ_ONLY_POSTS={"/api/settings/get":1,"/api/secrets/read":1,"/api/characters/all":1,"/api/groups/all":1,"/api/backgrounds/all":1,"/api/backgrounds/folders":1,"/api/image-metadata/all":1,"/api/avatars/get":1,"/api/sd/comfy/workflows":1,"/api/speech/elevenlabs/voices":1,"/api/characters/get":1,"/api/chats/get":1,"/api/worldinfo/get":1,"/api/quick-replies/save":1,"/api/tokenizers/openai/count":1,"/_liveware/usage":1,"/cdn-cgi/rum":1};
 var utf8Enc=typeof TextEncoder==="function"?new TextEncoder():null;
@@ -521,7 +525,9 @@ function isPackEligible(cp){if(!packPath)return false;if(cp==="/locales/lang.jso
 function contentTypeFor(cp){if(cp.slice(-5)===".json")return "application/json; charset=utf-8";if(cp.slice(-5)===".html")return "text/html; charset=utf-8";return "text/plain; charset=utf-8";}
 function bucket(p,it){if(p.indexOf("/__nora_edge/boot-pack.")===0)return"bootPack";if(p.indexOf("/__nora_edge/libs.")===0)return"bootLibs";if(p.indexOf("/__nora_edge/")===0)return"bootCss";if(p.indexOf("/scripts/extensions/third-party/")===0)return"extensions";if(p==="/script.js"||p.indexOf("/scripts/")===0)return"jsModules";if(p.indexOf("/lib/")===0)return"libs";if(p.indexOf("/locales/")===0)return"locales";if(p.indexOf("/webfonts/")===0)return"fonts";if(p.indexOf("/api/")===0||p==="/csrf-token"||p==="/version"||it==="fetch"||it==="xmlhttprequest")return"api";if(p.indexOf("/img/")===0||p.indexOf("/backgrounds/")===0||p.indexOf("/User")===0||p.indexOf("/thumbnail")===0)return"images";if(p.indexOf("/css/")===0||p==="/style.css")return"css";return"other";}
 function isApiTrackable(cp,m){return cp.indexOf("/api/")===0||cp==="/csrf-token"||cp==="/version"||cp.indexOf("/locales/")===0||m!=="GET";}
-function addHeadLink(rel,href,asAttr){if(!href||preloadedSet[rel+":"+href])return;preloadedSet[rel+":"+href]=1;try{var head=document.head||document.documentElement;if(!head)return;var l=document.createElement("link");l.rel=rel;l.href=href;if(asAttr)l.as=asAttr;head.appendChild(l);}catch(e){}}
+function getImportMap(){if(importMapCache!==null)return importMapCache;try{var el=document.getElementById("nora-edge-importmap");if(el&&el.textContent){var parsed=JSON.parse(el.textContent);if(parsed&&parsed.imports&&typeof parsed.imports==="object"){importMapCache=parsed.imports;return importMapCache;}}}catch(e){}return null;}
+function resolveModuleUrl(href){if(!href)return href;var norm=href;try{var u=new URL(href,location.origin);if(u.origin!==location.origin||u.search||u.hash)return href;norm=u.pathname;}catch(e){if(href.indexOf("?")>=0||href.indexOf("#")>=0)return href;}var map=getImportMap();if(map&&Object.prototype.hasOwnProperty.call(map,norm))return map[norm];return href;}
+function addHeadLink(rel,href,asAttr){if(rel==="modulepreload")href=resolveModuleUrl(href);if(!href||preloadedSet[rel+":"+href])return;preloadedSet[rel+":"+href]=1;try{var head=document.head||document.documentElement;if(!head)return;var l=document.createElement("link");l.rel=rel;l.href=href;if(asAttr)l.as=asAttr;head.appendChild(l);}catch(e){}}
 function injectExtPreloads(){if(extPreloadsAdded||!packMeta)return;extPreloadsAdded=true;var mods=packMeta.extModules||[],styles=packMeta.extStyles||[];for(var i=0;i<mods.length;i++)addHeadLink("modulepreload",mods[i],null);for(var j=0;j<styles.length;j++)addHeadLink("preload",styles[j],"style");}
 try{if(typeof PerformanceObserver==="function"){var po=new PerformanceObserver(function(l){var es=l.getEntries();for(var i=0;i<es.length&&longTasks.length<40;i++){longTasks.push({s:r(es[i].startTime),d:r(es[i].duration)});}});po.observe({type:"longtask",buffered:true});}}catch(e){}
 var ofetch=window.fetch;
@@ -831,7 +837,7 @@ function registerStaticSw(){
   swRegisterStarted=true;
   try{
     if(!navigator||!navigator.serviceWorker||typeof navigator.serviceWorker.register!=="function")return;
-    navigator.serviceWorker.register("${SW_PATH}",{scope:"/"}).then(function(){
+    navigator.serviceWorker.register(swUrl,{scope:"/"}).then(function(){
       swInfo.registered=true;
     },function(err){swInfo.err=String((err&&err.message)||err||"").slice(0,120);});
   }catch(e){swInfo.err=String((e&&e.message)||e||"").slice(0,120);}
@@ -1234,11 +1240,13 @@ function detectAuthEnabled(configPath) {
   }
 }
 
-function buildServiceWorkerScript(cacheTag, swSeedPath) {
+function buildServiceWorkerScript(cacheTag, swSeedPath, libUrl) {
   const cacheNameLiteral = JSON.stringify(`nora-st-static-${cacheTag}`);
   const seedUrlLiteral = JSON.stringify(swSeedPath || "");
+  const libUrlLiteral = JSON.stringify(libUrl || "/lib.js");
   return `const CACHE_NAME=${cacheNameLiteral};
 const SEED_URL=${seedUrlLiteral};
+const LIB_URL=${libUrlLiteral};
 const SEED_MARKER="/__nora_edge/sw-seeded";
 let seedInFlight=null;
 function isCacheable(p){
@@ -1249,6 +1257,12 @@ function isCacheable(p){
   if(p==="/script.js"||p==="/lib.js"||p==="/style.css")return true;
   if(p.startsWith("/scripts/")||p.startsWith("/lib/")||p.startsWith("/webfonts/")||p.startsWith("/locales/")||p.startsWith("/img/")||p.startsWith("/css/"))return true;
   return false;
+}
+function isNoStoreResponse(res){
+  try{
+    if(!res||!res.headers||typeof res.headers.get!=="function")return false;
+    return /\\bno-store\\b/i.test(String(res.headers.get("cache-control")||""));
+  }catch(e){return false;}
 }
 self.addEventListener("install",function(){self.skipWaiting();});
 self.addEventListener("activate",function(ev){
@@ -1280,11 +1294,11 @@ function seedStaticCache(){
         })).catch(function(){});
       }));
     }
-    // Cache webpack-compiled /lib.js from upstream HTTP (never read raw source from disk)
+    // Cache webpack-compiled /lib.js?v=<libVersionTag> from upstream HTTP (never read raw source from disk)
     try{
-      if(!(await cache.match("/lib.js"))){
-        const libRes=await fetch("/lib.js",{credentials:"same-origin",cache:"no-cache"});
-        if(libRes&&libRes.ok&&libRes.status===200)await cache.put("/lib.js",libRes);
+      if(!(await cache.match(LIB_URL))){
+        const libRes=await fetch(LIB_URL,{credentials:"same-origin",cache:"no-cache"});
+        if(libRes&&libRes.ok&&libRes.status===200&&!isNoStoreResponse(libRes))await cache.put(LIB_URL,libRes);
       }
     }catch(e){}
     await cache.put(SEED_MARKER,new Response("1",{status:200}));
@@ -1304,15 +1318,17 @@ self.addEventListener("fetch",function(ev){
   if(req.headers&&((typeof req.headers.has==="function"&&req.headers.has("range"))||(typeof req.headers.get==="function"&&req.headers.get("range"))))return;
   let url;
   try{url=new URL(req.url);}catch(e){return;}
-  if(url.origin!==self.location.origin||url.search)return;
+  if(url.origin!==self.location.origin)return;
+  if(url.search&&!/^\\?v=[0-9a-f]{10}$/.test(url.search))return;
   if(!isCacheable(url.pathname))return;
+  const cacheKey=url.pathname+url.search;
   ev.respondWith(
     caches.open(CACHE_NAME).then(function(cache){
-      return cache.match(url.pathname).then(function(hit){
+      return cache.match(cacheKey).then(function(hit){
         if(hit)return hit;
         return fetch(req,{cache:"no-cache"}).then(function(netRes){
-          if(netRes&&netRes.ok&&netRes.status===200){
-            cache.put(url.pathname,netRes.clone()).catch(function(){});
+          if(netRes&&netRes.ok&&netRes.status===200&&!isNoStoreResponse(netRes)){
+            cache.put(cacheKey,netRes.clone()).catch(function(){});
           }
           return netRes;
         });
@@ -1325,6 +1341,239 @@ self.addEventListener("fetch",function(ev){
 
 function compareAscii(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function hash10Sha256(buf) {
+  return crypto.createHash("sha256").update(buf).digest("hex").slice(0, 10);
+}
+
+function parseVersionQuery(search) {
+  const raw = String(search || "");
+  if (!raw) return { kind: "none", hash: null };
+  const match = VERSION_HASH10_QUERY_RE.exec(raw);
+  if (match) return { kind: "hash10", hash: match[1] };
+  return { kind: "other", hash: null };
+}
+
+function toEncodedUrlPath(relPosixPath) {
+  const clean = String(relPosixPath || "").replace(/^\/+/, "");
+  return `/${clean.split("/").map((seg) => encodeURIComponent(seg)).join("/")}`;
+}
+
+function computeLibVersionTag(realStRoot, stVersion) {
+  const hash = crypto.createHash("sha256");
+  hash.update("lib-version-tag\0");
+  hash.update(`stVersion:${stVersion}\0`);
+  for (const rel of ["public/lib.js", "webpack.config.js", "package.json", "package-lock.json"]) {
+    const abs = path.resolve(realStRoot, rel);
+    if (!abs.startsWith(realStRoot + path.sep)) {
+      hash.update(`${rel}\0MISSING\0`);
+      continue;
+    }
+    try {
+      const stat = fs.lstatSync(abs);
+      if (!stat.isFile() || stat.isSymbolicLink()) {
+        hash.update(`${rel}\0MISSING\0`);
+        continue;
+      }
+      hash.update(`${rel}\0`);
+      hash.update(fs.readFileSync(abs));
+      hash.update("\0");
+    } catch {
+      hash.update(`${rel}\0MISSING\0`);
+    }
+  }
+  return hash.digest("hex").slice(0, 10);
+}
+
+function scanCoreModuleFingerprints(realPublic, libVersionTag) {
+  const hashEntries = [["/lib.js", libVersionTag]];
+  const seen = new Set(["/lib.js"]);
+
+  function addFile(relPosix) {
+    const cleanRel = String(relPosix || "").replace(/^\/+/, "");
+    if (!cleanRel || cleanRel.includes("..") || cleanRel.includes("\\")) return;
+    const abs = path.resolve(realPublic, cleanRel);
+    if (!abs.startsWith(realPublic + path.sep)) return;
+    let stat;
+    try {
+      stat = fs.lstatSync(abs);
+      if (!stat.isFile() || stat.isSymbolicLink()) return;
+    } catch {
+      return;
+    }
+    const urlPath = toEncodedUrlPath(cleanRel);
+    if (seen.has(urlPath)) return;
+    let raw;
+    try {
+      raw = fs.readFileSync(abs);
+    } catch {
+      return;
+    }
+    seen.add(urlPath);
+    hashEntries.push([urlPath, hash10Sha256(raw)]);
+  }
+
+  function walkModules(dirAbs, relPrefix, skipRel = null) {
+    let entries;
+    try {
+      entries = fs.readdirSync(dirAbs, { withFileTypes: true }).sort((a, b) => compareAscii(a.name, b.name));
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      if (ent.isSymbolicLink()) continue;
+      const childRel = `${relPrefix}/${ent.name}`;
+      if (skipRel && childRel === skipRel) continue;
+      const childAbs = path.join(dirAbs, ent.name);
+      if (ent.isDirectory()) {
+        walkModules(childAbs, childRel, skipRel);
+      } else if (ent.isFile() && (ent.name.endsWith(".js") || ent.name.endsWith(".mjs"))) {
+        addFile(childRel);
+      }
+    }
+  }
+
+  addFile("script.js");
+  walkModules(path.join(realPublic, "lib"), "lib");
+  walkModules(path.join(realPublic, "scripts"), "scripts", "scripts/extensions/third-party");
+
+  hashEntries.sort((a, b) => compareAscii(a[0], b[0]));
+  const coreModuleHashMap = {};
+  const coreModuleUrlMap = {};
+  for (const [urlPath, hash10] of hashEntries) {
+    coreModuleHashMap[urlPath] = hash10;
+    coreModuleUrlMap[urlPath] = `${urlPath}?v=${hash10}`;
+  }
+  return { coreModuleHashMap, coreModuleUrlMap };
+}
+
+function scanThirdPartyExtModuleMap({ dataRoot = null, publicRoot, memo = null }) {
+  const roots = [];
+  if (dataRoot) {
+    roots.push(path.join(path.resolve(dataRoot), "default-user", "extensions"));
+  }
+  if (publicRoot) {
+    roots.push(path.join(publicRoot, "scripts", "extensions", "third-party"));
+  }
+
+  const hashByUrl = new Map();
+  const seenRealFiles = memo ? new Set() : null;
+
+  for (const rootDir of roots) {
+    let realRoot;
+    try {
+      realRoot = fs.realpathSync(rootDir);
+      if (!fs.statSync(realRoot).isDirectory()) continue;
+    } catch {
+      continue;
+    }
+
+    const walk = (dirAbs, relParts) => {
+      let entries;
+      try {
+        entries = fs.readdirSync(dirAbs, { withFileTypes: true }).sort((a, b) => compareAscii(a.name, b.name));
+      } catch {
+        return;
+      }
+      for (const ent of entries) {
+        if (ent.isSymbolicLink()) continue;
+        const childAbs = path.join(dirAbs, ent.name);
+        const childParts = [...relParts, ent.name];
+        if (ent.isDirectory()) {
+          if (ent.name === ".git") continue;
+          walk(childAbs, childParts);
+          continue;
+        }
+        if (!ent.isFile() || childParts.length < 2) continue;
+        if (!ent.name.endsWith(".js") && !ent.name.endsWith(".mjs")) continue;
+
+        const urlPath = `${THIRD_PARTY_EXT_PREFIX}${childParts.map((seg) => encodeURIComponent(seg)).join("/")}`;
+        if (hashByUrl.has(urlPath)) continue;
+
+        let realFile;
+        let stat;
+        try {
+          realFile = fs.realpathSync(childAbs);
+          if (!realFile.startsWith(realRoot + path.sep)) continue;
+          stat = fs.statSync(realFile);
+          if (!stat.isFile() || stat.size > MAX_SINGLE_CACHE_FILE_BYTES) continue;
+        } catch {
+          continue;
+        }
+
+        if (seenRealFiles) seenRealFiles.add(realFile);
+        const cached = memo?.get(realFile);
+        let hash10;
+        if (cached && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs) {
+          hash10 = cached.hash10;
+        } else {
+          try {
+            hash10 = hash10Sha256(fs.readFileSync(realFile));
+          } catch {
+            continue;
+          }
+          if (memo) {
+            memo.set(realFile, { size: stat.size, mtimeMs: stat.mtimeMs, hash10 });
+          }
+        }
+        hashByUrl.set(urlPath, hash10);
+      }
+    };
+
+    walk(realRoot, []);
+  }
+
+  if (memo && seenRealFiles) {
+    for (const key of memo.keys()) {
+      if (!seenRealFiles.has(key)) memo.delete(key);
+    }
+  }
+
+  const sortedKeys = Array.from(hashByUrl.keys()).sort(compareAscii);
+  const urlMap = {};
+  const sigParts = [];
+  for (const urlPath of sortedKeys) {
+    const hash10 = hashByUrl.get(urlPath);
+    urlMap[urlPath] = `${urlPath}?v=${hash10}`;
+    sigParts.push(`${urlPath}=${hash10}`);
+  }
+  return { urlMap, signature: sigParts.join("\n") };
+}
+
+function buildImportMapTag(coreModuleUrlMap, extModuleUrlMap = null) {
+  const merged = { ...coreModuleUrlMap, ...(extModuleUrlMap || {}) };
+  const sortedImports = {};
+  for (const key of Object.keys(merged).sort(compareAscii)) {
+    sortedImports[key] = merged[key];
+  }
+  const safeJson = JSON.stringify({ imports: sortedImports })
+    .replace(/</g, "\\u003c")
+    .replace(/>/g, "\\u003e")
+    .replace(/&/g, "\\u0026")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+  return `<script type="importmap" id="nora-edge-importmap">${safeJson}</script>`;
+}
+
+function resolveHtmlModuleHref(rawHref, moduleUrlMap) {
+  const trimmed = String(rawHref || "").trim();
+  if (
+    !trimmed
+    || trimmed.startsWith("http:")
+    || trimmed.startsWith("https:")
+    || trimmed.startsWith("//")
+    || trimmed.includes("?")
+    || trimmed.includes("#")
+  ) {
+    return null;
+  }
+  const normalized = path.posix.normalize(trimmed.startsWith("/") ? trimmed : `/${trimmed}`);
+  if (!normalized.startsWith("/") || normalized.startsWith("/..")) return null;
+  const encoded = toEncodedUrlPath(normalized);
+  if (Object.prototype.hasOwnProperty.call(moduleUrlMap, encoded)) return moduleUrlMap[encoded];
+  if (Object.prototype.hasOwnProperty.call(moduleUrlMap, normalized)) return moduleUrlMap[normalized];
+  return null;
 }
 
 function collectSwSeedFileDescriptors(realPublic, { initialBytes = 0, maxTotalBytes = MAX_SW_SEED_TOTAL_BYTES } = {}) {
@@ -1412,6 +1661,7 @@ function collectSwSeedFileDescriptors(realPublic, { initialBytes = 0, maxTotalBy
 
 function computeSwCacheTag({
   stVersion,
+  libVersionTag,
   bootCssPath,
   bootCssVariants,
   bootLibsPath,
@@ -1422,9 +1672,10 @@ function computeSwCacheTag({
 }) {
   const hash = crypto.createHash("sha256");
   hash.update("sw-template\0");
-  hash.update(buildServiceWorkerScript("__SW_TEMPLATE__", "__SW_SEED_URL__"));
+  hash.update(buildServiceWorkerScript("__SW_TEMPLATE__", "__SW_SEED_URL__", "__LIB_URL__"));
   hash.update("\0");
   hash.update(`stVersion:${stVersion}\0`);
+  hash.update(`libVersionTag:${libVersionTag || ""}\0`);
   hash.update(`bootCss:${bootCssPath || ""}\0`);
   hash.update(`bootLibs:${bootLibsPath || ""}\0`);
   hash.update(`bootPack:${bootPackPath || ""}\0`);
@@ -1462,6 +1713,7 @@ export function buildSwSeedPayload(bundle) {
   addBundledEntry(bundle.bootPackPath, "application/json; charset=utf-8", bundle.bootPackVariants);
 
   const { files } = collectSwSeedFileDescriptors(realPublic, { initialBytes: totalRawBytes });
+  const moduleUrlMap = bundle.coreModuleUrlMap || {};
   for (const item of files) {
     let rawBuf;
     try {
@@ -1470,14 +1722,18 @@ export function buildSwSeedPayload(bundle) {
       continue;
     }
     if (totalRawBytes + rawBuf.length > MAX_SW_SEED_TOTAL_BYTES) continue;
-    entries[item.urlPath] = { ct: item.ct, body: rawBuf.toString("utf8") };
+    const encodedPath = toEncodedUrlPath(item.relPath);
+    const seedKey = Object.prototype.hasOwnProperty.call(moduleUrlMap, encodedPath)
+      ? moduleUrlMap[encodedPath]
+      : (Object.prototype.hasOwnProperty.call(moduleUrlMap, item.urlPath) ? moduleUrlMap[item.urlPath] : item.urlPath);
+    entries[seedKey] = { ct: item.ct, body: rawBuf.toString("utf8") };
     totalRawBytes += rawBuf.length;
   }
 
   return { cacheTag: bundle.swCacheTag || bundle.cacheTag, count: Object.keys(entries).length, entries };
 }
 
-export function buildEdgeBundle(stRoot, { configPath = null } = {}) {
+export function buildEdgeBundle(stRoot, { configPath = null, dataRoot = null, extModuleHashMemo = null } = {}) {
   const realStRoot = fs.realpathSync(stRoot);
   const publicRoot = fs.realpathSync(path.join(realStRoot, "public"));
 
@@ -1490,6 +1746,9 @@ export function buildEdgeBundle(stRoot, { configPath = null } = {}) {
   } catch {
     // keep unknown
   }
+
+  const libVersionTag = computeLibVersionTag(realStRoot, stVersion);
+  const { coreModuleHashMap, coreModuleUrlMap } = scanCoreModuleFingerprints(publicRoot, libVersionTag);
 
   const indexPath = path.join(publicRoot, "index.html");
   const rawHtml = fs.readFileSync(indexPath, "utf8");
@@ -1563,10 +1822,34 @@ export function buildEdgeBundle(stRoot, { configPath = null } = {}) {
     });
   }
 
+  // Align any upstream static <link rel="modulepreload"> or <script type="module"> in <head> with fingerprinted URLs
+  transformedHead = transformedHead.replace(/<link\b([^>]*)>/gi, (full, attrs) => {
+    if (!/\brel\s*=\s*["']modulepreload["']/i.test(attrs || "")) return full;
+    const rewrittenAttrs = (attrs || "").replace(
+      /(\bhref\s*=\s*)(["'])([^"']+)\2/i,
+      (m, prefix, quote, rawHref) => {
+        const mapped = resolveHtmlModuleHref(rawHref, coreModuleUrlMap);
+        return mapped ? `${prefix}${quote}${mapped}${quote}` : m;
+      },
+    );
+    return `<link${rewrittenAttrs}>`;
+  });
+  transformedHead = transformedHead.replace(/<script\b([^>]*)>/gi, (full, attrs) => {
+    if (!/\btype\s*=\s*["']module["']/i.test(attrs || "")) return full;
+    const rewrittenAttrs = (attrs || "").replace(
+      /(\bsrc\s*=\s*)(["'])([^"']+)\2/i,
+      (m, prefix, quote, rawSrc) => {
+        const mapped = resolveHtmlModuleHref(rawSrc, coreModuleUrlMap);
+        return mapped ? `${prefix}${quote}${mapped}${quote}` : m;
+      },
+    );
+    return `<script${rewrittenAttrs}>`;
+  });
+
   const preloads = scanModulePreloads(publicRoot, "script.js");
   const preloadTags = [
-    `<link rel="modulepreload" href="/script.js">`,
-    ...preloads.map((href) => `<link rel="modulepreload" href="${href}">`),
+    `<link rel="modulepreload" href="${coreModuleUrlMap["/script.js"] || "/script.js"}">`,
+    ...preloads.map((href) => `<link rel="modulepreload" href="${coreModuleUrlMap[href] || href}">`),
   ].join("\n    ");
 
   // Bundle classic synchronous <script src="lib/..."> tags in body into one immutable pre-compressed JS bundle
@@ -1624,6 +1907,19 @@ export function buildEdgeBundle(stRoot, { configPath = null } = {}) {
     });
   }
 
+  // Align <body> <script type="module" src="..."> tags with coreModuleUrlMap so entry modules share one singleton instance
+  transformedBody = transformedBody.replace(/<script\b([^>]*)>/gi, (full, attrs) => {
+    if (!/\btype\s*=\s*["']module["']/i.test(attrs || "")) return full;
+    const rewrittenAttrs = (attrs || "").replace(
+      /(\bsrc\s*=\s*)(["'])([^"']+)\2/i,
+      (m, prefix, quote, rawSrc) => {
+        const mapped = resolveHtmlModuleHref(rawSrc, coreModuleUrlMap);
+        return mapped ? `${prefix}${quote}${mapped}${quote}` : m;
+      },
+    );
+    return `<script${rewrittenAttrs}>`;
+  });
+
   const bootPack = buildBootPack(publicRoot, preloads);
   let bootPackPath = null;
   let bootPackVariants = null;
@@ -1639,6 +1935,7 @@ export function buildEdgeBundle(stRoot, { configPath = null } = {}) {
 
   const swCacheTag = computeSwCacheTag({
     stVersion,
+    libVersionTag,
     bootCssPath,
     bootCssVariants,
     bootLibsPath,
@@ -1647,19 +1944,37 @@ export function buildEdgeBundle(stRoot, { configPath = null } = {}) {
     bootPackVariants,
     publicRoot,
   });
+  const swPath = `/__nora_edge/sw.${swCacheTag}.js`;
   const swSeedPath = `/__nora_edge/sw-seed.${swCacheTag}.json`;
-  const swScript = buildServiceWorkerScript(swCacheTag, swSeedPath);
+  const swScript = buildServiceWorkerScript(swCacheTag, swSeedPath, coreModuleUrlMap["/lib.js"]);
   const swVariants = precompress(swScript, true);
 
-  const telemetryScript = buildBootTelemetryScript(bootPackPath, cacheTag);
-  transformedHead = `${transformedHead}\n    ${INSTANT_PRELOADER_STYLE}\n    ${MOBILE_SAFE_AREA_STYLE}\n    ${MOBILE_SAFE_AREA_SCRIPT}\n    ${RELOAD_NOTICE_STYLE}\n    ${RELOAD_NOTICE_SCRIPT}\n    ${telemetryScript}\n    ${preloadTags}\n`;
-  const finalHtml = `${transformedHead}${transformedBody}`;
+  const telemetryScript = buildBootTelemetryScript(bootPackPath, cacheTag, swPath);
+  const headInjectedBlock = `${INSTANT_PRELOADER_STYLE}\n    ${MOBILE_SAFE_AREA_STYLE}\n    ${MOBILE_SAFE_AREA_SCRIPT}\n    ${RELOAD_NOTICE_STYLE}\n    ${RELOAD_NOTICE_SCRIPT}\n    ${telemetryScript}\n    ${preloadTags}\n`;
+  const earlyModuleTagRegex = /<(?:link\b[^>]*\brel\s*=\s*["']modulepreload["']|script\b[^>]*\btype\s*=\s*["']module["'])/i;
+  const earlyModuleMatch = earlyModuleTagRegex.exec(transformedHead);
+  let htmlBeforeImportMap;
+  let htmlAfterImportMap;
+  if (earlyModuleMatch) {
+    htmlBeforeImportMap = transformedHead.slice(0, earlyModuleMatch.index);
+    htmlAfterImportMap = `\n    ${transformedHead.slice(earlyModuleMatch.index)}\n    ${headInjectedBlock}${transformedBody}`;
+  } else {
+    htmlBeforeImportMap = `${transformedHead}\n    `;
+    htmlAfterImportMap = `\n    ${headInjectedBlock}${transformedBody}`;
+  }
+
+  const initialExtScan = scanThirdPartyExtModuleMap({ dataRoot, publicRoot, memo: extModuleHashMemo });
+  const initialImportMapTag = buildImportMapTag(coreModuleUrlMap, initialExtScan.urlMap);
+  const finalHtml = `${htmlBeforeImportMap}${initialImportMapTag}${htmlAfterImportMap}`;
   const htmlVariants = precompress(finalHtml, true);
 
   return {
     stVersion,
     cacheTag,
     swCacheTag,
+    libVersionTag,
+    coreModuleHashMap,
+    coreModuleUrlMap,
     publicRoot,
     authEnabled: detectAuthEnabled(configPath),
     bootCssPath,
@@ -1668,7 +1983,7 @@ export function buildEdgeBundle(stRoot, { configPath = null } = {}) {
     bootLibsVariants,
     bootPackPath,
     bootPackVariants,
-    swPath: SW_PATH,
+    swPath,
     swSeedPath,
     swVariants,
     bootPackFileCount,
@@ -1678,6 +1993,9 @@ export function buildEdgeBundle(stRoot, { configPath = null } = {}) {
     bundledLibsCount,
     inlinedCssFiles,
     modulePreloadCount: preloads.length + 1,
+    htmlBeforeImportMap,
+    htmlAfterImportMap,
+    initialExtSignature: initialExtScan.signature,
     htmlVariants,
   };
 }
@@ -1816,7 +2134,25 @@ export function createEdgeProxyServer({
   telemetry = null,
   telemetryOptions = null,
 }) {
-  const bundle = buildEdgeBundle(stRoot, { configPath });
+  const extModuleHashMemo = new Map();
+  const bundle = buildEdgeBundle(stRoot, { configPath, dataRoot, extModuleHashMemo });
+  let cachedRootHtmlSignature = bundle.initialExtSignature;
+  let cachedRootHtmlVariants = bundle.htmlVariants;
+
+  function getRootHtmlVariants() {
+    const extScan = scanThirdPartyExtModuleMap({
+      dataRoot,
+      publicRoot: bundle.publicRoot,
+      memo: extModuleHashMemo,
+    });
+    if (extScan.signature !== cachedRootHtmlSignature) {
+      const importMapTag = buildImportMapTag(bundle.coreModuleUrlMap, extScan.urlMap);
+      const html = `${bundle.htmlBeforeImportMap}${importMapTag}${bundle.htmlAfterImportMap}`;
+      cachedRootHtmlVariants = precompress(html, true);
+      cachedRootHtmlSignature = extScan.signature;
+    }
+    return cachedRootHtmlVariants;
+  }
   const resolvedReloadRevPath = inferReloadRevPath({ reloadRevPath, configPath, dataRoot });
   const resolvedTelemetryPath = telemetryLogPath
     || (configPath ? path.join(path.dirname(path.resolve(configPath)), "logs", "edge-telemetry.jsonl") : null);
@@ -1914,9 +2250,9 @@ export function createEdgeProxyServer({
     return swSeedCompressed;
   }
 
-  async function tryServeCoreStatic(req, res, urlPath) {
-    const cacheControl = getCoreStaticCacheControl(urlPath);
-    if (!cacheControl) return false;
+  async function tryServeCoreStatic(req, res, urlPath, versionQuery) {
+    const baseCacheControl = getCoreStaticCacheControl(urlPath);
+    if (!baseCacheControl) return false;
 
     let decoded;
     try {
@@ -1951,9 +2287,10 @@ export function createEdgeProxyServer({
       const ext = path.extname(realFile).toLowerCase();
       const contentType = MIME_TYPES[ext] || "application/octet-stream";
       const raw = await fsp.readFile(realFile);
+      const hash10 = hash10Sha256(raw);
       const variants = precompress(raw, COMPRESSIBLE_EXTS.has(ext));
       const etag = `"${bundle.stVersion}-${stat.size}-${Math.trunc(stat.mtimeMs)}"`;
-      entry = { etag, contentType, cacheControl, variants };
+      entry = { etag, hash10, contentType, cacheControl: baseCacheControl, variants };
 
       const entryCost = raw.length + (variants.br?.length || 0) + (variants.gzip?.length || 0);
       if (staticCacheBytes + entryCost <= MAX_RAM_CACHE_BYTES) {
@@ -1962,10 +2299,17 @@ export function createEdgeProxyServer({
       }
     }
 
-    if (matchesIfNoneMatch(req.headers["if-none-match"], entry.etag)) {
+    let effectiveCacheControl = entry.cacheControl;
+    if (versionQuery && versionQuery.kind === "hash10") {
+      effectiveCacheControl = versionQuery.hash === entry.hash10
+        ? "public, max-age=31536000, immutable"
+        : "no-store";
+    }
+
+    if (effectiveCacheControl !== "no-store" && matchesIfNoneMatch(req.headers["if-none-match"], entry.etag)) {
       res.writeHead(304, {
         ETag: entry.etag,
-        "Cache-Control": entry.cacheControl,
+        "Cache-Control": effectiveCacheControl,
         Vary: "Accept-Encoding",
         "X-Nora-Edge": "cache",
       });
@@ -1977,7 +2321,7 @@ export function createEdgeProxyServer({
     const headers = {
       "Content-Type": entry.contentType,
       "Content-Length": String(chosen.body.length),
-      "Cache-Control": entry.cacheControl,
+      "Cache-Control": effectiveCacheControl,
       ETag: entry.etag,
       Vary: "Accept-Encoding",
       "X-Content-Type-Options": "nosniff",
@@ -2073,15 +2417,23 @@ export function createEdgeProxyServer({
     return libCacheInflight.catch(() => null);
   }
 
-  async function tryServeLibJs(req, res, urlPath, hasQuery) {
-    if (bundle.authEnabled || hasQuery || urlPath !== "/lib.js") return false;
+  async function tryServeLibJs(req, res, urlPath, versionQuery) {
+    if (bundle.authEnabled || urlPath !== "/lib.js") return false;
+    if (versionQuery && versionQuery.kind === "other") return false;
     const entry = libCacheEntry || await prewarmLibJs();
     if (!entry) return false;
 
-    if (matchesIfNoneMatch(req.headers["if-none-match"], entry.etag)) {
+    let effectiveCacheControl = entry.cacheControl;
+    if (versionQuery && versionQuery.kind === "hash10") {
+      effectiveCacheControl = versionQuery.hash === bundle.libVersionTag
+        ? "public, max-age=31536000, immutable"
+        : "no-store";
+    }
+
+    if (effectiveCacheControl !== "no-store" && matchesIfNoneMatch(req.headers["if-none-match"], entry.etag)) {
       res.writeHead(304, {
         ETag: entry.etag,
-        "Cache-Control": entry.cacheControl,
+        "Cache-Control": effectiveCacheControl,
         Vary: "Accept-Encoding",
         "X-Nora-Edge": "lib-cache",
       });
@@ -2093,7 +2445,7 @@ export function createEdgeProxyServer({
     const headers = {
       "Content-Type": entry.contentType,
       "Content-Length": String(chosen.body.length),
-      "Cache-Control": entry.cacheControl,
+      "Cache-Control": effectiveCacheControl,
       ETag: entry.etag,
       Vary: "Accept-Encoding",
       "X-Content-Type-Options": "nosniff",
@@ -2153,7 +2505,7 @@ export function createEdgeProxyServer({
     return null;
   }
 
-  async function tryServeThirdPartyExtStatic(req, res, urlPath) {
+  async function tryServeThirdPartyExtStatic(req, res, urlPath, versionQuery) {
     if (bundle.authEnabled || !urlPath.startsWith(THIRD_PARTY_EXT_PREFIX)) return false;
     if (urlPath.toLowerCase().endsWith("/manifest.json")) return false;
 
@@ -2187,7 +2539,7 @@ export function createEdgeProxyServer({
     if (!resolved) return false;
     const { realFile, stat } = resolved;
 
-    const cacheControl = "public, max-age=60, stale-while-revalidate=600";
+    const baseCacheControl = "public, max-age=60, stale-while-revalidate=600";
     let entry = extStaticCache.get(realFile);
     if (!entry || entry.size !== stat.size || entry.mtimeMs !== stat.mtimeMs) {
       let raw;
@@ -2197,13 +2549,15 @@ export function createEdgeProxyServer({
         return false;
       }
       if (raw.length > MAX_SINGLE_CACHE_FILE_BYTES) return false;
+      const hash10 = hash10Sha256(raw);
       const variants = precompress(raw, COMPRESSIBLE_EXTS.has(ext));
       const etag = `"${bundle.stVersion}-ext-${stat.size}-${Math.trunc(stat.mtimeMs)}"`;
       const entryCost = raw.length + (variants.br?.length || 0) + (variants.gzip?.length || 0);
       const nextEntry = {
         etag,
+        hash10,
         contentType,
-        cacheControl,
+        cacheControl: baseCacheControl,
         size: stat.size,
         mtimeMs: stat.mtimeMs,
         variants,
@@ -2227,10 +2581,17 @@ export function createEdgeProxyServer({
       entry = nextEntry;
     }
 
-    if (matchesIfNoneMatch(req.headers["if-none-match"], entry.etag)) {
+    let effectiveCacheControl = entry.cacheControl;
+    if (versionQuery && versionQuery.kind === "hash10") {
+      effectiveCacheControl = versionQuery.hash === entry.hash10
+        ? "public, max-age=31536000, immutable"
+        : "no-store";
+    }
+
+    if (effectiveCacheControl !== "no-store" && matchesIfNoneMatch(req.headers["if-none-match"], entry.etag)) {
       res.writeHead(304, {
         ETag: entry.etag,
-        "Cache-Control": entry.cacheControl,
+        "Cache-Control": effectiveCacheControl,
         Vary: "Accept-Encoding",
         "X-Nora-Edge": "ext-cache",
       });
@@ -2242,7 +2603,7 @@ export function createEdgeProxyServer({
     const headers = {
       "Content-Type": entry.contentType,
       "Content-Length": String(chosen.body.length),
-      "Cache-Control": entry.cacheControl,
+      "Cache-Control": effectiveCacheControl,
       ETag: entry.etag,
       Vary: "Accept-Encoding",
       "X-Content-Type-Options": "nosniff",
@@ -2615,8 +2976,8 @@ export function createEdgeProxyServer({
           return;
         }
 
-        // 1d. Serve versioned static-asset Service Worker at root scope (only when auth is disabled)
-        if (!bundle.authEnabled && urlPath === bundle.swPath && bundle.swVariants) {
+        // 1d. Serve fingerprinted static-asset Service Worker at root scope (with legacy /nora-edge-sw.js alias)
+        if (!bundle.authEnabled && (urlPath === bundle.swPath || urlPath === LEGACY_SW_PATH) && bundle.swVariants) {
           const chosen = selectEncoding(req.headers["accept-encoding"], bundle.swVariants);
           const headers = {
             "Content-Type": "application/javascript; charset=utf-8",
@@ -2668,7 +3029,7 @@ export function createEdgeProxyServer({
         // Ignore query strings on `/` because ST always sends public/index.html
         // while mobile / Liveware wrappers often append query params.
         if (!bundle.authEnabled && (urlPath === "/" || urlPath === "/index.html")) {
-          const chosen = selectEncoding(req.headers["accept-encoding"], bundle.htmlVariants);
+          const chosen = selectEncoding(req.headers["accept-encoding"], getRootHtmlVariants());
           const cookies = parseCookies(req.headers.cookie);
           const prevVer = cookies.nora_st_ver;
           const headers = {
@@ -2709,18 +3070,20 @@ export function createEdgeProxyServer({
           return;
         }
 
+        const versionQuery = parseVersionQuery(parsed.search);
+
         // 3. Serve tiered ST core static assets from RAM cache
-        if (await tryServeCoreStatic(req, res, urlPath)) {
+        if (await tryServeCoreStatic(req, res, urlPath, versionQuery)) {
           return;
         }
 
         // 3b. Serve webpack-compiled /lib.js from single-flight precompressed RAM cache
-        if (await tryServeLibJs(req, res, urlPath, Boolean(parsed.search))) {
+        if (await tryServeLibJs(req, res, urlPath, versionQuery)) {
           return;
         }
 
         // 3c. Serve third-party extension non-manifest static assets with mtime-fingerprinted RAM cache
-        if (await tryServeThirdPartyExtStatic(req, res, urlPath)) {
+        if (await tryServeThirdPartyExtStatic(req, res, urlPath, versionQuery)) {
           return;
         }
       }
