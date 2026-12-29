@@ -472,8 +472,10 @@ def merge_hermes_context_hygiene(
     skills["creation_nudge_interval"] = MANAGED_SKILLS_CREATION_NUDGE_INTERVAL
     _merge_unique_list(skills, "disabled", MANAGED_DISABLED_SKILLS)
 
-    # 3. Memory convergence: enable USER.md profile; disable redundant holographic only when facts == 0
+    # 3. Memory convergence: disable MEMORY.md background-review channel while keeping USER.md profile;
+    #    disable redundant holographic only when facts == 0 (never delete user files on disk).
     memory = _ensure_mapping(merged, "memory")
+    memory["memory_enabled"] = False
     memory["user_profile_enabled"] = True
     current_provider = memory.get("provider")
     provider_norm = (
@@ -536,6 +538,7 @@ def merge_hermes_context_hygiene(
         web_backend_action = "defaulted-keyless-exa"
 
     report = {
+        "memoryEnabled": False,
         "holographicFacts": facts,
         "holographicAction": holographic_action,
         "voiceEchoPlugin": voice_echo_status,

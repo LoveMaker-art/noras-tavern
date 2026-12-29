@@ -436,6 +436,17 @@ document.addEventListener("visibilitychange",function(){
 });
 window.addEventListener("focus",function(){checkRev(false);});
 window.addEventListener("pageshow",function(){checkRev(false);});
+if(document.documentElement&&typeof document.documentElement.addEventListener==="function"){
+  document.documentElement.addEventListener("pointerenter",function(ev){
+    if(!ev||ev.pointerType!=="touch")checkRev(false);
+  });
+}
+var lastPointerAt=Date.now();
+document.addEventListener("pointerdown",function(){
+  var now=Date.now(),gap=now-lastPointerAt;
+  lastPointerAt=now;
+  if(gap>=8000)checkRev(false);
+},{passive:true});
 if(baselineRev===null){
   checkRev(true);
 }
@@ -452,7 +463,49 @@ var bootCache={},bootExp=Date.now()+120000,bootActive=true;
 var bootHints=["首次进馆正在缓存界面组件，完成后下次打开即秒进…","酒馆位于海外云端，国内直连较慢时，建议开启魔法后刷新"];
 var packPath=${packLiteral},cacheTag=${tagLiteral},packFiles=null,packMeta=null,packP=null,packHits=0,extPreloadsAdded=false,dclFired=false,preloadedSet={};
 var swInfo={supported:Boolean(navigator&&navigator.serviceWorker),controlled:Boolean(navigator&&navigator.serviceWorker&&navigator.serviceWorker.controller),registered:false,err:null};
-var READ_ONLY_POSTS={"/api/settings/get":1,"/api/secrets/read":1,"/api/characters/all":1,"/api/groups/all":1,"/api/backgrounds/all":1,"/api/backgrounds/folders":1,"/api/image-metadata/all":1,"/api/avatars/get":1,"/api/sd/comfy/workflows":1,"/api/speech/elevenlabs/voices":1,"/api/characters/get":1,"/api/chats/get":1,"/api/worldinfo/get":1,"/api/quick-replies/save":1,"/_liveware/usage":1,"/cdn-cgi/rum":1};
+var READ_ONLY_POSTS={"/api/settings/get":1,"/api/secrets/read":1,"/api/characters/all":1,"/api/groups/all":1,"/api/backgrounds/all":1,"/api/backgrounds/folders":1,"/api/image-metadata/all":1,"/api/avatars/get":1,"/api/sd/comfy/workflows":1,"/api/speech/elevenlabs/voices":1,"/api/characters/get":1,"/api/chats/get":1,"/api/worldinfo/get":1,"/api/quick-replies/save":1,"/api/tokenizers/openai/count":1,"/_liveware/usage":1,"/cdn-cgi/rum":1};
+var utf8Enc=typeof TextEncoder==="function"?new TextEncoder():null;
+function utf8ByteLen(s){
+  if(!s)return 0;
+  if(utf8Enc)return utf8Enc.encode(s).length;
+  var b=0;
+  for(var i=0;i<s.length;i++){
+    var c=s.charCodeAt(i);
+    if(c<0x80)b+=1;
+    else if(c<0x800)b+=2;
+    else if(c>=0xd800&&c<=0xdbff&&i+1<s.length){var n=s.charCodeAt(i+1);if(n>=0xdc00&&n<=0xdfff){b+=4;i++;continue;}b+=3;}
+    else b+=3;
+  }
+  return b;
+}
+function msgUtf8Bytes(val,depth){
+  if(val===null||val===undefined||depth>8)return 0;
+  if(typeof val==="string")return utf8ByteLen(val);
+  if(Array.isArray(val)){var as=0;for(var i=0;i<val.length;i++)as+=msgUtf8Bytes(val[i],depth+1);return as;}
+  if(typeof val==="object"){var os=0;for(var k in val){if(Object.prototype.hasOwnProperty.call(val,k))os+=msgUtf8Bytes(val[k],depth+1);}return os;}
+  return 0;
+}
+function isExactRemoteTokenizer(){
+  try{if(new URLSearchParams((location&&location.search)||"").get("exactTokenizer")==="1")return true;}catch(e){}
+  try{if(typeof localStorage!=="undefined"&&localStorage&&typeof localStorage.getItem==="function"&&localStorage.getItem("nora_exact_remote_tokenizer")==="1")return true;}catch(e){}
+  return false;
+}
+function estimateOpenAiTokenCount(urlStr,rawBody){
+  if(typeof rawBody!=="string"||!rawBody.trim())return null;
+  var parsed;try{parsed=JSON.parse(rawBody);}catch(e){return null;}
+  var list=null;
+  if(Array.isArray(parsed))list=parsed;
+  else if(parsed&&typeof parsed==="object")list=[parsed];
+  else return null;
+  for(var i=0;i<list.length;i++){if(!list[i]||typeof list[i]!=="object"||Array.isArray(list[i]))return null;}
+  if(list.length===0)return 0;
+  var modelStr="";
+  try{modelStr=String(new URL(urlStr,location.href).searchParams.get("model")||"").toLowerCase();}catch(e){}
+  var overhead=modelStr.indexOf("claude")>=0?1:3;
+  var total=0;
+  for(var j=0;j<list.length;j++)total+=Math.ceil(msgUtf8Bytes(list[j],0)/3.35)+overhead;
+  return total;
+}
 function r(n){return typeof n==="number"&&isFinite(n)?Math.round(n):null;}
 function recErr(kind,msg,src){if(errs.length>=10)return;errs.push({k:kind,m:String(msg||"").slice(0,220),s:String(src||"").slice(0,120),t:r(performance.now())});}
 try{window.addEventListener("error",function(ev){recErr("err",ev&&(ev.message||(ev.error&&ev.error.message)),ev&&ev.filename);});window.addEventListener("unhandledrejection",function(ev){var reason=ev&&ev.reason;recErr("rej",(reason&&reason.message)||String(reason||""),"");});}catch(e){}
@@ -568,6 +621,12 @@ try{if(typeof ofetch==="function"){window.fetch=function(inp,init){
   var u=typeof inp==="string"?inp:(inp&&inp.url)||"";var cp=cleanPath(u);
   if(cp==="/__nora_edge/telemetry"||cp==="/__nora_edge/rev")return ofetch.apply(this,arguments);
   var m=String((init&&init.method)||(inp&&inp.method)||"GET").toUpperCase();
+  if(m==="POST"&&cp==="/api/tokenizers/openai/count"&&!isExactRemoteTokenizer()){
+    var est=estimateOpenAiTokenCount(u,init&&init.body);
+    if(est!==null){
+      return Promise.resolve(new Response(JSON.stringify({token_count:est}),{status:200,headers:{"Content-Type":"application/json; charset=utf-8","X-Nora-Edge-Local-Tokenizer":"1"}}));
+    }
+  }
   if(bootActive&&m!=="GET"&&cp.indexOf("/api/")===0&&!READ_ONLY_POSTS[cp]){if(cp==="/api/settings/save"){delete bootCache[cacheKey("POST","/api/settings/get","")];}else{clearBootCache();}}
   if(m==="GET"&&!hasQueryStr(u)&&isPackEligible(cp)){
     if(packFiles!==null){
@@ -616,20 +675,30 @@ try{if(typeof ofetch==="function"){window.fetch=function(inp,init){
   var st=performance.now(),id=cp+"#"+apis.length;inflight[id]={p:cp,m:m,s:r(st)};
   return ofetch.apply(this,arguments).then(function(res){delete inflight[id];if(apis.length<120)apis.push({p:cp,m:m,st:res.status,s:r(st),d:r(performance.now()-st),sz:Number(res.headers&&res.headers.get("content-length"))||null});return res;},function(err){delete inflight[id];if(apis.length<120)apis.push({p:cp,m:m,st:0,s:r(st),d:r(performance.now()-st),err:1});throw err;});
 };}}catch(e){}
-function applyXhrProps(xhr,text,ct,urlPath){
+function applyXhrProps(xhr,text,ct,urlPath,markerHdr){
+  var hdr=markerHdr||"x-nora-edge-pack";
   var respVal=text;if(xhr.responseType==="json"){try{respVal=JSON.parse(text);}catch(e){}}
   var props={readyState:4,status:200,statusText:"OK",responseText:text,response:respVal,responseURL:location.origin+urlPath};
   for(var k in props){try{Object.defineProperty(xhr,k,{configurable:true,value:props[k]});}catch(e){}}
-  xhr.getResponseHeader=function(name){var n=String(name||"").toLowerCase();if(n==="content-type")return ct;if(n==="x-nora-edge-pack")return "1";return null;};
-  xhr.getAllResponseHeaders=function(){return "content-type: "+ct+"\\r\\nx-nora-edge-pack: 1\\r\\n";};
+  xhr.getResponseHeader=function(name){var n=String(name||"").toLowerCase();if(n==="content-type")return ct;if(n===hdr)return "1";return null;};
+  xhr.getAllResponseHeaders=function(){return "content-type: "+ct+"\\r\\n"+hdr+": 1\\r\\n";};
 }
 function fireXhrEvents(xhr){
   try{xhr.dispatchEvent(new Event("readystatechange"));}catch(e){try{if(typeof xhr.onreadystatechange==="function")xhr.onreadystatechange();}catch(e2){}}
   try{xhr.dispatchEvent(new Event("load"));}catch(e){try{if(typeof xhr.onload==="function")xhr.onload();}catch(e2){}}
   try{xhr.dispatchEvent(new Event("loadend"));}catch(e){try{if(typeof xhr.onloadend==="function")xhr.onloadend();}catch(e2){}}
 }
-try{var xo=XMLHttpRequest.prototype.open,xs=XMLHttpRequest.prototype.send;XMLHttpRequest.prototype.open=function(m,u,asyncFlag){this.__ne={m:String(m||"GET").toUpperCase(),p:cleanPath(u),async:asyncFlag!==false,hasQ:hasQueryStr(u)};return xo.apply(this,arguments);};XMLHttpRequest.prototype.send=function(){
+try{var xo=XMLHttpRequest.prototype.open,xs=XMLHttpRequest.prototype.send;XMLHttpRequest.prototype.open=function(m,u,asyncFlag){this.__ne={m:String(m||"GET").toUpperCase(),u:String(u||""),p:cleanPath(u),async:asyncFlag!==false,hasQ:hasQueryStr(u)};return xo.apply(this,arguments);};XMLHttpRequest.prototype.send=function(body){
   var meta=this.__ne;
+  if(meta&&meta.m==="POST"&&meta.p==="/api/tokenizers/openai/count"&&!isExactRemoteTokenizer()){
+    var estX=estimateOpenAiTokenCount(meta.u,body);
+    if(estX!==null){
+      var xhrT=this,txtT=JSON.stringify({token_count:estX}),ctT="application/json; charset=utf-8";
+      if(!meta.async){applyXhrProps(xhrT,txtT,ctT,meta.p,"x-nora-edge-local-tokenizer");fireXhrEvents(xhrT);return;}
+      Promise.resolve().then(function(){applyXhrProps(xhrT,txtT,ctT,meta.p,"x-nora-edge-local-tokenizer");fireXhrEvents(xhrT);});
+      return;
+    }
+  }
   if(meta&&meta.m==="GET"&&!meta.hasQ&&isPackEligible(meta.p)){
     var xhr=this;
     if(packFiles!==null){
