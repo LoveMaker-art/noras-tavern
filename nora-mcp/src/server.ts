@@ -15,6 +15,7 @@ import { StExtensionPersonaPlane } from "./st/extension-persona-plane.js";
 import { fetchPublicCardToStaging, searchPublicCards } from "./st/external-cards.js";
 import { StInspectionPlane } from "./st/inspection-plane.js";
 import { verifyVanillaStInstance } from "./st/instance-verify.js";
+import { StLedgerPlane } from "./st/ledger-plane.js";
 import { readVanillaStLogs } from "./st/logs-reader.js";
 import { readSoulFile, updateSoulFile } from "./st/persona-soul.js";
 import { buildPlaySnapshot } from "./st/play-snapshot.js";
@@ -45,6 +46,7 @@ const presetsRegexQr = new StPresetsRegexQrPlane(config, http);
 const extPersona = new StExtensionPersonaPlane(config, http);
 const chatGroupBgConn = new StChatGroupBgConnPlane(config, http);
 const advancedModules = new StAdvancedModulesPlane(config, http);
+const ledgerPlane = new StLedgerPlane(config, http);
 const nora = new NoraControlPlane(config, http);
 const mcp = new McpServer({
   name: "st-mcp",
@@ -1815,6 +1817,41 @@ server.tool(
     confirm: z.boolean().optional(),
   },
   async (request) => textResult(await advancedModules.manageAdvancedUi(request)),
+);
+
+server.tool(
+  "st.ledger.read",
+  "Read Nora Story Ledger chapters & threads; {characterAvatar?,chatFile?}. Zero LLM calls and bounded folding.",
+  {
+    characterAvatar: z.string().min(1).max(200).optional().describe("Character avatar filename or display name; omit to auto-pick active/recent character."),
+    chatFile: z.string().min(1).max(260).optional().describe("Optional chat filename (with or without .jsonl); omit for latest chat."),
+    maxChars: z.number().int().min(1000).max(24000).optional().describe("Output character budget for bounded folding (default 10000, max 24000)."),
+  },
+  async (request) => textResult(await ledgerPlane.readLedger(request)),
+);
+
+server.tool(
+  "st.ledger.manage",
+  "Manage Nora Story Ledger switches, model routing, status, or rebuild.",
+  {
+    action: z.enum(["status", "set_enabled", "configure_model", "rebuild"]).describe("Operation: 'status' (read-only), 'set_enabled', 'configure_model', or 'rebuild'."),
+    enabled: z.boolean().optional().describe("Target enabled state for action='set_enabled' (global or per-character)."),
+    characterAvatar: z.string().min(1).max(200).optional().describe("Optional character avatar/name for per-card set_enabled or rebuild."),
+    chatFile: z.string().min(1).max(260).optional().describe("Optional chat filename for action='rebuild' (defaults to latest active chat)."),
+    mode: z.enum(["follow_main", "profile", "custom"]).optional().describe("Background summarizer routing mode for action='configure_model'."),
+    profileId: z.string().min(1).max(200).optional().describe("Saved ST Connection Manager profile ID for mode='profile'."),
+    profileName: z.string().min(1).max(200).optional().describe("Saved ST Connection Manager profile name for mode='profile'."),
+    customSource: z.string().min(1).max(80).optional().describe("Provider source (e.g. 'custom', 'openai') or $NORA_ACTIVE_API_SOURCE / $NORA_PROFILE_API_SOURCE:<id>."),
+    customUrl: z.string().min(1).max(500).optional().describe("Custom endpoint URL or $NORA_ACTIVE_API_URL / $NORA_PROFILE_API_URL:<id> placeholder."),
+    customModel: z.string().min(1).max(200).optional().describe("Custom model ID or $NORA_ACTIVE_API_MODEL / $NORA_PROFILE_API_MODEL:<id> placeholder."),
+    apiKey: z.string().min(1).max(1000).optional().describe("API key placeholder ($NORA_ACTIVE_API_KEY / $NORA_PROFILE_API_KEY:<id>) or plaintext key (requires allowSecretWrite:true)."),
+    allowSecretWrite: z.boolean().optional().describe("Explicit opt-in required to write a plaintext custom apiKey into 0o600 secrets.json."),
+    keepRecentTurns: z.number().int().min(2).max(50).optional().describe("Turns kept verbatim at chat tail (default 10)."),
+    chunkTurns: z.number().int().min(2).max(32).optional().describe("Turns per L1 chapter chunk (default 8)."),
+    l2MergeChunks: z.number().int().min(2).max(24).optional().describe("L1 chapters merged into one L2 volume (default 6)."),
+    confirm: z.boolean().optional(),
+  },
+  async (request) => textResult(await ledgerPlane.manageLedger(request)),
 );
 
 const transport = new StdioServerTransport();

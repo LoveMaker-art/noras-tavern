@@ -25,6 +25,7 @@ export const READ_TOOLS = new Set([
   "st.connection.get",
   "st.chat.read_recent",
   "st.chat.search",
+  "st.ledger.read",
   "st.appearance.get",
   "st.extension.registry",
   "st.regex.registry",
@@ -37,6 +38,7 @@ export const MIXED_READ_WRITE_TOOLS = new Set([
   "st.worldbook.settings",
   "st.chat.authors_note",
   "st.chat.manage",
+  "st.ledger.manage",
   "st.group.manage",
   "st.theme.manage",
   "st.background.manage",
@@ -103,6 +105,7 @@ function isReadOnlySubAction(name: string, args: Record<string, unknown>): boole
     || (name === "st.worldbook.settings" && (action === "get" || action === "mvu_settings" || action === "mvu_entries"))
     || (name === "st.chat.authors_note" && action === "get")
     || (name === "st.chat.manage" && (action === "recent" || action === "bookmarks_list"))
+    || (name === "st.ledger.manage" && action === "status")
     || (name === "st.group.manage" && action === "list")
     || (name === "st.theme.manage" && (action === "list" || action === "get"))
     || (name === "st.background.manage" && (action === "list" || action === "list_folders"))

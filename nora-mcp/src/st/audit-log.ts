@@ -76,6 +76,8 @@ const AUDITED_TOOLS = new Set([
   "st.chat.search",
   "st.chat.authors_note",
   "st.chat.manage",
+  "st.ledger.read",
+  "st.ledger.manage",
   "st.group.manage",
   "st.appearance.get",
   "st.appearance.update",

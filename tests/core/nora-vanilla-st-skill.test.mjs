@@ -31,7 +31,7 @@ function extractFirstSentence(description) {
   return match ? match[0] : description;
 }
 
-const EXPECTED_53_TOOLS = [
+const EXPECTED_55_TOOLS = [
   'nora.persona.soul',
   'nora.status',
   'nora.telemetry.manage',
@@ -61,6 +61,8 @@ const EXPECTED_53_TOOLS = [
   'st.extension.registry',
   'st.gallery.manage',
   'st.group.manage',
+  'st.ledger.manage',
+  'st.ledger.read',
   'st.logs.read',
   'st.play.snapshot',
   'st.preset.inspect',
@@ -97,6 +99,7 @@ const INLINE_SIGNATURE_TOOLS = [
   'st.preset.list',
   'st.connection.get',
   'st.chat.read_recent',
+  'st.ledger.read',
   'st.appearance.get',
   'st.extension.registry',
   'st.logs.read',
@@ -237,9 +240,9 @@ test('Gate 2: nora/ and nora-mcp/src/ contain zero 1.x legacy artifacts or iron-
 });
 
 // ---------------------------------------------------------------------------
-// Gate 3: st-mcp exact 53 orthogonal self-describing tools & passive reload pill
+// Gate 3: st-mcp exact 55 orthogonal self-describing tools & passive reload pill
 // ---------------------------------------------------------------------------
-test('Gate 3: st-mcp registers exact 53 orthogonal tools with <=80 char summaries, inline signatures, and passive edge pill', () => {
+test('Gate 3: st-mcp registers exact 55 orthogonal tools with <=80 char summaries, inline signatures, and passive edge pill', () => {
   const serverSrc = readText('nora-mcp/src/server.ts');
   assert.ok(
     serverSrc.includes('server.tool("nora.status"'),
@@ -257,11 +260,11 @@ test('Gate 3: st-mcp registers exact 53 orthogonal tools with <=80 char summarie
     registered.set(name, desc);
   }
 
-  assert.equal(registered.size, 53, `st-mcp must expose exact 53 tools, got ${registered.size}`);
+  assert.equal(registered.size, 55, `st-mcp must expose exact 55 tools, got ${registered.size}`);
   assert.deepEqual(
     [...registered.keys()].sort(),
-    [...EXPECTED_53_TOOLS].sort(),
-    'Registered tool set must match exact 53-tool orthogonal contract',
+    [...EXPECTED_55_TOOLS].sort(),
+    'Registered tool set must match exact 55-tool orthogonal contract',
   );
 
   for (const [name, desc] of registered.entries()) {

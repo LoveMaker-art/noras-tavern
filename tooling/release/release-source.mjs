@@ -28,6 +28,7 @@ export const NORA_SYSTEM_REQUIRED_FILES = [
     'app/native-extensions/JS-Slash-Runner-vanilla/manifest.json',
     'app/native-extensions/ST-Prompt-Template/manifest.json',
     'app/native-extensions/advanced-preset/manifest.json',
+    'app/native-extensions/nora-story-ledger/manifest.json',
     'ops/installer/first_install.py', 'ops/installer/nora_system.py', 'ops/installer/nora_profile.py',
     'ops/installer/templates/SOUL.md', 'ops/installer/templates/greeting.md',
     'ops/hooks/tavern-liveware-register/HOOK.yaml', 'ops/hooks/tavern-liveware-register/handler.py',

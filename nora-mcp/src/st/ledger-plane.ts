@@ -1,0 +1,922 @@
+import crypto from "node:crypto";
+import fs from "node:fs/promises";
+import path from "node:path";
+import type { NoraMcpConfig } from "../config.js";
+import { NoraRequestError } from "../errors.js";
+import { foldBoundedJson } from "./bounded-fold.js";
+import { discoverActiveCharacters } from "./chat-reader.js";
+import {
+  assertNoUnauthorizedSecrets,
+  collectCandidateSecretStrings,
+  isApiKeyPlaceholder,
+  resolveConnectionPlaceholdersInMemory,
+  resolveConnectionTargetInMemory,
+  upgradeClawlingHttpUrl,
+  validateSafeEndpointUrl,
+} from "./connection-config.js";
+import { deepRedact, redactSecrets } from "./redact.js";
+import { capturePreEditSnapshot, resolveSnapshotStateRoot } from "./snapshots.js";
+import {
+  atomicWriteTextFile,
+  type HttpSubset,
+  isRecord,
+  readStSettings,
+} from "./st-helpers.js";
+
+export const LEDGER_DIR_NAME = "nora-ledger";
+export const LEDGER_CONFIG_SCHEMA = "nora-story-ledger-config/1";
+export const LEDGER_CHAT_SCHEMA = "nora-story-ledger-chat/1";
+export const LEDGER_SECRETS_SCHEMA = "nora-story-ledger-secrets/1";
+export const SLOW_MAIN_MODEL_THRESHOLD_MS = 25_000;
+
+const DEFAULT_READ_MAX_CHARS = 10_000;
+
+export interface LedgerModelConfig {
+  mode: "follow_main" | "profile" | "custom";
+  profileId: string | null;
+  profileName: string | null;
+  customSource: string;
+  customUrl: string | null;
+  customModel: string | null;
+}
+
+export interface LedgerConfig {
+  schema: typeof LEDGER_CONFIG_SCHEMA;
+  enabled: boolean;
+  keepRecentTurns: number;
+  chunkTurns: number;
+  l2MergeChunks: number;
+  characterOverrides: Record<string, { enabled: boolean }>;
+  model: LedgerModelConfig;
+  updatedAt: string | null;
+}
+
+export interface LedgerSummary {
+  enabled: boolean;
+  coveredEndFloor: number;
+  totalFloors: number;
+  l1Count: number;
+  l2Count: number;
+  openThreadsCount: number;
+  sceneBrief: string;
+  modelMode: "follow_main" | "profile" | "custom";
+  avgLatencyMs: number | null;
+  slowMainModelHint: boolean;
+  nativeSummarizeConflict: boolean;
+}
+
+export interface LedgerReadRequest {
+  characterAvatar?: string;
+  chatFile?: string;
+  maxChars?: number;
+}
+
+export interface LedgerManageRequest {
+  action: "status" | "set_enabled" | "configure_model" | "rebuild";
+  enabled?: boolean;
+  characterAvatar?: string;
+  chatFile?: string;
+  mode?: "follow_main" | "profile" | "custom";
+  profileId?: string;
+  profileName?: string;
+  customSource?: string;
+  customUrl?: string;
+  customModel?: string;
+  apiKey?: string;
+  allowSecretWrite?: boolean;
+  keepRecentTurns?: number;
+  chunkTurns?: number;
+  l2MergeChunks?: number;
+  confirm?: boolean;
+}
+
+function stripImageExt(value: string): string {
+  return value.replace(/\.(?:png|webp|jpe?g|gif)$/i, "");
+}
+
+function clampInt(val: unknown, fallback: number, min: number, max: number): number {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.floor(n)));
+}
+
+export function sanitizeLedgerSegment(raw: string, label = "segment"): string {
+  const value = String(raw ?? "").trim();
+  if (!value || value === "." || value === ".." || value.includes("..") || /[/\\\0\r\n]/.test(value)) {
+    throw new NoraRequestError(`Unsafe ledger ${label}: path traversal or separator rejected.`, "NORA_PATH_TRAVERSAL_DENIED");
+  }
+  const stripped = value.replace(/[<>:"|?*\x00-\x1f]/g, "_").replace(/^\.+/, "");
+  if (!stripped || stripped === "." || stripped === "..") {
+    throw new NoraRequestError(`Unsafe ledger ${label}: empty after sanitization.`, "NORA_PATH_TRAVERSAL_DENIED");
+  }
+  if (stripped.length <= 120 && stripped === value) {
+    return stripped;
+  }
+  const hash = crypto.createHash("sha256").update(value, "utf8").digest("hex").slice(0, 10);
+  return `${stripped.slice(0, 96)}__${hash}`;
+}
+
+export function normalizeLedgerCharacterKey(rawCharacterId: string): string {
+  return sanitizeLedgerSegment(rawCharacterId, "characterId");
+}
+
+export function normalizeLedgerChatKey(rawChatId: string): string {
+  return sanitizeLedgerSegment(String(rawChatId ?? "").trim().replace(/\.jsonl$/i, ""), "chatId");
+}
+
+export function normalizeLedgerConfig(raw: unknown): LedgerConfig {
+  const src = isRecord(raw) ? raw : {};
+  const rawModel = isRecord(src.model) ? src.model : {};
+  const rawMode = typeof rawModel.mode === "string" ? rawModel.mode.trim().toLowerCase() : "follow_main";
+  const mode: "follow_main" | "profile" | "custom" =
+    rawMode === "profile" || rawMode === "custom" ? rawMode : "follow_main";
+
+  const overrides: Record<string, { enabled: boolean }> = {};
+  if (isRecord(src.characterOverrides)) {
+    for (const [k, v] of Object.entries(src.characterOverrides)) {
+      if (!k || k.includes("..") || /[/\\\0]/.test(k)) continue;
+      if (isRecord(v) && typeof v.enabled === "boolean") {
+        overrides[k] = { enabled: v.enabled };
+      } else if (typeof v === "boolean") {
+        overrides[k] = { enabled: v };
+      }
+    }
+  }
+
+  return {
+    schema: LEDGER_CONFIG_SCHEMA,
+    enabled: typeof src.enabled === "boolean" ? src.enabled : true,
+    keepRecentTurns: clampInt(src.keepRecentTurns, 10, 2, 50),
+    chunkTurns: clampInt(src.chunkTurns, 8, 2, 32),
+    l2MergeChunks: clampInt(src.l2MergeChunks, 6, 2, 24),
+    characterOverrides: overrides,
+    model: {
+      mode,
+      profileId: typeof rawModel.profileId === "string" && rawModel.profileId.trim() ? rawModel.profileId.trim() : null,
+      profileName: typeof rawModel.profileName === "string" && rawModel.profileName.trim() ? rawModel.profileName.trim() : null,
+      customSource: typeof rawModel.customSource === "string" && rawModel.customSource.trim()
+        ? rawModel.customSource.trim().toLowerCase()
+        : "custom",
+      customUrl: typeof rawModel.customUrl === "string" && rawModel.customUrl.trim() ? rawModel.customUrl.trim() : null,
+      customModel: typeof rawModel.customModel === "string" && rawModel.customModel.trim() ? rawModel.customModel.trim() : null,
+    },
+    updatedAt: typeof src.updatedAt === "string" ? src.updatedAt : null,
+  };
+}
+
+function isCharacterLedgerEnabled(cfg: LedgerConfig, characterId: string | null): boolean {
+  if (!cfg.enabled) return false;
+  if (!characterId) return true;
+  const raw = characterId.trim();
+  const overrides = cfg.characterOverrides || {};
+  if (Object.prototype.hasOwnProperty.call(overrides, raw)) {
+    return overrides[raw].enabled !== false;
+  }
+  try {
+    const safe = normalizeLedgerCharacterKey(raw);
+    if (Object.prototype.hasOwnProperty.call(overrides, safe)) {
+      return overrides[safe].enabled !== false;
+    }
+    const stem = stripImageExt(raw);
+    if (stem && Object.prototype.hasOwnProperty.call(overrides, stem)) {
+      return overrides[stem].enabled !== false;
+    }
+  } catch {
+    // ignore invalid key
+  }
+  return true;
+}
+
+async function assertNoSymlinkChain(rootDir: string, targetPath: string): Promise<void> {
+  const absRoot = path.resolve(rootDir);
+  const absTarget = path.resolve(targetPath);
+  if (absTarget !== absRoot && !absTarget.startsWith(absRoot + path.sep)) {
+    throw new NoraRequestError("Unsafe ledger path outside root.", "NORA_PATH_TRAVERSAL_DENIED");
+  }
+  const rootStat = await fs.lstat(absRoot).catch((e: NodeJS.ErrnoException) => (e.code === "ENOENT" ? null : Promise.reject(e)));
+  if (rootStat?.isSymbolicLink()) {
+    throw new NoraRequestError("Symlink directory is forbidden for nora-ledger.", "NORA_PATH_TRAVERSAL_DENIED");
+  }
+  const rel = path.relative(absRoot, absTarget);
+  if (!rel) return;
+  let cursor = absRoot;
+  for (const part of rel.split(path.sep)) {
+    if (!part || part === "." || part === "..") {
+      throw new NoraRequestError("Unsafe path segment in nora-ledger.", "NORA_PATH_TRAVERSAL_DENIED");
+    }
+    cursor = path.join(cursor, part);
+    const st = await fs.lstat(cursor).catch((e: NodeJS.ErrnoException) => (e.code === "ENOENT" ? null : Promise.reject(e)));
+    if (!st) break;
+    if (st.isSymbolicLink()) {
+      throw new NoraRequestError(`Symlink path is forbidden in nora-ledger: ${part}`, "NORA_PATH_TRAVERSAL_DENIED");
+    }
+  }
+}
+
+async function readLedgerJsonFile(ledgerRoot: string, filePath: string): Promise<Record<string, unknown> | null> {
+  await assertNoSymlinkChain(ledgerRoot, filePath);
+  const st = await fs.lstat(filePath).catch((e: NodeJS.ErrnoException) => (e.code === "ENOENT" ? null : Promise.reject(e)));
+  if (!st) return null;
+  if (st.isSymbolicLink() || !st.isFile()) {
+    throw new NoraRequestError("Symlink or non-file rejected in nora-ledger.", "NORA_PATH_TRAVERSAL_DENIED");
+  }
+  try {
+    const parsed = JSON.parse(await fs.readFile(filePath, "utf8"));
+    return isRecord(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+async function writeLedgerJsonFile(ledgerRoot: string, filePath: string, payload: unknown): Promise<void> {
+  await assertNoSymlinkChain(ledgerRoot, filePath);
+  await fs.mkdir(path.dirname(filePath), { recursive: true, mode: 0o700 });
+  await assertNoSymlinkChain(ledgerRoot, filePath);
+  await atomicWriteTextFile(filePath, `${JSON.stringify(payload, null, 2)}\n`, 0o600);
+}
+
+function getLedgerRoot(config: { stateRoot?: string; userDataRoot?: string }): string {
+  if (typeof config.stateRoot === "string" && config.stateRoot.trim()) {
+    return path.join(path.resolve(config.stateRoot), LEDGER_DIR_NAME);
+  }
+  if (typeof config.userDataRoot === "string" && config.userDataRoot.trim()) {
+    const resolvedUser = path.resolve(config.userDataRoot);
+    const parent = path.basename(resolvedUser) === "default-user" ? path.dirname(resolvedUser) : resolvedUser;
+    const base = path.basename(parent);
+    const inferredRoot = base === "vanilla-st" || base === "native" ? path.dirname(parent) : parent;
+    return path.join(inferredRoot, LEDGER_DIR_NAME);
+  }
+  return path.join(resolveSnapshotStateRoot(config), LEDGER_DIR_NAME);
+}
+
+export function detectNativeSummarizeConflictFromSettings(
+  settings: Record<string, unknown> | null,
+): { conflict: boolean; detail: string | null } {
+  const ext = settings && isRecord(settings.extension_settings) ? settings.extension_settings : null;
+  const mem = ext && isRecord(ext.memory) ? ext.memory : null;
+  if (!mem) return { conflict: false, detail: null };
+  const frozen = mem.memoryFrozen === true;
+  const rawInterval = Number(mem.skipWIAN ?? mem.summarizeInterval ?? mem.force ?? 0);
+  const hasCustomProvider = typeof mem.source === "string" && mem.source !== "extras" && mem.source.trim() !== "";
+  const active = !frozen && (hasCustomProvider || (mem.source === "main" && rawInterval >= 0));
+  if (active) {
+    return {
+      conflict: true,
+      detail: "检测到原版 SillyTavern 内置「总结（Summarize）」也处于开启状态，双开可能导致重复总结与额外 token 消耗。",
+    };
+  }
+  return { conflict: false, detail: null };
+}
+
+async function readLocalSettingsFallback(userDataRoot: string): Promise<Record<string, unknown> | null> {
+  try {
+    const filePath = path.join(userDataRoot, "settings.json");
+    const st = await fs.lstat(filePath);
+    if (st.isSymbolicLink() || !st.isFile()) return null;
+    const parsed = JSON.parse(await fs.readFile(filePath, "utf8"));
+    return isRecord(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+async function readStSettingsObject(
+  http: HttpSubset,
+  userDataRoot: string,
+): Promise<Record<string, unknown> | null> {
+  try {
+    const res = await readStSettings(http);
+    if (res && isRecord(res.settings)) return res.settings;
+  } catch {
+    // fallback to disk
+  }
+  return readLocalSettingsFallback(userDataRoot);
+}
+
+async function readLedgerConfigAndSecretStatus(ledgerRoot: string): Promise<{
+  config: LedgerConfig;
+  hasCustomApiKey: boolean;
+}> {
+  const rawCfg = await readLedgerJsonFile(ledgerRoot, path.join(ledgerRoot, "config.json")).catch(() => null);
+  const config = normalizeLedgerConfig(rawCfg);
+  let hasCustomApiKey = false;
+  try {
+    const rawSec = await readLedgerJsonFile(ledgerRoot, path.join(ledgerRoot, "secrets.json"));
+    hasCustomApiKey = Boolean(rawSec && typeof rawSec.customApiKey === "string" && rawSec.customApiKey.trim().length > 0);
+  } catch {
+    hasCustomApiKey = false;
+  }
+  return { config, hasCustomApiKey };
+}
+
+async function findChatLedgerState(
+  ledgerRoot: string,
+  characterAvatar: string,
+  chatFile: string | null,
+): Promise<{ chatState: Record<string, unknown> | null; resolvedChatId: string | null; storageCharKey: string }> {
+  const primaryCharKey = normalizeLedgerCharacterKey(characterAvatar);
+  const stem = stripImageExt(characterAvatar);
+  const fallbackCharKey = stem && stem !== characterAvatar ? normalizeLedgerCharacterKey(stem) : null;
+  const charKeys = fallbackCharKey ? [primaryCharKey, fallbackCharKey] : [primaryCharKey];
+
+  if (chatFile) {
+    const chatKey = normalizeLedgerChatKey(chatFile);
+    for (const cKey of charKeys) {
+      const filePath = path.join(ledgerRoot, cKey, `${chatKey}.json`);
+      const data = await readLedgerJsonFile(ledgerRoot, filePath).catch(() => null);
+      if (data) {
+        return { chatState: data, resolvedChatId: chatKey, storageCharKey: cKey };
+      }
+    }
+    return { chatState: null, resolvedChatId: chatKey, storageCharKey: primaryCharKey };
+  }
+
+  // No explicit chatFile: pick newest ledger JSON under character directory
+  let best: { data: Record<string, unknown>; chatId: string; cKey: string; mtimeMs: number } | null = null;
+  for (const cKey of charKeys) {
+    const dir = path.join(ledgerRoot, cKey);
+    const st = await fs.lstat(dir).catch(() => null);
+    if (!st || st.isSymbolicLink() || !st.isDirectory()) continue;
+    const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
+    for (const ent of entries) {
+      if (ent.isSymbolicLink() || !ent.isFile() || !ent.name.endsWith(".json") || ent.name.startsWith(".")) continue;
+      const fp = path.join(dir, ent.name);
+      const fst = await fs.lstat(fp).catch(() => null);
+      if (!fst || fst.isSymbolicLink() || !fst.isFile()) continue;
+      const data = await readLedgerJsonFile(ledgerRoot, fp).catch(() => null);
+      if (!data) continue;
+      if (!best || fst.mtimeMs > best.mtimeMs) {
+        best = { data, chatId: ent.name.slice(0, -".json".length), cKey, mtimeMs: fst.mtimeMs };
+      }
+    }
+  }
+  if (best) {
+    return { chatState: best.data, resolvedChatId: best.chatId, storageCharKey: best.cKey };
+  }
+  return { chatState: null, resolvedChatId: null, storageCharKey: primaryCharKey };
+}
+
+function buildSanitizedModelMeta(
+  rawMeta: unknown,
+  effectiveMode: "follow_main" | "profile" | "custom",
+): Record<string, unknown> {
+  const src = isRecord(rawMeta) ? rawMeta : {};
+  const avgLatencyMs = typeof src.avgLatencyMs === "number" && Number.isFinite(src.avgLatencyMs) ? Math.round(src.avgLatencyMs) : null;
+  const lastLatencyMs = typeof src.lastLatencyMs === "number" && Number.isFinite(src.lastLatencyMs) ? Math.round(src.lastLatencyMs) : null;
+  const totalCalls = typeof src.totalCalls === "number" && Number.isFinite(src.totalCalls) ? Math.max(0, Math.floor(src.totalCalls)) : 0;
+  const lastError = typeof src.lastError === "string" && src.lastError.trim()
+    ? redactSecrets(src.lastError).slice(0, 260)
+    : null;
+  const slowMainModelHint = effectiveMode === "follow_main"
+    && avgLatencyMs !== null
+    && avgLatencyMs >= SLOW_MAIN_MODEL_THRESHOLD_MS;
+
+  return {
+    mode: typeof src.mode === "string" ? src.mode : effectiveMode,
+    source: typeof src.source === "string" ? src.source : null,
+    model: typeof src.model === "string" ? src.model : null,
+    lastLatencyMs,
+    avgLatencyMs,
+    totalCalls,
+    lastError,
+    lastCompressedAt: typeof src.lastCompressedAt === "string" ? src.lastCompressedAt : null,
+    slowMainModelHint,
+  };
+}
+
+/**
+ * Lightweight zero-LLM summary attached to single-card `st.play.snapshot`.
+ */
+export async function buildLedgerSummaryForPlaySnapshot(
+  config: { stateRoot?: string; userDataRoot?: string },
+  settings: Record<string, unknown> | null,
+  characterAvatar: string,
+  chatFile: string | null,
+): Promise<LedgerSummary> {
+  const ledgerRoot = getLedgerRoot(config);
+  const { config: ledgerCfg } = await readLedgerConfigAndSecretStatus(ledgerRoot);
+  const conflict = detectNativeSummarizeConflictFromSettings(settings);
+  const { chatState } = await findChatLedgerState(ledgerRoot, characterAvatar, chatFile);
+
+  const rawLedger = chatState && isRecord(chatState.ledger) ? chatState.ledger : {};
+  const meta = buildSanitizedModelMeta(chatState?.modelMeta, ledgerCfg.model.mode);
+  const rawScene = typeof rawLedger.scene_brief === "string" ? redactSecrets(rawLedger.scene_brief).trim() : "";
+
+  return {
+    enabled: isCharacterLedgerEnabled(ledgerCfg, characterAvatar),
+    coveredEndFloor: typeof chatState?.coveredEndFloor === "number" && Number.isFinite(chatState.coveredEndFloor)
+      ? Math.max(0, Math.floor(chatState.coveredEndFloor))
+      : 0,
+    totalFloors: Array.isArray(chatState?.floorDigests) ? chatState.floorDigests.length : 0,
+    l1Count: Array.isArray(chatState?.l1) ? chatState.l1.length : 0,
+    l2Count: Array.isArray(chatState?.l2) ? chatState.l2.length : 0,
+    openThreadsCount: Array.isArray(rawLedger.open_threads) ? rawLedger.open_threads.length : 0,
+    sceneBrief: rawScene.length <= 120 ? rawScene : `${rawScene.slice(0, 119)}…`,
+    modelMode: ledgerCfg.model.mode,
+    avgLatencyMs: typeof meta.avgLatencyMs === "number" ? meta.avgLatencyMs : null,
+    slowMainModelHint: meta.slowMainModelHint === true,
+    nativeSummarizeConflict: conflict.conflict,
+  };
+}
+
+async function resolveTargetCharacterAndChat(
+  config: NoraMcpConfig,
+  http: HttpSubset,
+  requestedAvatar?: string,
+  requestedChatFile?: string,
+): Promise<{
+  characterAvatar: string | null;
+  characterName: string | null;
+  chatFile: string | null;
+  resolvedBy: "explicit" | "latest-active-chat" | "latest-character" | "none";
+}> {
+  const [activeChats, rawChars] = await Promise.all([
+    discoverActiveCharacters(config.userDataRoot).catch(() => []),
+    http.post("/api/characters/all", {}).catch(() => []),
+  ]);
+  const characters = Array.isArray(rawChars) ? rawChars.filter(isRecord) : [];
+
+  const matchChar = (query: string): Record<string, unknown> | null => {
+    const lower = query.trim().toLowerCase();
+    const stem = stripImageExt(lower);
+    return characters.find((c) => {
+      const av = typeof c.avatar === "string" ? c.avatar.trim().toLowerCase() : "";
+      const avStem = stripImageExt(av);
+      const name = typeof c.name === "string" ? c.name.trim().toLowerCase() : "";
+      const dataName = isRecord(c.data) && typeof c.data.name === "string" ? c.data.name.trim().toLowerCase() : "";
+      return av === lower || avStem === stem || name === lower || dataName === lower;
+    }) ?? null;
+  };
+
+  let characterAvatar: string | null = null;
+  let characterName: string | null = null;
+  let resolvedBy: "explicit" | "latest-active-chat" | "latest-character" | "none" = "none";
+
+  if (requestedAvatar && requestedAvatar.trim()) {
+    const q = requestedAvatar.trim();
+    const matched = matchChar(q);
+    characterAvatar = (matched && typeof matched.avatar === "string" && matched.avatar.trim()) || q;
+    characterName = (matched && typeof matched.name === "string" && matched.name.trim()) || stripImageExt(characterAvatar);
+    resolvedBy = "explicit";
+  } else if (activeChats.length > 0) {
+    const first = activeChats[0];
+    const matched = matchChar(first.characterFolder) || matchChar(first.characterName);
+    characterAvatar = (matched && typeof matched.avatar === "string" && matched.avatar.trim())
+      || `${first.characterFolder}.png`;
+    characterName = (matched && typeof matched.name === "string" && matched.name.trim()) || first.characterName;
+    resolvedBy = "latest-active-chat";
+  } else if (characters.length > 0 && typeof characters[0].avatar === "string" && characters[0].avatar.trim()) {
+    characterAvatar = characters[0].avatar.trim();
+    characterName = (typeof characters[0].name === "string" && characters[0].name.trim()) || stripImageExt(characterAvatar);
+    resolvedBy = "latest-character";
+  }
+
+  let chatFile: string | null = null;
+  if (requestedChatFile && requestedChatFile.trim()) {
+    const safeChatKey = normalizeLedgerChatKey(requestedChatFile.trim());
+    chatFile = `${safeChatKey}.jsonl`;
+  } else if (characterAvatar) {
+    const stem = stripImageExt(characterAvatar).toLowerCase();
+    const matchedActive = activeChats.find(
+      (c) => c.characterFolder.toLowerCase() === stem
+        || (characterName && c.characterFolder.toLowerCase() === characterName.toLowerCase()),
+    );
+    if (matchedActive?.latestChatFile) {
+      chatFile = matchedActive.latestChatFile;
+    }
+  }
+
+  return { characterAvatar, characterName, chatFile, resolvedBy };
+}
+
+export class StLedgerPlane {
+  constructor(
+    private readonly config: NoraMcpConfig,
+    private readonly http: HttpSubset,
+  ) {}
+
+  async readLedger(request: LedgerReadRequest = {}): Promise<Record<string, unknown>> {
+    const maxChars = clampInt(request.maxChars, DEFAULT_READ_MAX_CHARS, 1000, 24_000);
+    const ledgerRoot = getLedgerRoot(this.config);
+
+    const [settings, cfgState, target] = await Promise.all([
+      readStSettingsObject(this.http, this.config.userDataRoot),
+      readLedgerConfigAndSecretStatus(ledgerRoot),
+      resolveTargetCharacterAndChat(this.config, this.http, request.characterAvatar, request.chatFile),
+    ]);
+
+    const conflict = detectNativeSummarizeConflictFromSettings(settings);
+    const publicConfig = { ...cfgState.config, hasCustomApiKey: cfgState.hasCustomApiKey };
+
+    if (!target.characterAvatar) {
+      return {
+        ok: true,
+        readOnly: true,
+        status: "no-character",
+        characterAvatar: null,
+        characterName: null,
+        chatFile: null,
+        enabled: cfgState.config.enabled,
+        config: publicConfig,
+        nativeSummarizeConflict: conflict.conflict,
+        nativeSummarizeConflictDetail: conflict.detail,
+        coveredEndFloor: 0,
+        totalFloors: 0,
+        l2: [],
+        l1: [],
+        ledger: { scene_brief: "", facts: [], open_threads: [], resolved_threads: [] },
+        modelMeta: buildSanitizedModelMeta(null, cfgState.config.model.mode),
+      };
+    }
+
+    const { chatState, resolvedChatId } = await findChatLedgerState(
+      ledgerRoot,
+      target.characterAvatar,
+      target.chatFile,
+    );
+
+    const rawLedger = chatState && isRecord(chatState.ledger) ? chatState.ledger : {};
+    const l2 = Array.isArray(chatState?.l2)
+      ? chatState.l2.filter(isRecord).map((v) => ({
+        id: v.id ?? null,
+        volumeIndex: v.volumeIndex ?? null,
+        startFloor: v.startFloor ?? 0,
+        endFloor: v.endFloor ?? 0,
+        title: typeof v.title === "string" ? v.title : "",
+        summary: typeof v.summary === "string" ? v.summary : "",
+      }))
+      : [];
+    const l1 = Array.isArray(chatState?.l1)
+      ? chatState.l1.filter(isRecord).map((c) => ({
+        id: c.id ?? null,
+        chapterIndex: c.chapterIndex ?? null,
+        startFloor: c.startFloor ?? 0,
+        endFloor: c.endFloor ?? 0,
+        title: typeof c.title === "string" ? c.title : "",
+        summary: typeof c.summary === "string" ? c.summary : "",
+      }))
+      : [];
+
+    const rawResult = deepRedact({
+      ok: true,
+      readOnly: true,
+      status: chatState ? "ready" : "empty",
+      characterAvatar: target.characterAvatar,
+      characterName: target.characterName,
+      chatFile: target.chatFile || (resolvedChatId ? `${resolvedChatId}.jsonl` : null),
+      resolvedBy: target.resolvedBy,
+      enabled: isCharacterLedgerEnabled(cfgState.config, target.characterAvatar),
+      config: publicConfig,
+      nativeSummarizeConflict: conflict.conflict,
+      nativeSummarizeConflictDetail: conflict.detail,
+      coveredEndFloor: typeof chatState?.coveredEndFloor === "number" ? chatState.coveredEndFloor : 0,
+      totalFloors: Array.isArray(chatState?.floorDigests) ? chatState.floorDigests.length : 0,
+      inheritedFromChatId: typeof chatState?.inheritedFromChatId === "string" ? chatState.inheritedFromChatId : null,
+      l2,
+      l1,
+      ledger: {
+        scene_brief: typeof rawLedger.scene_brief === "string" ? rawLedger.scene_brief : "",
+        facts: Array.isArray(rawLedger.facts) ? rawLedger.facts.filter((x): x is string => typeof x === "string") : [],
+        open_threads: Array.isArray(rawLedger.open_threads) ? rawLedger.open_threads.filter((x): x is string => typeof x === "string") : [],
+        resolved_threads: Array.isArray(rawLedger.resolved_threads) ? rawLedger.resolved_threads.filter((x): x is string => typeof x === "string") : [],
+      },
+      modelMeta: buildSanitizedModelMeta(chatState?.modelMeta, cfgState.config.model.mode),
+      updatedAt: typeof chatState?.updatedAt === "string" ? chatState.updatedAt : null,
+    });
+
+    const folded = foldBoundedJson(rawResult, {
+      maxChars,
+      focusPaths: ["ledger", "modelMeta", "l1", "l2"],
+      alreadySanitized: false,
+    });
+
+    return {
+      ...(folded.value as Record<string, unknown>),
+      ...(folded.folded ? { truncated: true, foldedPaths: folded.foldedPaths } : {}),
+    };
+  }
+
+  async manageLedger(request: LedgerManageRequest): Promise<Record<string, unknown>> {
+    const ledgerRoot = getLedgerRoot(this.config);
+    const stateRoot = resolveSnapshotStateRoot(this.config);
+
+    if (request.action === "status") {
+      const [settings, cfgState] = await Promise.all([
+        readStSettingsObject(this.http, this.config.userDataRoot),
+        readLedgerConfigAndSecretStatus(ledgerRoot),
+      ]);
+      const conflict = detectNativeSummarizeConflictFromSettings(settings);
+      const ext = settings && isRecord(settings.extension_settings) ? settings.extension_settings : {};
+      const connMgr = isRecord(ext.connectionManager) ? ext.connectionManager : {};
+      const profiles = Array.isArray(connMgr.profiles)
+        ? connMgr.profiles.filter(isRecord).map((p) => ({
+          id: typeof p.id === "string" ? p.id : null,
+          name: typeof p.name === "string" ? p.name : null,
+          api: typeof p.api === "string" ? p.api : null,
+          model: typeof p.model === "string" ? p.model : null,
+        }))
+        : [];
+      return deepRedact({
+        ok: true,
+        action: "status",
+        config: { ...cfgState.config, hasCustomApiKey: cfgState.hasCustomApiKey },
+        nativeSummarizeConflict: conflict.conflict,
+        nativeSummarizeConflictDetail: conflict.detail,
+        availableProfiles: profiles,
+        reloadRequired: false,
+      });
+    }
+
+    if (request.action === "set_enabled") {
+      if (typeof request.enabled !== "boolean") {
+        throw new NoraRequestError("'enabled' boolean is required for action='set_enabled'.", "NORA_INVALID_ARGUMENT");
+      }
+      const cfgState = await readLedgerConfigAndSecretStatus(ledgerRoot);
+      const preEditSnapshot = await capturePreEditSnapshot({
+        stateRoot,
+        domain: "ledger",
+        targetKey: "config",
+        operation: "st.ledger.manage.set_enabled",
+        state: cfgState.config,
+      });
+
+      const next: LedgerConfig = structuredClone(cfgState.config);
+      let scope: "global" | "character" = "global";
+      let targetCharKey: string | null = null;
+
+      if (request.characterAvatar && request.characterAvatar.trim()) {
+        scope = "character";
+        const resolved = await resolveTargetCharacterAndChat(this.config, this.http, request.characterAvatar);
+        targetCharKey = resolved.characterAvatar || request.characterAvatar.trim();
+        normalizeLedgerCharacterKey(targetCharKey);
+        next.characterOverrides[targetCharKey] = { enabled: request.enabled };
+      } else {
+        next.enabled = request.enabled;
+        if (request.keepRecentTurns !== undefined) {
+          next.keepRecentTurns = clampInt(request.keepRecentTurns, next.keepRecentTurns, 2, 50);
+        }
+        if (request.chunkTurns !== undefined) {
+          next.chunkTurns = clampInt(request.chunkTurns, next.chunkTurns, 2, 32);
+        }
+        if (request.l2MergeChunks !== undefined) {
+          next.l2MergeChunks = clampInt(request.l2MergeChunks, next.l2MergeChunks, 2, 24);
+        }
+      }
+      next.updatedAt = new Date().toISOString();
+      await writeLedgerJsonFile(ledgerRoot, path.join(ledgerRoot, "config.json"), next);
+
+      return deepRedact({
+        ok: true,
+        action: "set_enabled",
+        scope,
+        ...(targetCharKey ? { characterAvatar: targetCharKey } : {}),
+        enabled: request.enabled,
+        config: { ...next, hasCustomApiKey: cfgState.hasCustomApiKey },
+        preEditSnapshot,
+        reloadRequired: true,
+      });
+    }
+
+    if (request.action === "configure_model") {
+      const mode = request.mode;
+      if (mode !== "follow_main" && mode !== "profile" && mode !== "custom") {
+        throw new NoraRequestError("'mode' must be one of 'follow_main', 'profile', or 'custom'.", "NORA_INVALID_ARGUMENT");
+      }
+
+      // Enforce unauthorized secret guard BEFORE any disk I/O
+      if (request.apiKey !== undefined) {
+        const trimmedKey = String(request.apiKey).trim();
+        if (trimmedKey && !isApiKeyPlaceholder(trimmedKey) && request.allowSecretWrite !== true) {
+          throw new NoraRequestError(
+            "Plaintext 'apiKey' is forbidden unless allowSecretWrite: true or a $NORA_ACTIVE_API_KEY / $NORA_PROFILE_API_KEY:<profile> placeholder is used.",
+            "NORA_SENSITIVE_FIELD_DENIED",
+          );
+        }
+      }
+      assertNoUnauthorizedSecrets(
+        {
+          customSource: request.customSource,
+          customUrl: request.customUrl,
+          customModel: request.customModel,
+        },
+        "configure_model",
+        { allowSecretWrite: request.allowSecretWrite === true },
+      );
+
+      const [settings, cfgState] = await Promise.all([
+        readStSettingsObject(this.http, this.config.userDataRoot),
+        readLedgerConfigAndSecretStatus(ledgerRoot),
+      ]);
+      const safeSettings = settings || {};
+      const next: LedgerConfig = structuredClone(cfgState.config);
+      let hasApiKey = cfgState.hasCustomApiKey;
+      let usedPlaceholders = false;
+      let secretToPersist: string | null = null;
+      const candidateSecrets: string[] = [];
+
+      if (mode === "follow_main") {
+        next.model = {
+          ...next.model,
+          mode: "follow_main",
+          profileId: null,
+          profileName: null,
+        };
+        hasApiKey = true;
+      } else if (mode === "profile") {
+        const ext = isRecord(safeSettings.extension_settings) ? safeSettings.extension_settings : {};
+        const connMgr = isRecord(ext.connectionManager) ? ext.connectionManager : {};
+        const profiles = Array.isArray(connMgr.profiles) ? connMgr.profiles.filter(isRecord) : [];
+        const wantId = request.profileId?.trim() || "";
+        const wantName = request.profileName?.trim() || "";
+        if (!wantId && !wantName) {
+          throw new NoraRequestError("'profileId' or 'profileName' is required for mode='profile'.", "NORA_INVALID_ARGUMENT");
+        }
+        const matched = (wantId ? profiles.find((p) => String(p.id || "").trim() === wantId) : null)
+          || (wantName ? profiles.find((p) => String(p.name || "").trim() === wantName) : null);
+        if (!matched) {
+          throw new NoraRequestError(`Saved ST connection profile not found: ${wantName || wantId}`, "NORA_NOT_FOUND");
+        }
+        const resolvedId = typeof matched.id === "string" && matched.id.trim() ? matched.id.trim() : null;
+        const resolvedName = typeof matched.name === "string" && matched.name.trim() ? matched.name.trim() : null;
+
+        // Verify in memory whether this profile has a resolvable key (zero key copying!)
+        try {
+          const targetConn = await resolveConnectionTargetInMemory(safeSettings, {
+            userDataRoot: this.config.userDataRoot,
+            stateRoot,
+            profileIdOrName: resolvedId || resolvedName || undefined,
+          });
+          hasApiKey = Boolean(targetConn.apiKey);
+          if (targetConn.apiKey) candidateSecrets.push(targetConn.apiKey);
+        } catch {
+          hasApiKey = false;
+        }
+
+        next.model = {
+          ...next.model,
+          mode: "profile",
+          profileId: resolvedId,
+          profileName: resolvedName,
+        };
+      } else {
+        // mode === "custom"
+        const rawInput: Record<string, unknown> = {};
+        if (request.customSource !== undefined) rawInput.customSource = request.customSource;
+        if (request.customUrl !== undefined) rawInput.customUrl = request.customUrl;
+        if (request.customModel !== undefined) rawInput.customModel = request.customModel;
+        if (request.apiKey !== undefined) rawInput.apiKey = request.apiKey;
+
+        const placeholderRes = await resolveConnectionPlaceholdersInMemory(rawInput, safeSettings, {
+          userDataRoot: this.config.userDataRoot,
+          stateRoot,
+        });
+        usedPlaceholders = placeholderRes.usedPlaceholders;
+        for (const s of placeholderRes.resolvedSecrets) candidateSecrets.push(s);
+
+        const resolvedObj = isRecord(placeholderRes.resolved) ? placeholderRes.resolved : {};
+        collectCandidateSecretStrings(resolvedObj, candidateSecrets);
+
+        const rawUrl = typeof resolvedObj.customUrl === "string" && resolvedObj.customUrl.trim()
+          ? upgradeClawlingHttpUrl(resolvedObj.customUrl.trim())
+          : (next.model.customUrl ? upgradeClawlingHttpUrl(next.model.customUrl) : null);
+
+        if (rawUrl) {
+          validateSafeEndpointUrl(rawUrl, { allowLoopbackForTest: true });
+        }
+
+        const customSource = typeof resolvedObj.customSource === "string" && resolvedObj.customSource.trim()
+          ? resolvedObj.customSource.trim().toLowerCase()
+          : (next.model.customSource || "custom");
+        const customModel = typeof resolvedObj.customModel === "string" && resolvedObj.customModel.trim()
+          ? resolvedObj.customModel.trim()
+          : next.model.customModel;
+
+        if (typeof resolvedObj.apiKey === "string" && resolvedObj.apiKey.trim()) {
+          secretToPersist = resolvedObj.apiKey.trim();
+          candidateSecrets.push(secretToPersist);
+          hasApiKey = true;
+        }
+
+        next.model = {
+          mode: "custom",
+          profileId: null,
+          profileName: null,
+          customSource,
+          customUrl: rawUrl,
+          customModel,
+        };
+      }
+
+      const preEditSnapshot = await capturePreEditSnapshot({
+        stateRoot,
+        domain: "ledger",
+        targetKey: "config",
+        operation: "st.ledger.manage.configure_model",
+        state: cfgState.config,
+      });
+
+      if (secretToPersist !== null) {
+        await writeLedgerJsonFile(ledgerRoot, path.join(ledgerRoot, "secrets.json"), {
+          schema: LEDGER_SECRETS_SCHEMA,
+          customApiKey: secretToPersist,
+          updatedAt: new Date().toISOString(),
+        });
+      }
+
+      next.updatedAt = new Date().toISOString();
+      await writeLedgerJsonFile(ledgerRoot, path.join(ledgerRoot, "config.json"), next);
+
+      return deepRedact({
+        ok: true,
+        action: "configure_model",
+        mode,
+        hasApiKey,
+        usedPlaceholders,
+        config: { ...next, hasCustomApiKey: secretToPersist !== null ? true : cfgState.hasCustomApiKey },
+        preEditSnapshot,
+        reloadRequired: true,
+      }, candidateSecrets);
+    }
+
+    // action === "rebuild"
+    const target = await resolveTargetCharacterAndChat(this.config, this.http, request.characterAvatar, request.chatFile);
+    if (!target.characterAvatar) {
+      throw new NoraRequestError("No active or specified character found to rebuild story ledger.", "NORA_NOT_FOUND");
+    }
+    const { chatState, resolvedChatId, storageCharKey } = await findChatLedgerState(
+      ledgerRoot,
+      target.characterAvatar,
+      target.chatFile,
+    );
+    const effectiveChatId = resolvedChatId || (target.chatFile ? normalizeLedgerChatKey(target.chatFile) : null);
+    if (!effectiveChatId) {
+      throw new NoraRequestError("No chat file found for character to rebuild story ledger.", "NORA_NOT_FOUND");
+    }
+
+    const preEditSnapshot = await capturePreEditSnapshot({
+      stateRoot,
+      domain: "ledger",
+      targetKey: `${storageCharKey}-${effectiveChatId}`,
+      operation: "st.ledger.manage.rebuild",
+      state: chatState || { empty: true },
+    });
+
+    const resetState = {
+      schema: LEDGER_CHAT_SCHEMA,
+      characterId: target.characterAvatar,
+      chatId: effectiveChatId,
+      floorDigests: [],
+      coveredEndFloor: 0,
+      nextL1Seq: 1,
+      nextL2Seq: 1,
+      l2: [],
+      l1: [],
+      archivedL1: [],
+      ledger: { scene_brief: "", facts: [], open_threads: [], resolved_threads: [] },
+      inheritedFromChatId: null,
+      modelMeta: {
+        mode: "follow_main",
+        source: null,
+        model: null,
+        lastLatencyMs: null,
+        avgLatencyMs: null,
+        totalCalls: 0,
+        lastError: null,
+        lastCompressedAt: null,
+      },
+      updatedAt: new Date().toISOString(),
+    };
+    const chatPath = path.join(ledgerRoot, storageCharKey, `${effectiveChatId}.json`);
+    await writeLedgerJsonFile(ledgerRoot, chatPath, resetState);
+
+    let edgeTriggered = false;
+    try {
+      const base = this.config.baseUrl.replace(/\/+$/, "");
+      const res = await fetch(`${base}/__nora_edge/ledger/rebuild`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Nora-Ledger": "1",
+        },
+        body: JSON.stringify({
+          characterId: target.characterAvatar,
+          chatId: effectiveChatId,
+        }),
+        signal: AbortSignal.timeout(2500),
+      });
+      edgeTriggered = res.ok;
+    } catch {
+      edgeTriggered = false;
+    }
+
+    return deepRedact({
+      ok: true,
+      action: "rebuild",
+      characterAvatar: target.characterAvatar,
+      chatFile: `${effectiveChatId}.jsonl`,
+      edgeTriggered,
+      preEditSnapshot,
+      reloadRequired: true,
+    });
+  }
+}

@@ -61,6 +61,7 @@ def build_first_install_release(release_dir: Path, *, include_vanilla_st: bool =
         "app/native-extensions/JS-Slash-Runner-vanilla/manifest.json": json.dumps({"display_name": "JS-Slash-Runner", "js": "index.js"}).encode("utf-8"),
         "app/native-extensions/ST-Prompt-Template/manifest.json": json.dumps({"display_name": "ST-Prompt-Template", "js": "index.js"}).encode("utf-8"),
         "app/native-extensions/advanced-preset/manifest.json": json.dumps({"display_name": "Advanced Preset", "js": "dist/index.js", "auto_update": False}).encode("utf-8"),
+        "app/native-extensions/nora-story-ledger/manifest.json": json.dumps({"display_name": "诺拉剧情账本", "loading_order": 50, "js": "index.js", "css": "style.css", "auto_update": False, "generate_interceptor": "noraStoryLedgerInterceptor"}).encode("utf-8"),
     }
     ops_files = {}
     for top_file in sorted((ROOT / "ops").iterdir()):
@@ -205,6 +206,7 @@ class VanillaStFirstInstallTests(unittest.TestCase):
             self.assertTrue((user_dir / "extensions/JS-Slash-Runner/manifest.json").is_file())
             self.assertTrue((user_dir / "extensions/ST-Prompt-Template/manifest.json").is_file())
             self.assertTrue((user_dir / "extensions/advanced-preset/manifest.json").is_file())
+            self.assertTrue((user_dir / "extensions/nora-story-ledger/manifest.json").is_file())
             self.assertTrue((user_dir / "themes/Nora Mobile Comfort.json").is_file())
             self.assertTrue((user_dir / "OpenAI Settings/AP · Petals Preset.json").is_file())
             self.assertFalse((user_dir / "OpenAI Settings/Nora-CN-RP-Default.json").exists())

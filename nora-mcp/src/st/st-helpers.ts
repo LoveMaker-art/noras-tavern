@@ -11,6 +11,7 @@ export type HttpSubset = Pick<NoraHttpClient, "get" | "post" | "download">;
 export const RESERVED_EXTENSION_NAMES = new Set([
   "nora-ui",
   "nora-ledger",
+  "nora-story-ledger",
   "nora-mvu",
   "nora-shell",
   "nora-character-status",

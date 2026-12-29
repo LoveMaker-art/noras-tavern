@@ -1108,3 +1108,205 @@ test("tooling/source-layout.json and release-source.mjs ship ops/scripts/nora-le
     fs.rmSync(tmpStage, { recursive: true, force: true });
   }
 });
+
+// ---------------------------------------------------------------------------
+// 8. Stage 2: app/native-extensions/nora-story-ledger/ manifest, style & ghost-window interceptor
+// ---------------------------------------------------------------------------
+test("app/native-extensions/nora-story-ledger manifest, style, and release-source registration meet Stage 2 contract", () => {
+  const extDir = path.resolve("app/native-extensions/nora-story-ledger");
+  const manifestPath = path.join(extDir, "manifest.json");
+  const indexPath = path.join(extDir, "index.js");
+  const stylePath = path.join(extDir, "style.css");
+
+  assert.equal(fs.existsSync(manifestPath), true, "nora-story-ledger/manifest.json must exist");
+  assert.equal(fs.existsSync(indexPath), true, "nora-story-ledger/index.js must exist");
+  assert.equal(fs.existsSync(stylePath), true, "nora-story-ledger/style.css must exist");
+
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+  assert.equal(manifest.loading_order, 50, "loading_order must be 50 (< Advanced Preset 100)");
+  assert.equal(manifest.auto_update, false, "auto_update must be false");
+  assert.equal(manifest.generate_interceptor, "noraStoryLedgerInterceptor");
+  assert.equal(manifest.js, "index.js");
+  assert.equal(manifest.css, "style.css");
+
+  const css = fs.readFileSync(stylePath, "utf8");
+  assert.equal(css.includes("position: fixed"), false, "style.css must have zero floating fixed overlays over chat");
+
+  assert.ok(
+    NORA_SYSTEM_REQUIRED_FILES.includes("app/native-extensions/nora-story-ledger/manifest.json"),
+    "NORA_SYSTEM_REQUIRED_FILES must include app/native-extensions/nora-story-ledger/manifest.json",
+  );
+});
+
+test("noraStoryLedgerInterceptor trims coreChat on user-turn boundaries, preserves tool_calls->tool and Advanced Preset realIndex, honors 300ms timeout, and clears on CHAT_CHANGED", async () => {
+  const mod = await import("../../app/native-extensions/nora-story-ledger/index.js");
+  assert.equal(typeof mod.createLedgerInterceptor, "function");
+  assert.equal(typeof mod.trimCoreChatGhostWindow, "function");
+  assert.equal(typeof mod.registerLedgerEvents, "function");
+
+  // 1. Happy path: 24 turns + greeting (49 floors), coveredEndFloor=24 (12 turns), keepRecentTurns=10
+  const rawChat = makeConversation(24);
+  const coreChat = rawChat.map((m) => ({ ...m }));
+  const promptCalls = [];
+  const fakeContext = {
+    characterId: 0,
+    characters: [{ avatar: "linlang.png", name: "琳琅" }],
+    groupId: null,
+    chat: rawChat,
+    getCurrentChatId: () => "story-main",
+    setExtensionPrompt: (key, value, position, depth, scan, role) => {
+      promptCalls.push({ key, value, position, depth, scan, role });
+    },
+  };
+
+  let fetchedHeaders = null;
+  let abortedFlag = false;
+  const interceptor = mod.createLedgerInterceptor({
+    getContext: () => fakeContext,
+    fetchImpl: async (url, init) => {
+      assert.equal(url, "/__nora_edge/ledger/context");
+      fetchedHeaders = init.headers;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          apply: true,
+          coveredEndFloor: 24,
+          keepRecentTurns: 10,
+          promptBlock: "<nora_story_memory>\n[当前场景]\n藏书阁夜谈\n</nora_story_memory>",
+        }),
+      };
+    },
+  });
+
+  await interceptor(coreChat, 32000, () => { abortedFlag = true; }, "normal", false);
+  assert.equal(abortedFlag, false, "interceptor must never abort normal generation");
+  assert.equal(fetchedHeaders["X-Nora-Ledger"], "1");
+
+  // Floor 0 kept + floors 25..48 kept (24 messages) => total 25 messages
+  assert.equal(coreChat[0].send_date, rawChat[0].send_date, "Floor 0 must stay preserved");
+  assert.equal(coreChat[0].name, rawChat[0].name);
+  assert.equal(coreChat[1].is_user, true, "First kept tail message must be a user turn boundary");
+  assert.equal(coreChat[1].send_date, rawChat[25].send_date, "Floors 1..24 trimmed cleanly");
+  assert.equal(coreChat.length, 25);
+
+  // Verify Advanced Preset (loading_order: 100) realIndex mapping by send_date/is_user/name stays 100% intact
+  for (const item of coreChat) {
+    const matchedIdx = rawChat.findIndex(
+      (orig) => orig.send_date === item.send_date && orig.is_user === item.is_user && orig.name === item.name,
+    );
+    assert.ok(matchedIdx >= 0, "Every remaining coreChat item must preserve send_date/is_user/name for Advanced Preset realIndex");
+  }
+
+  // Verify setExtensionPrompt("nora_story_ledger", promptBlock, IN_CHAT=1, keptTailCoreCount=24, false, SYSTEM=0)
+  const lastCall = promptCalls.at(-1);
+  assert.equal(lastCall.key, "nora_story_ledger");
+  assert.ok(lastCall.value.includes("<nora_story_memory>"));
+  assert.equal(lastCall.position, 1); // IN_CHAT
+  assert.equal(lastCall.depth, 24); // keptTailCoreCount
+  assert.equal(lastCall.scan, false);
+  assert.equal(lastCall.role, 0); // SYSTEM
+
+  // 2. tool_calls -> tool boundary protection: must NEVER split an assistant(tool_calls) from its tool response
+  const toolChat = [
+    { is_user: false, is_system: false, name: "琳琅", mes: "序章", send_date: 1000 },
+  ];
+  for (let t = 1; t <= 14; t += 1) {
+    toolChat.push({ is_user: true, is_system: false, name: "主角", mes: `第${t}轮`, send_date: 1000 + t * 100 });
+    if (t === 4) {
+      // Simulate an assistant tool_call followed by a tool message right at floor boundary
+      toolChat.push({
+        is_user: false,
+        is_system: false,
+        name: "琳琅",
+        mes: "",
+        tool_calls: [{ id: "call_1", function: { name: "roll_dice", arguments: "{}" } }],
+        send_date: 1000 + t * 100 + 10,
+      });
+      toolChat.push({
+        is_user: false,
+        is_system: false,
+        role: "tool",
+        tool_call_id: "call_1",
+        name: "tool",
+        mes: "{\"result\": 18}",
+        send_date: 1000 + t * 100 + 20,
+      });
+    } else {
+      toolChat.push({ is_user: false, is_system: false, name: "琳琅", mes: `回${t}`, send_date: 1000 + t * 100 + 10 });
+    }
+  }
+  // coveredEndFloor cuts right between assistant(tool_calls) (index 8) and tool result (index 9)!
+  const toolCore = toolChat.map((m) => ({ ...m }));
+  const trimRes = mod.trimCoreChatGhostWindow(toolCore, toolChat, 8, 8);
+  assert.equal(trimRes.trimmed, true);
+  // Ensure the assistant(tool_calls) and tool response are EITHER both dropped OR both kept together!
+  const hasCall = toolCore.some((m) => Array.isArray(m.tool_calls));
+  const hasToolResult = toolCore.some((m) => m.role === "tool");
+  assert.equal(hasCall, hasToolResult, "tool_calls and its tool result must never be split apart");
+  assert.equal(toolCore[1].is_user, true, "Cut must still land on a clean user turn boundary");
+
+  // 3. dryRun=true skips interception and never calls fetch
+  let dryFetchCalled = false;
+  const dryInterceptor = mod.createLedgerInterceptor({
+    getContext: () => fakeContext,
+    fetchImpl: async () => {
+      dryFetchCalled = true;
+      throw new Error("Should not be called on dryRun");
+    },
+  });
+  const dryCore = rawChat.map((m) => ({ ...m }));
+  await dryInterceptor(dryCore, 32000, () => {}, "normal", true);
+  assert.equal(dryFetchCalled, false);
+  assert.equal(dryCore.length, rawChat.length);
+
+  // 4. 300ms hard timeout: slow backend releases generation cleanly with zero trim & empty prompt
+  const slowPromptCalls = [];
+  const slowCore = rawChat.map((m) => ({ ...m }));
+  const slowInterceptor = mod.createLedgerInterceptor({
+    timeoutMs: 300,
+    getContext: () => ({
+      ...fakeContext,
+      setExtensionPrompt: (key, value, position, depth, scan, role) => {
+        slowPromptCalls.push({ key, value, position, depth, scan, role });
+      },
+    }),
+    fetchImpl: (_url, init) => new Promise((_resolve, reject) => {
+      init.signal.addEventListener("abort", () => {
+        const err = new Error("Aborted by 300ms timeout");
+        err.name = "AbortError";
+        reject(err);
+      });
+    }),
+  });
+  const t0 = performance.now();
+  await slowInterceptor(slowCore, 32000, () => { abortedFlag = true; }, "normal", false);
+  const elapsed = performance.now() - t0;
+  assert.ok(elapsed < 450, `300ms hard timeout must resolve promptly, took ${elapsed.toFixed(1)}ms`);
+  assert.equal(abortedFlag, false);
+  assert.equal(slowCore.length, rawChat.length, "Timeout must leave coreChat untouched");
+  assert.equal(slowPromptCalls.at(-1)?.value, "", "Timeout must clear nora_story_ledger extension prompt");
+
+  // 5. CHAT_CHANGED clears prompt immediately (prevents cross-card bleed)
+  const listeners = new Map();
+  const clearCalls = [];
+  const evContext = {
+    ...fakeContext,
+    event_types: {
+      CHAT_CHANGED: "chat_id_changed",
+      GENERATION_ENDED: "generation_ended",
+      MESSAGE_EDITED: "message_edited",
+      MESSAGE_DELETED: "message_deleted",
+      MESSAGE_SWIPED: "message_swiped",
+    },
+    eventSource: {
+      on: (ev, fn) => listeners.set(ev, fn),
+    },
+    setExtensionPrompt: (key, value) => clearCalls.push({ key, value }),
+  };
+  mod.registerLedgerEvents({ getContext: () => evContext, fetchImpl: async () => ({ ok: true, json: async () => ({ ok: true }) }) });
+  assert.equal(typeof listeners.get("chat_id_changed"), "function");
+  listeners.get("chat_id_changed")();
+  assert.deepEqual(clearCalls.at(-1), { key: "nora_story_ledger", value: "" });
+});
