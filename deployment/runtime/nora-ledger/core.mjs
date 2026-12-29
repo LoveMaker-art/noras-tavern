@@ -26,7 +26,7 @@ import {
   segmentChatIntoTurns,
   truncateBounded,
 } from "./forest.mjs";
-import { invokeModelJson, resolveModelTarget } from "./model-router.mjs";
+import { invokeModelJson, resolveModelTarget, validateHttpEndpointUrl } from "./model-router.mjs";
 import {
   createLedgerStore,
   normalizeCharacterKey,
@@ -77,13 +77,25 @@ export function detectNativeSummarizeConflict(dataRoot) {
     const st = fs.lstatSync(settingsPath);
     if (st.isSymbolicLink() || !st.isFile()) return { conflict: false, detail: null };
     const parsed = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
-    const mem = parsed?.extension_settings?.memory;
-    if (!isRecord(mem)) return { conflict: false, detail: null };
-    const frozen = mem.memoryFrozen === true;
-    const rawInterval = Number(mem.skipWIAN ?? mem.summarizeInterval ?? mem.force ?? 0);
-    const hasCustomProvider = typeof mem.source === "string" && mem.source !== "extras" && mem.source.trim() !== "";
-    // Upstream ST built-in Summarize is active when not frozen and configured with a live source / auto trigger
-    const active = !frozen && (hasCustomProvider || (mem.source === "main" && rawInterval >= 0));
+    const ext = isRecord(parsed?.extension_settings) ? parsed.extension_settings : null;
+    const disabledExts = Array.isArray(ext?.disabledExtensions) ? ext.disabledExtensions : [];
+    if (disabledExts.includes("memory")) return { conflict: false, detail: null };
+    const mem = isRecord(ext?.memory) ? ext.memory : null;
+    if (!mem) return { conflict: false, detail: null };
+    const frozen = mem.memoryFrozen === true || mem.memory_frozen === true;
+    if (frozen) return { conflict: false, detail: null };
+    const source = typeof mem.source === "string" ? mem.source.trim().toLowerCase() : "";
+    if (source !== "main" && source !== "webllm") return { conflict: false, detail: null };
+    const hasExplicitInterval =
+      mem.promptInterval !== undefined
+      || mem.wordsInterval !== undefined
+      || mem.promptForceWords !== undefined;
+    const promptInterval = mem.promptInterval !== undefined
+      ? Number(mem.promptInterval)
+      : (hasExplicitInterval ? 0 : 10);
+    const wordsInterval = Number(mem.wordsInterval ?? mem.promptForceWords ?? 0);
+    const active = (Number.isFinite(promptInterval) && promptInterval > 0)
+      || (Number.isFinite(wordsInterval) && wordsInterval > 0);
     if (active) {
       return {
         conflict: true,
@@ -452,50 +464,51 @@ export function createStoryLedgerEngine({
 
           compressedChunks += 1;
           cursor += config.chunkTurns;
+        }
 
-          // Roll over to L2 when active L1 reaches l2MergeChunks (default 6)
-          while (state.l1.length >= config.l2MergeChunks) {
-            if (isStaleOrAborted() || checkForegroundStatus().busy) {
-              return { ok: true, aborted: true, compressedChunks, mergedL2Count, coveredEndFloor: state.coveredEndFloor };
-            }
-            const batch = state.l1.slice(0, config.l2MergeChunks);
-            const volumeIndex = Number(state.nextL2Seq) || (state.l2.length + 1);
-            const lastInBatch = batch[batch.length - 1];
-
-            const l2Res = await invokeModelJson({
-              target,
-              systemPrompt: L2_SYSTEM_PROMPT,
-              userPrompt: buildL2UserPrompt({ volumeIndex, chapters: batch }),
-              signal: controller.signal,
-              fetchImpl,
-              ...(llmTimeoutMs !== undefined ? { timeoutMs: llmTimeoutMs } : {}),
-            });
-
-            if (isStaleOrAborted()) {
-              return { ok: true, aborted: true, compressedChunks, mergedL2Count };
-            }
-
-            const l2Node = {
-              id: `L2-${volumeIndex}`,
-              volumeIndex,
-              startFloor: batch[0].startFloor,
-              endFloor: lastInBatch.endFloor,
-              mergedL1Ids: batch.map((c) => c.id),
-              title: truncateBounded(l2Res.data.title || `第${volumeIndex}卷`, LEDGER_LIMITS.l2TitleMaxChars),
-              summary: truncateBounded(l2Res.data.summary || "", LEDGER_LIMITS.l2SummaryMaxChars),
-              prefixSignature: lastInBatch.prefixSignature,
-              ledgerSnapshot: structuredClone(lastInBatch.ledgerSnapshot),
-              createdAt: new Date().toISOString(),
-            };
-
-            state.l2.push(l2Node);
-            state.nextL2Seq = volumeIndex + 1;
-            state.archivedL1 = [...state.archivedL1, ...batch].slice(-LEDGER_LIMITS.maxArchivedL1);
-            state.l1 = state.l1.slice(config.l2MergeChunks);
-            updateLatencyMeta(state, target, l2Res.latencyMs);
-            store.writeChatLedger(characterId, chatId, state);
-            mergedL2Count += 1;
+        // Roll over to L2 independently when active L1 reaches l2MergeChunks (default 6),
+        // even if a previous run was preempted right after writing the 6th L1 node.
+        while (state.l1.length >= config.l2MergeChunks) {
+          if (isStaleOrAborted() || checkForegroundStatus().busy) {
+            return { ok: true, aborted: true, compressedChunks, mergedL2Count, coveredEndFloor: state.coveredEndFloor };
           }
+          const batch = state.l1.slice(0, config.l2MergeChunks);
+          const volumeIndex = Number(state.nextL2Seq) || (state.l2.length + 1);
+          const lastInBatch = batch[batch.length - 1];
+
+          const l2Res = await invokeModelJson({
+            target,
+            systemPrompt: L2_SYSTEM_PROMPT,
+            userPrompt: buildL2UserPrompt({ volumeIndex, chapters: batch }),
+            signal: controller.signal,
+            fetchImpl,
+            ...(llmTimeoutMs !== undefined ? { timeoutMs: llmTimeoutMs } : {}),
+          });
+
+          if (isStaleOrAborted()) {
+            return { ok: true, aborted: true, compressedChunks, mergedL2Count };
+          }
+
+          const l2Node = {
+            id: `L2-${volumeIndex}`,
+            volumeIndex,
+            startFloor: batch[0].startFloor,
+            endFloor: lastInBatch.endFloor,
+            mergedL1Ids: batch.map((c) => c.id),
+            title: truncateBounded(l2Res.data.title || `第${volumeIndex}卷`, LEDGER_LIMITS.l2TitleMaxChars),
+            summary: truncateBounded(l2Res.data.summary || "", LEDGER_LIMITS.l2SummaryMaxChars),
+            prefixSignature: lastInBatch.prefixSignature,
+            ledgerSnapshot: structuredClone(lastInBatch.ledgerSnapshot),
+            createdAt: new Date().toISOString(),
+          };
+
+          state.l2.push(l2Node);
+          state.nextL2Seq = volumeIndex + 1;
+          state.archivedL1 = [...state.archivedL1, ...batch].slice(-LEDGER_LIMITS.maxArchivedL1);
+          state.l1 = state.l1.slice(config.l2MergeChunks);
+          updateLatencyMeta(state, target, l2Res.latencyMs);
+          store.writeChatLedger(characterId, chatId, state);
+          mergedL2Count += 1;
         }
 
         return { ok: true, skipped: false, compressedChunks, mergedL2Count, coveredEndFloor: state.coveredEndFloor };
@@ -660,6 +673,13 @@ export function createStoryLedgerEngine({
     const cleanPatch = { ...patch };
     if (isRecord(patch.model)) {
       const nextModel = { ...patch.model };
+      if (Object.prototype.hasOwnProperty.call(nextModel, "customUrl")) {
+        if (typeof nextModel.customUrl === "string" && nextModel.customUrl.trim()) {
+          nextModel.customUrl = validateHttpEndpointUrl(nextModel.customUrl);
+        } else if (nextModel.customUrl !== null && nextModel.customUrl !== "") {
+          validateHttpEndpointUrl(nextModel.customUrl);
+        }
+      }
       if (Object.prototype.hasOwnProperty.call(nextModel, "apiKey")) {
         const rawKey = nextModel.apiKey;
         delete nextModel.apiKey;

@@ -362,13 +362,42 @@ export function extractJsonFromModelResponse(rawText) {
   throw err;
 }
 
+export function validateHttpEndpointUrl(rawUrl) {
+  const trimmed = String(rawUrl ?? "").trim();
+  if (!trimmed) {
+    const err = new Error("Endpoint URL must be a valid http:// or https:// URL");
+    err.code = "LEDGER_INVALID_URL";
+    throw err;
+  }
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    const err = new Error("Endpoint URL must be a valid http:// or https:// URL");
+    err.code = "LEDGER_INVALID_URL";
+    throw err;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    const err = new Error("Endpoint URL must use http: or https: protocol");
+    err.code = "LEDGER_INVALID_URL";
+    throw err;
+  }
+  if (parsed.username || parsed.password) {
+    const err = new Error("Endpoint URL must not contain embedded credentials");
+    err.code = "LEDGER_INVALID_URL";
+    throw err;
+  }
+  return upgradeClawlingHttpUrl(trimmed);
+}
+
 function buildCompletionRequest(target, { systemPrompt, userPrompt }) {
-  const base = String(target.url || "").replace(/\/+$/, "");
-  if (!base) {
+  const rawBase = String(target.url || "").trim();
+  if (!rawBase) {
     const err = new Error("No LLM endpoint URL configured for story ledger");
     err.code = "LEDGER_MODEL_NOT_CONFIGURED";
     throw err;
   }
+  const base = validateHttpEndpointUrl(rawBase).replace(/\/+$/, "");
   if (!target.model) {
     const err = new Error("No LLM model configured for story ledger");
     err.code = "LEDGER_MODEL_NOT_CONFIGURED";

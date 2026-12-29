@@ -18,7 +18,7 @@ import {
   reconcileForestWithDigests,
   segmentChatIntoTurns,
 } from "../../deployment/runtime/nora-ledger/forest.mjs";
-import { createStoryLedgerEngine } from "../../deployment/runtime/nora-ledger/index.mjs";
+import { createStoryLedgerEngine, detectNativeSummarizeConflict } from "../../deployment/runtime/nora-ledger/index.mjs";
 import {
   extractJsonFromModelResponse,
   resolveModelTarget,
@@ -1062,6 +1062,166 @@ test("core.mjs rebuild() aborts in-flight compression, blocks stale disk/error w
   }
 });
 
+test("core.mjs runs standalone L2 merge when 6 L1 nodes exist without new full chunk, detects ST 1.20.1 native Summarize accurately, and validates customUrl http(s) protocol", async () => {
+  const tmp = makeTempDir("nora-ledger-r2-polish-");
+  try {
+    const { dataRoot, userRoot } = createFakeStTree(tmp);
+    const settingsPath = path.join(userRoot, "settings.json");
+    fs.writeFileSync(
+      settingsPath,
+      JSON.stringify({
+        main_api: "openai",
+        oai_settings: {
+          chat_completion_source: "custom",
+          custom_url: "https://llm.example.test/v1",
+          custom_model: "fast-model",
+        },
+      }),
+    );
+    fs.writeFileSync(
+      path.join(userRoot, "secrets.json"),
+      JSON.stringify({ api_key_custom: [{ id: "k1", value: "sk-r2-polish-key", active: true }] }),
+      { mode: 0o600 },
+    );
+
+    // 1. Standalone L2 rollover: pre-seed 6 L1 nodes (coveredEndFloor = 96) with only 60 turns total
+    //    (protectedTurnStartIndex = 50 -> only 2 turns > 48 covered, < chunkTurns=8!)
+    const chat60 = makeConversation(60);
+    const digests60 = computeFloorDigests(chat60);
+    let llmCalls = 0;
+    const engine = createStoryLedgerEngine({
+      stateRoot: tmp,
+      dataRoot,
+      cooldownMs: 0,
+      fetchImpl: async (_url, init) => {
+        llmCalls += 1;
+        const body = JSON.parse(String(init.body || "{}"));
+        const sys = String(body.messages?.[0]?.content || "");
+        assert.ok(sys.includes("L2"), "Expected standalone L2 merge call, not L1");
+        return new Response(
+          JSON.stringify({
+            choices: [{ message: { content: JSON.stringify({ title: "第一卷总纲", summary: "合并6章后的总纲" }) } }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      },
+    });
+
+    const seededL1 = [];
+    for (let i = 1; i <= 6; i += 1) {
+      const startFloor = (i - 1) * 16 + 1;
+      const endFloor = i * 16;
+      const snap = { scene_brief: `场景${i}`, facts: [`事实${i}`], open_threads: [], resolved_threads: [] };
+      const prefixSig = computePrefixSignature(digests60, endFloor);
+      seededL1.push({
+        id: `L1-${i}`,
+        chapterIndex: i,
+        startFloor,
+        endFloor,
+        turnCount: 8,
+        title: `第${i}章`,
+        summary: `第${i}章摘要`,
+        prefixSignature: prefixSig,
+        ledgerSnapshot: snap,
+        createdAt: "2026-12-29T00:00:00.000Z",
+      });
+    }
+    engine.store.writeChatLedger("l2-only-char", "l2-only-chat", {
+      schema: "nora-story-ledger-chat/1",
+      characterId: "l2-only-char",
+      chatId: "l2-only-chat",
+      floorDigests: digests60,
+      coveredEndFloor: 96,
+      nextL1Seq: 7,
+      nextL2Seq: 1,
+      l2: [],
+      l1: seededL1,
+      archivedL1: [],
+      ledger: seededL1[5].ledgerSnapshot,
+      modelMeta: null,
+      updatedAt: "2026-12-29T00:00:00.000Z",
+    });
+
+    const l2Res = await engine.compressChatNow({ characterId: "l2-only-char", chatId: "l2-only-chat", chat: chat60 });
+    assert.equal(l2Res.ok, true);
+    assert.equal(l2Res.compressedChunks, 0);
+    assert.equal(l2Res.mergedL2Count, 1, "Standalone L2 merge must run when l1.length >= l2MergeChunks even with < chunkTurns new turns");
+    assert.equal(llmCalls, 1);
+    const stL2 = engine.getState({ characterId: "l2-only-char", chatId: "l2-only-chat" });
+    assert.equal(stL2.chatState.l2.length, 1);
+    assert.equal(stL2.chatState.l1.length, 0);
+
+    // 2. detectNativeSummarizeConflict ST 1.20.1 accuracy
+    const writeMemSettings = (extSettings) => {
+      fs.writeFileSync(settingsPath, JSON.stringify({ extension_settings: extSettings }));
+    };
+    writeMemSettings({ disabledExtensions: ["memory"], memory: { source: "main", memoryFrozen: false, promptInterval: 10 } });
+    assert.equal(detectNativeSummarizeConflict(dataRoot).conflict, false, "disabled memory extension must not conflict");
+
+    writeMemSettings({ disabledExtensions: [], memory: { source: "main", memory_frozen: true, promptInterval: 10 } });
+    assert.equal(detectNativeSummarizeConflict(dataRoot).conflict, false, "memory_frozen=true must not conflict");
+
+    writeMemSettings({ disabledExtensions: [], memory: { source: "main", memoryFrozen: true, promptInterval: 10 } });
+    assert.equal(detectNativeSummarizeConflict(dataRoot).conflict, false, "memoryFrozen=true must not conflict");
+
+    writeMemSettings({ disabledExtensions: [], memory: { source: "main", memoryFrozen: false, promptInterval: 0, wordsInterval: 0, SkipWIAN: true, skipWIAN: true } });
+    assert.equal(detectNativeSummarizeConflict(dataRoot).conflict, false, "promptInterval=0 & wordsInterval=0 must not conflict even when skipWIAN=true");
+
+    writeMemSettings({ disabledExtensions: [], memory: { source: "extras", memoryFrozen: false, promptInterval: 10 } });
+    assert.equal(detectNativeSummarizeConflict(dataRoot).conflict, false, "deprecated extras source must not conflict");
+
+    writeMemSettings({ disabledExtensions: [], memory: { source: "main", memoryFrozen: false, promptInterval: 10, wordsInterval: 0 } });
+    assert.equal(detectNativeSummarizeConflict(dataRoot).conflict, true, "active main + promptInterval>0 must conflict");
+
+    writeMemSettings({ disabledExtensions: [], memory: { source: "webllm", memoryFrozen: false, promptInterval: 0, wordsInterval: 500 } });
+    assert.equal(detectNativeSummarizeConflict(dataRoot).conflict, true, "active webllm + wordsInterval>0 must conflict");
+
+    // 3. customUrl http:/https: protocol validation in updateConfig and buildCompletionRequest
+    assert.throws(
+      () => engine.updateConfig({ model: { mode: "custom", customUrl: "file:///etc/passwd", customModel: "m1" } }),
+      (err) => err?.code === "LEDGER_INVALID_URL",
+    );
+    assert.throws(
+      () => engine.updateConfig({ model: { mode: "custom", customUrl: "javascript:alert(1)", customModel: "m1" } }),
+      (err) => err?.code === "LEDGER_INVALID_URL",
+    );
+    assert.throws(
+      () => engine.updateConfig({ model: { mode: "custom", customUrl: "ftp://example.com/v1", customModel: "m1" } }),
+      (err) => err?.code === "LEDGER_INVALID_URL",
+    );
+
+    // Even if disk config was tampered with a non-http(s) customUrl, compressChatNow rejects before calling fetchImpl
+    fs.writeFileSync(
+      path.join(tmp, "nora-ledger", "config.json"),
+      JSON.stringify({
+        schema: "nora-story-ledger-config/1",
+        enabled: true,
+        keepRecentTurns: 10,
+        chunkTurns: 8,
+        l2MergeChunks: 6,
+        characterOverrides: {},
+        model: { mode: "custom", customSource: "custom", customUrl: "file:///etc/passwd", customModel: "m1" },
+      }),
+    );
+    engine.store.writeSecrets({ customApiKey: "sk-custom-test" });
+    let badUrlFetchCalled = false;
+    const badUrlEngine = createStoryLedgerEngine({
+      stateRoot: tmp,
+      dataRoot,
+      cooldownMs: 0,
+      fetchImpl: async () => {
+        badUrlFetchCalled = true;
+        return new Response("{}", { status: 200 });
+      },
+    });
+    const badRes = await badUrlEngine.compressChatNow({ characterId: "bad-url-c", chatId: "bad-url-t", chat: makeConversation(18) });
+    assert.equal(badRes.ok, false);
+    assert.equal(badUrlFetchCalled, false, "buildCompletionRequest must reject non-http(s) URL before fetch");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 // ---------------------------------------------------------------------------
 // 6. st-edge-proxy.mjs: /__nora_edge/ledger/* routes, authEnabled 403, CSRF/Origin/64KB guards,
 //    SW isCacheable===false, telemetry exclusion, live foreground preemption
@@ -1197,6 +1357,18 @@ test("st-edge-proxy.mjs exposes /__nora_edge/ledger/* with CSRF/Origin/64KB/auth
     const postCfgText = postCfg.body.toString("utf8");
     assert.equal(postCfgText.includes("sk-drawer-secret-777"), false);
     assert.equal(JSON.parse(postCfgText).config.hasCustomApiKey, true);
+
+    // 4b. POST /__nora_edge/ledger/config rejects non-http(s) customUrl with 400 LEDGER_INVALID_URL
+    const badCfgUrl = await httpRequest({
+      port: edgePort,
+      method: "POST",
+      reqPath: "/__nora_edge/ledger/config",
+      headers: { "Content-Type": "application/json", "X-Nora-Ledger": "1", Origin: origin },
+      body: JSON.stringify({ model: { mode: "custom", customUrl: "ftp://bad.example/v1", customModel: "fast-1" } }),
+    });
+    assert.equal(badCfgUrl.status, 400);
+    assert.equal(badCfgUrl.headers["cache-control"], "no-store");
+    assert.equal(JSON.parse(badCfgUrl.body.toString("utf8")).error, "LEDGER_INVALID_URL");
 
     // 5. POST /__nora_edge/ledger/context works with <=64KB body
     const chat18 = makeConversation(18);

@@ -476,3 +476,62 @@ test('US-003 st.ledger.manage writes atomically with pre-write snapshots, placeh
   assert.equal(uninstallBlocked.isError, true);
   assert.equal(uninstallBlocked.data.code, 'NORA_EXTENSION_RESERVED_NAME');
 });
+
+test('US-003 detectNativeSummarizeConflictFromSettings honors ST 1.20.1 disabledExtensions, memory_frozen/memoryFrozen, source, and promptInterval/wordsInterval', async () => {
+  const { detectNativeSummarizeConflictFromSettings } = await import('../dist/st/ledger-plane.js');
+
+  assert.equal(
+    detectNativeSummarizeConflictFromSettings({
+      extension_settings: {
+        disabledExtensions: ['memory'],
+        memory: { source: 'main', memoryFrozen: false, promptInterval: 10 },
+      },
+    }).conflict,
+    false,
+  );
+  assert.equal(
+    detectNativeSummarizeConflictFromSettings({
+      extension_settings: {
+        disabledExtensions: [],
+        memory: { source: 'main', memory_frozen: true, promptInterval: 10 },
+      },
+    }).conflict,
+    false,
+  );
+  assert.equal(
+    detectNativeSummarizeConflictFromSettings({
+      extension_settings: {
+        disabledExtensions: [],
+        memory: { source: 'main', memoryFrozen: false, promptInterval: 0, wordsInterval: 0, skipWIAN: true, SkipWIAN: true },
+      },
+    }).conflict,
+    false,
+  );
+  assert.equal(
+    detectNativeSummarizeConflictFromSettings({
+      extension_settings: {
+        disabledExtensions: [],
+        memory: { source: 'extras', memoryFrozen: false, promptInterval: 10 },
+      },
+    }).conflict,
+    false,
+  );
+  assert.equal(
+    detectNativeSummarizeConflictFromSettings({
+      extension_settings: {
+        disabledExtensions: [],
+        memory: { source: 'main', memoryFrozen: false, promptInterval: 10, wordsInterval: 0 },
+      },
+    }).conflict,
+    true,
+  );
+  assert.equal(
+    detectNativeSummarizeConflictFromSettings({
+      extension_settings: {
+        disabledExtensions: [],
+        memory: { source: 'webllm', memoryFrozen: false, promptInterval: 0, wordsInterval: 500 },
+      },
+    }).conflict,
+    true,
+  );
+});

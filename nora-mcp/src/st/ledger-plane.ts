@@ -253,12 +253,24 @@ export function detectNativeSummarizeConflictFromSettings(
   settings: Record<string, unknown> | null,
 ): { conflict: boolean; detail: string | null } {
   const ext = settings && isRecord(settings.extension_settings) ? settings.extension_settings : null;
+  const disabledExts = Array.isArray(ext?.disabledExtensions) ? ext.disabledExtensions : [];
+  if (disabledExts.includes("memory")) return { conflict: false, detail: null };
   const mem = ext && isRecord(ext.memory) ? ext.memory : null;
   if (!mem) return { conflict: false, detail: null };
-  const frozen = mem.memoryFrozen === true;
-  const rawInterval = Number(mem.skipWIAN ?? mem.summarizeInterval ?? mem.force ?? 0);
-  const hasCustomProvider = typeof mem.source === "string" && mem.source !== "extras" && mem.source.trim() !== "";
-  const active = !frozen && (hasCustomProvider || (mem.source === "main" && rawInterval >= 0));
+  const frozen = mem.memoryFrozen === true || mem.memory_frozen === true;
+  if (frozen) return { conflict: false, detail: null };
+  const source = typeof mem.source === "string" ? mem.source.trim().toLowerCase() : "";
+  if (source !== "main" && source !== "webllm") return { conflict: false, detail: null };
+  const hasExplicitInterval =
+    mem.promptInterval !== undefined
+    || mem.wordsInterval !== undefined
+    || mem.promptForceWords !== undefined;
+  const promptInterval = mem.promptInterval !== undefined
+    ? Number(mem.promptInterval)
+    : (hasExplicitInterval ? 0 : 10);
+  const wordsInterval = Number(mem.wordsInterval ?? mem.promptForceWords ?? 0);
+  const active = (Number.isFinite(promptInterval) && promptInterval > 0)
+    || (Number.isFinite(wordsInterval) && wordsInterval > 0);
   if (active) {
     return {
       conflict: true,
