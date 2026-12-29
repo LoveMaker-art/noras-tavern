@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
@@ -195,7 +195,9 @@ test("createEdgeProxyServer bundles CSS, accelerates core static assets, invalid
     assert.ok(!html.includes('rel="preload" as="style" href="style.css"'));
     assert.ok(html.includes('id="nora-edge-preloader"'));
     assert.ok(html.includes('id="nora-edge-telemetry"'));
-    assert.ok(html.includes('<link rel="modulepreload" href="/scripts/utils.js">'));
+    const utilsUrl = edge.bundle.coreModuleUrlMap["/scripts/utils.js"];
+    assert.match(utilsUrl, /^\/scripts\/utils\.js\?v=[0-9a-f]{10}$/);
+    assert.ok(html.includes(`<link rel="modulepreload" href="${utilsUrl}">`));
 
     // 2. Version upgrade cookie triggers Clear-Site-Data: "cache"
     const upgradeRes = await httpRequest({
@@ -220,25 +222,79 @@ test("createEdgeProxyServer bundles CSS, accelerates core static assets, invalid
     assert.match(cssText, /\/webfonts\/NotoSans\/NotoSans\.woff2/);
     assert.match(cssText, /\.popup\{background:url\("\/img\/bg\.png"\);\}/);
 
-    // 4. Core static asset (/lib/jquery.min.js) served from RAM cache with strong Cache-Control + 304 ETag
-    const libRes = await httpRequest({ port: edgePort, reqPath: "/lib/jquery.min.js", headers: { "Accept-Encoding": "br" } });
-    assert.equal(libRes.status, 200);
-    assert.equal(libRes.headers["x-nora-edge"], "cache");
-    assert.equal(libRes.headers["cache-control"], "public, max-age=604800, immutable");
-    assert.ok(libRes.headers.etag);
-    const lib304 = await httpRequest({
-      port: edgePort,
-      reqPath: "/lib/jquery.min.js",
-      headers: { "If-None-Match": libRes.headers.etag },
-    });
-    assert.equal(lib304.status, 304);
+    // 4. Core unhashed static assets (/lib/*, /locales/*, /script.js, /style.css, /scripts/*, /css/*)
+    //    return must-revalidate + versioned strong ETag with strong/weak/multi-value 304 and stale-ETag 200;
+    //    /webfonts/* and /img/* stay 7d immutable.
+    fs.mkdirSync(path.join(stRoot, "public", "img"), { recursive: true });
+    fs.writeFileSync(path.join(stRoot, "public", "img", "noise.png"), Buffer.from("PNGDATA".repeat(120)));
+    fs.writeFileSync(path.join(stRoot, "public", "webfonts", "NotoSans", "NotoSans.woff2"), Buffer.from("WOFF2DATA".repeat(120)));
 
-    // 4b. Static locales (/locales/zh-cn.json) served from RAM cache with strong Cache-Control
+    for (const [assetPath, acceptEnc] of [
+      ["/lib/jquery.min.js", "br"],
+      ["/locales/zh-cn.json", "br"],
+      ["/script.js", "identity"],
+      ["/style.css", "br"],
+      ["/scripts/utils.js", "br"],
+      ["/css/fontawesome.min.css", "identity"],
+    ]) {
+      const res = await httpRequest({ port: edgePort, reqPath: assetPath, headers: { "Accept-Encoding": acceptEnc } });
+      assert.equal(res.status, 200, `expected 200 for ${assetPath}`);
+      assert.equal(res.headers["x-nora-edge"], "cache", `expected edge cache hit for ${assetPath}`);
+      assert.equal(
+        res.headers["cache-control"],
+        "public, max-age=0, must-revalidate",
+        `unhashed code/style/locale ${assetPath} must use must-revalidate`,
+      );
+      assert.ok(
+        res.headers.etag && res.headers.etag.startsWith('"1.20.1-') && !res.headers.etag.startsWith("W/"),
+        `${assetPath} must emit versioned strong ETag, got ${res.headers.etag}`,
+      );
+      const strong304 = await httpRequest({
+        port: edgePort,
+        reqPath: assetPath,
+        headers: { "If-None-Match": res.headers.etag },
+      });
+      assert.equal(strong304.status, 304, `${assetPath} strong If-None-Match must return 304`);
+      assert.equal(strong304.headers["cache-control"], "public, max-age=0, must-revalidate");
+      const weak304 = await httpRequest({
+        port: edgePort,
+        reqPath: assetPath,
+        headers: { "If-None-Match": `W/${res.headers.etag}` },
+      });
+      assert.equal(weak304.status, 304, `${assetPath} weak If-None-Match must return 304`);
+      const multi304 = await httpRequest({
+        port: edgePort,
+        reqPath: assetPath,
+        headers: { "If-None-Match": `"1.19.1-old-0", W/${res.headers.etag}` },
+      });
+      assert.equal(multi304.status, 304, `${assetPath} multi-value If-None-Match must return 304`);
+      const stale200 = await httpRequest({
+        port: edgePort,
+        reqPath: assetPath,
+        headers: { "If-None-Match": '"1.19.1-stale-0"', "Accept-Encoding": acceptEnc },
+      });
+      assert.equal(stale200.status, 200, `${assetPath} stale cross-version ETag must return 200`);
+    }
+
     const locRes = await httpRequest({ port: edgePort, reqPath: "/locales/zh-cn.json", headers: { "Accept-Encoding": "br" } });
-    assert.equal(locRes.status, 200);
-    assert.equal(locRes.headers["x-nora-edge"], "cache");
-    assert.equal(locRes.headers["cache-control"], "public, max-age=604800, immutable");
     assert.equal(locRes.headers["content-encoding"], "br");
+
+    for (const immutableAsset of ["/webfonts/NotoSans/NotoSans.woff2", "/img/noise.png"]) {
+      const binRes = await httpRequest({ port: edgePort, reqPath: immutableAsset });
+      assert.equal(binRes.status, 200, `expected 200 for ${immutableAsset}`);
+      assert.equal(binRes.headers["x-nora-edge"], "cache");
+      assert.equal(
+        binRes.headers["cache-control"],
+        "public, max-age=604800, immutable",
+        `binary font/icon ${immutableAsset} must preserve 7d immutable`,
+      );
+      const bin304 = await httpRequest({
+        port: edgePort,
+        reqPath: immutableAsset,
+        headers: { "If-None-Match": binRes.headers.etag },
+      });
+      assert.equal(bin304.status, 304);
+    }
 
     // 5. Dynamic / user / third-party / API requests bypass cache and proxy cleanly to upstream
     const userCss = await httpRequest({ port: edgePort, reqPath: "/css/user.css" });
@@ -368,7 +424,12 @@ test("buildEdgeBundle bundles classic lib/*.js into one immutable script, preser
     assert.ok(html.includes(`<script src="${bundle.bootLibsPath}"></script>`));
     assert.ok(!html.includes(`<script src="lib/a.js"></script>`));
     assert.ok(!html.includes(`<script src="lib/b.js"></script>`));
-    assert.ok(html.includes(`<script type="module" src="lib/mod.js"></script>`));
+    const modUrl = bundle.coreModuleUrlMap["/lib/mod.js"];
+    const scriptUrl = bundle.coreModuleUrlMap["/script.js"];
+    assert.match(modUrl, /^\/lib\/mod\.js\?v=[0-9a-f]{10}$/);
+    assert.match(scriptUrl, /^\/script\.js\?v=[0-9a-f]{10}$/);
+    assert.ok(html.includes(`<script type="module" src="${modUrl}"></script>`));
+    assert.ok(html.includes(`<script type="module" src="${scriptUrl}"></script>`));
     assert.ok(html.includes("body:has(#loader)>#preloader::before"));
     assert.ok(html.includes("body>#preloader"));
     assert.ok(html.includes("nora-st-loader-active"));
@@ -445,7 +506,7 @@ test("buildBootPack bundles templates, system extension manifests/html, and stat
     assert.equal(res.status, 200);
     assert.equal(res.headers["x-nora-edge"], "boot-pack");
     assert.equal(res.headers["content-encoding"], "gzip");
-    assert.match(res.headers["cache-control"], /immutable/);
+    assert.equal(res.headers["cache-control"], "public, max-age=31536000, immutable");
     const decoded = JSON.parse(zlib.gunzipSync(res.body).toString("utf8"));
     assert.ok(decoded.files["/scripts/templates/wandButton.html"]);
     assert.ok(decoded.extModules.includes("/scripts/extensions/memory/index.js"));
@@ -475,7 +536,7 @@ test("scanModulePreloads skips oversized files (>120KB) to avoid WebKit duplicat
     await new Promise((r) => edgeServer.listen(0, "127.0.0.1", r));
     const port = edgeServer.address().port;
 
-    const swRes = await httpRequest({ port, reqPath: "/nora-edge-sw.js", headers: { "Accept-Encoding": "gzip" } });
+    const swRes = await httpRequest({ port, reqPath: bundle.swPath, headers: { "Accept-Encoding": "gzip" } });
     assert.equal(swRes.status, 200);
     assert.equal(swRes.headers["x-nora-edge"], "sw");
     assert.equal(swRes.headers["cache-control"], "no-cache");
@@ -485,15 +546,29 @@ test("scanModulePreloads skips oversized files (>120KB) to avoid WebKit duplicat
     assert.ok(swCode.includes('"/scripts/extensions/third-party/"'));
     assert.ok(swCode.includes('"/css/user.css"'));
 
+    // Legacy /nora-edge-sw.js alias stays served identically for backward compatibility
+    const legacySwRes = await httpRequest({ port, reqPath: "/nora-edge-sw.js", headers: { "Accept-Encoding": "gzip" } });
+    assert.equal(legacySwRes.status, 200);
+    assert.equal(legacySwRes.headers["x-nora-edge"], "sw");
+    assert.equal(legacySwRes.headers["cache-control"], "no-cache");
+    assert.equal(legacySwRes.headers["service-worker-allowed"], "/");
+    assert.equal(zlib.gunzipSync(legacySwRes.body).toString("utf8"), swCode);
+
     const seedRes = await httpRequest({ port, reqPath: bundle.swSeedPath, headers: { "Accept-Encoding": "br" } });
     assert.equal(seedRes.status, 200);
     assert.equal(seedRes.headers["x-nora-edge"], "sw-seed");
     assert.equal(seedRes.headers["content-encoding"], "br");
-    assert.match(seedRes.headers["cache-control"], /immutable/);
+    assert.equal(seedRes.headers["cache-control"], "public, max-age=31536000, immutable");
     const seed = JSON.parse(zlib.brotliDecompressSync(seedRes.body).toString("utf8"));
-    assert.ok(seed.entries["/script.js"]);
+    const scriptKey = bundle.coreModuleUrlMap["/script.js"];
+    const utilsKey = bundle.coreModuleUrlMap["/scripts/utils.js"];
+    assert.match(scriptKey, /^\/script\.js\?v=[0-9a-f]{10}$/);
+    assert.match(utilsKey, /^\/scripts\/utils\.js\?v=[0-9a-f]{10}$/);
+    assert.ok(seed.entries[scriptKey]);
+    assert.equal(seed.entries["/script.js"], undefined, "core JS in sw-seed must use fingerprinted ?v=<10hex> key");
     assert.equal(seed.entries["/lib.js"], undefined, "webpack-compiled /lib.js must never be seeded from disk");
-    assert.ok(seed.entries["/scripts/utils.js"]);
+    assert.equal(seed.entries[bundle.coreModuleUrlMap["/lib.js"]], undefined, "webpack-compiled /lib.js must never be seeded from disk");
+    assert.ok(seed.entries[utilsKey]);
     assert.ok(seed.entries[bundle.bootCssPath]);
     assert.equal(seed.entries["/scripts/extensions/third-party/demo-ext/index.js"], undefined);
   } finally {
@@ -1584,7 +1659,7 @@ test("two-stage progressive boot hint: 0~3.9s silent, 4s line 1, 8s line 2 (0.82
   assert.equal(hintDirect.parentNode, earlyLoader, "hint mounts directly inside existing #loader at 4s");
 });
 
-test("/lib.js edge precompressed cache: single-flight upstream gzip decode, immutable strong ETag, 304, and passthrough on query/auth/error", async () => {
+test("/lib.js edge precompressed cache: single-flight upstream gzip decode, must-revalidate strong ETag, 304, and passthrough on query/auth/error", async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "st-edge-libcache-"));
   let libHits = 0;
   let libMode = "gzip200";
@@ -1629,7 +1704,7 @@ test("/lib.js edge precompressed cache: single-flight upstream gzip decode, immu
     assert.equal(errRes.headers["x-nora-edge"], undefined);
     const hitsBeforeCache = libHits;
 
-    // 2. Two concurrent GET /lib.js requests single-flight into 1 upstream fetch, decode gzip, and serve br + immutable strong ETag
+    // 2. Two concurrent GET /lib.js requests single-flight into 1 upstream fetch, decode gzip, and serve br + must-revalidate strong ETag
     libMode = "gzip200";
     const [r1, r2] = await Promise.all([
       httpRequest({ port, reqPath: "/lib.js", headers: { "Accept-Encoding": "br, gzip" } }),
@@ -1638,7 +1713,7 @@ test("/lib.js edge precompressed cache: single-flight upstream gzip decode, immu
     assert.equal(libHits, hitsBeforeCache + 1, "concurrent /lib.js misses must single-flight to 1 upstream fetch");
     assert.equal(r1.status, 200);
     assert.equal(r1.headers["x-nora-edge"], "lib-cache");
-    assert.equal(r1.headers["cache-control"], "public, max-age=604800, immutable");
+    assert.equal(r1.headers["cache-control"], "public, max-age=0, must-revalidate");
     assert.equal(r1.headers.vary, "Accept-Encoding");
     assert.equal(r1.headers["content-encoding"], "br");
     assert.ok(r1.headers.etag && !r1.headers.etag.startsWith("W/"), "must emit strong ETag");
@@ -1650,16 +1725,33 @@ test("/lib.js edge precompressed cache: single-flight upstream gzip decode, immu
     assert.equal(r2.headers.etag, r1.headers.etag);
     assert.equal(zlib.gunzipSync(r2.body).toString("utf8"), libSource);
 
-    // 3. HEAD & If-None-Match 304 hit memory cache without calling upstream
+    // 3. HEAD & strong/weak/multi-value If-None-Match 304 + stale ETag 200 hit memory cache without calling upstream
     const headRes = await httpRequest({ port, method: "HEAD", reqPath: "/lib.js", headers: { "Accept-Encoding": "br" } });
     assert.equal(headRes.status, 200);
     assert.equal(headRes.headers["x-nora-edge"], "lib-cache");
+    assert.equal(headRes.headers["cache-control"], "public, max-age=0, must-revalidate");
     assert.equal(headRes.body.length, 0);
 
     const res304 = await httpRequest({ port, reqPath: "/lib.js", headers: { "If-None-Match": r1.headers.etag } });
     assert.equal(res304.status, 304);
     assert.equal(res304.headers.etag, r1.headers.etag);
-    assert.equal(res304.headers["cache-control"], "public, max-age=604800, immutable");
+    assert.equal(res304.headers["cache-control"], "public, max-age=0, must-revalidate");
+
+    const weak304 = await httpRequest({ port, reqPath: "/lib.js", headers: { "If-None-Match": `W/${r1.headers.etag}` } });
+    assert.equal(weak304.status, 304);
+    const multi304 = await httpRequest({
+      port,
+      reqPath: "/lib.js",
+      headers: { "If-None-Match": `"1.19.1-lib-old", ${r1.headers.etag}` },
+    });
+    assert.equal(multi304.status, 304);
+    const stale200 = await httpRequest({
+      port,
+      reqPath: "/lib.js",
+      headers: { "If-None-Match": '"1.19.1-lib-old"', "Accept-Encoding": "br" },
+    });
+    assert.equal(stale200.status, 200);
+    assert.equal(zlib.brotliDecompressSync(stale200.body).toString("utf8"), libSource);
     assert.equal(libHits, hitsBeforeCache + 1, "cached /lib.js and 304 must never re-hit upstream");
 
     // 4. Query string bypasses lib-cache and proxies to upstream
@@ -1820,7 +1912,8 @@ test("SW registration at load+300ms sends zero SEED_STATIC, SEED_STATIC fires st
   envA.advance(1);
   await flushMicrotasks();
   assert.equal(envA.swRegisterCalls.length, 1, "SW must register 300ms after window load even before preloader hides");
-  assert.equal(envA.swRegisterCalls[0].swPath, "/nora-edge-sw.js");
+  assert.equal(envA.swRegisterCalls[0].swPath, bundle.swPath);
+  assert.match(bundle.swPath, /^\/__nora_edge\/sw\.1\.20\.1-[0-9a-f]{12}\.js$/);
   assert.equal(envA.swPostMessages.length, 0, "window.load+300ms must NEVER send SEED_STATIC while #preloader is visible");
 
   // Even after waiting 6s while #preloader is still visible, ZERO SEED_STATIC messages are posted
@@ -1860,15 +1953,19 @@ test("SW registration at load+300ms sends zero SEED_STATIC, SEED_STATIC fires st
   assert.equal(envB.swRegisterCalls.length, 1, "subsequent window load must not re-register SW");
   assert.equal(envB.swPostMessages.length, 1, "subsequent window load must not re-send SEED_STATIC");
 
-  // Case C: SW seedStaticCache skips BOTH already-cached sw-seed entries AND already-cached '/lib.js'
+  // Case C: SW seedStaticCache skips BOTH already-cached sw-seed entries AND already-cached fingerprinted '/lib.js?v=<libVersionTag>'
+  const libUrl = bundle.coreModuleUrlMap["/lib.js"];
+  const scriptUrl = bundle.coreModuleUrlMap["/script.js"];
+  const utilsUrl = bundle.coreModuleUrlMap["/scripts/utils.js"];
+  assert.match(libUrl, /^\/lib\.js\?v=[0-9a-f]{10}$/);
   async function runSwSeed({ preCachedLib, preCachedScript = false }) {
     const store = new Map();
     const putKeys = [];
     if (preCachedLib) {
-      store.set("/lib.js", { ok: true, status: 200, cached: true });
+      store.set(libUrl, { ok: true, status: 200, cached: true });
     }
     if (preCachedScript) {
-      store.set("/script.js", { ok: true, status: 200, cached: true, original: true });
+      store.set(scriptUrl, { ok: true, status: 200, cached: true, original: true });
     }
     const fetchedUrls = [];
     const listeners = new Map();
@@ -1895,8 +1992,8 @@ test("SW registration at load+300ms sends zero SEED_STATIC, SEED_STATIC fires st
             status: 200,
             json: async () => ({
               entries: {
-                "/script.js": { ct: "application/javascript", body: "console.log('seeded');" },
-                "/scripts/utils.js": { ct: "application/javascript", body: "export const ok = true;" },
+                [scriptUrl]: { ct: "application/javascript", body: "console.log('seeded');" },
+                [utilsUrl]: { ct: "application/javascript", body: "export const ok = true;" },
               },
             }),
           };
@@ -1923,16 +2020,16 @@ test("SW registration at load+300ms sends zero SEED_STATIC, SEED_STATIC fires st
 
   const preHit = await runSwSeed({ preCachedLib: true, preCachedScript: true });
   assert.ok(preHit.fetchedUrls.includes(bundle.swSeedPath));
-  assert.ok(!preHit.fetchedUrls.includes("/lib.js"), "seedStaticCache must skip duplicate fetch('/lib.js') when already cached");
-  assert.ok(!preHit.putKeys.includes("/script.js"), "seedStaticCache must skip putting entries already cached during initial boot");
-  assert.equal(preHit.store.get("/script.js").original, true, "existing cached /script.js must be preserved");
-  assert.ok(preHit.putKeys.includes("/scripts/utils.js"), "seedStaticCache must still seed uncached entries");
+  assert.ok(!preHit.fetchedUrls.includes(libUrl), "seedStaticCache must skip duplicate fetch(LIB_URL) when already cached");
+  assert.ok(!preHit.putKeys.includes(scriptUrl), "seedStaticCache must skip putting entries already cached during initial boot");
+  assert.equal(preHit.store.get(scriptUrl).original, true, "existing cached fingerprinted /script.js must be preserved");
+  assert.ok(preHit.putKeys.includes(utilsUrl), "seedStaticCache must still seed uncached fingerprinted entries");
   assert.ok(preHit.store.has("/__nora_edge/sw-seeded"));
 
   const coldMiss = await runSwSeed({ preCachedLib: false, preCachedScript: false });
-  assert.ok(coldMiss.fetchedUrls.includes("/lib.js"), "seedStaticCache must fetch '/lib.js' when not yet cached");
-  assert.ok(coldMiss.putKeys.includes("/script.js"));
-  assert.ok(coldMiss.store.has("/lib.js"));
+  assert.ok(coldMiss.fetchedUrls.includes(libUrl), "seedStaticCache must fetch fingerprinted '/lib.js?v=<libVersionTag>' when not yet cached");
+  assert.ok(coldMiss.putKeys.includes(scriptUrl));
+  assert.ok(coldMiss.store.has(libUrl));
 });
 
 test("US-001 startup background /lib.js prewarm populates RAM cache and silently degrades on failure", async () => {
@@ -2803,4 +2900,894 @@ test("US-004: browser-local POST /api/tokenizers/openai/count estimation across 
     body: JSON.stringify([{ role: "user", content: "exact" }]),
   });
   assert.equal(exactStorageEnv.upstreamFetchCalls.length, esBefore + 1, "localStorage nora_exact_remote_tokenizer=1 must bypass local estimator");
+});
+
+test("US-002: buildSwSeedPayload applies directory-tiered caps (1MiB core scripts, 250KB builtin extensions) and enforces 12MiB total raw byte budget", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "st-edge-seed-tiers-"));
+  try {
+    const { stRoot, publicRoot } = createFakeStTree(tmp, { version: "1.20.1" });
+    fs.mkdirSync(path.join(publicRoot, "scripts", "extensions", "tts", "lib"), { recursive: true });
+    fs.mkdirSync(path.join(publicRoot, "scripts", "extensions", "memory"), { recursive: true });
+
+    // Core non-extension scripts between 250KB and 1MiB (mirroring ST 1.20.1 openai/slash-commands/world-info)
+    fs.writeFileSync(path.join(publicRoot, "scripts", "openai.js"), `export const isCustomConnectionTransition = 1;\n${"a".repeat(350 * 1024)}`);
+    fs.writeFileSync(path.join(publicRoot, "scripts", "slash-commands.js"), `export const sc = 1;\n${"b".repeat(310 * 1024)}`);
+    fs.writeFileSync(path.join(publicRoot, "scripts", "world-info.js"), `export const wi = 1;\n${"c".repeat(280 * 1024)}`);
+    // Oversized core script (>1MiB) must be skipped
+    fs.writeFileSync(path.join(publicRoot, "scripts", "oversized-core.js"), "x".repeat(1024 * 1024 + 64));
+
+    // Built-in extension scripts: <=250KB included, >250KB (400KB vendor & 2.11MB kokoro) excluded
+    fs.writeFileSync(path.join(publicRoot, "scripts", "extensions", "memory", "manifest.json"), JSON.stringify({ js: "index.js" }));
+    fs.writeFileSync(path.join(publicRoot, "scripts", "extensions", "memory", "index.js"), `export const mem = 1;\n${"m".repeat(180 * 1024)}`);
+    fs.writeFileSync(path.join(publicRoot, "scripts", "extensions", "tts", "manifest.json"), JSON.stringify({ js: "index.js" }));
+    fs.writeFileSync(path.join(publicRoot, "scripts", "extensions", "tts", "index.js"), `import './lib/vendor-400k.js';\nexport const tts = 1;\n`);
+    fs.writeFileSync(path.join(publicRoot, "scripts", "extensions", "tts", "lib", "vendor-400k.js"), "v".repeat(400 * 1024));
+    fs.writeFileSync(path.join(publicRoot, "scripts", "extensions", "tts", "lib", "kokoro.web.js"), "k".repeat(2113 * 1024));
+    // Disk public/lib.js must never be seeded from disk
+    fs.writeFileSync(path.join(publicRoot, "lib.js"), "export const rawSource = true;\n");
+
+    const bundle = buildEdgeBundle(stRoot);
+    const seed = buildSwSeedPayload(bundle);
+
+    assert.ok(seed.entries[bundle.coreModuleUrlMap["/scripts/openai.js"]], "350KB core scripts/openai.js must be seeded under fingerprinted key");
+    assert.ok(seed.entries[bundle.coreModuleUrlMap["/scripts/slash-commands.js"]], "310KB core scripts/slash-commands.js must be seeded under fingerprinted key");
+    assert.ok(seed.entries[bundle.coreModuleUrlMap["/scripts/world-info.js"]], "280KB core scripts/world-info.js must be seeded under fingerprinted key");
+    assert.equal(seed.entries[bundle.coreModuleUrlMap["/scripts/oversized-core.js"]], undefined, ">1MiB core script must be excluded from sw-seed");
+    assert.ok(seed.entries[bundle.coreModuleUrlMap["/scripts/extensions/memory/index.js"]], "<=250KB builtin extension script must be seeded under fingerprinted key");
+    assert.ok(seed.entries[bundle.coreModuleUrlMap["/scripts/extensions/tts/index.js"]], "<=250KB builtin extension entry must be seeded under fingerprinted key");
+    assert.equal(seed.entries[bundle.coreModuleUrlMap["/scripts/extensions/tts/lib/vendor-400k.js"]], undefined, "400KB builtin extension lib must be excluded");
+    assert.equal(seed.entries[bundle.coreModuleUrlMap["/scripts/extensions/tts/lib/kokoro.web.js"]], undefined, "2.11MB kokoro.web.js must be excluded");
+    assert.equal(seed.entries["/lib.js"], undefined, "disk public/lib.js must never be seeded");
+    assert.equal(seed.entries[bundle.coreModuleUrlMap["/lib.js"]], undefined, "disk public/lib.js must never be seeded under fingerprinted key");
+    assert.equal(seed.entries["/scripts/extensions/third-party/demo-ext/index.js"], undefined, "third-party scripts must be excluded");
+
+    // buildBootPack extModules behavior stays strictly unchanged (250KB cap)
+    const pack = buildBootPack(publicRoot, []);
+    assert.ok(pack.extModules.includes("/scripts/extensions/memory/index.js"));
+    assert.ok(!pack.extModules.includes("/scripts/extensions/tts/lib/vendor-400k.js"));
+
+    // 12 MiB total raw bytes circuit-breaker
+    const capDir = fs.mkdtempSync(path.join(os.tmpdir(), "st-edge-seed-cap-"));
+    try {
+      const { stRoot: capStRoot, publicRoot: capPub } = createFakeStTree(capDir, { version: "1.20.1" });
+      for (let i = 0; i < 15; i += 1) {
+        const name = `big-${String(i).padStart(2, "0")}.js`;
+        fs.writeFileSync(path.join(capPub, "scripts", name), "z".repeat(950 * 1024));
+      }
+      const capBundle = buildEdgeBundle(capStRoot);
+      const capSeed = buildSwSeedPayload(capBundle);
+      let totalRawBytes = 0;
+      for (const item of Object.values(capSeed.entries)) {
+        totalRawBytes += Buffer.byteLength(item.body, "utf8");
+      }
+      assert.ok(totalRawBytes <= 12 * 1024 * 1024, `sw-seed total raw bytes (${totalRawBytes}) must not exceed 12MiB`);
+      assert.ok(capSeed.entries[capBundle.coreModuleUrlMap["/scripts/big-00.js"]], "leading core scripts within 12MiB budget must be included");
+      assert.equal(capSeed.entries[capBundle.coreModuleUrlMap["/scripts/big-14.js"]], undefined, "tail entries beyond 12MiB budget must be skipped");
+    } finally {
+      fs.rmSync(capDir, { recursive: true, force: true });
+    }
+
+    // Real vanilla ST 1.20.1 tarball check when local cache fixture is available
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+    const archiveCandidates = [path.join(repoRoot, ".cache", "vanilla-st", "nora-vanilla-st-1.20.1.tar.gz")];
+    try {
+      const commonDir = execFileSync("git", ["rev-parse", "--git-common-dir"], { cwd: repoRoot, encoding: "utf8" }).trim();
+      if (commonDir) {
+        archiveCandidates.push(path.resolve(repoRoot, commonDir, "..", ".cache", "vanilla-st", "nora-vanilla-st-1.20.1.tar.gz"));
+      }
+    } catch {
+      // ignore if outside git repo
+    }
+    const realArchive = archiveCandidates.find((p) => fs.existsSync(p));
+    if (realArchive) {
+      const realDir = fs.mkdtempSync(path.join(os.tmpdir(), "st-edge-real-1201-"));
+      try {
+        execFileSync("tar", [
+          "-xzf",
+          realArchive,
+          "-C",
+          realDir,
+          "--strip-components=1",
+          "SillyTavern-1.20.1/package.json",
+          "SillyTavern-1.20.1/public",
+        ]);
+        const realBundle = buildEdgeBundle(realDir);
+        assert.match(realBundle.swCacheTag, /^1\.20\.1-[a-f0-9]{12}$/);
+        assert.equal(realBundle.swPath, `/__nora_edge/sw.${realBundle.swCacheTag}.js`);
+        const realHtml = realBundle.htmlVariants.raw.toString("utf8");
+        const realMapIdx = realHtml.indexOf('<script type="importmap" id="nora-edge-importmap">');
+        assert.ok(realMapIdx > 0 && realMapIdx < realHtml.indexOf("</head>"));
+        assert.ok(realMapIdx < realHtml.search(/<link\b[^>]*rel=["']modulepreload["']/i));
+        assert.ok(realMapIdx < realHtml.search(/<script\b[^>]*type=["']module["']/i));
+        for (const modPath of [
+          "/lib/structured-clone/monkey-patch.js",
+          "/lib/swiped-events.js",
+          "/lib/eventemitter.js",
+          "/scripts/i18n.js",
+          "/script.js",
+        ]) {
+          assert.ok(
+            realHtml.includes(`<script type="module" src="${realBundle.coreModuleUrlMap[modPath]}"></script>`),
+            `real 1.20.1 index.html must fingerprint module entry ${modPath}`,
+          );
+        }
+        const realSeed = buildSwSeedPayload(realBundle);
+        assert.ok(realSeed.entries[realBundle.coreModuleUrlMap["/scripts/openai.js"]], "real 1.20.1 /scripts/openai.js must be seeded with ?v=<10hex>");
+        assert.ok(realSeed.entries[realBundle.coreModuleUrlMap["/scripts/slash-commands.js"]], "real 1.20.1 /scripts/slash-commands.js must be seeded with ?v=<10hex>");
+        assert.ok(realSeed.entries[realBundle.coreModuleUrlMap["/scripts/world-info.js"]], "real 1.20.1 /scripts/world-info.js must be seeded with ?v=<10hex>");
+        assert.equal(realSeed.entries[realBundle.coreModuleUrlMap["/scripts/extensions/tts/lib/kokoro.web.js"]], undefined, "real 1.20.1 kokoro.web.js must be excluded");
+        assert.equal(realSeed.entries["/lib.js"], undefined, "real 1.20.1 /lib.js must never be seeded from disk");
+        assert.equal(realSeed.entries[realBundle.coreModuleUrlMap["/lib.js"]], undefined, "real 1.20.1 fingerprinted /lib.js must never be seeded from disk");
+        let realTotalRaw = 0;
+        for (const item of Object.values(realSeed.entries)) {
+          realTotalRaw += Buffer.byteLength(item.body, "utf8");
+        }
+        assert.ok(realTotalRaw <= 12 * 1024 * 1024, `real 1.20.1 seed total raw bytes (${realTotalRaw}) must stay <= 12MiB`);
+      } finally {
+        fs.rmSync(realDir, { recursive: true, force: true });
+      }
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("US-003: SW joint SHA-256 fingerprint rotates deterministically without -v2/-v3, activate cleans old caches, SEED_STATIC single-flights, all origin fetches pass cache:'no-cache', and engine guards bypass navigate/only-if-cached/Range", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "st-edge-sw-v3-"));
+  try {
+    const { stRoot, publicRoot } = createFakeStTree(tmp, { version: "1.20.1" });
+    fs.writeFileSync(path.join(publicRoot, "scripts", "openai.js"), "export const isCustomConnectionTransition = true;\n");
+
+    const bundle1 = buildEdgeBundle(stRoot);
+    const bundle1Repeat = buildEdgeBundle(stRoot);
+    assert.match(bundle1.swCacheTag, /^1\.20\.1-[a-f0-9]{12}$/, "swCacheTag must be <stVersion>-<12hex> without hardcoded -v2/-v3");
+    assert.equal(bundle1.swPath, `/__nora_edge/sw.${bundle1.swCacheTag}.js`, "bundle.swPath must be fingerprinted /__nora_edge/sw.<swCacheTag>.js");
+    assert.equal(bundle1.swSeedPath, `/__nora_edge/sw-seed.${bundle1.swCacheTag}.json`);
+    assert.ok(!bundle1.swSeedPath.includes("-v2") && !bundle1.swSeedPath.includes("-v3"));
+    assert.equal(bundle1.swSeedPath, bundle1Repeat.swSeedPath, "identical assets must produce deterministic swSeedPath");
+    assert.equal(bundle1.swPath, bundle1Repeat.swPath, "identical assets must produce deterministic swPath");
+
+    const swCode1 = bundle1.swVariants.raw.toString("utf8");
+    new Function(swCode1);
+    const expectedCacheName1 = `nora-st-static-${bundle1.swCacheTag}`;
+    assert.ok(swCode1.includes(`CACHE_NAME="${expectedCacheName1}"`), "SW CACHE_NAME must match swCacheTag");
+    assert.ok(swCode1.includes(`SEED_URL="${bundle1.swSeedPath}"`), "SW SEED_URL must match swSeedPath");
+
+    // Mutating ANY seeded asset must deterministically rotate both swSeedPath and SW CACHE_NAME
+    fs.writeFileSync(path.join(publicRoot, "scripts", "openai.js"), "export const isCustomConnectionTransition = false;\n");
+    const bundle2 = buildEdgeBundle(stRoot);
+    assert.notEqual(bundle2.swSeedPath, bundle1.swSeedPath, "modifying seeded script must rotate swSeedPath");
+    assert.notEqual(bundle2.swCacheTag, bundle1.swCacheTag, "modifying seeded script must rotate swCacheTag");
+    const swCode2 = bundle2.swVariants.raw.toString("utf8");
+    const expectedCacheName2 = `nora-st-static-${bundle2.swCacheTag}`;
+    assert.ok(swCode2.includes(`CACHE_NAME="${expectedCacheName2}"`));
+
+    // Mutating CSS (which changes bootCssPath) also deterministically rotates swSeedPath & swCacheTag
+    fs.appendFileSync(path.join(publicRoot, "style.css"), "\n/* css-bump */\n");
+    const bundle3 = buildEdgeBundle(stRoot);
+    assert.notEqual(bundle3.swSeedPath, bundle2.swSeedPath, "modifying bundled CSS must rotate swSeedPath");
+    assert.notEqual(bundle3.swCacheTag, bundle2.swCacheTag, "modifying bundled CSS must rotate swCacheTag");
+
+    // VM sandbox verification of activate, concurrent SEED_STATIC single-flight, cache:'no-cache', and engine guards
+    function createSwSandbox(swCode, { failCachesOpen = false, deferSeed = false, failFirstSeed = false } = {}) {
+      const listeners = new Map();
+      const cacheStores = new Map([
+        ["nora-st-static-1.20.1-deadbe-v2", new Map([["/scripts/openai.js", "stale-v2"]])],
+        ["nora-st-static-1.19.1-000000-v2", new Map([["/script.js", "stale-1.19"]])],
+        ["unrelated-cache", new Map([["/keep", "1"]])],
+      ]);
+      const deletedCaches = [];
+      let claimed = false;
+      const fetchCalls = [];
+      let releaseSeedFetch = null;
+      let seedAttempts = 0;
+
+      const makeCacheObj = (name) => {
+        if (!cacheStores.has(name)) cacheStores.set(name, new Map());
+        const store = cacheStores.get(name);
+        return {
+          async match(key) { return store.has(key) ? store.get(key) : undefined; },
+          async put(key, val) { store.set(key, val); },
+        };
+      };
+
+      class FakeSwResponse {
+        constructor(body, o = {}) {
+          this.body = body;
+          this.status = o.status || 200;
+          this.ok = this.status >= 200 && this.status < 300;
+          this.headers = o.headers || {};
+        }
+        clone() {
+          return new FakeSwResponse(this.body, { status: this.status, headers: { ...this.headers } });
+        }
+        async text() { return String(this.body ?? ""); }
+        async json() { return JSON.parse(String(this.body ?? "")); }
+      }
+
+      const sandbox = {
+        URL,
+        Object,
+        Promise,
+        Response: FakeSwResponse,
+        caches: {
+          async keys() { return Array.from(cacheStores.keys()); },
+          async delete(k) { deletedCaches.push(k); return cacheStores.delete(k); },
+          async open(name) {
+            if (failCachesOpen) throw new Error("CacheStorage unavailable");
+            return makeCacheObj(name);
+          },
+        },
+        fetch: async (input, init) => {
+          const url = typeof input === "string" ? input : input.url;
+          fetchCalls.push({ url, init: init ? { ...init } : undefined });
+          if (url === bundle2.swSeedPath) {
+            seedAttempts += 1;
+            if (failFirstSeed && seedAttempts === 1) {
+              throw new Error("transient network error");
+            }
+            if (deferSeed) {
+              await new Promise((resolve) => { releaseSeedFetch = resolve; });
+            }
+            return new FakeSwResponse(
+              JSON.stringify({
+                entries: {
+                  [bundle2.coreModuleUrlMap["/script.js"]]: { ct: "application/javascript; charset=utf-8", body: "console.log('fresh-1.20.1');" },
+                },
+              }),
+              { status: 200 },
+            );
+          }
+          // Simulate browser HTTP disk cache poisoning: omitting cache:'no-cache' returns stale 1.19.1 body!
+          const fresh = init && init.cache === "no-cache";
+          return new FakeSwResponse(fresh ? "fresh-1.20.1" : "stale-disk-cache-1.19.1", { status: 200 });
+        },
+        self: {
+          location: { origin: "https://demo.apps.clawling.io" },
+          skipWaiting() {},
+          clients: {
+            async claim() { claimed = true; },
+          },
+          addEventListener(type, fn) { listeners.set(type, fn); },
+        },
+      };
+
+      vm.runInNewContext(swCode, sandbox, { timeout: 2000 });
+      return {
+        listeners,
+        cacheStores,
+        deletedCaches,
+        fetchCalls,
+        isClaimed: () => claimed,
+        releaseSeed: () => { if (releaseSeedFetch) releaseSeedFetch(); },
+      };
+    }
+
+    // 1. activate deletes old nora-st-static-*-v2 caches while preserving unrelated caches and calling clients.claim()
+    const env = createSwSandbox(swCode2, { deferSeed: true });
+    const actWaits = [];
+    env.listeners.get("activate")({ waitUntil: (p) => actWaits.push(p) });
+    await Promise.all(actWaits);
+    assert.ok(env.deletedCaches.includes("nora-st-static-1.20.1-deadbe-v2"), "activate must delete poisoned -v2 cache");
+    assert.ok(env.deletedCaches.includes("nora-st-static-1.19.1-000000-v2"), "activate must delete old 1.19.1 cache");
+    assert.ok(env.cacheStores.has("unrelated-cache"), "activate must not touch non-nora caches");
+    assert.equal(env.isClaimed(), true, "activate must claim clients");
+
+    // 2. Concurrent SEED_STATIC messages single-flight to 1 SEED_URL fetch with { credentials: 'same-origin', cache: 'no-cache' }
+    const msgWaits = [];
+    const onMessage = env.listeners.get("message");
+    onMessage({ data: { type: "SEED_STATIC" }, waitUntil: (p) => msgWaits.push(p) });
+    onMessage({ data: { type: "SEED_STATIC" }, waitUntil: (p) => msgWaits.push(p) });
+    // Flush microtasks so first seed enters deferred fetch
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    const seedFetchesDuringFlight = env.fetchCalls.filter((c) => c.url === bundle2.swSeedPath);
+    assert.equal(seedFetchesDuringFlight.length, 1, "concurrent SEED_STATIC must single-flight to 1 SEED_URL fetch");
+    assert.equal(seedFetchesDuringFlight[0].init?.credentials, "same-origin");
+    assert.equal(seedFetchesDuringFlight[0].init?.cache, "no-cache");
+    env.releaseSeed();
+    await Promise.all(msgWaits);
+    const expectedLibUrl = bundle2.coreModuleUrlMap["/lib.js"];
+    assert.match(expectedLibUrl, /^\/lib\.js\?v=[0-9a-f]{10}$/);
+    const libSeedCall = env.fetchCalls.find((c) => c.url === expectedLibUrl);
+    assert.ok(libSeedCall, "seedStaticCache must fetch fingerprinted /lib.js?v=<libVersionTag> when uncached");
+    assert.equal(libSeedCall.init?.credentials, "same-origin");
+    assert.equal(libSeedCall.init?.cache, "no-cache");
+
+    // 2b. Failed seed clears seedInFlight lock so later SEED_STATIC retries cleanly
+    const retryEnv = createSwSandbox(swCode2, { failFirstSeed: true });
+    const retryWaits1 = [];
+    retryEnv.listeners.get("message")({ data: { type: "SEED_STATIC" }, waitUntil: (p) => retryWaits1.push(p) });
+    await Promise.all(retryWaits1);
+    const retryWaits2 = [];
+    retryEnv.listeners.get("message")({ data: { type: "SEED_STATIC" }, waitUntil: (p) => retryWaits2.push(p) });
+    await Promise.all(retryWaits2);
+    assert.equal(
+      retryEnv.fetchCalls.filter((c) => c.url === bundle2.swSeedPath).length,
+      2,
+      "failed SEED_STATIC must release seedInFlight lock for retry",
+    );
+
+    // 3. fetch miss passes { cache: 'no-cache' } so stale HTTP disk cache never poisons CacheStorage
+    const onFetch = env.listeners.get("fetch");
+    let missRespPromise = null;
+    onFetch({
+      request: {
+        method: "GET",
+        url: "https://demo.apps.clawling.io/scripts/openai.js",
+        mode: "cors",
+        cache: "default",
+        headers: new Headers(),
+      },
+      respondWith(p) { missRespPromise = p; },
+    });
+    assert.ok(missRespPromise, "cacheable static GET must call ev.respondWith");
+    const missResp = await missRespPromise;
+    assert.equal(await missResp.text(), "fresh-1.20.1", "SW miss fetch must bypass stale HTTP disk cache via cache:'no-cache'");
+    const missCall = env.fetchCalls.find((c) => c.url === "https://demo.apps.clawling.io/scripts/openai.js");
+    assert.equal(missCall?.init?.cache, "no-cache");
+    const cachedOpenai = env.cacheStores.get(expectedCacheName2)?.get("/scripts/openai.js");
+    assert.equal(await cachedOpenai.text(), "fresh-1.20.1", "CacheStorage must store fresh response, never stale disk cache");
+
+    // 4. .catch fallback (when CacheStorage throws) ALSO passes { cache: 'no-cache' }
+    const brokenCacheEnv = createSwSandbox(swCode2, { failCachesOpen: true });
+    let fallbackPromise = null;
+    brokenCacheEnv.listeners.get("fetch")({
+      request: {
+        method: "GET",
+        url: "https://demo.apps.clawling.io/scripts/openai.js",
+        mode: "cors",
+        cache: "default",
+        headers: new Headers(),
+      },
+      respondWith(p) { fallbackPromise = p; },
+    });
+    assert.ok(fallbackPromise);
+    const fallbackResp = await fallbackPromise;
+    assert.equal(await fallbackResp.text(), "fresh-1.20.1", "SW .catch fallback must also pass cache:'no-cache'");
+    assert.equal(brokenCacheEnv.fetchCalls[0]?.init?.cache, "no-cache");
+
+    // 5. Engine safety guards: navigate, only-if-cached (non-same-origin), and Range header MUST skip ev.respondWith
+    for (const [label, req] of [
+      [
+        "mode=navigate",
+        { method: "GET", url: "https://demo.apps.clawling.io/script.js", mode: "navigate", cache: "default", headers: new Headers() },
+      ],
+      [
+        "only-if-cached + non-same-origin",
+        { method: "GET", url: "https://demo.apps.clawling.io/script.js", mode: "cors", cache: "only-if-cached", headers: new Headers() },
+      ],
+      [
+        "Range header",
+        {
+          method: "GET",
+          url: "https://demo.apps.clawling.io/img/noise.png",
+          mode: "no-cors",
+          cache: "default",
+          headers: new Headers({ Range: "bytes=0-127" }),
+        },
+      ],
+    ]) {
+      let intercepted = false;
+      onFetch({
+        request: req,
+        respondWith() { intercepted = true; },
+      });
+      assert.equal(intercepted, false, `SW fetch guard must bypass ${label} without calling ev.respondWith`);
+    }
+
+    // 5b. only-if-cached + same-origin IS still allowed to be handled by SW
+    let sameOriginOnlyIfCached = null;
+    onFetch({
+      request: {
+        method: "GET",
+        url: "https://demo.apps.clawling.io/script.js",
+        mode: "same-origin",
+        cache: "only-if-cached",
+        headers: new Headers(),
+      },
+      respondWith(p) { sameOriginOnlyIfCached = p; },
+    });
+    assert.ok(sameOriginOnlyIfCached, "same-origin only-if-cached request should remain eligible for SW CacheStorage");
+    await sameOriginOnlyIfCached;
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Stage 2 US-001: declarative importmap precedes module/modulepreload, fingerprints core & third-party ES modules incrementally, refreshes on ext change, and aligns static/body/dynamic modulepreload without DOM hijacking", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "st-edge-s2-us001-"));
+  const upstream = http.createServer((req, res) => {
+    res.writeHead(200, { "Content-Type": "text/plain" });
+    res.end(`upstream:${req.url}`);
+  });
+  await new Promise((r) => upstream.listen(0, "127.0.0.1", r));
+  const upstreamPort = upstream.address().port;
+
+  let edgeServer;
+  try {
+    const { stRoot, publicRoot } = createFakeStTree(tmp, { version: "1.20.1" });
+    fs.mkdirSync(path.join(publicRoot, "lib", "structured-clone"), { recursive: true });
+    fs.mkdirSync(path.join(publicRoot, "scripts", "extensions", "memory"), { recursive: true });
+    fs.writeFileSync(path.join(publicRoot, "lib.js"), "import 'lodash';\nexport const compiled = 1;\n");
+    fs.writeFileSync(path.join(stRoot, "webpack.config.js"), "module.exports = { mode: 'production' };\n");
+    fs.writeFileSync(path.join(stRoot, "package-lock.json"), JSON.stringify({ lockfileVersion: 3 }));
+    fs.writeFileSync(path.join(publicRoot, "lib", "pdf.min.mjs"), "export const pdf = 1;\n");
+    fs.writeFileSync(path.join(publicRoot, "lib", "structured-clone", "monkey-patch.js"), "export const sc = 1;\n");
+    fs.writeFileSync(path.join(publicRoot, "scripts", "openai.js"), "export const isCustomConnectionTransition = 1;\n");
+    fs.writeFileSync(path.join(publicRoot, "scripts", "i18n.js"), "export const i18n = 1;\n");
+    fs.writeFileSync(path.join(publicRoot, "scripts", "extensions", "memory", "manifest.json"), JSON.stringify({ js: "index.js" }));
+    fs.writeFileSync(path.join(publicRoot, "scripts", "extensions", "memory", "index.js"), "export const mem = 1;\n");
+    fs.writeFileSync(
+      path.join(publicRoot, "index.html"),
+      `<!DOCTYPE html>
+<html>
+<head>
+  <base href="/">
+  <link rel="stylesheet" href="style.css">
+  <link rel="modulepreload" href="/scripts/i18n.js">
+</head>
+<body>
+  <div id="preloader"></div>
+  <script type="module" src="lib/structured-clone/monkey-patch.js"></script>
+  <script type="module" src="scripts/i18n.js"></script>
+  <script type="module" src="script.js"></script>
+</body>
+</html>`,
+    );
+
+    const dataRoot = path.join(tmp, "data");
+    const fooDir = path.join(dataRoot, "default-user", "extensions", "Foo");
+    fs.mkdirSync(fooDir, { recursive: true });
+    const fooJs = path.join(fooDir, "index.js");
+    const fooMjs = path.join(fooDir, "helper.mjs");
+    fs.writeFileSync(fooJs, "export const foo = 'v1';\n");
+    fs.writeFileSync(fooMjs, "export const helper = 1;\n");
+    // Symlink escaping dataRoot must NEVER appear in importmap
+    const outsideJs = path.join(tmp, "outside.js");
+    fs.writeFileSync(outsideJs, "export const secret = 1;\n");
+    fs.symlinkSync(outsideJs, path.join(fooDir, "escape.js"));
+
+    // 1. Incremental single-file hashing: mutating scripts/openai.js ONLY changes openai.js hash
+    const b1 = buildEdgeBundle(stRoot, { dataRoot });
+    assert.match(b1.libVersionTag, /^[0-9a-f]{10}$/);
+    assert.equal(b1.coreModuleUrlMap["/lib.js"], `/lib.js?v=${b1.libVersionTag}`);
+    assert.match(b1.coreModuleUrlMap["/script.js"], /^\/script\.js\?v=[0-9a-f]{10}$/);
+    assert.match(b1.coreModuleUrlMap["/lib/pdf.min.mjs"], /^\/lib\/pdf\.min\.mjs\?v=[0-9a-f]{10}$/);
+    assert.match(b1.coreModuleUrlMap["/scripts/openai.js"], /^\/scripts\/openai\.js\?v=[0-9a-f]{10}$/);
+    assert.equal(b1.coreModuleUrlMap["/scripts/extensions/third-party/demo-ext/index.js"], undefined, "coreModuleUrlMap excludes third-party extensions");
+
+    fs.writeFileSync(path.join(publicRoot, "scripts", "openai.js"), "export const isCustomConnectionTransition = 2;\n");
+    const b2 = buildEdgeBundle(stRoot, { dataRoot });
+    assert.notEqual(b2.coreModuleUrlMap["/scripts/openai.js"], b1.coreModuleUrlMap["/scripts/openai.js"], "mutated file must get new 10-hex hash");
+    assert.equal(b2.coreModuleUrlMap["/script.js"], b1.coreModuleUrlMap["/script.js"], "unchanged /script.js must keep identical hash");
+    assert.equal(b2.coreModuleUrlMap["/scripts/utils.js"], b1.coreModuleUrlMap["/scripts/utils.js"], "unchanged /scripts/utils.js must keep identical hash");
+    assert.equal(b2.coreModuleUrlMap["/lib.js"], b1.coreModuleUrlMap["/lib.js"], "unchanged /lib.js build inputs must keep identical libVersionTag");
+
+    // Mutating webpack.config.js rotates libVersionTag & swCacheTag without touching other core files
+    fs.writeFileSync(path.join(stRoot, "webpack.config.js"), "module.exports = { mode: 'production', devtool: false };\n");
+    const b3 = buildEdgeBundle(stRoot, { dataRoot });
+    assert.notEqual(b3.libVersionTag, b2.libVersionTag, "mutating webpack.config.js must rotate libVersionTag");
+    assert.notEqual(b3.swCacheTag, b2.swCacheTag, "mutating libVersionTag must rotate swCacheTag");
+    assert.equal(b3.coreModuleUrlMap["/scripts/utils.js"], b2.coreModuleUrlMap["/scripts/utils.js"], "unrelated core module hash stays unchanged");
+
+    // 2. Live HTTP GET / checks: importmap placement, completeness, HTML tag alignment, and runtime ext hot-refresh
+    const edge = createEdgeProxyServer({ stRoot, upstreamPort, dataRoot, telemetry: false });
+    edgeServer = edge.server;
+    await new Promise((r) => edgeServer.listen(0, "127.0.0.1", r));
+    const port = edgeServer.address().port;
+
+    const r1 = await httpRequest({ port, reqPath: "/", headers: { "Accept-Encoding": "identity" } });
+    assert.equal(r1.status, 200);
+    const html1 = r1.body.toString("utf8");
+
+    // No runtime DOM monkey-patching of appendChild / HTMLLinkElement.prototype
+    assert.doesNotMatch(html1, /HTMLLinkElement\.prototype|head\.appendChild\s*=/);
+
+    const headCloseIdx = html1.indexOf("</head>");
+    const importMapIdx = html1.indexOf('<script type="importmap" id="nora-edge-importmap">');
+    const firstModulePreloadIdx = html1.search(/<link\b[^>]*rel=["']modulepreload["']/i);
+    const firstModuleScriptIdx = html1.search(/<script\b[^>]*type=["']module["']/i);
+    assert.ok(importMapIdx >= 0 && importMapIdx < headCloseIdx, "importmap must be injected inside <head>");
+    assert.ok(firstModulePreloadIdx > importMapIdx, "importmap must appear strictly BEFORE the first <link rel=\"modulepreload\">");
+    assert.ok(firstModuleScriptIdx > importMapIdx, "importmap must appear strictly BEFORE the first <script type=\"module\">");
+
+    const mapMatch1 = html1.match(/<script type="importmap" id="nora-edge-importmap">([\s\S]*?)<\/script>/);
+    assert.ok(mapMatch1 && mapMatch1[1]);
+    const map1 = JSON.parse(mapMatch1[1]);
+    assert.equal(map1.imports["/script.js"], edge.bundle.coreModuleUrlMap["/script.js"]);
+    assert.equal(map1.imports["/lib.js"], edge.bundle.coreModuleUrlMap["/lib.js"]);
+    assert.equal(map1.imports["/lib/pdf.min.mjs"], edge.bundle.coreModuleUrlMap["/lib/pdf.min.mjs"]);
+    assert.equal(map1.imports["/scripts/openai.js"], edge.bundle.coreModuleUrlMap["/scripts/openai.js"]);
+    assert.match(map1.imports["/scripts/extensions/third-party/Foo/index.js"], /^\/scripts\/extensions\/third-party\/Foo\/index\.js\?v=[0-9a-f]{10}$/);
+    assert.match(map1.imports["/scripts/extensions/third-party/Foo/helper.mjs"], /^\/scripts\/extensions\/third-party\/Foo\/helper\.mjs\?v=[0-9a-f]{10}$/);
+    assert.match(map1.imports["/scripts/extensions/third-party/demo-ext/index.js"], /^\/scripts\/extensions\/third-party\/demo-ext\/index\.js\?v=[0-9a-f]{10}$/);
+    assert.equal(map1.imports["/scripts/extensions/third-party/Foo/escape.js"], undefined, "escaping symlink must never enter importmap");
+
+    // Static <link rel="modulepreload"> & <body> <script type="module" src="..."> align 100% with importmap
+    assert.ok(html1.includes(`<link rel="modulepreload" href="${map1.imports["/scripts/i18n.js"]}">`));
+    assert.ok(html1.includes(`<link rel="modulepreload" href="${map1.imports["/script.js"]}">`));
+    assert.ok(html1.includes(`<link rel="modulepreload" href="${map1.imports["/scripts/utils.js"]}">`));
+    assert.ok(html1.includes(`<script type="module" src="${map1.imports["/lib/structured-clone/monkey-patch.js"]}"></script>`));
+    assert.ok(html1.includes(`<script type="module" src="${map1.imports["/scripts/i18n.js"]}"></script>`));
+    assert.ok(html1.includes(`<script type="module" src="${map1.imports["/script.js"]}"></script>`));
+
+    // 3. Runtime modification of third-party extension refreshes ONLY that extension's hash on next GET /
+    //    Also verify .git directories inside third-party extensions are skipped cleanly
+    fs.mkdirSync(path.join(fooDir, ".git", "hooks"), { recursive: true });
+    fs.writeFileSync(path.join(fooDir, ".git", "hooks", "ignored.js"), "export const ignored = 1;\n");
+
+    fs.writeFileSync(fooJs, "export const foo = 'v2-changed';\n");
+    const futureSec = Math.floor(Date.now() / 1000) + 15;
+    fs.utimesSync(fooJs, futureSec, futureSec);
+
+    const r2 = await httpRequest({ port, reqPath: "/", headers: { "Accept-Encoding": "identity" } });
+    const html2 = r2.body.toString("utf8");
+    const map2 = JSON.parse(html2.match(/<script type="importmap" id="nora-edge-importmap">([\s\S]*?)<\/script>/)[1]);
+    assert.notEqual(
+      map2.imports["/scripts/extensions/third-party/Foo/index.js"],
+      map1.imports["/scripts/extensions/third-party/Foo/index.js"],
+      "modified third-party extension JS must rotate its ?v=<10hex> in importmap",
+    );
+    assert.equal(
+      map2.imports["/scripts/extensions/third-party/Foo/.git/hooks/ignored.js"],
+      undefined,
+      ".git directories inside third-party extensions must be skipped",
+    );
+    assert.equal(
+      map2.imports["/scripts/extensions/third-party/Foo/helper.mjs"],
+      map1.imports["/scripts/extensions/third-party/Foo/helper.mjs"],
+      "unchanged sibling third-party extension file must keep identical hash",
+    );
+    assert.equal(map2.imports["/script.js"], map1.imports["/script.js"], "core module hashes stay unchanged");
+
+    // Stale v1 extension hash now returns Cache-Control: no-store, while fresh v2 hash returns 1y immutable
+    const staleExtRes = await httpRequest({ port, reqPath: map1.imports["/scripts/extensions/third-party/Foo/index.js"] });
+    assert.equal(staleExtRes.status, 200);
+    assert.equal(staleExtRes.headers["cache-control"], "no-store");
+    const freshExtRes = await httpRequest({ port, reqPath: map2.imports["/scripts/extensions/third-party/Foo/index.js"] });
+    assert.equal(freshExtRes.status, 200);
+    assert.equal(freshExtRes.headers["cache-control"], "public, max-age=31536000, immutable");
+
+    // 4. Dynamic addHeadLink("modulepreload", ...) in boot telemetry resolves both built-in & third-party ext entries via #nora-edge-importmap
+    const telMatch = html2.match(/<script id="nora-edge-telemetry">([\s\S]*?)<\/script>/);
+    assert.ok(telMatch && telMatch[1]);
+    const mapJsonRaw = html2.match(/<script type="importmap" id="nora-edge-importmap">([\s\S]*?)<\/script>/)[1];
+    const addedLinks = [];
+    const dynHead = {
+      children: [],
+      appendChild(child) {
+        this.children.push(child);
+        if (child.tagName === "LINK") addedLinks.push({ rel: child.rel, href: child.href, as: child.as || "" });
+        return child;
+      },
+    };
+    const importMapNode = { id: "nora-edge-importmap", textContent: mapJsonRaw };
+    const docListeners = new Map();
+    const dynSandbox = {
+      URL,
+      URLSearchParams,
+      Math,
+      Number,
+      String,
+      Boolean,
+      Object,
+      Array,
+      RegExp,
+      Promise,
+      JSON,
+      Date,
+      parseFloat,
+      isFinite,
+      encodeURIComponent,
+      TextEncoder,
+      Blob: class { constructor(p) { this.p = p; } },
+      Response: class { constructor(b, o) { this.b = b; this.status = o?.status || 200; this.ok = true; } },
+      Event: class { constructor(t) { this.type = t; } },
+      XMLHttpRequest: class { open() {} send() {} addEventListener() {} },
+      performance: { now: () => 1, setResourceTimingBufferSize() {}, getEntriesByType: () => [] },
+      setTimeout: () => 0,
+      clearTimeout: () => {},
+      setInterval: () => 0,
+      clearInterval: () => {},
+      navigator: { language: "zh-CN", sendBeacon: () => true },
+      location: { origin: "https://demo.apps.clawling.io", hostname: "demo.apps.clawling.io", pathname: "/", search: "", href: "https://demo.apps.clawling.io/" },
+      localStorage: { getItem: () => null, setItem: () => {} },
+      document: {
+        readyState: "complete",
+        head: dynHead,
+        body: { appendChild() {} },
+        documentElement: { style: { setProperty() {} } },
+        getElementById: (id) => (id === "nora-edge-importmap" ? importMapNode : null),
+        createElement: (tag) => ({ tagName: String(tag).toUpperCase(), rel: "", href: "", as: "", style: {} }),
+        addEventListener: (t, fn) => {
+          if (!docListeners.has(t)) docListeners.set(t, []);
+          docListeners.get(t).push(fn);
+        },
+      },
+      fetch: async (url) => {
+        const u = String(url);
+        if (u === edge.bundle.bootPackPath) {
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => "application/json" },
+            json: async () => ({
+              files: {},
+              extModules: ["/scripts/extensions/memory/index.js"],
+              extStyles: [],
+            }),
+          };
+        }
+        if (u === "/api/extensions/discover") {
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => "application/json" },
+            text: async () => JSON.stringify([{ name: "third-party/Foo" }]),
+          };
+        }
+        if (u.startsWith("/scripts/extensions/third-party/Foo/manifest.json")) {
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => "application/json" },
+            text: async () => JSON.stringify({ js: "./index.js", css: "style.css" }),
+          };
+        }
+        return { ok: false, status: 404, headers: { get: () => "" }, text: async () => "", json: async () => ({}) };
+      },
+      addEventListener: () => {},
+    };
+    dynSandbox.window = dynSandbox;
+    dynSandbox.globalThis = dynSandbox;
+    vm.runInNewContext(telMatch[1], dynSandbox, { timeout: 2000 });
+    for (let i = 0; i < 12; i += 1) await Promise.resolve();
+
+    assert.ok(
+      addedLinks.some((l) => l.rel === "modulepreload" && l.href === map2.imports["/scripts/extensions/memory/index.js"]),
+      `built-in ext dynamic modulepreload must use fingerprinted URL, got ${JSON.stringify(addedLinks)}`,
+    );
+    assert.ok(
+      addedLinks.some((l) => l.rel === "modulepreload" && l.href === map2.imports["/scripts/extensions/third-party/Foo/index.js"]),
+      `third-party ext dynamic modulepreload must use fingerprinted URL, got ${JSON.stringify(addedLinks)}`,
+    );
+  } finally {
+    if (edgeServer) await new Promise((r) => edgeServer.close(r));
+    await new Promise((r) => upstream.close(r));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Stage 2 US-002: matching ?v=<10hex> returns 1y immutable (+304), mismatched 10-hex returns no-store, /lib.js?v=2 passes through, and unparameterized preserves Stage 1 tiers", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "st-edge-s2-us002-"));
+  let upstreamLibCalls = 0;
+  const compiledLib = `/* webpack compiled lib */\nexport const libVer = 1;\n${"// pad\n".repeat(120)}`;
+  const upstream = http.createServer((req, res) => {
+    if (req.url === "/lib.js" || req.url.startsWith("/lib.js?")) {
+      upstreamLibCalls += 1;
+      res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8" });
+      res.end(req.url === "/lib.js?v=2" ? "/* upstream-lib-v2 */" : compiledLib);
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "text/plain" });
+    res.end(`upstream:${req.url}`);
+  });
+  await new Promise((r) => upstream.listen(0, "127.0.0.1", r));
+  const upstreamPort = upstream.address().port;
+
+  let edgeServer;
+  try {
+    const { stRoot, publicRoot } = createFakeStTree(tmp, { version: "1.20.1" });
+    fs.mkdirSync(path.join(publicRoot, "img"), { recursive: true });
+    fs.writeFileSync(path.join(publicRoot, "img", "noise.png"), Buffer.from("PNG".repeat(120)));
+    fs.writeFileSync(path.join(publicRoot, "webfonts", "NotoSans", "NotoSans.woff2"), Buffer.from("WOFF2".repeat(120)));
+    fs.writeFileSync(path.join(publicRoot, "scripts", "openai.js"), `export const openai = 1;\n${"// pad\n".repeat(100)}`);
+    const dataRoot = path.join(tmp, "data");
+    const fooDir = path.join(dataRoot, "default-user", "extensions", "Foo");
+    fs.mkdirSync(fooDir, { recursive: true });
+    fs.writeFileSync(path.join(fooDir, "index.js"), `export const foo = 1;\n${"// foo\n".repeat(100)}`);
+
+    const edge = createEdgeProxyServer({ stRoot, upstreamPort, dataRoot, telemetry: false });
+    edgeServer = edge.server;
+    await new Promise((r) => edgeServer.listen(0, "127.0.0.1", r));
+    const port = edgeServer.address().port;
+
+    const rootHtml = (await httpRequest({ port, reqPath: "/", headers: { "Accept-Encoding": "identity" } })).body.toString("utf8");
+    const imports = JSON.parse(rootHtml.match(/<script type="importmap" id="nora-edge-importmap">([\s\S]*?)<\/script>/)[1]).imports;
+
+    // 1. Matching ?v=<10hex> -> 200 public, max-age=31536000, immutable + 304
+    for (const [label, exactUrl, expectedEdgeHdr] of [
+      ["core /script.js", imports["/script.js"], "cache"],
+      ["core /scripts/openai.js", imports["/scripts/openai.js"], "cache"],
+      ["compiled /lib.js", imports["/lib.js"], "lib-cache"],
+      ["third-party Foo/index.js", imports["/scripts/extensions/third-party/Foo/index.js"], "ext-cache"],
+    ]) {
+      const okRes = await httpRequest({ port, reqPath: exactUrl, headers: { "Accept-Encoding": "br" } });
+      assert.equal(okRes.status, 200, `${label} exact ?v= must return 200`);
+      assert.equal(okRes.headers["x-nora-edge"], expectedEdgeHdr);
+      assert.equal(okRes.headers["cache-control"], "public, max-age=31536000, immutable", `${label} exact ?v= must be 1y immutable`);
+      assert.ok(okRes.headers.etag, `${label} exact ?v= must emit ETag`);
+
+      const r304 = await httpRequest({
+        port,
+        reqPath: exactUrl,
+        headers: { "If-None-Match": okRes.headers.etag },
+      });
+      assert.equal(r304.status, 304, `${label} exact ?v= If-None-Match must return 304`);
+      assert.equal(r304.headers["cache-control"], "public, max-age=31536000, immutable");
+    }
+
+    // 2. Mismatched 10-char lowercase hex ?v=0000000000 -> 200 Cache-Control: no-store (never 304)
+    for (const [label, basePath] of [
+      ["core /script.js", "/script.js"],
+      ["core /scripts/openai.js", "/scripts/openai.js"],
+      ["compiled /lib.js", "/lib.js"],
+      ["third-party Foo/index.js", "/scripts/extensions/third-party/Foo/index.js"],
+    ]) {
+      const mismatchRes = await httpRequest({
+        port,
+        reqPath: `${basePath}?v=0000000000`,
+        headers: { "If-None-Match": "*" },
+      });
+      assert.equal(mismatchRes.status, 200, `${label} mismatched 10-hex must return 200`);
+      assert.equal(mismatchRes.headers["cache-control"], "no-store", `${label} mismatched 10-hex must return no-store`);
+    }
+
+    // 3. Non-10hex query /lib.js?v=2 continues to passthrough upstream unmodified
+    const callsBeforeV2 = upstreamLibCalls;
+    const v2Res = await httpRequest({ port, reqPath: "/lib.js?v=2" });
+    assert.equal(v2Res.status, 200);
+    assert.equal(v2Res.headers["x-nora-edge"], undefined);
+    assert.equal(v2Res.body.toString("utf8"), "/* upstream-lib-v2 */");
+    assert.equal(upstreamLibCalls, callsBeforeV2 + 1);
+
+    // 4. Unparameterized requests preserve Stage 1 tiered Cache-Control
+    for (const p of ["/script.js", "/scripts/openai.js", "/lib.js", "/locales/zh-cn.json"]) {
+      const bare = await httpRequest({ port, reqPath: p });
+      assert.equal(bare.status, 200);
+      assert.equal(bare.headers["cache-control"], "public, max-age=0, must-revalidate", `bare ${p} must stay must-revalidate`);
+    }
+    for (const p of ["/webfonts/NotoSans/NotoSans.woff2", "/img/noise.png"]) {
+      const bin = await httpRequest({ port, reqPath: p });
+      assert.equal(bin.status, 200);
+      assert.equal(bin.headers["cache-control"], "public, max-age=604800, immutable", `bare ${p} must stay 7d immutable`);
+    }
+    const bareExt = await httpRequest({ port, reqPath: "/scripts/extensions/third-party/Foo/index.js" });
+    assert.equal(bareExt.status, 200);
+    assert.equal(bareExt.headers["cache-control"], "public, max-age=60, stale-while-revalidate=600");
+  } finally {
+    if (edgeServer) await new Promise((r) => edgeServer.close(r));
+    await new Promise((r) => upstream.close(r));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Stage 2 US-003: SW fetch keys CacheStorage strictly by pathname+search for ?v=<10hex>, never cross-reads across versions, skips no-store & non-10hex queries", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "st-edge-s2-us003-"));
+  try {
+    const { stRoot, publicRoot } = createFakeStTree(tmp, { version: "1.20.1" });
+    fs.writeFileSync(path.join(publicRoot, "scripts", "openai.js"), "export const v = 1;\n");
+    const bundle = buildEdgeBundle(stRoot);
+    assert.equal(bundle.swPath, `/__nora_edge/sw.${bundle.swCacheTag}.js`);
+    const swCode = bundle.swVariants.raw.toString("utf8");
+    const expectedCacheName = `nora-st-static-${bundle.swCacheTag}`;
+
+    const listeners = new Map();
+    const cacheStores = new Map();
+    const fetchCalls = [];
+    const makeCacheObj = (name) => {
+      if (!cacheStores.has(name)) cacheStores.set(name, new Map());
+      const store = cacheStores.get(name);
+      return {
+        async match(key) { return store.has(key) ? store.get(key) : undefined; },
+        async put(key, val) { store.set(key, val); },
+      };
+    };
+
+    class MockHeaders {
+      constructor(init = {}) {
+        this.map = new Map(Object.entries(init).map(([k, v]) => [k.toLowerCase(), String(v)]));
+      }
+      get(k) { return this.map.has(k.toLowerCase()) ? this.map.get(k.toLowerCase()) : null; }
+      has(k) { return this.map.has(k.toLowerCase()); }
+    }
+    class MockResponse {
+      constructor(body, o = {}) {
+        this.body = body;
+        this.status = o.status || 200;
+        this.ok = this.status >= 200 && this.status < 300;
+        this.headers = new MockHeaders(o.headers || {});
+      }
+      clone() {
+        const raw = {};
+        for (const [k, v] of this.headers.map.entries()) raw[k] = v;
+        return new MockResponse(this.body, { status: this.status, headers: raw });
+      }
+      async text() { return String(this.body ?? ""); }
+    }
+
+    const sandbox = {
+      URL,
+      Object,
+      Promise,
+      Response: MockResponse,
+      caches: {
+        async keys() { return Array.from(cacheStores.keys()); },
+        async delete(k) { return cacheStores.delete(k); },
+        async open(name) { return makeCacheObj(name); },
+      },
+      fetch: async (input, init) => {
+        const url = typeof input === "string" ? input : input.url;
+        fetchCalls.push({ url, init: init ? { ...init } : undefined });
+        if (url.includes("?v=0000000000")) {
+          return new MockResponse("mismatched-no-store", { status: 200, headers: { "Cache-Control": "no-store" } });
+        }
+        return new MockResponse(`net:${url}`, { status: 200, headers: { "Cache-Control": "public, max-age=31536000, immutable" } });
+      },
+      self: {
+        location: { origin: "https://demo.apps.clawling.io" },
+        skipWaiting() {},
+        clients: { async claim() {} },
+        addEventListener(type, fn) { listeners.set(type, fn); },
+      },
+    };
+    vm.runInNewContext(swCode, sandbox, { timeout: 2000 });
+    const onFetch = listeners.get("fetch");
+
+    // Pre-populate CacheStorage with old ?v=aaaaaaaaaa and bare /scripts/openai.js
+    const store = cacheStores.get(expectedCacheName) || new Map();
+    cacheStores.set(expectedCacheName, store);
+    store.set("/scripts/openai.js", new MockResponse("bare-old"));
+    store.set("/scripts/openai.js?v=aaaaaaaaaa", new MockResponse("hash-aaaa"));
+
+    // 1. Exact ?v=aaaaaaaaaa hits its exact cached entry without hitting network
+    let hitPromise = null;
+    onFetch({
+      request: { method: "GET", url: "https://demo.apps.clawling.io/scripts/openai.js?v=aaaaaaaaaa", mode: "cors", cache: "default", headers: new MockHeaders() },
+      respondWith(p) { hitPromise = p; },
+    });
+    assert.ok(hitPromise);
+    assert.equal(await (await hitPromise).text(), "hash-aaaa");
+    assert.equal(fetchCalls.length, 0, "exact ?v=aaaaaaaaaa cache hit must not call fetch");
+
+    // 2. Different ?v=bbbbbbbbbb MUST NOT cross-read bare or ?v=aaaaaaaaaa; fetches with cache:'no-cache' and stores under ?v=bbbbbbbbbb
+    let missPromise = null;
+    onFetch({
+      request: { method: "GET", url: "https://demo.apps.clawling.io/scripts/openai.js?v=bbbbbbbbbb", mode: "cors", cache: "default", headers: new MockHeaders() },
+      respondWith(p) { missPromise = p; },
+    });
+    assert.ok(missPromise);
+    const missResp = await missPromise;
+    assert.equal(await missResp.text(), "net:https://demo.apps.clawling.io/scripts/openai.js?v=bbbbbbbbbb");
+    assert.equal(fetchCalls[0]?.init?.cache, "no-cache");
+    assert.ok(store.has("/scripts/openai.js?v=bbbbbbbbbb"), "CacheStorage must key by pathname+search");
+    assert.equal(await store.get("/scripts/openai.js?v=aaaaaaaaaa").text(), "hash-aaaa", "previous ?v= entry stays isolated");
+
+    // 3. Mismatched response with Cache-Control: no-store must NOT be persisted in CacheStorage
+    let noStorePromise = null;
+    onFetch({
+      request: { method: "GET", url: "https://demo.apps.clawling.io/scripts/openai.js?v=0000000000", mode: "cors", cache: "default", headers: new MockHeaders() },
+      respondWith(p) { noStorePromise = p; },
+    });
+    assert.ok(noStorePromise);
+    assert.equal(await (await noStorePromise).text(), "mismatched-no-store");
+    assert.equal(store.has("/scripts/openai.js?v=0000000000"), false, "no-store response must never be written to CacheStorage");
+
+    // 4. Non-10hex queries (?v=2, ?v=aaaaaaaaaa&extra=1, ?v=AAAAAAAAAA) bypass SW completely
+    for (const badUrl of [
+      "https://demo.apps.clawling.io/lib.js?v=2",
+      "https://demo.apps.clawling.io/scripts/openai.js?v=aaaaaaaaaa&extra=1",
+      "https://demo.apps.clawling.io/scripts/openai.js?v=AAAAAAAAAA",
+      `https://demo.apps.clawling.io${bundle.swPath}`,
+    ]) {
+      let intercepted = false;
+      onFetch({
+        request: { method: "GET", url: badUrl, mode: "cors", cache: "default", headers: new MockHeaders() },
+        respondWith() { intercepted = true; },
+      });
+      assert.equal(intercepted, false, `SW must bypass ${badUrl}`);
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
