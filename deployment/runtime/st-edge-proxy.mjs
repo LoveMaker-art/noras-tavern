@@ -28,6 +28,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import zlib from "node:zlib";
+import { createStoryLedgerEngine, inferStateRoot } from "./nora-ledger/index.mjs";
 import { createTelemetryCollector } from "./st-telemetry.mjs";
 import { ensureDefaultVanillaStApi } from "./vanilla-st-default-api.mjs";
 
@@ -43,6 +44,8 @@ const MAX_CORE_PRELOAD_FILE_BYTES = 120 * 1024;
 const MAX_MODULE_PRELOADS = 16;
 const MAX_IMPORT_DEPTH = 2;
 const MAX_TELEMETRY_BODY_BYTES = 64 * 1024;
+const MAX_LEDGER_BODY_BYTES = 64 * 1024;
+const LEDGER_ROUTE_PREFIX = "/__nora_edge/ledger/";
 const MAX_TELEMETRY_LOG_BYTES = 2 * 1024 * 1024;
 const MAX_STREAM_SNIFF_BYTES = 32;
 const MAX_RECENT_GENERATION_ACTIVITIES = 10;
@@ -524,7 +527,7 @@ function clearBootCache(){bootActive=false;bootCache={};}
 function isPackEligible(cp){if(!packPath)return false;if(cp==="/locales/lang.json")return true;if(cp.indexOf("/scripts/templates/")===0&&cp.slice(-5)===".html")return true;if(cp.indexOf("/scripts/extensions/")===0&&cp.indexOf("/scripts/extensions/third-party/")!==0){return cp.slice(-14)==="/manifest.json"||cp.slice(-5)===".html"||(cp.indexOf("/locales/")>=0&&cp.slice(-5)===".json");}return false;}
 function contentTypeFor(cp){if(cp.slice(-5)===".json")return "application/json; charset=utf-8";if(cp.slice(-5)===".html")return "text/html; charset=utf-8";return "text/plain; charset=utf-8";}
 function bucket(p,it){if(p.indexOf("/__nora_edge/boot-pack.")===0)return"bootPack";if(p.indexOf("/__nora_edge/libs.")===0)return"bootLibs";if(p.indexOf("/__nora_edge/")===0)return"bootCss";if(p.indexOf("/scripts/extensions/third-party/")===0)return"extensions";if(p==="/script.js"||p.indexOf("/scripts/")===0)return"jsModules";if(p.indexOf("/lib/")===0)return"libs";if(p.indexOf("/locales/")===0)return"locales";if(p.indexOf("/webfonts/")===0)return"fonts";if(p.indexOf("/api/")===0||p==="/csrf-token"||p==="/version"||it==="fetch"||it==="xmlhttprequest")return"api";if(p.indexOf("/img/")===0||p.indexOf("/backgrounds/")===0||p.indexOf("/User")===0||p.indexOf("/thumbnail")===0)return"images";if(p.indexOf("/css/")===0||p==="/style.css")return"css";return"other";}
-function isApiTrackable(cp,m){return cp.indexOf("/api/")===0||cp==="/csrf-token"||cp==="/version"||cp.indexOf("/locales/")===0||m!=="GET";}
+function isApiTrackable(cp,m){if(cp.indexOf("/__nora_edge/ledger")===0)return false;return cp.indexOf("/api/")===0||cp==="/csrf-token"||cp==="/version"||cp.indexOf("/locales/")===0||m!=="GET";}
 function getImportMap(){if(importMapCache!==null)return importMapCache;try{var el=document.getElementById("nora-edge-importmap");if(el&&el.textContent){var parsed=JSON.parse(el.textContent);if(parsed&&parsed.imports&&typeof parsed.imports==="object"){importMapCache=parsed.imports;return importMapCache;}}}catch(e){}return null;}
 function resolveModuleUrl(href){if(!href)return href;var norm=href;try{var u=new URL(href,location.origin);if(u.origin!==location.origin||u.search||u.hash)return href;norm=u.pathname;}catch(e){if(href.indexOf("?")>=0||href.indexOf("#")>=0)return href;}var map=getImportMap();if(map&&Object.prototype.hasOwnProperty.call(map,norm))return map[norm];return href;}
 function addHeadLink(rel,href,asAttr){if(rel==="modulepreload")href=resolveModuleUrl(href);if(!href||preloadedSet[rel+":"+href])return;preloadedSet[rel+":"+href]=1;try{var head=document.head||document.documentElement;if(!head)return;var l=document.createElement("link");l.rel=rel;l.href=href;if(asAttr)l.as=asAttr;head.appendChild(l);}catch(e){}}
@@ -628,7 +631,7 @@ try{
 }catch(e){}
 try{if(typeof ofetch==="function"){window.fetch=function(inp,init){
   var u=typeof inp==="string"?inp:(inp&&inp.url)||"";var cp=cleanPath(u);
-  if(cp==="/__nora_edge/telemetry"||cp==="/__nora_edge/rev")return ofetch.apply(this,arguments);
+  if(cp==="/__nora_edge/telemetry"||cp==="/__nora_edge/rev"||cp.indexOf("/__nora_edge/ledger")===0)return ofetch.apply(this,arguments);
   var m=String((init&&init.method)||(inp&&inp.method)||"GET").toUpperCase();
   if(m==="POST"&&cp==="/api/tokenizers/openai/count"&&!isExactRemoteTokenizer()){
     var est=estimateOpenAiTokenCount(u,init&&init.body);
@@ -732,7 +735,7 @@ try{var xo=XMLHttpRequest.prototype.open,xs=XMLHttpRequest.prototype.send;XMLHtt
       return;
     }
   }
-  if(!done&&meta&&meta.p!=="/__nora_edge/telemetry"&&isApiTrackable(meta.p,meta.m)){var st=performance.now(),id=meta.p+"#x"+apis.length;inflight[id]={p:meta.p,m:meta.m,s:r(st)};this.addEventListener("loadend",function(){delete inflight[id];if(apis.length<120)apis.push({p:meta.p,m:meta.m,st:this.status,s:r(st),d:r(performance.now()-st),sz:Number(this.getResponseHeader&&this.getResponseHeader("content-length"))||null});});}
+  if(!done&&meta&&meta.p!=="/__nora_edge/telemetry"&&meta.p.indexOf("/__nora_edge/ledger")!==0&&isApiTrackable(meta.p,meta.m)){var st=performance.now(),id=meta.p+"#x"+apis.length;inflight[id]={p:meta.p,m:meta.m,s:r(st)};this.addEventListener("loadend",function(){delete inflight[id];if(apis.length<120)apis.push({p:meta.p,m:meta.m,st:this.status,s:r(st),d:r(performance.now()-st),sz:Number(this.getResponseHeader&&this.getResponseHeader("content-length"))||null});});}
   return xs.apply(this,arguments);
 };}catch(e){}
 function collect(stage,readyMs){
@@ -741,7 +744,7 @@ function collect(stage,readyMs){
   var resList=[];try{resList=performance.getEntriesByType("resource")||[];}catch(e){}
   var buckets={},slow=[],totalXfer=0,totalDec=0,cachedCount=0;
   for(var i=0;i<resList.length;i++){
-    var e=resList[i],cp=cleanPath(e.name);if(cp==="/__nora_edge/telemetry")continue;
+    var e=resList[i],cp=cleanPath(e.name);if(cp==="/__nora_edge/telemetry"||cp.indexOf("/__nora_edge/ledger")===0)continue;
     var b=bucket(cp,e.initiatorType),xfer=e.transferSize||0,dec=e.decodedBodySize||0,isC=(e.transferSize===0&&dec>0);
     if(isC)cachedCount++;totalXfer+=xfer;totalDec+=dec;
     var bk=buckets[b]||(buckets[b]={n:0,c:0,xfer:0,dec:0,s0:null,e1:0,sumD:0});
@@ -1252,6 +1255,7 @@ let seedInFlight=null;
 function isCacheable(p){
   if(p==="/css/user.css")return false;
   if(p==="/__nora_edge/rev")return false;
+  if(p.startsWith("/__nora_edge/ledger"))return false;
   if(p.startsWith("/scripts/extensions/third-party/"))return false;
   if(p.startsWith("/__nora_edge/boot.")||p.startsWith("/__nora_edge/libs.")||p.startsWith("/__nora_edge/boot-pack."))return true;
   if(p==="/script.js"||p==="/lib.js"||p==="/style.css")return true;
@@ -2129,10 +2133,13 @@ export function createEdgeProxyServer({
   upstreamPort,
   configPath = null,
   dataRoot = null,
+  stateRoot = null,
   telemetryLogPath = null,
   reloadRevPath = null,
   telemetry = null,
   telemetryOptions = null,
+  ledgerEngine = null,
+  ledgerOptions = null,
 }) {
   const extModuleHashMemo = new Map();
   const bundle = buildEdgeBundle(stRoot, { configPath, dataRoot, extModuleHashMemo });
@@ -2187,6 +2194,25 @@ export function createEdgeProxyServer({
   let nextGenActivitySeq = 1;
   const activeGenerations = new Map();
   const recentGenerations = [];
+
+  const resolvedStateRoot = inferStateRoot({ stateRoot, configPath, dataRoot });
+  let ownsLedger = false;
+  let resolvedLedgerEngine = null;
+  if (ledgerEngine && typeof ledgerEngine === "object") {
+    resolvedLedgerEngine = ledgerEngine;
+  } else if (ledgerEngine !== false && resolvedStateRoot) {
+    try {
+      resolvedLedgerEngine = createStoryLedgerEngine({
+        stateRoot: resolvedStateRoot,
+        dataRoot,
+        getActiveGenerationCount: () => activeGenerations.size,
+        ...(ledgerOptions && typeof ledgerOptions === "object" ? ledgerOptions : {}),
+      });
+      ownsLedger = true;
+    } catch {
+      resolvedLedgerEngine = null;
+    }
+  }
 
   function isDirectLoopbackRequest(req) {
     const remote = String(req.socket?.remoteAddress || "").trim().toLowerCase();
@@ -2658,6 +2684,11 @@ export function createEdgeProxyServer({
         if (oldestKey !== undefined) activeGenerations.delete(oldestKey);
       }
       activeGenerations.set(genId, genActivity);
+      try {
+        resolvedLedgerEngine?.preemptForForegroundGeneration?.();
+      } catch {
+        // never disrupt foreground generation
+      }
     }
     const finalizeGenerationActivity = (finalState) => {
       if (!genActivity || genActivityFinalized) return;
@@ -2673,6 +2704,11 @@ export function createEdgeProxyServer({
       recentGenerations.unshift(formatGenerationActivity(genActivity, finishedPerf));
       if (recentGenerations.length > MAX_RECENT_GENERATION_ACTIVITIES) {
         recentGenerations.length = MAX_RECENT_GENERATION_ACTIVITIES;
+      }
+      try {
+        resolvedLedgerEngine?.markForegroundGenerationEnd?.();
+      } catch {
+        // never disrupt proxy serving
       }
     };
     const recordProxyTelemetry = (aborted) => {
@@ -2821,6 +2857,199 @@ export function createEdgeProxyServer({
     req.pipe(upstreamReq);
   }
 
+  function sendLedgerJson(res, statusCode, payload, isHead = false, extraHeaders = null) {
+    const body = Buffer.from(JSON.stringify(payload), "utf8");
+    const headers = {
+      "Content-Type": "application/json; charset=utf-8",
+      "Content-Length": String(body.length),
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+      "X-Nora-Edge": "ledger",
+      ...(extraHeaders || {}),
+    };
+    res.writeHead(statusCode, headers);
+    if (isHead) res.end();
+    else res.end(body);
+  }
+
+  function isSameOriginLedgerPost(req) {
+    const secFetchSite = String(req.headers["sec-fetch-site"] || "").trim().toLowerCase();
+    if (secFetchSite === "cross-site") return false;
+    const originHeader = req.headers.origin;
+    if (originHeader !== undefined) {
+      const rawOrigin = String(originHeader || "").trim();
+      const hostHeader = String(req.headers.host || "").trim().toLowerCase();
+      if (!rawOrigin || !hostHeader) return false;
+      try {
+        const parsedOrigin = new URL(rawOrigin);
+        if (parsedOrigin.host.toLowerCase() !== hostHeader) return false;
+      } catch {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function readLedgerJsonBody(req) {
+    return new Promise((resolve, reject) => {
+      let size = 0;
+      const chunks = [];
+      let done = false;
+      req.on("data", (chunk) => {
+        if (done) return;
+        size += chunk.length;
+        if (size > MAX_LEDGER_BODY_BYTES) {
+          done = true;
+          chunks.length = 0;
+          const err = new Error("Payload too large");
+          err.statusCode = 413;
+          reject(err);
+          return;
+        }
+        chunks.push(chunk);
+      });
+      req.on("end", () => {
+        if (done) return;
+        done = true;
+        try {
+          const raw = Buffer.concat(chunks).toString("utf8");
+          const parsed = raw.trim() ? JSON.parse(raw) : {};
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+            const err = new Error("Request body must be a JSON object");
+            err.statusCode = 400;
+            reject(err);
+            return;
+          }
+          resolve(parsed);
+        } catch {
+          const err = new Error("Malformed JSON body");
+          err.statusCode = 400;
+          reject(err);
+        }
+      });
+      req.on("error", () => {
+        if (done) return;
+        done = true;
+        const err = new Error("Request stream error");
+        err.statusCode = 400;
+        reject(err);
+      });
+    });
+  }
+
+  async function handleLedgerRoute(req, res, urlPath, parsed) {
+    const method = req.method || "GET";
+    const isHead = method === "HEAD";
+    if (bundle.authEnabled) {
+      sendLedgerJson(res, 403, { ok: false, error: "LEDGER_AUTH_DISABLED" }, isHead);
+      return;
+    }
+    if (!resolvedLedgerEngine) {
+      sendLedgerJson(res, 503, { ok: false, error: "LEDGER_UNAVAILABLE" }, isHead);
+      return;
+    }
+
+    const action = urlPath.slice(LEDGER_ROUTE_PREFIX.length);
+    if (method === "GET" || method === "HEAD") {
+      if (action === "config") {
+        sendLedgerJson(res, 200, resolvedLedgerEngine.getConfig(), isHead);
+        return;
+      }
+      if (action === "state") {
+        const characterId = parsed.searchParams.get("characterId") || null;
+        const chatId = parsed.searchParams.get("chatId") || null;
+        try {
+          sendLedgerJson(res, 200, resolvedLedgerEngine.getState({ characterId, chatId }), isHead);
+        } catch (err) {
+          const status = err?.code === "LEDGER_UNSAFE_PATH" || err?.code === "LEDGER_SYMLINK_FORBIDDEN" ? 400 : 500;
+          sendLedgerJson(res, status, { ok: false, error: err?.code || "LEDGER_ERROR" }, isHead);
+        }
+        return;
+      }
+      sendLedgerJson(res, 404, { ok: false, error: "NOT_FOUND" }, isHead);
+      return;
+    }
+
+    if (method !== "POST") {
+      sendLedgerJson(res, 405, { ok: false, error: "METHOD_NOT_ALLOWED" });
+      return;
+    }
+
+    if (String(req.headers["x-nora-ledger"] || "").trim() !== "1") {
+      sendLedgerJson(res, 403, { ok: false, error: "LEDGER_CSRF_HEADER_REQUIRED" });
+      return;
+    }
+    if (!isSameOriginLedgerPost(req)) {
+      sendLedgerJson(res, 403, { ok: false, error: "LEDGER_CROSS_ORIGIN_FORBIDDEN" });
+      return;
+    }
+    const contentType = String(req.headers["content-type"] || "").toLowerCase();
+    if (!contentType.includes("application/json")) {
+      sendLedgerJson(res, 415, { ok: false, error: "LEDGER_JSON_REQUIRED" });
+      return;
+    }
+
+    let body;
+    try {
+      body = await readLedgerJsonBody(req);
+    } catch (err) {
+      if (!res.headersSent) {
+        const status = err?.statusCode || 400;
+        sendLedgerJson(
+          res,
+          status,
+          { ok: false, error: err?.message || "BAD_REQUEST" },
+          false,
+          status === 413 ? { Connection: "close" } : null,
+        );
+      }
+      return;
+    }
+
+    try {
+      if (action === "context") {
+        const result = resolvedLedgerEngine.getContext({
+          characterId: body.characterId,
+          chatId: body.chatId,
+          chat: Array.isArray(body.chat) ? body.chat : null,
+          floorDigests: Array.isArray(body.floorDigests) ? body.floorDigests : null,
+        });
+        sendLedgerJson(res, 200, { ok: true, ...result });
+        return;
+      }
+      if (action === "notify") {
+        const result = resolvedLedgerEngine.notify({
+          characterId: body.characterId,
+          chatId: body.chatId,
+          chat: Array.isArray(body.chat) ? body.chat : null,
+        });
+        sendLedgerJson(res, 200, result);
+        return;
+      }
+      if (action === "config") {
+        const result = resolvedLedgerEngine.updateConfig(body);
+        sendLedgerJson(res, 200, result);
+        return;
+      }
+      if (action === "rebuild") {
+        const result = resolvedLedgerEngine.rebuild({
+          characterId: body.characterId,
+          chatId: body.chatId,
+          chat: Array.isArray(body.chat) ? body.chat : null,
+        });
+        sendLedgerJson(res, 200, result);
+        return;
+      }
+      sendLedgerJson(res, 404, { ok: false, error: "NOT_FOUND" });
+    } catch (err) {
+      const badInput =
+        err?.code === "LEDGER_UNSAFE_PATH"
+        || err?.code === "LEDGER_SYMLINK_FORBIDDEN"
+        || err?.code === "LEDGER_BAD_REQUEST";
+      sendLedgerJson(res, badInput ? 400 : 500, { ok: false, error: err?.code || "LEDGER_ERROR" });
+    }
+  }
+
   function handleTelemetryPost(req, res) {
     let size = 0;
     const chunks = [];
@@ -2897,6 +3126,11 @@ export function createEdgeProxyServer({
         });
         if (method === "HEAD") res.end();
         else res.end("Not Found");
+        return;
+      }
+
+      if (urlPath.startsWith(LEDGER_ROUTE_PREFIX)) {
+        await handleLedgerRoute(req, res, urlPath, parsed);
         return;
       }
 
@@ -3115,6 +3349,13 @@ export function createEdgeProxyServer({
   });
 
   server.on("close", () => {
+    if (ownsLedger && resolvedLedgerEngine) {
+      try {
+        resolvedLedgerEngine.shutdown();
+      } catch {
+        // ignore
+      }
+    }
     if (ownsTelemetry && telemetryCollector) {
       try {
         telemetryCollector.stop();
@@ -3124,7 +3365,7 @@ export function createEdgeProxyServer({
     }
   });
 
-  return { server, bundle, telemetry: telemetryCollector, prewarmLibJs };
+  return { server, bundle, telemetry: telemetryCollector, ledger: resolvedLedgerEngine, prewarmLibJs };
 }
 
 function findFreePort(startPort) {
@@ -3198,6 +3439,7 @@ async function main() {
   let upstreamPort = args["upstream-port"] ? Number(args["upstream-port"]) : await findFreePort(port + 1);
   let child = null;
   let telemetryRef = null;
+  let ledgerRef = null;
   let shuttingDown = false;
 
   const shutdown = (sig) => {
@@ -3205,6 +3447,11 @@ async function main() {
     shuttingDown = true;
     const hardExit = setTimeout(() => process.exit(0), 5000);
     hardExit.unref();
+    try {
+      ledgerRef?.shutdown?.();
+    } catch {
+      // ignore
+    }
     const flushPromise = telemetryRef
       ? Promise.resolve(telemetryRef.shutdown()).catch(() => {})
       : Promise.resolve();
@@ -3269,7 +3516,7 @@ async function main() {
     }
   }
 
-  const { server, bundle, telemetry, prewarmLibJs } = createEdgeProxyServer({
+  const { server, bundle, telemetry, ledger, prewarmLibJs } = createEdgeProxyServer({
     stRoot,
     upstreamHost: "127.0.0.1",
     upstreamPort,
@@ -3277,6 +3524,7 @@ async function main() {
     dataRoot,
   });
   telemetryRef = telemetry;
+  ledgerRef = ledger;
 
   server.listen(port, "127.0.0.1", () => {
     console.log(

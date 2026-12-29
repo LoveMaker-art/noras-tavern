@@ -166,6 +166,10 @@
       "ops/scripts/nora-tavern-update-check.sh"
     ],
     [
+      "deployment/runtime/nora-ledger/",
+      "ops/scripts/nora-ledger/"
+    ],
+    [
       "deployment/runtime/st-edge-proxy.mjs",
       "ops/scripts/st-edge-proxy.mjs"
     ],

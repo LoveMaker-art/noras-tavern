@@ -45,6 +45,7 @@ export const NORA_SYSTEM_REQUIRED_FILES = [
     'ops/updater/clawchat_greeting_patch.py', 'ops/updater/clawchat-greeting-order.patch',
     'ops/scripts/nora-instance.py', 'ops/scripts/nora-tavern-update-check.py',
     'ops/scripts/nora-tavern-card-send.py', 'ops/scripts/st-edge-proxy.mjs', 'ops/scripts/st-telemetry.mjs', 'ops/scripts/vanilla-st-default-api.mjs', 'ops/skills/agents-tavern.md',
+    ...['index.mjs', 'core.mjs', 'cleaner.mjs', 'forest.mjs', 'model-router.mjs', 'store.mjs'].map(name => `ops/scripts/nora-ledger/${name}`),
     ...MODEL_SKILL_SCRIPTS,
     ...['hermes_model_config.py', 'hermes_model_probe.py', 'hermes_model_state.py'].map(name => `ops/installer/${name}`),
     ...['creative/tavern', 'creative/nora-cardforge', 'system/nora-updater', 'system/nora-model-config']
@@ -64,6 +65,9 @@ export function assertSafeReleasePath(relative, { updaterDependencies = false } 
     }
     if (relative.startsWith('outputs/')
         || parts.some(part => ['.git', 'local-state', 'tavern-state', 'data', 'logs', 'backups', '__pycache__', '_cache'].includes(part))
+        || (parts.includes('nora-ledger')
+            && !(relative.startsWith('deployment/runtime/nora-ledger/') && relative.endsWith('.mjs'))
+            && !(relative.startsWith('ops/scripts/nora-ledger/') && relative.endsWith('.mjs')))
         || (parts.includes('node_modules') && !(updaterDependencies && relative.startsWith(`${UPDATER_DEPENDENCY_ROOT}/node_modules/`)))
         || parts.some(part => /^\.env(?:\.|$)/.test(part))
         || /(?:^|\/)(?:secrets\.json|config\.yaml|settings\.json|cookie-secret\.txt|apps\.json|telemetry-identity\.json|telemetry-buffer\.json|telemetry-config\.json|vanilla-st-default-api\.json|memory_store\.db|mcp-reload-rev\.json)$/.test(relative)
@@ -270,6 +274,7 @@ export function collectRuntimeFiles(stage, sourceFiles) {
     ]);
     const selected = new Set(sourceFiles.filter(file => (
         file.startsWith('app/') || operationFiles.has(file)
+        || file.startsWith('ops/scripts/nora-ledger/')
         || file.startsWith('ops/installer/')
         || file.startsWith('ops/updater/')
         || file.startsWith('ops/hooks/tavern-liveware-register/')
