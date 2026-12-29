@@ -32,7 +32,7 @@
 
 | 文件 | 状态 | 职责说明 |
 | --- | --- | --- |
-| `st-edge-proxy.mjs` | v3.0 在役 | 零改上游 ST 边车代理（`127.0.0.1:8000`、首屏后置 SW 种子灌包与 `/lib.js` 启动预热、4s/8s「开启魔法」渐显提示、502 反馈页、`!authEnabled` 下浏览器本地估算 `POST /api/tokenizers/openai/count` 与 `?exactTokenizer=1` 退回开关、三端零轮询切回刷新胶囊 `/__nora_edge/rev` + `#nora-edge-reload-pill`（含桌面 `pointerenter` 与分屏 `>=8s` 静默后 `pointerdown`）、串联默认 API 与遥测，见 [ADR 0024](../docs/adr/0024-nora-five-module-architecture-overhaul-and-edge-reload-pill.md) 与 [ADR 0025](../docs/adr/0025-builtin-petals-preset-and-center-chat-seeding.md)） |
+| `st-edge-proxy.mjs` | v3.0 在役 | 零改上游 ST 边车代理（`127.0.0.1:8000`、静态资产按哈希/风险分级缓存：无哈希核心代码/样式/语言包与 `/lib.js` 统一 `public, max-age=0, must-revalidate` + 内存强 ETag `304`，保留 `/webfonts/*`、`/img/*` 7 天 `immutable` 与带哈希产物 1 年 `immutable`；首屏后置 SW 联合 SHA-256 指纹自动旋转命名空间、目录分层（核心 `scripts/*` 1MiB / 内置扩展 250KB / 12MiB 总预算熔断）懒压缩种子灌包、`seedInFlight` 单飞锁、引擎放行守卫与全回源 `cache: "no-cache"`、`/lib.js` 启动预热、4s/8s「开启魔法」渐显提示、502 反馈页、`!authEnabled` 下浏览器本地估算 `POST /api/tokenizers/openai/count` 与 `?exactTokenizer=1` 退回开关、三端零轮询切回刷新胶囊 `/__nora_edge/rev` + `#nora-edge-reload-pill`（含桌面 `pointerenter` 与分屏 `>=8s` 静默后 `pointerdown`）、串联默认 API 与遥测，见 [ADR 0024](../docs/adr/0024-nora-five-module-architecture-overhaul-and-edge-reload-pill.md) 与 [ADR 0025](../docs/adr/0025-builtin-petals-preset-and-center-chat-seeding.md)） |
 | `vanilla-st-default-api.mjs` | v3.0 在役 | ClawNest 云端空白 ST 默认 API 引导、克隆 Key 轮换与永久让权（[ADR 0016](../docs/adr/0016-cloud-default-st-api-seeding-and-user-override.md)） |
 | `st-telemetry.mjs` | v3.0 在役 | `tavern-telemetry/1` 零正文纯数字匿名留存遥测、主机指纹绑定 UUID 与默认预设分桶去噪（排除官方种子、`Default.json` 与 `AP · Petals Preset.json`） |
 | `nora-instance.py` | v3.0 在役 | 实例统一生命周期 CLI（`status`/`start`/`stop`/`startup`/`recover-existing`） |

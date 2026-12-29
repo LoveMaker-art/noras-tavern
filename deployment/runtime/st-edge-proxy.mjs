@@ -13,8 +13,9 @@
  *    - Combines render-blocking static <head> CSS into one immutable pre-compressed bundle;
  *    - Injects immediate dark loading indicator on #preloader to eliminate white screen;
  *    - Injects <link rel="modulepreload"> for core ES module graph to flatten waterfalls;
- *    - Serves immutable ST core static assets from RAM cache with strong Cache-Control
- *      plus version-cookie Clear-Site-Data automatic invalidation across ST upgrades.
+ *    - Serves ST core static assets from RAM cache with tiered Cache-Control
+ *      (must-revalidate + strong ETag 304 for unhashed code/CSS/locales and /lib.js;
+ *      7d immutable for binary /webfonts/* and /img/*) plus joint SHA-256 SW cache rotation.
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -33,6 +34,8 @@ const MAX_EXT_RAM_CACHE_BYTES = 16 * 1024 * 1024;
 const MAX_SINGLE_CACHE_FILE_BYTES = 4 * 1024 * 1024;
 const MAX_BOOT_PACK_FILE_BYTES = 256 * 1024;
 const MAX_EXT_PRELOAD_FILE_BYTES = 250 * 1024;
+const MAX_SW_SEED_CORE_SCRIPT_BYTES = 1024 * 1024;
+const MAX_SW_SEED_TOTAL_BYTES = 12 * 1024 * 1024;
 const MAX_EXT_MODULE_PRELOADS = 40;
 const MAX_CORE_PRELOAD_FILE_BYTES = 120 * 1024;
 const MAX_MODULE_PRELOADS = 16;
@@ -1237,6 +1240,7 @@ function buildServiceWorkerScript(cacheTag, swSeedPath) {
   return `const CACHE_NAME=${cacheNameLiteral};
 const SEED_URL=${seedUrlLiteral};
 const SEED_MARKER="/__nora_edge/sw-seeded";
+let seedInFlight=null;
 function isCacheable(p){
   if(p==="/css/user.css")return false;
   if(p==="/__nora_edge/rev")return false;
@@ -1254,34 +1258,38 @@ self.addEventListener("activate",function(ev){
     }).then(function(){return self.clients.claim();})
   );
 });
-async function seedStaticCache(){
-  if(!SEED_URL)return;
-  const cache=await caches.open(CACHE_NAME);
-  if(await cache.match(SEED_MARKER))return;
-  const res=await fetch(SEED_URL,{credentials:"same-origin"});
-  if(!res||!res.ok)return;
-  const data=await res.json();
-  const entries=(data&&data.entries&&typeof data.entries==="object")?data.entries:{};
-  const keys=Object.keys(entries);
-  for(let i=0;i<keys.length;i+=25){
-    await Promise.all(keys.slice(i,i+25).map(async function(urlPath){
-      const item=entries[urlPath];
-      if(!item||typeof item.body!=="string")return;
-      if(await cache.match(urlPath))return;
-      await cache.put(urlPath,new Response(item.body,{
-        status:200,
-        headers:{"Content-Type":item.ct||"application/javascript; charset=utf-8","X-Nora-Edge-SW":"seed"}
-      })).catch(function(){});
-    }));
-  }
-  // Cache webpack-compiled /lib.js from upstream HTTP (never read raw source from disk)
-  try{
-    if(!(await cache.match("/lib.js"))){
-      const libRes=await fetch("/lib.js",{credentials:"same-origin"});
-      if(libRes&&libRes.ok&&libRes.status===200)await cache.put("/lib.js",libRes);
+function seedStaticCache(){
+  if(!SEED_URL)return Promise.resolve();
+  if(seedInFlight)return seedInFlight;
+  seedInFlight=(async function(){
+    const cache=await caches.open(CACHE_NAME);
+    if(await cache.match(SEED_MARKER))return;
+    const res=await fetch(SEED_URL,{credentials:"same-origin",cache:"no-cache"});
+    if(!res||!res.ok)return;
+    const data=await res.json();
+    const entries=(data&&data.entries&&typeof data.entries==="object")?data.entries:{};
+    const keys=Object.keys(entries);
+    for(let i=0;i<keys.length;i+=25){
+      await Promise.all(keys.slice(i,i+25).map(async function(urlPath){
+        const item=entries[urlPath];
+        if(!item||typeof item.body!=="string")return;
+        if(await cache.match(urlPath))return;
+        await cache.put(urlPath,new Response(item.body,{
+          status:200,
+          headers:{"Content-Type":item.ct||"application/javascript; charset=utf-8","X-Nora-Edge-SW":"seed"}
+        })).catch(function(){});
+      }));
     }
-  }catch(e){}
-  await cache.put(SEED_MARKER,new Response("1",{status:200}));
+    // Cache webpack-compiled /lib.js from upstream HTTP (never read raw source from disk)
+    try{
+      if(!(await cache.match("/lib.js"))){
+        const libRes=await fetch("/lib.js",{credentials:"same-origin",cache:"no-cache"});
+        if(libRes&&libRes.ok&&libRes.status===200)await cache.put("/lib.js",libRes);
+      }
+    }catch(e){}
+    await cache.put(SEED_MARKER,new Response("1",{status:200}));
+  })().finally(function(){seedInFlight=null;});
+  return seedInFlight;
 }
 self.addEventListener("message",function(ev){
   if(ev&&ev.data&&ev.data.type==="SEED_STATIC"){
@@ -1291,6 +1299,9 @@ self.addEventListener("message",function(ev){
 self.addEventListener("fetch",function(ev){
   const req=ev.request;
   if(!req||req.method!=="GET")return;
+  if(req.mode==="navigate")return;
+  if(req.cache==="only-if-cached"&&req.mode!=="same-origin")return;
+  if(req.headers&&((typeof req.headers.has==="function"&&req.headers.has("range"))||(typeof req.headers.get==="function"&&req.headers.get("range"))))return;
   let url;
   try{url=new URL(req.url);}catch(e){return;}
   if(url.origin!==self.location.origin||url.search)return;
@@ -1299,94 +1310,171 @@ self.addEventListener("fetch",function(ev){
     caches.open(CACHE_NAME).then(function(cache){
       return cache.match(url.pathname).then(function(hit){
         if(hit)return hit;
-        return fetch(req).then(function(netRes){
+        return fetch(req,{cache:"no-cache"}).then(function(netRes){
           if(netRes&&netRes.ok&&netRes.status===200){
             cache.put(url.pathname,netRes.clone()).catch(function(){});
           }
           return netRes;
         });
       });
-    }).catch(function(){return fetch(req);})
+    }).catch(function(){return fetch(req,{cache:"no-cache"});})
   );
 });
 `;
 }
 
-export function buildSwSeedPayload(bundle) {
-  const realPublic = bundle.publicRoot;
-  const entries = {};
+function compareAscii(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
 
-  if (bundle.bootCssPath && bundle.bootCssVariants) {
-    entries[bundle.bootCssPath] = { ct: "text/css; charset=utf-8", body: bundle.bootCssVariants.raw.toString("utf8") };
-  }
-  if (bundle.bootLibsPath && bundle.bootLibsVariants) {
-    entries[bundle.bootLibsPath] = { ct: "application/javascript; charset=utf-8", body: bundle.bootLibsVariants.raw.toString("utf8") };
-  }
-  if (bundle.bootPackPath && bundle.bootPackVariants) {
-    entries[bundle.bootPackPath] = { ct: "application/json; charset=utf-8", body: bundle.bootPackVariants.raw.toString("utf8") };
-  }
+function collectSwSeedFileDescriptors(realPublic, { initialBytes = 0, maxTotalBytes = MAX_SW_SEED_TOTAL_BYTES } = {}) {
+  const files = [];
+  const seen = new Set();
+  let totalBytes = initialBytes;
 
-  function addTextFile(relPath, maxBytes = MAX_EXT_PRELOAD_FILE_BYTES) {
+  function tryAdd(relPath, maxBytes) {
     const cleanRel = String(relPath || "").replace(/^\/+/, "");
-    if (!cleanRel || cleanRel.includes("..") || cleanRel.includes("\\")) return;
-    const abs = path.resolve(realPublic, cleanRel);
-    if (!abs.startsWith(realPublic + path.sep)) return;
+    if (!cleanRel || cleanRel.includes("..") || cleanRel.includes("\\") || seen.has(cleanRel)) return;
+    const absPath = path.resolve(realPublic, cleanRel);
+    if (!absPath.startsWith(realPublic + path.sep)) return;
     let stat;
     try {
-      stat = fs.lstatSync(abs);
+      stat = fs.lstatSync(absPath);
       if (!stat.isFile() || stat.isSymbolicLink() || stat.size > maxBytes) return;
     } catch {
       return;
     }
-    const ext = path.extname(abs).toLowerCase();
+    const ext = path.extname(absPath).toLowerCase();
     const ct = MIME_TYPES[ext];
     if (!ct || !COMPRESSIBLE_EXTS.has(ext)) return;
-    entries[`/${cleanRel}`] = { ct, body: fs.readFileSync(abs, "utf8") };
+    if (totalBytes + stat.size > maxTotalBytes) return;
+    seen.add(cleanRel);
+    totalBytes += stat.size;
+    files.push({ relPath: cleanRel, urlPath: `/${cleanRel}`, absPath, ct, size: stat.size });
   }
 
   // Core entrypoints (never seed public/lib.js from disk because ST compiles /lib.js via webpack middleware!)
-  addTextFile("script.js", MAX_SINGLE_CACHE_FILE_BYTES);
-  addTextFile("locales/zh-cn.json", 512 * 1024);
+  tryAdd("script.js", MAX_SINGLE_CACHE_FILE_BYTES);
+  tryAdd("locales/zh-cn.json", 512 * 1024);
 
   // Small ES-module libs referenced directly in index.html
   for (const rel of ["lib/swiped-events.js", "lib/eventemitter.js"]) {
-    addTextFile(rel, MAX_EXT_PRELOAD_FILE_BYTES);
+    tryAdd(rel, MAX_EXT_PRELOAD_FILE_BYTES);
   }
   const scDir = path.join(realPublic, "lib", "structured-clone");
   try {
     if (fs.lstatSync(scDir).isDirectory()) {
-      for (const f of fs.readdirSync(scDir).sort()) {
-        if (f.endsWith(".js") || f.endsWith(".mjs")) addTextFile(`lib/structured-clone/${f}`, MAX_EXT_PRELOAD_FILE_BYTES);
+      for (const f of fs.readdirSync(scDir).sort(compareAscii)) {
+        if (f.endsWith(".js") || f.endsWith(".mjs")) {
+          tryAdd(`lib/structured-clone/${f}`, MAX_EXT_PRELOAD_FILE_BYTES);
+        }
       }
     }
   } catch {
     // optional
   }
 
-  // Walk all core public/scripts/* JS/CSS (skipping third-party and huge lazy libs > 250KB)
-  const scriptsRoot = path.join(realPublic, "scripts");
-  function walkScripts(dirAbs, relPrefix) {
+  // Walk public/scripts/* with directory-tiered caps and core-first priority:
+  // 1) Core non-extension scripts/*: up to MAX_SW_SEED_CORE_SCRIPT_BYTES (1 MiB)
+  // 2) Built-in scripts/extensions/* (excluding third-party): up to MAX_EXT_PRELOAD_FILE_BYTES (250 KB)
+  function walkScriptDir(dirAbs, relPrefix, { maxFileBytes, skipRel }) {
     let items;
     try {
-      items = fs.readdirSync(dirAbs, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+      items = fs.readdirSync(dirAbs, { withFileTypes: true }).sort((a, b) => compareAscii(a.name, b.name));
     } catch {
       return;
     }
     for (const ent of items) {
       if (ent.isSymbolicLink()) continue;
       const childRel = `${relPrefix}/${ent.name}`;
-      if (childRel === "scripts/extensions/third-party") continue;
+      if (skipRel && childRel === skipRel) continue;
       const childAbs = path.join(dirAbs, ent.name);
       if (ent.isDirectory()) {
-        walkScripts(childAbs, childRel);
+        walkScriptDir(childAbs, childRel, { maxFileBytes, skipRel });
       } else if (ent.isFile() && (ent.name.endsWith(".js") || ent.name.endsWith(".mjs") || ent.name.endsWith(".css"))) {
-        addTextFile(childRel, MAX_EXT_PRELOAD_FILE_BYTES);
+        tryAdd(childRel, maxFileBytes);
       }
     }
   }
-  walkScripts(scriptsRoot, "scripts");
 
-  return { cacheTag: bundle.cacheTag, count: Object.keys(entries).length, entries };
+  const scriptsRoot = path.join(realPublic, "scripts");
+  walkScriptDir(scriptsRoot, "scripts", {
+    maxFileBytes: MAX_SW_SEED_CORE_SCRIPT_BYTES,
+    skipRel: "scripts/extensions",
+  });
+  walkScriptDir(path.join(scriptsRoot, "extensions"), "scripts/extensions", {
+    maxFileBytes: MAX_EXT_PRELOAD_FILE_BYTES,
+    skipRel: "scripts/extensions/third-party",
+  });
+
+  return { files, totalBytes };
+}
+
+function computeSwCacheTag({
+  stVersion,
+  bootCssPath,
+  bootCssVariants,
+  bootLibsPath,
+  bootLibsVariants,
+  bootPackPath,
+  bootPackVariants,
+  publicRoot,
+}) {
+  const hash = crypto.createHash("sha256");
+  hash.update("sw-template\0");
+  hash.update(buildServiceWorkerScript("__SW_TEMPLATE__", "__SW_SEED_URL__"));
+  hash.update("\0");
+  hash.update(`stVersion:${stVersion}\0`);
+  hash.update(`bootCss:${bootCssPath || ""}\0`);
+  hash.update(`bootLibs:${bootLibsPath || ""}\0`);
+  hash.update(`bootPack:${bootPackPath || ""}\0`);
+
+  const initialBytes =
+    (bootCssVariants?.raw?.length || 0)
+    + (bootLibsVariants?.raw?.length || 0)
+    + (bootPackVariants?.raw?.length || 0);
+  const { files } = collectSwSeedFileDescriptors(publicRoot, { initialBytes });
+  for (const item of files) {
+    hash.update(item.relPath);
+    hash.update("\0");
+    hash.update(fs.readFileSync(item.absPath));
+    hash.update("\0");
+  }
+  const digest = hash.digest("hex").slice(0, 12);
+  return `${stVersion}-${digest}`;
+}
+
+export function buildSwSeedPayload(bundle) {
+  const realPublic = bundle.publicRoot;
+  const entries = {};
+  let totalRawBytes = 0;
+
+  function addBundledEntry(urlPath, ct, variants) {
+    if (!urlPath || !variants?.raw) return;
+    const rawBuf = variants.raw;
+    if (totalRawBytes + rawBuf.length > MAX_SW_SEED_TOTAL_BYTES) return;
+    entries[urlPath] = { ct, body: rawBuf.toString("utf8") };
+    totalRawBytes += rawBuf.length;
+  }
+
+  addBundledEntry(bundle.bootCssPath, "text/css; charset=utf-8", bundle.bootCssVariants);
+  addBundledEntry(bundle.bootLibsPath, "application/javascript; charset=utf-8", bundle.bootLibsVariants);
+  addBundledEntry(bundle.bootPackPath, "application/json; charset=utf-8", bundle.bootPackVariants);
+
+  const { files } = collectSwSeedFileDescriptors(realPublic, { initialBytes: totalRawBytes });
+  for (const item of files) {
+    let rawBuf;
+    try {
+      rawBuf = fs.readFileSync(item.absPath);
+    } catch {
+      continue;
+    }
+    if (totalRawBytes + rawBuf.length > MAX_SW_SEED_TOTAL_BYTES) continue;
+    entries[item.urlPath] = { ct: item.ct, body: rawBuf.toString("utf8") };
+    totalRawBytes += rawBuf.length;
+  }
+
+  return { cacheTag: bundle.swCacheTag || bundle.cacheTag, count: Object.keys(entries).length, entries };
 }
 
 export function buildEdgeBundle(stRoot, { configPath = null } = {}) {
@@ -1549,8 +1637,18 @@ export function buildEdgeBundle(stRoot, { configPath = null } = {}) {
     cacheTag = `${stVersion}-${packHash.slice(0, 6)}`;
   }
 
-  const swSeedPath = `/__nora_edge/sw-seed.${cacheTag}-v2.json`;
-  const swScript = buildServiceWorkerScript(`${cacheTag}-v2`, swSeedPath);
+  const swCacheTag = computeSwCacheTag({
+    stVersion,
+    bootCssPath,
+    bootCssVariants,
+    bootLibsPath,
+    bootLibsVariants,
+    bootPackPath,
+    bootPackVariants,
+    publicRoot,
+  });
+  const swSeedPath = `/__nora_edge/sw-seed.${swCacheTag}.json`;
+  const swScript = buildServiceWorkerScript(swCacheTag, swSeedPath);
   const swVariants = precompress(swScript, true);
 
   const telemetryScript = buildBootTelemetryScript(bootPackPath, cacheTag);
@@ -1561,6 +1659,7 @@ export function buildEdgeBundle(stRoot, { configPath = null } = {}) {
   return {
     stVersion,
     cacheTag,
+    swCacheTag,
     publicRoot,
     authEnabled: detectAuthEnabled(configPath),
     bootCssPath,
@@ -1583,17 +1682,24 @@ export function buildEdgeBundle(stRoot, { configPath = null } = {}) {
   };
 }
 
-function isImmutableCoreStaticPath(urlPath) {
+function getCoreStaticCacheControl(urlPath) {
   if (!urlPath.startsWith("/") || urlPath.includes("..") || urlPath.includes("\\") || urlPath.includes("\0")) {
     return null;
   }
   if (urlPath === "/css/user.css") return null;
   if (urlPath.startsWith("/scripts/extensions/third-party/")) return null;
-  if (urlPath.startsWith("/lib/") || urlPath.startsWith("/webfonts/") || urlPath.startsWith("/img/") || urlPath.startsWith("/locales/")) {
+  if (urlPath.startsWith("/webfonts/") || urlPath.startsWith("/img/")) {
     return "public, max-age=604800, immutable";
   }
-  if (urlPath === "/script.js" || urlPath === "/style.css" || urlPath.startsWith("/scripts/") || urlPath.startsWith("/css/")) {
-    return "public, max-age=86400, stale-while-revalidate=604800";
+  if (
+    urlPath === "/script.js"
+    || urlPath === "/style.css"
+    || urlPath.startsWith("/scripts/")
+    || urlPath.startsWith("/css/")
+    || urlPath.startsWith("/lib/")
+    || urlPath.startsWith("/locales/")
+  ) {
+    return "public, max-age=0, must-revalidate";
   }
   return null;
 }
@@ -1809,7 +1915,7 @@ export function createEdgeProxyServer({
   }
 
   async function tryServeCoreStatic(req, res, urlPath) {
-    const cacheControl = isImmutableCoreStaticPath(urlPath);
+    const cacheControl = getCoreStaticCacheControl(urlPath);
     if (!cacheControl) return false;
 
     let decoded;
@@ -1856,11 +1962,12 @@ export function createEdgeProxyServer({
       }
     }
 
-    if (req.headers["if-none-match"] === entry.etag) {
+    if (matchesIfNoneMatch(req.headers["if-none-match"], entry.etag)) {
       res.writeHead(304, {
         ETag: entry.etag,
         "Cache-Control": entry.cacheControl,
         Vary: "Accept-Encoding",
+        "X-Nora-Edge": "cache",
       });
       res.end();
       return true;
@@ -1936,7 +2043,7 @@ export function createEdgeProxyServer({
             const entry = {
               etag,
               contentType: "application/javascript; charset=utf-8",
-              cacheControl: "public, max-age=604800, immutable",
+              cacheControl: "public, max-age=0, must-revalidate",
               variants,
             };
             libCacheEntry = entry;
@@ -2602,7 +2709,7 @@ export function createEdgeProxyServer({
           return;
         }
 
-        // 3. Serve immutable ST core static assets from RAM cache
+        // 3. Serve tiered ST core static assets from RAM cache
         if (await tryServeCoreStatic(req, res, urlPath)) {
           return;
         }
