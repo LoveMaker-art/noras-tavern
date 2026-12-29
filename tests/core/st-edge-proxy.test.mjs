@@ -1158,6 +1158,8 @@ function runBootTelemetrySandbox(scriptJs, opts = {}) {
   const store = new Map(Object.entries(storage));
   const swRegisterCalls = [];
   const swPostMessages = [];
+  const upstreamFetchCalls = [];
+  const upstreamXhrCalls = [];
 
   function addListener(map, type, fn, opt) {
     if (!map.has(type)) map.set(type, []);
@@ -1340,10 +1342,62 @@ function runBootTelemetrySandbox(scriptJs, opts = {}) {
     parseFloat,
     isFinite,
     encodeURIComponent,
+    TextEncoder,
     Blob: class FakeBlob { constructor(parts, o) { this.parts = parts; this.type = o?.type; } },
-    Response: class FakeResponse { constructor(body, o) { this.body = body; this.status = o?.status || 200; this.ok = this.status >= 200 && this.status < 300; } },
+    Response: class FakeResponse {
+      constructor(body, o) {
+        this.body = body;
+        this.status = o?.status || 200;
+        this.ok = this.status >= 200 && this.status < 300;
+        const rawHdrs = o?.headers || {};
+        const norm = new Map();
+        for (const [k, v] of Object.entries(rawHdrs)) norm.set(String(k).toLowerCase(), String(v));
+        this.headers = { get: (k) => (norm.has(String(k).toLowerCase()) ? norm.get(String(k).toLowerCase()) : null) };
+      }
+      text() { return Promise.resolve(String(this.body ?? "")); }
+      json() { return Promise.resolve(JSON.parse(String(this.body ?? ""))); }
+    },
     Event: class FakeEvent { constructor(type) { this.type = type; } },
-    XMLHttpRequest: class FakeXhr { open() {} send() {} },
+    XMLHttpRequest: class FakeXhr {
+      constructor() {
+        this.readyState = 0;
+        this.status = 0;
+        this.statusText = "";
+        this.responseText = "";
+        this.response = "";
+        this.responseType = "";
+        this._listeners = new Map();
+        this._method = "GET";
+        this._url = "";
+        this._async = true;
+      }
+      open(m, u, asyncFlag) {
+        this._method = String(m || "GET").toUpperCase();
+        this._url = String(u || "");
+        this._async = asyncFlag !== false;
+      }
+      send(body) {
+        upstreamXhrCalls.push({ method: this._method, url: this._url, async: this._async, body });
+        this.readyState = 4;
+        this.status = 400;
+        this.statusText = "Upstream";
+        this.responseText = "upstream";
+        this.response = "upstream";
+      }
+      addEventListener(type, fn) {
+        if (!this._listeners.has(type)) this._listeners.set(type, []);
+        this._listeners.get(type).push(fn);
+      }
+      dispatchEvent(ev) {
+        const type = ev && ev.type;
+        for (const fn of (this._listeners.get(type) || []).slice()) fn.call(this, ev);
+        const handler = this[`on${type}`];
+        if (typeof handler === "function") handler.call(this, ev);
+        return true;
+      }
+      getResponseHeader() { return null; }
+      getAllResponseHeaders() { return ""; }
+    },
     MutationObserver: FakeMutationObserver,
     performance: {
       now: () => nowMs,
@@ -1374,7 +1428,12 @@ function runBootTelemetrySandbox(scriptJs, opts = {}) {
     innerWidth: 390,
     innerHeight: 844,
     devicePixelRatio: 3,
-    fetch: () => Promise.resolve({ ok: false, status: 404, headers: { get: () => "" }, text: () => Promise.resolve(""), json: () => Promise.resolve({}) }),
+    fetch: (inp, init) => {
+      const url = typeof inp === "string" ? inp : (inp && inp.url) || "";
+      const method = String((init && init.method) || (inp && inp.method) || "GET").toUpperCase();
+      upstreamFetchCalls.push({ url, method, body: init && init.body });
+      return Promise.resolve({ ok: false, status: 404, headers: { get: () => "" }, text: () => Promise.resolve(""), json: () => Promise.resolve({}) });
+    },
     getComputedStyle(el) {
       return {
         display: el?.style?.display || "flex",
@@ -1400,6 +1459,8 @@ function runBootTelemetrySandbox(scriptJs, opts = {}) {
     preloader,
     swRegisterCalls,
     swPostMessages,
+    upstreamFetchCalls,
+    upstreamXhrCalls,
     advance,
     dispatchWindowLoad() {
       documentObj.readyState = "complete";
@@ -1947,7 +2008,7 @@ test("US-001 startup background /lib.js prewarm populates RAM cache and silently
         "process.on('SIGTERM', () => srv.close(() => process.exit(0)));",
       ].join("\n"),
     );
-    const cliPort = await new Promise((resolve, reject) => {
+    const pickFreePort = () => new Promise((resolve, reject) => {
       const s = net.createServer();
       s.listen(0, "127.0.0.1", () => {
         const p = s.address().port;
@@ -1956,28 +2017,63 @@ test("US-001 startup background /lib.js prewarm populates RAM cache and silently
       s.on("error", reject);
     });
     const proxyScript = fileURLToPath(new URL("../../deployment/runtime/st-edge-proxy.mjs", import.meta.url));
-    const proc = spawn(
-      process.execPath,
-      [proxyScript, "--st-entry", path.join(cliStRoot, "server.js"), "--port", String(cliPort)],
-      { env: { ...process.env, NORA_TELEMETRY: "0", NORA_SKIP_DEFAULT_ST_API: "1" }, stdio: ["ignore", "pipe", "pipe"] },
-    );
-    try {
-      const deadline = Date.now() + 8000;
-      while (Date.now() < deadline && !fs.existsSync(hitsFile)) {
-        await new Promise((r) => setTimeout(r, 40));
+    const stopProc = async (child) => {
+      if (!child || child.exitCode !== null || child.signalCode !== null) return;
+      const exitPromise = new Promise((resolve) => child.once("exit", resolve));
+      try { child.kill("SIGTERM"); } catch {}
+      const killTimer = setTimeout(() => {
+        if (child.exitCode === null && child.signalCode === null) {
+          try { child.kill("SIGKILL"); } catch {}
+        }
+      }, 2000);
+      killTimer.unref();
+      await exitPromise;
+      clearTimeout(killTimer);
+    };
+
+    let lastStderr = "";
+    let cliSucceeded = false;
+    for (let attempt = 0; attempt < 2 && !cliSucceeded; attempt += 1) {
+      if (fs.existsSync(hitsFile)) fs.rmSync(hitsFile, { force: true });
+      const cliPort = await pickFreePort();
+      let stderrBuf = "";
+      const proc = spawn(
+        process.execPath,
+        [proxyScript, "--st-entry", path.join(cliStRoot, "server.js"), "--port", String(cliPort)],
+        { env: { ...process.env, NORA_TELEMETRY: "0", NORA_SKIP_DEFAULT_ST_API: "1" }, stdio: ["ignore", "pipe", "pipe"] },
+      );
+      proc.stderr?.on("data", (chunk) => { stderrBuf += chunk.toString("utf8"); });
+      try {
+        const deadline = Date.now() + 8000;
+        while (Date.now() < deadline && !fs.existsSync(hitsFile)) {
+          if (proc.exitCode !== null || proc.signalCode !== null) break;
+          await new Promise((r) => setTimeout(r, 40));
+        }
+        if (!fs.existsSync(hitsFile) && proc.exitCode !== null && /EADDRINUSE/.test(stderrBuf) && attempt === 0) {
+          lastStderr = stderrBuf;
+          continue;
+        }
+        lastStderr = stderrBuf;
+        assert.equal(
+          fs.existsSync(hitsFile),
+          true,
+          `CLI startup must prewarm /lib.js in background after waitForUpstreamReady() (exitCode=${proc.exitCode}, stderr=${stderrBuf.trim()})`,
+        );
+        const firstHit = await httpRequest({ port: cliPort, reqPath: "/lib.js", headers: { "Accept-Encoding": "br" } });
+        assert.equal(firstHit.status, 200);
+        assert.equal(firstHit.headers["x-nora-edge"], "lib-cache");
+        const totalUpstreamLibHits = fs.readFileSync(hitsFile, "utf8").trim().split("\n").filter(Boolean).length;
+        assert.equal(totalUpstreamLibHits, 1, "first browser /lib.js request should be served from startup prewarm cache");
+        cliSucceeded = true;
+      } finally {
+        await stopProc(proc);
       }
-      assert.equal(fs.existsSync(hitsFile), true, "CLI startup must prewarm /lib.js in background after waitForUpstreamReady()");
-      const firstHit = await httpRequest({ port: cliPort, reqPath: "/lib.js", headers: { "Accept-Encoding": "br" } });
-      assert.equal(firstHit.status, 200);
-      assert.equal(firstHit.headers["x-nora-edge"], "lib-cache");
-      const totalUpstreamLibHits = fs.readFileSync(hitsFile, "utf8").trim().split("\n").filter(Boolean).length;
-      assert.equal(totalUpstreamLibHits, 1, "first browser /lib.js request should be served from startup prewarm cache");
-    } finally {
-      if (!proc.killed) proc.kill("SIGTERM");
-      await new Promise((resolve) => proc.once("exit", resolve));
     }
+    assert.equal(cliSucceeded, true, `CLI startup prewarm failed after retry: ${lastStderr}`);
   } finally {
+    edgeServer?.closeAllConnections?.();
     if (edgeServer) await new Promise((r) => edgeServer.close(r));
+    upstream.closeAllConnections?.();
     await new Promise((r) => upstream.close(r));
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -2090,7 +2186,10 @@ test("Stage 1.1 passive reload pill: /__nora_edge/rev endpoint, Set-Cookie nora_
           parentNode: null,
           listeners: new Map(),
           setAttribute(k, v) { if (k === "id") { this.id = v; elementsById.set(v, this); } this[k] = v; },
-          addEventListener(type, fn) { this.listeners.set(type, fn); },
+          addEventListener(type, fn) {
+            if (!this.listeners.has(type)) this.listeners.set(type, []);
+            this.listeners.get(type).push(fn);
+          },
           appendChild(child) {
             child.parentNode = this;
             this.children.push(child);
@@ -2115,11 +2214,13 @@ test("Stage 1.1 passive reload pill: /__nora_edge/rev endpoint, Set-Cookie nora_
             };
             return match(this);
           },
-          click() { const fn = this.listeners.get("click"); if (fn) fn({ preventDefault() {}, stopPropagation() {} }); },
+          click() { for (const fn of this.listeners.get("click") || []) fn({ preventDefault() {}, stopPropagation() {} }); },
         };
         return el;
       };
+      const docEl = makeEl("html");
       const body = makeEl("body");
+      docEl.appendChild(body);
       const topBar = makeEl("div");
       topBar.id = "top-bar";
       topBar.getBoundingClientRect = () => ({ bottom: 42, height: 42 });
@@ -2147,7 +2248,7 @@ test("Stage 1.1 passive reload pill: /__nora_edge/rev endpoint, Set-Cookie nora_
           visibilityState: "visible",
           readyState: "complete",
           body,
-          documentElement: body,
+          documentElement: docEl,
           createElement: (tag) => makeEl(tag),
           getElementById: (id) => elementsById.get(id) || null,
           addEventListener(type, fn) {
@@ -2182,6 +2283,14 @@ test("Stage 1.1 passive reload pill: /__nora_edge/rev endpoint, Set-Cookie nora_
         async triggerVisible() {
           sandbox.document.visibilityState = "visible";
           for (const fn of docListeners.get("visibilitychange") || []) fn();
+          await flush();
+        },
+        async triggerPointerEnter(ev = { pointerType: "mouse" }) {
+          for (const fn of docEl.listeners.get("pointerenter") || []) fn(ev);
+          await flush();
+        },
+        async triggerPointerDown(ev = { pointerType: "touch" }) {
+          for (const fn of docListeners.get("pointerdown") || []) fn(ev);
           await flush();
         },
         flush,
@@ -2232,6 +2341,44 @@ test("Stage 1.1 passive reload pill: /__nora_edge/rev endpoint, Set-Cookie nora_
     assert.ok(reloadBtn, "pill must contain reload action button");
     reloadBtn.click();
     assert.equal(iframeEnv.getReloadCalls(), 1, "clicking reload button must invoke location.reload()");
+
+    // 4b. US-005: Desktop dual-screen pointerenter (non-touch) & split-screen >=8s idle pointerdown (zero polling)
+    assert.doesNotMatch(noticeJs, /\bsetTimeout\b/, "reload notice must not use setTimeout polling");
+    const splitEnv = createReloadSandbox({ cookie: "nora_mcp_rev=600", initialServerRev: 600 });
+    await splitEnv.flush();
+    assert.equal(splitEnv.getFetchCalls(), 0, "cookie-anchored fresh tab starts with 0 rev fetches");
+
+    // Touch pointerenter is ignored
+    splitEnv.setServerRev(601);
+    splitEnv.advance(2000);
+    await splitEnv.triggerPointerEnter({ pointerType: "touch" });
+    assert.equal(splitEnv.getFetchCalls(), 0, "pointerenter with pointerType=touch must not trigger checkRev");
+    assert.equal(splitEnv.getPill(), null);
+
+    // Desktop mouse pointerenter immediately checks rev and shows pill
+    await splitEnv.triggerPointerEnter({ pointerType: "mouse" });
+    assert.equal(splitEnv.getFetchCalls(), 1, "desktop mouse pointerenter must trigger checkRev");
+    const desktopPill = splitEnv.getPill();
+    assert.ok(desktopPill, "desktop mouse pointerenter after rev advance must show #nora-edge-reload-pill");
+    desktopPill.querySelector(".nora-edge-reload-close").click();
+    assert.equal(splitEnv.getPill(), null);
+
+    // Continuous mobile/tablet taps every 2s (<8000ms) trigger 0 extra rev fetches
+    splitEnv.setServerRev(602);
+    const fetchesBeforeTaps = splitEnv.getFetchCalls();
+    for (let i = 0; i < 10; i += 1) {
+      splitEnv.advance(2000);
+      await splitEnv.triggerPointerDown({ pointerType: "touch" });
+    }
+    assert.equal(splitEnv.getFetchCalls(), fetchesBeforeTaps, "continuous <8s pointerdown taps must trigger 0 fetches");
+    assert.equal(splitEnv.getPill(), null);
+
+    // Idle for 8000ms -> still 0 fetches while idle; first pointerdown after >=8s triggers 1 fetch and shows pill
+    splitEnv.advance(8000);
+    assert.equal(splitEnv.getFetchCalls(), fetchesBeforeTaps, "idle period must trigger 0 fetches (zero polling)");
+    await splitEnv.triggerPointerDown({ pointerType: "touch" });
+    assert.equal(splitEnv.getFetchCalls(), fetchesBeforeTaps + 1, "first pointerdown after >=8s idle must trigger checkRev");
+    assert.ok(splitEnv.getPill(), "split-screen >=8s idle pointerdown after rev advance must render #nora-edge-reload-pill");
 
     // 5. authEnabled: true must passthrough root HTML and /__nora_edge/rev unmodified
     const authConfigPath = path.join(runtimeDir, "auth-config.yaml");
@@ -2509,4 +2656,151 @@ test("US-003 Scene 3.3: /__nora_edge/generation-activity tracks live/recent stre
     await new Promise((r) => upstream.close(r));
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("US-004: browser-local POST /api/tokenizers/openai/count estimation across fetch, async XHR & sync XHR with exactTokenizer escape hatch", async () => {
+  const { telemetryJs } = extractBootTelemetryAssets();
+  assert.ok(telemetryJs, "boot telemetry script must exist");
+
+  const env = runBootTelemetrySandbox(telemetryJs, { search: "?lang=zh" });
+  const initialFetchCount = env.upstreamFetchCalls.length;
+  const initialXhrCount = env.upstreamXhrCalls.length;
+
+  // 1. fetch: empty array -> { token_count: 0 }, zero upstream hit
+  const resEmpty = await env.sandbox.fetch("/api/tokenizers/openai/count?model=deepseek", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "[]",
+  });
+  assert.equal(resEmpty.status, 200);
+  assert.deepEqual(await resEmpty.json(), { token_count: 0 });
+  assert.equal(env.upstreamFetchCalls.length, initialFetchCount, "empty array count must not hit upstream");
+
+  // 2. fetch: single empty content message -> 3 (so after ST frontend -= 2 it stays 1 >= 0)
+  const resEmptyObj = await env.sandbox.fetch("/api/tokenizers/openai/count?model=deepseek", {
+    method: "POST",
+    body: JSON.stringify([{ content: "" }]),
+  });
+  assert.equal(resEmptyObj.status, 200);
+  assert.deepEqual(await resEmptyObj.json(), { token_count: 3 });
+
+  // 3. fetch: { role: "system", content: "" } non-claude (>=2, exact ceil(6/3.35)+3=5) vs claude (ceil(6/3.35)+1=3)
+  const resSys = await env.sandbox.fetch("/api/tokenizers/openai/count?model=deepseek", {
+    method: "POST",
+    body: JSON.stringify([{ role: "system", content: "" }]),
+  });
+  const sysJson = await resSys.json();
+  assert.ok(sysJson.token_count >= 2, `non-claude empty message must be >= 2, got ${sysJson.token_count}`);
+  assert.equal(sysJson.token_count, Math.ceil(Buffer.byteLength("system", "utf8") / 3.35) + 3);
+
+  const resClaude = await env.sandbox.fetch("/api/tokenizers/openai/count?model=Claude-3-5-Sonnet", {
+    method: "POST",
+    body: JSON.stringify([{ content: "" }]),
+  });
+  assert.deepEqual(await resClaude.json(), { token_count: 1 });
+
+  // 4. fetch: single plain object auto-wrapped + long Chinese worldbook entry + multimodal array content
+  const longZh = "玄牝学院世界观核心设定条文".repeat(120);
+  const resLong = await env.sandbox.fetch("/api/tokenizers/openai/count?model=gpt-4o", {
+    method: "POST",
+    body: JSON.stringify({ role: "system", content: longZh }),
+  });
+  const expectedLong = Math.ceil((Buffer.byteLength("system", "utf8") + Buffer.byteLength(longZh, "utf8")) / 3.35) + 3;
+  assert.deepEqual(await resLong.json(), { token_count: expectedLong });
+
+  const resMulti = await env.sandbox.fetch("/api/tokenizers/openai/count?model=gpt-4o", {
+    method: "POST",
+    body: JSON.stringify([{ role: "user", content: [{ type: "text", text: "你好世界" }] }]),
+  });
+  const expectedMulti = Math.ceil(
+    (Buffer.byteLength("user", "utf8") + Buffer.byteLength("text", "utf8") + Buffer.byteLength("你好世界", "utf8")) / 3.35,
+  ) + 3;
+  assert.deepEqual(await resMulti.json(), { token_count: expectedMulti });
+  assert.equal(env.upstreamFetchCalls.length, initialFetchCount, "all valid fetch count calls must stay 100% local");
+
+  // 5. Still works after preloader hides (done === true)
+  env.hidePreloader();
+  env.advance(500);
+  const resAfterReady = await env.sandbox.fetch("/api/tokenizers/openai/count?model=deepseek", {
+    method: "POST",
+    body: JSON.stringify([{ role: "user", content: "ready后继续本地估算" }]),
+  });
+  assert.equal(resAfterReady.status, 200);
+  assert.equal(env.upstreamFetchCalls.length, initialFetchCount, "local estimation must remain active after boot done");
+
+  // 6. Sync XMLHttpRequest (async: false)
+  const syncXhr = new env.sandbox.XMLHttpRequest();
+  let syncLoaded = false;
+  syncXhr.onload = () => { syncLoaded = true; };
+  syncXhr.open("POST", "/api/tokenizers/openai/count?model=deepseek", false);
+  const syncPayload = [{ role: "user", content: "同步分词测试内容" }];
+  syncXhr.send(JSON.stringify(syncPayload));
+  assert.equal(syncXhr.readyState, 4);
+  assert.equal(syncXhr.status, 200);
+  assert.equal(syncLoaded, true);
+  assert.deepEqual(JSON.parse(syncXhr.responseText), {
+    token_count: Math.ceil((Buffer.byteLength("user", "utf8") + Buffer.byteLength("同步分词测试内容", "utf8")) / 3.35) + 3,
+  });
+  assert.equal(env.upstreamXhrCalls.length, initialXhrCount, "sync XHR count must not hit upstream");
+
+  // 7. Async XMLHttpRequest (async: true, responseType: "json")
+  const asyncXhr = new env.sandbox.XMLHttpRequest();
+  asyncXhr.responseType = "json";
+  let asyncDone = false;
+  asyncXhr.addEventListener("load", () => { asyncDone = true; });
+  asyncXhr.open("POST", "/api/tokenizers/openai/count?model=claude", true);
+  asyncXhr.send(JSON.stringify([{ role: "assistant", content: "异步测试" }]));
+  await Promise.resolve();
+  assert.equal(asyncDone, true);
+  assert.equal(asyncXhr.status, 200);
+  assert.deepEqual(asyncXhr.response, {
+    token_count: Math.ceil((Buffer.byteLength("assistant", "utf8") + Buffer.byteLength("异步测试", "utf8")) / 3.35) + 1,
+  });
+  assert.equal(env.upstreamXhrCalls.length, initialXhrCount, "async XHR count must not hit upstream");
+
+  // 8. Invalid JSON / missing body / non-object arrays & non-count paths MUST passthrough to upstream
+  for (const badBody of [undefined, "", "{not-json", "123", "null", "[123]", "[null]", '["str"]']) {
+    const before = env.upstreamFetchCalls.length;
+    await env.sandbox.fetch("/api/tokenizers/openai/count?model=deepseek", { method: "POST", body: badBody });
+    assert.equal(env.upstreamFetchCalls.length, before + 1, `bad body ${String(badBody)} must passthrough to upstream`);
+  }
+  const badXhr = new env.sandbox.XMLHttpRequest();
+  badXhr.open("POST", "/api/tokenizers/openai/count?model=deepseek", false);
+  badXhr.send("{broken");
+  assert.equal(env.upstreamXhrCalls.length, initialXhrCount + 1, "invalid JSON XHR must passthrough to upstream");
+
+  for (const [m, p] of [
+    ["POST", "/api/tokenizers/openai/encode"],
+    ["POST", "/api/tokenizers/openai/decode"],
+    ["POST", "/api/settings/save"],
+    ["GET", "/api/tokenizers/openai/count"],
+  ]) {
+    const before = env.upstreamFetchCalls.length;
+    await env.sandbox.fetch(p, { method: m, body: m === "POST" ? JSON.stringify([{ content: "hi" }]) : undefined });
+    assert.equal(env.upstreamFetchCalls.length, before + 1, `${m} ${p} must never be intercepted`);
+  }
+
+  // 9. Escape hatch: ?exactTokenizer=1 or localStorage.nora_exact_remote_tokenizer="1" passes through to upstream
+  const exactQueryEnv = runBootTelemetrySandbox(telemetryJs, { search: "?exactTokenizer=1" });
+  const eqBefore = exactQueryEnv.upstreamFetchCalls.length;
+  await exactQueryEnv.sandbox.fetch("/api/tokenizers/openai/count?model=deepseek", {
+    method: "POST",
+    body: JSON.stringify([{ role: "user", content: "exact" }]),
+  });
+  assert.equal(exactQueryEnv.upstreamFetchCalls.length, eqBefore + 1, "?exactTokenizer=1 must bypass local estimator on fetch");
+  const eqXhr = new exactQueryEnv.sandbox.XMLHttpRequest();
+  eqXhr.open("POST", "/api/tokenizers/openai/count?model=deepseek", false);
+  eqXhr.send(JSON.stringify([{ role: "user", content: "exact" }]));
+  assert.equal(exactQueryEnv.upstreamXhrCalls.length, 1, "?exactTokenizer=1 must bypass local estimator on XHR");
+
+  const exactStorageEnv = runBootTelemetrySandbox(telemetryJs, {
+    search: "?lang=zh",
+    storage: { nora_exact_remote_tokenizer: "1" },
+  });
+  const esBefore = exactStorageEnv.upstreamFetchCalls.length;
+  await exactStorageEnv.sandbox.fetch("/api/tokenizers/openai/count?model=deepseek", {
+    method: "POST",
+    body: JSON.stringify([{ role: "user", content: "exact" }]),
+  });
+  assert.equal(exactStorageEnv.upstreamFetchCalls.length, esBefore + 1, "localStorage nora_exact_remote_tokenizer=1 must bypass local estimator");
 });

@@ -442,13 +442,13 @@ test('US-001: st.extension.registry returns bounded 3-layer scriptCarriers while
     assert.ok(tupleCarrier, JSON.stringify(reg.scriptCarriers.characterCarriers));
     assert.equal(tupleCarrier.characterName, '探店卡');
     assert.equal(tupleCarrier.isAuthorized, true);
-    assert.deepEqual(tupleCarrier.scripts, [{ id: 'th-workshop-01', name: 'ST创意工坊', enabled: true }]);
+    assert.deepEqual(tupleCarrier.scripts, [{ id: 'th-workshop-01', name: 'ST创意工坊', enabled: true, buttonEnabled: false, buttons: [] }]);
     assert.deepEqual(tupleCarrier.activeRegexNames, ['霓虹仪表盘前端', '轻量清理正则']);
 
     const objCarrier = reg.scriptCarriers.characterCarriers.find((c) => c.avatar === '星舰导航员.png');
     assert.ok(objCarrier, JSON.stringify(reg.scriptCarriers.characterCarriers));
     assert.equal(objCarrier.isAuthorized, false);
-    assert.deepEqual(objCarrier.scripts, [{ id: 'th-map-02', name: '星图悬浮窗', enabled: false }]);
+    assert.deepEqual(objCarrier.scripts, [{ id: 'th-map-02', name: '星图悬浮窗', enabled: false, buttonEnabled: false, buttons: [] }]);
     assert.equal(typeof reg.scriptCarriers.mutationHint, 'string');
     assert.ok(reg.scriptCarriers.mutationHint.includes('st.character.update'));
 });

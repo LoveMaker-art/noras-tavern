@@ -233,7 +233,9 @@ class HermesContextHygieneTests(unittest.TestCase):
         for kept in PROTECTED_SKILLS:
             self.assertNotIn(kept, cfg["skills"]["disabled"])
 
+        self.assertIs(cfg["memory"]["memory_enabled"], False)
         self.assertIs(cfg["memory"]["user_profile_enabled"], True)
+        self.assertEqual(report["memoryEnabled"], False)
         self.assertEqual(cfg["memory"]["provider"], "")
         self.assertIn("nora-voice-echo", cfg["plugins"]["enabled"])
         self.assertIn("nora-st-wiki", cfg["plugins"]["enabled"])
@@ -400,6 +402,38 @@ class HermesContextHygieneTests(unittest.TestCase):
         self.assertEqual(report3["stWikiPlugin"], "respected-user-disabled")
         cfg3 = self._read_config()
         self.assertEqual(cfg3["plugins"]["enabled"], ["clawchat"])
+
+    def test_disables_memory_md_channel_idempotently_while_preserving_user_profile_and_files(self):
+        memories_dir = self.home / "memories"
+        memories_dir.mkdir(parents=True)
+        memory_md = memories_dir / "MEMORY.md"
+        user_md = memories_dir / "USER.md"
+        memory_md.write_text("# legacy poisoned notes\nrm chats/foo\n", encoding="utf-8")
+        user_md.write_text("# 玩卡口味\n慢热古风悬疑\n", encoding="utf-8")
+        _create_memory_store(self.home / "memory_store.db", 2)
+        (self.home / "config.yaml").write_text(
+            "memory:\n  memory_enabled: true\n  user_profile_enabled: false\n  provider: holographic\n",
+            encoding="utf-8",
+        )
+
+        first = self.hygiene.apply_hermes_context_hygiene(self.home)
+        self.assertTrue(first["changed"])
+        self.assertIs(first["memoryEnabled"], False)
+        self.assertEqual(first["holographicAction"], "preserved-existing-facts")
+
+        cfg = self._read_config()
+        self.assertIs(cfg["memory"]["memory_enabled"], False)
+        self.assertIs(cfg["memory"]["user_profile_enabled"], True)
+        self.assertEqual(cfg["memory"]["provider"], "holographic")
+        # Never delete user files on disk (reversible)
+        self.assertEqual(memory_md.read_text(encoding="utf-8"), "# legacy poisoned notes\nrm chats/foo\n")
+        self.assertEqual(user_md.read_text(encoding="utf-8"), "# 玩卡口味\n慢热古风悬疑\n")
+
+        bytes_after_first = (self.home / "config.yaml").read_bytes()
+        second = self.hygiene.apply_hermes_context_hygiene(self.home)
+        self.assertFalse(second["changed"])
+        self.assertIs(second["memoryEnabled"], False)
+        self.assertEqual((self.home / "config.yaml").read_bytes(), bytes_after_first)
 
     def test_idempotent_on_repeated_calls(self):
         (self.home / "config.yaml").write_text("model:\n  default: test\n", encoding="utf-8")
@@ -801,6 +835,7 @@ class HermesContextHygieneTests(unittest.TestCase):
         self.assertIs(parsed_update["agent"]["parallel_tool_call_guidance"], True)
         self.assertEqual(parsed_update["skills"]["creation_nudge_interval"], 0)
         self.assertEqual(len(parsed_update["skills"]["disabled"]), 62)
+        self.assertIs(parsed_update["memory"]["memory_enabled"], False)
         self.assertIs(parsed_update["memory"]["user_profile_enabled"], True)
         self.assertEqual(parsed_update["memory"]["provider"], "")
         self.assertIn("nora-voice-echo", parsed_update["plugins"]["enabled"])
@@ -828,6 +863,7 @@ class HermesContextHygieneTests(unittest.TestCase):
         )
         rendered_install = installer.render_mcp(home_with_facts, tavern, 8000, runtime_mode="vanilla-st")
         parsed_install = self.yaml.safe_load(rendered_install)
+        self.assertIs(parsed_install["memory"]["memory_enabled"], False)
         self.assertIs(parsed_install["memory"]["user_profile_enabled"], True)
         self.assertEqual(parsed_install["memory"]["provider"], "holographic")
         self.assertIs(parsed_install["agent"]["execution_guidance"], False)

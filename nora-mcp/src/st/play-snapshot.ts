@@ -23,6 +23,7 @@ import { buildPresetL1Diagnostics, computePresetPromptStats } from "./presets-re
 import { redactSecrets } from "./redact.js";
 import {
   asStringArray,
+  extractGlobalTavernHelperScripts,
   extractTavernHelperScripts,
   fetchCharacterCard,
   type HttpSubset,
@@ -330,6 +331,85 @@ function buildConnectionSummary(settings: Record<string, unknown> | null): Recor
   };
 }
 
+function buildGlobalTavernHelperScriptsSummary(settings: Record<string, unknown> | null): Record<string, unknown> {
+  const ext = settings && isRecord(settings.extension_settings) ? settings.extension_settings : {};
+  const rawTh = isRecord(ext.tavern_helper) ? ext.tavern_helper : {};
+  const thScript = isRecord(rawTh.script) ? rawTh.script : {};
+  const thEnabled = isRecord(thScript.enabled) ? thScript.enabled : {};
+  const globalScriptsEnabled = thEnabled.global !== false;
+  const scripts = extractGlobalTavernHelperScripts(rawTh);
+  return {
+    globalScriptsEnabled,
+    count: scripts.length,
+    enabledCount: scripts.filter((s) => s.enabled).length,
+    scripts: scripts.slice(0, 20).map((s) => ({
+      id: s.id,
+      name: clipClean(s.name, 64),
+      enabled: s.enabled,
+      buttonEnabled: s.buttonEnabled,
+      buttons: s.buttons,
+      ...(s.folder ? { folder: clipClean(s.folder, 48) } : {}),
+    })),
+  };
+}
+
+function extractActiveQrSetNames(rawSetList: unknown): string[] {
+  if (!Array.isArray(rawSetList)) return [];
+  const out: string[] = [];
+  for (const item of rawSetList) {
+    if (typeof item === "string" && item.trim()) {
+      const name = item.trim();
+      if (!out.includes(name)) out.push(name);
+    } else if (isRecord(item) && typeof item.set === "string" && item.set.trim() && item.isVisible !== false) {
+      const name = item.set.trim();
+      if (!out.includes(name)) out.push(name);
+    }
+  }
+  return out.slice(0, 20);
+}
+
+function buildQuickReplySummary(
+  settings: Record<string, unknown> | null,
+  canonicalAvatar?: string,
+): { globalEnabled: boolean; globalSets: string[]; characterSets: string[] } {
+  const ext = settings && isRecord(settings.extension_settings) ? settings.extension_settings : {};
+  const qrV2 = isRecord(ext.quickReplyV2) ? ext.quickReplyV2 : null;
+  if (!qrV2) {
+    const legacy = isRecord(ext.quickReply) ? ext.quickReply : null;
+    const legacyEnabled = Boolean(legacy && legacy.quickReplyEnabled);
+    const legacySet = legacy && typeof legacy.selectedPreset === "string" && legacy.selectedPreset.trim()
+      ? [legacy.selectedPreset.trim()]
+      : [];
+    return {
+      globalEnabled: legacyEnabled,
+      globalSets: legacyEnabled ? legacySet : [],
+      characterSets: [],
+    };
+  }
+  const globalEnabled = qrV2.isEnabled !== false;
+  const cfg = isRecord(qrV2.config) ? qrV2.config : {};
+  const globalSets = extractActiveQrSetNames(cfg.setList);
+
+  let characterSets: string[] = [];
+  if (canonicalAvatar) {
+    const charConfigs = isRecord(qrV2.characterConfigs) ? qrV2.characterConfigs : {};
+    const entry = isRecord(charConfigs[canonicalAvatar])
+      ? (charConfigs[canonicalAvatar] as Record<string, unknown>)
+      : (isRecord(charConfigs[stripPng(canonicalAvatar)])
+        ? (charConfigs[stripPng(canonicalAvatar)] as Record<string, unknown>)
+        : null);
+    if (entry) {
+      characterSets = extractActiveQrSetNames(entry.setList);
+    }
+  }
+
+  return {
+    globalEnabled,
+    globalSets,
+    characterSets,
+  };
+}
+
 function buildWorldbookSnapshot(
   primaryBook: string,
   bookData: Record<string, unknown> | null,
@@ -543,14 +623,33 @@ function fitSnapshotToBudget(snapshot: Record<string, unknown>, maxChars: number
   }
   if (measureJsonChars(snapshot) <= maxChars) return snapshot;
 
-  // Pass 4: Hard recursive fold fuse guaranteeing <= maxChars
+  // Pass 4: Hard recursive fold fuse guaranteeing <= maxChars (preserve script button arrays when budget allows)
+  const preservedCharButtons = components && Array.isArray(components.tavernHelperScripts)
+    ? (components.tavernHelperScripts as Array<Record<string, unknown>>).map((s) => ({
+      id: s.id,
+      name: s.name,
+      enabled: s.enabled,
+      buttonEnabled: s.buttonEnabled,
+      buttons: Array.isArray(s.buttons) ? s.buttons : [],
+    }))
+    : null;
+  const reservedChars = preservedCharButtons ? measureJsonChars(preservedCharButtons) : 0;
+  const canPreserveButtons = Boolean(preservedCharButtons && reservedChars > 0 && reservedChars < Math.floor(maxChars * 0.4));
   const folded = foldBoundedJson(snapshot, {
-    maxChars,
+    maxChars: canPreserveButtons ? Math.max(512, maxChars - reservedChars) : maxChars,
     focusPaths: ["target", "suggestedAction", "suggestedActions", "cardOpening", "components", "worldbook", "sessionAndPreset"],
     alreadySanitized: true,
     previewChars: 80,
   });
-  return isRecord(folded.value) ? folded.value : snapshot;
+  const out = isRecord(folded.value) ? folded.value : snapshot;
+  if (canPreserveButtons && preservedCharButtons && isRecord(out.components)) {
+    const prevScripts = out.components.tavernHelperScripts;
+    out.components.tavernHelperScripts = preservedCharButtons;
+    if (measureJsonChars(out) > maxChars) {
+      out.components.tavernHelperScripts = prevScripts;
+    }
+  }
+  return out;
 }
 
 const SUB_API_VAR_KEY_RE = /(?:api_?url|base_?url|endpoint|api_?key|api_?model|\bmodel\b)/i;
@@ -854,6 +953,8 @@ async function buildMultiCardPlaySnapshot(
     sessionAndPreset: {
       connection: buildConnectionSummary(params.settings),
       activePreset,
+      globalTavernHelperScripts: buildGlobalTavernHelperScriptsSummary(params.settings),
+      quickReply: buildQuickReplySummary(params.settings),
     },
   };
 
@@ -989,6 +1090,8 @@ export async function buildPlaySnapshot(
         latestChat: { status: "no-chats", chatFile: null, totalMessages: 0, chatMetadata: {}, recentMessages: [] },
         connection: buildConnectionSummary(settings),
         activePreset: await readActivePresetSnapshot(config.userDataRoot, settings),
+        globalTavernHelperScripts: buildGlobalTavernHelperScriptsSummary(settings),
+        quickReply: buildQuickReplySummary(settings),
       },
     };
   }
@@ -1132,6 +1235,8 @@ export async function buildPlaySnapshot(
       id: s.id,
       name: clipClean(s.name, 64),
       enabled: s.enabled,
+      buttonEnabled: s.buttonEnabled,
+      buttons: s.buttons,
       contentChars: s.contentChars,
       ...(s.folder ? { folder: clipClean(s.folder, 48) } : {}),
     })),
@@ -1154,6 +1259,8 @@ export async function buildPlaySnapshot(
     latestChat,
     connection: buildConnectionSummary(settings),
     activePreset,
+    globalTavernHelperScripts: buildGlobalTavernHelperScriptsSummary(settings),
+    quickReply: buildQuickReplySummary(settings, canonicalAvatar),
   };
 
   const suggestedActions = buildSuggestedActionsForCard(

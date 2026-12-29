@@ -410,6 +410,41 @@ test('Gate 4: standalone 20-doc nora/st-kb, 4 orthogonal flat skills, zero-middl
     'tavern/SKILL.md §4 must forbid offloading blind search to delegate_task and ask for a screenshot after 2 read waves',
   );
 
+  // v3.1.1 US-001 & US-002: 18-extensions.md pure facts, nora-st-wiki synonyms, 4-step funnel real-name button suggestions & MVU placeholder workflow
+  const extKb = readText('nora/st-kb/18-extensions.md');
+  for (const fact of [
+    'button',
+    '输入框上方',
+    '文字口令',
+    '修复按钮',
+    '重新处理变量',
+    '重试额外模型解析',
+    '额外模型解析',
+    'api方案列表',
+    '关闭thinking',
+  ]) {
+    assert.ok(extKb.includes(fact), `nora/st-kb/18-extensions.md must document pure fact: ${fact}`);
+  }
+  for (const synonym of ['脚本按钮', '重新处理变量', '重试额外模型解析', 'api方案列表', '关闭thinking']) {
+    assert.ok(wikiSrc.includes(synonym), `nora-st-wiki/__init__.py must include synonym term: ${synonym}`);
+  }
+  for (const skillRule of [
+    'runtimeMeta',
+    'quickReply',
+    'visible: false',
+    'visible: true',
+    'buttons: []',
+    '1~2',
+    '逐字出自本轮工具回执',
+    '文字指令',
+    'mvu_settings',
+    '$NORA_ACTIVE_API_*',
+    '$NORA_PROFILE_API_*',
+    'settings.json',
+  ]) {
+    assert.ok(tavernSkill.includes(skillRule), `tavern/SKILL.md must enforce v3.1.1 contract token: ${skillRule}`);
+  }
+
   const cardforgeSkill = readText('nora/skills/creative/nora-cardforge/SKILL.md');
   assert.ok(
     !cardforgeSkill.includes('是否加轻量状态栏或绑定玩家自报的扮演姓名/身份'),

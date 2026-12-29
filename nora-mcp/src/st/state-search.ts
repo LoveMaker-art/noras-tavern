@@ -72,18 +72,37 @@ export interface StateSearchMatch {
 }
 
 export interface ScriptCarriersSummary {
-  globalScripts: Array<{ id: string; name: string; enabled: boolean; folder?: string }>;
+  globalScripts: Array<{
+    id: string;
+    name: string;
+    enabled: boolean;
+    buttonEnabled: boolean;
+    buttons: Array<{ name: string; visible: boolean }>;
+    folder?: string;
+  }>;
   activePresetScripts: {
     presetName: string | null;
     isAuthorized: boolean | null;
-    scripts: Array<{ id: string; name: string; enabled: boolean }>;
+    scripts: Array<{
+      id: string;
+      name: string;
+      enabled: boolean;
+      buttonEnabled: boolean;
+      buttons: Array<{ name: string; visible: boolean }>;
+    }>;
     activeRegexNames: string[];
   };
   characterCarriers: Array<{
     avatar: string;
     characterName: string;
     isAuthorized: boolean;
-    scripts: Array<{ id: string; name: string; enabled: boolean }>;
+    scripts: Array<{
+      id: string;
+      name: string;
+      enabled: boolean;
+      buttonEnabled: boolean;
+      buttons: Array<{ name: string; visible: boolean }>;
+    }>;
     activeRegexNames: string[];
   }>;
   mutationHint: string;
@@ -304,6 +323,8 @@ export async function buildScriptCarriers(options: {
       id: s.id,
       name: s.name,
       enabled: s.enabled,
+      buttonEnabled: s.buttonEnabled,
+      buttons: s.buttons,
       ...(s.folder ? { folder: s.folder } : {}),
     }));
 
@@ -333,7 +354,13 @@ export async function buildScriptCarriers(options: {
         if (isRecord(parsed) && isRecord(parsed.extensions)) {
           const pScripts = extractTavernHelperScripts(parsed.extensions)
             .slice(0, 30)
-            .map((s) => ({ id: s.id, name: s.name, enabled: s.enabled }));
+            .map((s) => ({
+              id: s.id,
+              name: s.name,
+              enabled: s.enabled,
+              buttonEnabled: s.buttonEnabled,
+              buttons: s.buttons,
+            }));
           const pRegex = Array.isArray(parsed.extensions.regex_scripts)
             ? parsed.extensions.regex_scripts
                 .filter((r): r is Record<string, unknown> => isRecord(r) && r.disabled !== true)
@@ -376,7 +403,13 @@ export async function buildScriptCarriers(options: {
 
       const scripts = extractTavernHelperScripts(extensions)
         .slice(0, 20)
-        .map((s) => ({ id: s.id, name: s.name, enabled: s.enabled }));
+        .map((s) => ({
+          id: s.id,
+          name: s.name,
+          enabled: s.enabled,
+          buttonEnabled: s.buttonEnabled,
+          buttons: s.buttons,
+        }));
       const activeRegexNames = Array.isArray(extensions.regex_scripts)
         ? extensions.regex_scripts
             .filter((r): r is Record<string, unknown> => isRecord(r) && r.disabled !== true)

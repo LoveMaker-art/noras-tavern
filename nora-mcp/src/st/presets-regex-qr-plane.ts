@@ -25,6 +25,7 @@ import {
   isHeavyFrontendRegexScript,
   isRecord,
   measureJsonChars,
+  patchTavernHelperExtensions,
   type PreEditSnapshotReceipt,
   type PresetRuntimeAllowedReceipt,
   readStSettings,
@@ -32,7 +33,10 @@ import {
   resolveSnapshotStateRoot,
   saveStSettings,
   stripSensitiveFields,
+  type TavernHelperScriptItemPatch,
+  type TavernHelperScriptPatchChange,
   truncateText,
+  verifyTavernHelperScriptChanges,
 } from "./st-helpers.js";
 import {
   ST_OPENAI_DEFAULT_PRESET,
@@ -133,6 +137,7 @@ export interface PresetScriptPatchInput {
   disable?: string[];
   delete?: string[];
   clearAll?: boolean;
+  items?: TavernHelperScriptItemPatch[];
 }
 
 export interface SavePresetRequest {
@@ -522,6 +527,8 @@ export function buildPresetL1Diagnostics(
       id: s.id,
       name: s.name.slice(0, 80),
       enabled: s.enabled,
+      buttonEnabled: s.buttonEnabled,
+      buttons: s.buttons,
       contentChars: s.contentChars,
       ...(s.folder ? { folder: s.folder.slice(0, 60) } : {}),
       ...(!omitHelperPreview ? { preview: truncateText(s.content.replace(/\s+/g, " ").trim(), 80, "…").text } : {}),
@@ -1022,6 +1029,8 @@ export class StPresetsRegexQrPlane {
           id: s.id,
           name: s.name,
           enabled: s.enabled,
+          buttonEnabled: s.buttonEnabled,
+          buttons: s.buttons,
           ...(s.folder ? { folder: s.folder } : {}),
           contentChars: s.contentChars,
           content: s.content,
@@ -1992,8 +2001,16 @@ export class StPresetsRegexQrPlane {
       };
     }
 
-    // Apply presetScriptPatch (batch enable/disable/delete/clearAll preset TavernHelper scripts across object/tuple/TavernHelper_scripts & recursive folder trees)
-    let presetScriptPatched: { enabled: number; disabled: number; deleted: number; cleared: boolean; remainingCount: number } | undefined;
+    // Apply presetScriptPatch (batch enable/disable/delete/clearAll + item-level button patch across object/tuple/TavernHelper_scripts & recursive folder trees)
+    let presetScriptPatched: {
+      enabled: number;
+      disabled: number;
+      deleted: number;
+      cleared: boolean;
+      remainingCount: number;
+      itemChanges?: TavernHelperScriptPatchChange[];
+    } | undefined;
+    let presetScriptItemChanges: TavernHelperScriptPatchChange[] = [];
     if (request.presetScriptPatch) {
       const nextExts = isRecord(merged.extensions) ? structuredClone(merged.extensions) : {};
       const patch = request.presetScriptPatch;
@@ -2119,27 +2136,44 @@ export class StPresetsRegexQrPlane {
         return out;
       };
 
-      let handledTavernHelper = false;
-      if (Object.prototype.hasOwnProperty.call(nextExts, "tavern_helper")) {
-        const helper = nextExts.tavern_helper;
-        if (isRecord(helper) && Array.isArray(helper.scripts)) {
-          helper.scripts = patchNodeList(helper.scripts);
-          handledTavernHelper = true;
-        } else if (Array.isArray(helper)) {
-          for (const entry of helper) {
-            if (Array.isArray(entry) && entry.length >= 2 && entry[0] === "scripts" && Array.isArray(entry[1])) {
-              entry[1] = patchNodeList(entry[1]);
-              handledTavernHelper = true;
+      const hasLegacyBatchOps = clearAll || delSet.size > 0 || enSet.size > 0 || disSet.size > 0;
+      if (hasLegacyBatchOps) {
+        let handledTavernHelper = false;
+        if (Object.prototype.hasOwnProperty.call(nextExts, "tavern_helper")) {
+          const helper = nextExts.tavern_helper;
+          if (isRecord(helper) && Array.isArray(helper.scripts)) {
+            helper.scripts = patchNodeList(helper.scripts);
+            handledTavernHelper = true;
+          } else if (Array.isArray(helper)) {
+            for (const entry of helper) {
+              if (Array.isArray(entry) && entry.length >= 2 && entry[0] === "scripts" && Array.isArray(entry[1])) {
+                entry[1] = patchNodeList(entry[1]);
+                handledTavernHelper = true;
+              }
             }
           }
         }
+        if (!handledTavernHelper && Array.isArray(nextExts.TavernHelper_scripts)) {
+          nextExts.TavernHelper_scripts = patchNodeList(nextExts.TavernHelper_scripts);
+        }
       }
-      if (!handledTavernHelper && Array.isArray(nextExts.TavernHelper_scripts)) {
-        nextExts.TavernHelper_scripts = patchNodeList(nextExts.TavernHelper_scripts);
+
+      if (Array.isArray(patch.items) && patch.items.length > 0) {
+        const { changes } = patchTavernHelperExtensions(nextExts, patch.items, {
+          notFoundCode: "NORA_PRESET_SCRIPT_NOT_FOUND",
+          targetLabel: safeName,
+        });
+        presetScriptItemChanges = changes;
+        if (!hasLegacyBatchOps) {
+          stats.remainingCount = extractTavernHelperScripts(nextExts).length;
+        }
       }
 
       merged.extensions = nextExts;
-      presetScriptPatched = stats;
+      presetScriptPatched = {
+        ...stats,
+        ...(presetScriptItemChanges.length > 0 ? { itemChanges: presetScriptItemChanges } : {}),
+      };
     }
 
     const normalizeOrderEntries = (rawOrder: unknown): Array<{ identifier: string; enabled: boolean }> => {
@@ -2248,6 +2282,14 @@ export class StPresetsRegexQrPlane {
     const verifyParsed = JSON.parse(await fs.readFile(savedFile, "utf8"));
     if (!isRecord(verifyParsed)) {
       throw new NoraRequestError("Saved preset failed readback verification.", "NORA_PRESET_VERIFY_FAILED");
+    }
+    if (presetScriptItemChanges.length > 0) {
+      const verifyExts = isRecord(verifyParsed.extensions) ? verifyParsed.extensions : {};
+      verifyTavernHelperScriptChanges(
+        extractTavernHelperScripts(verifyExts),
+        presetScriptItemChanges,
+        "NORA_PRESET_VERIFY_FAILED",
+      );
     }
 
     const allowPresetRuntime = request.allowPresetRuntime !== false;
