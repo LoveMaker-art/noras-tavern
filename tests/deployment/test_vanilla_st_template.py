@@ -42,6 +42,7 @@ class VanillaStTemplateTests(unittest.TestCase):
         self.assertIn("JS-Slash-Runner", ext_ids)
         self.assertIn("ST-Prompt-Template", ext_ids)
         self.assertIn("advanced-preset", ext_ids)
+        self.assertIn("nora-story-ledger", ext_ids)
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -71,6 +72,7 @@ class VanillaStTemplateTests(unittest.TestCase):
                 "app/native-extensions/JS-Slash-Runner-vanilla",
                 "app/native-extensions/ST-Prompt-Template",
                 "app/native-extensions/advanced-preset",
+                "app/native-extensions/nora-story-ledger",
             ):
                 target = root / "src" / rel
                 target.mkdir(parents=True, exist_ok=True)
@@ -90,6 +92,7 @@ class VanillaStTemplateTests(unittest.TestCase):
             self.assertTrue((data_root / "default-user/extensions/JS-Slash-Runner/manifest.json").is_file())
             self.assertTrue((data_root / "default-user/extensions/ST-Prompt-Template/manifest.json").is_file())
             self.assertTrue((data_root / "default-user/extensions/advanced-preset/manifest.json").is_file())
+            self.assertTrue((data_root / "default-user/extensions/nora-story-ledger/manifest.json").is_file())
             self.assertTrue((data_root / "default-user/extensions/Community-StatusBar/manifest.json").is_file())
 
             settings = json.loads((data_root / "default-user/settings.json").read_text(encoding="utf-8"))
@@ -97,6 +100,7 @@ class VanillaStTemplateTests(unittest.TestCase):
             self.assertNotIn("third-party/JS-Slash-Runner", settings["extension_settings"]["disabledExtensions"])
             self.assertNotIn("third-party/ST-Prompt-Template", settings["extension_settings"]["disabledExtensions"])
             self.assertNotIn("third-party/advanced-preset", settings["extension_settings"]["disabledExtensions"])
+            self.assertNotIn("third-party/nora-story-ledger", settings["extension_settings"]["disabledExtensions"])
 
             # Mobile theme and Petals carrier preset installed; no leftover Nora-CN-RP-Default preset
             theme_file = data_root / "default-user/themes" / manifest["mobileTheme"]["filename"]
@@ -136,6 +140,7 @@ class VanillaStTemplateTests(unittest.TestCase):
                 "app/native-extensions/JS-Slash-Runner-vanilla",
                 "app/native-extensions/ST-Prompt-Template",
                 "app/native-extensions/advanced-preset",
+                "app/native-extensions/nora-story-ledger",
             ):
                 (src / rel).mkdir(parents=True, exist_ok=True)
                 (src / rel / "manifest.json").write_text('{"display_name":"ext","js":"index.js"}', encoding="utf-8")
@@ -207,6 +212,7 @@ class VanillaStTemplateTests(unittest.TestCase):
                 "app/native-extensions/JS-Slash-Runner-vanilla",
                 "app/native-extensions/ST-Prompt-Template",
                 "app/native-extensions/advanced-preset",
+                "app/native-extensions/nora-story-ledger",
             ):
                 (src / rel).mkdir(parents=True, exist_ok=True)
                 (src / rel / "manifest.json").write_text('{"display_name":"ext","js":"index.js"}', encoding="utf-8")
@@ -453,6 +459,7 @@ class VanillaStTemplateTests(unittest.TestCase):
                 ("app/native-extensions/JS-Slash-Runner-vanilla", "import { delay } from '../../../../../scripts/utils.js';\n"),
                 ("app/native-extensions/ST-Prompt-Template", "// shipped\n"),
                 ("app/native-extensions/advanced-preset", "// shipped-ap\n"),
+                ("app/native-extensions/nora-story-ledger", "// shipped-ledger\n"),
             ):
                 (src / rel / "dist").mkdir(parents=True, exist_ok=True)
                 (src / rel / "manifest.json").write_text(json.dumps({"display_name": Path(rel).name, "js": "dist/index.js"}), encoding="utf-8")
@@ -470,6 +477,108 @@ class VanillaStTemplateTests(unittest.TestCase):
             self.assertNotIn("nora-module/", (broken_ext / "dist/index.js").read_text(encoding="utf-8"))
             self.assertEqual((custom_ext / "dist/index.js").read_text(encoding="utf-8"), "// user-custom-vanilla\n")
 
+    def test_bundled_js_slash_runner_is_4_13_2_with_deferred_json_editor(self):
+        mod = load_template_module()
+        manifest = mod.load_manifest()
+        entries = {item["id"]: item for item in manifest["extensions"]}
+        ext_dir = ROOT / entries["JS-Slash-Runner"]["sourceRelPath"]
+        ext_mf = json.loads((ext_dir / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(ext_mf["version"], "4.13.2")
+        self.assertEqual(ext_mf["js"], "dist/index.vanilla.js")
+        self.assertIs(ext_mf["auto_update"], False)
+        for loc in ("en", "en-us", "en-gb", "en-ca", "en-au"):
+            self.assertEqual(ext_mf.get("i18n", {}).get(loc), "i18n/en.json")
+
+        bundle_text = (ext_dir / ext_mf["js"]).read_text(encoding="utf-8")
+        self.assertIn("../deferred-json-editor.js", bundle_text)
+        self.assertNotIn("../lib/jsoneditor.js", bundle_text)
+        self.assertIn("worldbooks", bundle_text)
+
+    def test_incremental_provision_auto_upgrades_bundled_extensions_respecting_git_clones_and_incremental_sources(self):
+        mod = load_template_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            # Build source_root with JS-Slash-Runner 4.13.2 and other baseline extensions
+            # Intentionally omit ST-Prompt-Template in src to simulate incremental update bundle
+            src = root / "src"
+            for rel, ver, body in (
+                ("app/native-extensions/JS-Slash-Runner-vanilla", "4.13.2", "// jsr-4.13.2-upgraded\n"),
+                ("app/native-extensions/advanced-preset", "1.13.0", "// ap-1.13.0\n"),
+                ("app/native-extensions/nora-story-ledger", "1.0.0", "// ledger-1.0.0\n"),
+            ):
+                (src / rel / "dist").mkdir(parents=True, exist_ok=True)
+                (src / rel / "manifest.json").write_text(
+                    json.dumps({"display_name": Path(rel).name, "version": ver, "js": "dist/index.vanilla.js"}),
+                    encoding="utf-8",
+                )
+                (src / rel / "dist/index.vanilla.js").write_text(body, encoding="utf-8")
+
+            # Case 1 & 3: Existing 4.11.2 JS-Slash-Runner (no .git) auto-upgrades to 4.13.2;
+            # existing ST-Prompt-Template whose src_dir is omitted in incremental bundle is safely skipped.
+            data_root_1 = root / "vanilla-data-upgrade"
+            user_dir_1 = data_root_1 / "default-user"
+            old_jsr = user_dir_1 / "extensions/JS-Slash-Runner"
+            (old_jsr / "dist").mkdir(parents=True)
+            (old_jsr / "manifest.json").write_text(
+                json.dumps({"display_name": "酒馆助手", "version": "4.11.2", "js": "dist/index.vanilla.js"}),
+                encoding="utf-8",
+            )
+            (old_jsr / "dist/index.vanilla.js").write_text("// jsr-4.11.2-old\n", encoding="utf-8")
+
+            old_pt = user_dir_1 / "extensions/ST-Prompt-Template"
+            (old_pt / "dist").mkdir(parents=True)
+            (old_pt / "manifest.json").write_text(
+                json.dumps({"display_name": "提示词模板", "version": "1.16.3.0", "js": "dist/index.js"}),
+                encoding="utf-8",
+            )
+            (old_pt / "dist/index.js").write_text("// pt-preserved\n", encoding="utf-8")
+
+            report_1 = mod.provision_vanilla_st_data(
+                data_root_1,
+                source_root=src,
+                port=8000,
+                config_path=root / "config1.yaml",
+                existing_mode="incremental",
+            )
+            self.assertIn("JS-Slash-Runner", report_1.get("upgradedExtensions", []))
+            self.assertNotIn("JS-Slash-Runner", report_1["skippedExtensions"])
+            upgraded_mf = json.loads((old_jsr / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(upgraded_mf["version"], "4.13.2")
+            self.assertEqual((old_jsr / "dist/index.vanilla.js").read_text(encoding="utf-8"), "// jsr-4.13.2-upgraded\n")
+            self.assertIn("ST-Prompt-Template", report_1["skippedExtensions"])
+            self.assertEqual((old_pt / "dist/index.js").read_text(encoding="utf-8"), "// pt-preserved\n")
+
+            # Case 2: User-managed git clone (.git directory present) must NOT be overwritten
+            data_root_2 = root / "vanilla-data-git"
+            user_dir_2 = data_root_2 / "default-user"
+            git_jsr = user_dir_2 / "extensions/JS-Slash-Runner"
+            (git_jsr / "dist").mkdir(parents=True)
+            (git_jsr / ".git").mkdir(parents=True)
+            (git_jsr / "manifest.json").write_text(
+                json.dumps({"display_name": "酒馆助手", "version": "4.11.2", "js": "dist/index.js"}),
+                encoding="utf-8",
+            )
+            (git_jsr / "dist/index.js").write_text("// user-git-clone-untouched\n", encoding="utf-8")
+
+            # Ensure ST-Prompt-Template exists in user_dir_2 so missing incremental src skips cleanly
+            (user_dir_2 / "extensions/ST-Prompt-Template").mkdir(parents=True)
+            (user_dir_2 / "extensions/ST-Prompt-Template/manifest.json").write_text(
+                json.dumps({"display_name": "PT", "version": "1.16.3.0", "js": "dist/index.js"}),
+                encoding="utf-8",
+            )
+
+            report_2 = mod.provision_vanilla_st_data(
+                data_root_2,
+                source_root=src,
+                port=8000,
+                config_path=root / "config2.yaml",
+                existing_mode="incremental",
+            )
+            self.assertIn("JS-Slash-Runner", report_2["skippedExtensions"])
+            self.assertNotIn("JS-Slash-Runner", report_2.get("upgradedExtensions", []))
+            self.assertEqual((git_jsr / "dist/index.js").read_text(encoding="utf-8"), "// user-git-clone-untouched\n")
+
     def test_js_slash_runner_defaults_enable_frontend_render_so_settings_template_stays_lean(self):
         """Evidence check: JS-Slash-Runner-vanilla enables render/script defaults natively."""
         mod = load_template_module()
@@ -479,7 +588,7 @@ class VanillaStTemplateTests(unittest.TestCase):
         ext_mf = json.loads((ext_dir / "manifest.json").read_text(encoding="utf-8"))
         bundle_text = (ext_dir / ext_mf["js"]).read_text(encoding="utf-8")
 
-        # Upstream JS-Slash-Runner 4.11.2 schema defaults tavern_helper.render.enabled = true (!0),
+        # Upstream JS-Slash-Runner 4.13.2 schema defaults tavern_helper.render.enabled = true (!0),
         # collapse_code_block = 'frontend_only', and script.enabled.global = true (!0) when absent.
         self.assertIn("`tavern_helper`", bundle_text)
         self.assertRegex(
@@ -568,6 +677,7 @@ class VanillaStTemplateTests(unittest.TestCase):
                 "app/native-extensions/JS-Slash-Runner-vanilla",
                 "app/native-extensions/ST-Prompt-Template",
                 "app/native-extensions/advanced-preset",
+                "app/native-extensions/nora-story-ledger",
             ):
                 (src / rel).mkdir(parents=True, exist_ok=True)
                 (src / rel / "manifest.json").write_text('{"display_name":"ext","js":"index.js"}', encoding="utf-8")
@@ -735,6 +845,7 @@ class VanillaStTemplateTests(unittest.TestCase):
                 "app/native-extensions/JS-Slash-Runner-vanilla",
                 "app/native-extensions/ST-Prompt-Template",
                 "app/native-extensions/advanced-preset",
+                "app/native-extensions/nora-story-ledger",
             ):
                 (src / rel).mkdir(parents=True, exist_ok=True)
                 (src / rel / "manifest.json").write_text('{"display_name":"ext","js":"index.js"}', encoding="utf-8")
@@ -937,6 +1048,7 @@ class VanillaStTemplateTests(unittest.TestCase):
                 "app/native-extensions/JS-Slash-Runner-vanilla",
                 "app/native-extensions/ST-Prompt-Template",
                 "app/native-extensions/advanced-preset",
+                "app/native-extensions/nora-story-ledger",
             ):
                 (src / rel).mkdir(parents=True, exist_ok=True)
                 (src / rel / "manifest.json").write_text('{"display_name":"ext","js":"index.js"}', encoding="utf-8")
@@ -1027,6 +1139,7 @@ class VanillaStTemplateTests(unittest.TestCase):
                 "app/native-extensions/JS-Slash-Runner-vanilla",
                 "app/native-extensions/ST-Prompt-Template",
                 "app/native-extensions/advanced-preset",
+                "app/native-extensions/nora-story-ledger",
             ):
                 (src / rel).mkdir(parents=True, exist_ok=True)
                 (src / rel / "manifest.json").write_text('{"display_name":"ext","js":"index.js"}', encoding="utf-8")
@@ -1155,6 +1268,7 @@ class VanillaStTemplateTests(unittest.TestCase):
                 "app/native-extensions/JS-Slash-Runner-vanilla",
                 "app/native-extensions/ST-Prompt-Template",
                 "app/native-extensions/advanced-preset",
+                "app/native-extensions/nora-story-ledger",
             ):
                 (src / rel).mkdir(parents=True, exist_ok=True)
                 (src / rel / "manifest.json").write_text('{"display_name":"ext","js":"index.js"}', encoding="utf-8")
@@ -1276,6 +1390,49 @@ class VanillaStTemplateTests(unittest.TestCase):
             self.assertIs(direct["extension_settings"]["tavern_helper"]["render"]["use_blob_url"], True)
             self.assertEqual(direct["extension_settings"]["tavern_helper"]["render"]["depth"], 3)
             self.assertEqual(direct["extension_settings"]["tavern_helper"]["script"], {"ok": 1})
+
+    def test_nora_story_ledger_upgrade_respects_veteran_disabled_extensions(self):
+        """US-002: incremental upgrade installs nora-story-ledger and respects veteran disabledExtensions."""
+        mod = load_template_module()
+        manifest = mod.load_manifest()
+        entries = {item["id"]: item for item in manifest["extensions"]}
+        self.assertIn("nora-story-ledger", entries)
+        ext_dir = ROOT / entries["nora-story-ledger"]["sourceRelPath"]
+        self.assertTrue((ext_dir / "manifest.json").is_file())
+        mf = json.loads((ext_dir / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(mf.get("loading_order"), 50)
+        self.assertIs(mf.get("auto_update"), False)
+        self.assertEqual(mf.get("generate_interceptor"), "noraStoryLedgerInterceptor")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data_root = root / "vanilla-data"
+            user_dir = data_root / "default-user"
+            user_dir.mkdir(parents=True)
+            (user_dir / "settings.json").write_text(
+                json.dumps({
+                    "main_api": "openai",
+                    "extension_settings": {
+                        "disabledExtensions": ["third-party/nora-story-ledger"],
+                    },
+                }),
+                encoding="utf-8",
+            )
+            report = mod.provision_vanilla_st_data(
+                data_root,
+                source_root=ROOT,
+                port=8000,
+                config_path=root / "config.yaml",
+                existing_mode="incremental",
+            )
+            self.assertTrue(report["ok"])
+            self.assertTrue((user_dir / "extensions/nora-story-ledger/manifest.json").is_file())
+            after = json.loads((user_dir / "settings.json").read_text(encoding="utf-8"))
+            self.assertIn(
+                "third-party/nora-story-ledger",
+                after["extension_settings"]["disabledExtensions"],
+                "Upgrade must respect veteran user disabling third-party/nora-story-ledger",
+            )
 
 
 if __name__ == "__main__":

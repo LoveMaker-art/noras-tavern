@@ -1,0 +1,838 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+
+const mcpRoot = fileURLToPath(new URL('..', import.meta.url));
+
+function makeStubStServer(initialSettings, characters = []) {
+  let settings = structuredClone(initialSettings);
+  const requests = [];
+
+  const readBody = (req) => new Promise((resolve) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+  });
+
+  const srv = http.createServer(async (req, res) => {
+    const raw = await readBody(req);
+    const body = raw ? JSON.parse(raw) : {};
+    requests.push({ method: req.method, url: req.url, headers: req.headers, body });
+    res.setHeader('content-type', 'application/json');
+
+    if (req.url === '/version') {
+      res.end(JSON.stringify({ pkgVersion: '1.20.1', gitBranch: 'release' }));
+      return;
+    }
+    if (req.url === '/csrf-token') {
+      res.end(JSON.stringify({ token: 'csrf-ledger-test' }));
+      return;
+    }
+    if (req.url === '/api/settings/get') {
+      res.end(JSON.stringify({ settings: JSON.stringify(settings) }));
+      return;
+    }
+    if (req.url === '/api/settings/save') {
+      settings = body;
+      res.end(JSON.stringify({ result: 'ok' }));
+      return;
+    }
+    if (req.url === '/api/characters/all') {
+      res.end(JSON.stringify(characters));
+      return;
+    }
+    if (req.url === '/api/characters/get') {
+      const target = characters.find((c) => c.avatar === body.avatar_url || c.name === body.avatar_url);
+      if (target) {
+        res.end(JSON.stringify(target));
+        return;
+      }
+      res.statusCode = 404;
+      res.end(JSON.stringify({ error: 'not found' }));
+      return;
+    }
+    if (req.url === '/api/worldinfo/list') {
+      res.end(JSON.stringify([]));
+      return;
+    }
+    if (req.url === '/api/extensions/discover') {
+      res.end(JSON.stringify([
+        { name: 'third-party/JS-Slash-Runner', type: 'local' },
+        { name: 'third-party/ST-Prompt-Template', type: 'local' },
+        { name: 'third-party/advanced-preset', type: 'local' },
+        { name: 'third-party/nora-story-ledger', type: 'local' },
+      ]));
+      return;
+    }
+    if (req.url === '/__nora_edge/ledger/rebuild') {
+      res.end(JSON.stringify({ ok: true, action: 'started' }));
+      return;
+    }
+    res.statusCode = 404;
+    res.end(JSON.stringify({ error: 'not found' }));
+  });
+
+  return { server: srv, requests, getSettings: () => settings };
+}
+
+async function seedFixture(root, { settings, characters, chatLines, ledgerConfig, ledgerSecrets, chatLedger } = {}) {
+  const dataRoot = path.join(root, 'vanilla-st');
+  const userDataRoot = path.join(dataRoot, 'default-user');
+  const stRoot = path.join(root, 'st-app');
+  const logsDir = path.join(root, 'logs');
+  const configPath = path.join(root, 'vanilla-st-runtime', 'config.yaml');
+  const ledgerRoot = path.join(root, 'nora-ledger');
+
+  for (const dir of [
+    path.join(userDataRoot, 'chats', 'Linlang'),
+    path.join(userDataRoot, 'characters'),
+    path.join(userDataRoot, 'OpenAI Settings'),
+    path.join(userDataRoot, 'extensions', 'nora-story-ledger'),
+    stRoot,
+    logsDir,
+    path.dirname(configPath),
+    ledgerRoot,
+  ]) {
+    await fs.mkdir(dir, { recursive: true });
+  }
+
+  await fs.writeFile(path.join(stRoot, 'package.json'), JSON.stringify({ name: 'sillytavern', version: '1.20.1' }));
+  await fs.writeFile(path.join(userDataRoot, 'settings.json'), JSON.stringify(settings, null, 2));
+  await fs.writeFile(path.join(userDataRoot, 'secrets.json'), JSON.stringify({
+    api_key_custom: [
+      { id: 'sec-active', value: 'sk-active-secret-9999', label: 'Active', active: true },
+      { id: 'sec-fast', value: 'sk-fast-profile-8888', label: 'Fast', active: false },
+    ],
+    api_key_deepseek: [
+      { id: 'sec-ds', value: 'sk-deepseek-secret-7777', label: 'DS', active: true },
+    ],
+  }, null, 2), { mode: 0o600 });
+
+  if (chatLines) {
+    await fs.writeFile(
+      path.join(userDataRoot, 'chats', 'Linlang', 'main-story.jsonl'),
+      chatLines.map((l) => JSON.stringify(l)).join('\n') + '\n',
+    );
+  }
+
+  if (ledgerConfig) {
+    await fs.writeFile(path.join(ledgerRoot, 'config.json'), JSON.stringify(ledgerConfig, null, 2), { mode: 0o600 });
+  }
+  if (ledgerSecrets) {
+    await fs.writeFile(path.join(ledgerRoot, 'secrets.json'), JSON.stringify(ledgerSecrets, null, 2), { mode: 0o600 });
+  }
+  if (chatLedger) {
+    const charDir = path.join(ledgerRoot, 'Linlang.png');
+    await fs.mkdir(charDir, { recursive: true });
+    await fs.writeFile(path.join(charDir, 'main-story.json'), JSON.stringify(chatLedger, null, 2), { mode: 0o600 });
+  }
+
+  return { dataRoot, userDataRoot, stRoot, logsDir, configPath, ledgerRoot };
+}
+
+test('US-003 st.ledger.read auto-locates active card/chat, folds bounded output, detects nativeSummarizeConflict, leaks zero secrets, and triggers zero LLM calls', async (t) => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'st-mcp-ledger-read-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+
+  const characters = [
+    {
+      avatar: 'Linlang.png',
+      name: '琳琅',
+      description: '旧宗门剑修',
+      first_mes: '月色洒在青石阶上，她回头望向你。',
+      data: { name: '琳琅', first_mes: '月色洒在青石阶上，她回头望向你。', extensions: {} },
+    },
+  ];
+  const settings = {
+    main_api: 'openai',
+    oai_settings: {
+      chat_completion_source: 'custom',
+      custom_url: 'http://api.clawling.io/v1',
+      custom_model: 'deepseek-reasoner',
+    },
+    extension_settings: {
+      disabledExtensions: [],
+      memory: { source: 'main', memoryFrozen: false, force: 0 },
+      connectionManager: {
+        selectedProfile: 'p-main',
+        profiles: [
+          { id: 'p-main', name: 'Main-Reasoner', mode: 'cc', api: 'custom', 'api-url': 'http://api.clawling.io/v1', model: 'deepseek-reasoner', 'secret-id': 'sec-active' },
+          { id: 'p-fast', name: 'Fast-Flash', mode: 'cc', api: 'custom', 'api-url': 'http://api.clawling.io/v1', model: 'gemini-2.5-flash', 'secret-id': 'sec-fast' },
+        ],
+      },
+    },
+  };
+  const chatLines = [
+    { user_name: '主角', character_name: '琳琅', chat_metadata: {} },
+    { name: '琳琅', is_user: false, mes: '序章开场' },
+    { name: '主角', is_user: true, mes: '第1轮提问' },
+    { name: '琳琅', is_user: false, mes: '第1轮回应' },
+  ];
+  const chatLedger = {
+    schema: 'nora-story-ledger-chat/1',
+    characterId: 'Linlang.png',
+    chatId: 'main-story',
+    floorDigests: Array.from({ length: 40 }, (_, i) => `digest-${i}`),
+    coveredEndFloor: 32,
+    l2: [],
+    l1: [
+      { id: 'L1-1', chapterIndex: 1, startFloor: 1, endFloor: 16, title: '青石初遇', summary: '主角与琳琅在青石阶定下子时藏书阁之约。' },
+      { id: 'L1-2', chapterIndex: 2, startFloor: 17, endFloor: 32, title: '暗格残卷', summary: '二人在藏书阁暗格发现半块刻有旧宗门徽记的青铜令牌。' },
+    ],
+    ledger: {
+      scene_brief: '子时藏书阁二层，雨声渐急，令牌微光闪烁。',
+      facts: ['琳琅袖口沾有朱砂', '藏书阁暗格藏着旧宗门残卷'],
+      open_threads: ['另一半青铜令牌在谁手中', '北门守卫的真实身份'],
+      resolved_threads: ['找到藏书阁暗格机关'],
+    },
+    modelMeta: {
+      mode: 'follow_main',
+      source: 'custom',
+      model: 'deepseek-reasoner',
+      lastLatencyMs: 28000,
+      avgLatencyMs: 27500,
+      totalCalls: 2,
+      lastError: 'Upstream timeout sk-leak-redacted-12345',
+      slowMainModelHint: true,
+    },
+    updatedAt: '2026-12-29T10:00:00.000Z',
+  };
+
+  const fx = await seedFixture(root, {
+    settings,
+    characters,
+    chatLines,
+    ledgerSecrets: { schema: 'nora-story-ledger-secrets/1', customApiKey: 'sk-custom-ledger-0000' },
+    chatLedger,
+  });
+
+  const stub = makeStubStServer(settings, characters);
+  await new Promise((r) => stub.server.listen(0, '127.0.0.1', r));
+  t.after(() => stub.server.close());
+  const port = stub.server.address().port;
+  await fs.writeFile(fx.configPath, `port: ${port}\ndataRoot: ${JSON.stringify(fx.dataRoot)}\nlisten: false\n`);
+
+  const client = new Client({ name: 'ledger-read-test', version: '1.0.0' });
+  await client.connect(new StdioClientTransport({
+    command: process.execPath,
+    args: [path.join(mcpRoot, 'dist', 'server.js')],
+    env: {
+      PATH: process.env.PATH || '',
+      ST_MCP_MODE: 'read-only',
+      ST_MCP_STATE_ROOT: root,
+      ST_MCP_ST_ROOT: fx.stRoot,
+      ST_MCP_NATIVE_DATA_ROOT: fx.dataRoot,
+      ST_MCP_USER_DATA_ROOT: fx.userDataRoot,
+      ST_MCP_CONFIG_PATH: fx.configPath,
+      ST_MCP_BASE_URL: `http://127.0.0.1:${port}`,
+      ST_MCP_LOG_DIRS: fx.logsDir,
+    },
+    stderr: 'pipe',
+  }));
+  t.after(() => client.close().catch(() => {}));
+
+  const call = async (name, args = {}) => {
+    const res = await client.callTool({ name, arguments: args });
+    return { isError: res.isError === true, data: JSON.parse(res.content[0].text), rawText: res.content[0].text };
+  };
+
+  // 1. st.ledger.read({}) auto-locates active character & chat in read-only mode
+  const readRes = await call('st.ledger.read', {});
+  assert.equal(readRes.isError, false, JSON.stringify(readRes.data));
+  assert.equal(readRes.data.ok, true);
+  assert.equal(readRes.data.characterAvatar, 'Linlang.png');
+  assert.equal(readRes.data.chatFile, 'main-story.jsonl');
+  assert.equal(readRes.data.coveredEndFloor, 32);
+  assert.equal(readRes.data.totalFloors, 40);
+  assert.equal(readRes.data.l1.length, 2);
+  assert.equal(readRes.data.ledger.open_threads.length, 2);
+  assert.equal(readRes.data.nativeSummarizeConflict, true);
+  assert.equal(readRes.data.modelMeta.slowMainModelHint, true);
+  assert.equal(readRes.data.modelMeta.avgLatencyMs, 27500);
+  // Zero secrets leaked anywhere in output
+  assert.equal(readRes.rawText.includes('sk-custom-ledger-0000'), false);
+  assert.equal(readRes.rawText.includes('sk-active-secret-9999'), false);
+  assert.equal(readRes.rawText.includes('sk-leak-redacted-12345'), false);
+  // Zero pre-write snapshots created on read
+  const snapExists = await fs.access(path.join(root, 'st-pre-edit-snapshots')).then(() => true, () => false);
+  assert.equal(snapExists, false);
+
+  // 2. st.ledger.manage(action='status') works in read-only mode, while write actions are denied
+  const statusRes = await call('st.ledger.manage', { action: 'status' });
+  assert.equal(statusRes.isError, false, JSON.stringify(statusRes.data));
+  assert.equal(statusRes.data.config.hasCustomApiKey, true);
+  assert.equal(statusRes.rawText.includes('sk-custom-ledger-0000'), false);
+
+  const deniedWrite = await call('st.ledger.manage', { action: 'set_enabled', enabled: false });
+  assert.equal(deniedWrite.isError, true);
+  assert.equal(deniedWrite.data.code, 'NORA_READ_ONLY_DENIED');
+
+  // 3. st.play.snapshot single card includes lightweight ledgerSummary within <= 12,000 char budget
+  const snapRes = await call('st.play.snapshot', {});
+  assert.equal(snapRes.isError, false, JSON.stringify(snapRes.data));
+  assert.ok(snapRes.rawText.length <= 12000, `play.snapshot exceeded 12000 chars: ${snapRes.rawText.length}`);
+  assert.ok(snapRes.data.ledgerSummary, 'single-card st.play.snapshot must include ledgerSummary');
+  assert.equal(snapRes.data.ledgerSummary.coveredEndFloor, 32);
+  assert.equal(snapRes.data.ledgerSummary.totalFloors, 40);
+  assert.equal(snapRes.data.ledgerSummary.openThreadsCount, 2);
+  assert.equal(snapRes.data.ledgerSummary.slowMainModelHint, true);
+  assert.equal(snapRes.data.ledgerSummary.nativeSummarizeConflict, true);
+  assert.ok(snapRes.data.ledgerSummary.sceneBrief.includes('藏书阁'));
+});
+
+test('US-003 st.ledger.manage writes atomically with pre-write snapshots, placeholder resolution, clawling https upgrade, NORA_SENSITIVE_FIELD_DENIED guard, and reload-rev', async (t) => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'st-mcp-ledger-manage-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+
+  const characters = [{ avatar: 'Linlang.png', name: '琳琅', data: { name: '琳琅', extensions: {} } }];
+  const settings = {
+    main_api: 'openai',
+    oai_settings: {
+      chat_completion_source: 'custom',
+      custom_url: 'http://api.clawling.io/v1',
+      custom_model: 'deepseek-reasoner',
+    },
+    extension_settings: {
+      disabledExtensions: [],
+      connectionManager: {
+        selectedProfile: 'p-main',
+        profiles: [
+          { id: 'p-main', name: 'Main-Reasoner', mode: 'cc', api: 'custom', 'api-url': 'http://api.clawling.io/v1', model: 'deepseek-reasoner', 'secret-id': 'sec-active' },
+          { id: 'p-fast', name: 'Fast-Flash', mode: 'cc', api: 'custom', 'api-url': 'http://api.clawling.io/v1', model: 'gemini-2.5-flash', 'secret-id': 'sec-fast' },
+        ],
+      },
+    },
+  };
+  const chatLines = [
+    { user_name: '主角', character_name: '琳琅', chat_metadata: {} },
+    { name: '琳琅', is_user: false, mes: '开场' },
+  ];
+
+  const fx = await seedFixture(root, {
+    settings,
+    characters,
+    chatLines,
+    chatLedger: {
+      schema: 'nora-story-ledger-chat/1',
+      characterId: 'Linlang.png',
+      chatId: 'main-story',
+      coveredEndFloor: 16,
+      l1: [{ id: 'L1-1', startFloor: 1, endFloor: 16, title: '旧章', summary: '旧摘要' }],
+      l2: [],
+      ledger: { scene_brief: '旧场景', facts: ['旧事实'], open_threads: [], resolved_threads: [] },
+    },
+  });
+
+  const stub = makeStubStServer(settings, characters);
+  await new Promise((r) => stub.server.listen(0, '127.0.0.1', r));
+  t.after(() => stub.server.close());
+  const port = stub.server.address().port;
+  await fs.writeFile(fx.configPath, `port: ${port}\ndataRoot: ${JSON.stringify(fx.dataRoot)}\nlisten: false\n`);
+
+  const client = new Client({ name: 'ledger-manage-test', version: '1.0.0' });
+  await client.connect(new StdioClientTransport({
+    command: process.execPath,
+    args: [path.join(mcpRoot, 'dist', 'server.js')],
+    env: {
+      PATH: process.env.PATH || '',
+      ST_MCP_MODE: 'operator',
+      ST_MCP_STATE_ROOT: root,
+      ST_MCP_ST_ROOT: fx.stRoot,
+      ST_MCP_NATIVE_DATA_ROOT: fx.dataRoot,
+      ST_MCP_USER_DATA_ROOT: fx.userDataRoot,
+      ST_MCP_CONFIG_PATH: fx.configPath,
+      ST_MCP_BASE_URL: `http://127.0.0.1:${port}`,
+      ST_MCP_LOG_DIRS: fx.logsDir,
+    },
+    stderr: 'pipe',
+  }));
+  t.after(() => client.close().catch(() => {}));
+
+  const call = async (name, args = {}) => {
+    const res = await client.callTool({ name, arguments: args });
+    return { isError: res.isError === true, data: JSON.parse(res.content[0].text), rawText: res.content[0].text };
+  };
+
+  // 1. Plaintext apiKey without allowSecretWrite: true -> NORA_SENSITIVE_FIELD_DENIED & ZERO writes
+  const blockedKey = await call('st.ledger.manage', {
+    action: 'configure_model',
+    mode: 'custom',
+    customUrl: 'https://api.example.com/v1',
+    customModel: 'gpt-4o-mini',
+    apiKey: 'sk-plaintext-deny-12345',
+  });
+  assert.equal(blockedKey.isError, true);
+  assert.equal(blockedKey.data.code, 'NORA_SENSITIVE_FIELD_DENIED');
+  assert.equal(blockedKey.rawText.includes('sk-plaintext-deny'), false);
+  const secExistsAfterDeny = await fs.access(path.join(fx.ledgerRoot, 'secrets.json')).then(() => true, () => false);
+  assert.equal(secExistsAfterDeny, false, 'Denied write must not create secrets.json');
+
+  // 2. mode='profile' binds Fast-Flash cleanly with zero key copying & advances reload-rev
+  const profileRes = await call('st.ledger.manage', {
+    action: 'configure_model',
+    mode: 'profile',
+    profileName: 'Fast-Flash',
+  });
+  assert.equal(profileRes.isError, false, JSON.stringify(profileRes.data));
+  assert.equal(profileRes.data.config.model.mode, 'profile');
+  assert.equal(profileRes.data.config.model.profileId, 'p-fast');
+  assert.equal(profileRes.data.config.model.profileName, 'Fast-Flash');
+  assert.equal(profileRes.data.hasApiKey, true);
+  assert.equal(profileRes.data.reloadRequired, true);
+  assert.ok(profileRes.data.preEditSnapshot?.path);
+  assert.equal(profileRes.rawText.includes('sk-fast-profile-8888'), false);
+  const revAfterProfile = JSON.parse(await fs.readFile(path.join(fx.logsDir, 'mcp-reload-rev.json'), 'utf8'));
+  assert.equal(revAfterProfile.tool, 'st.ledger.manage');
+
+  // 3. mode='custom' with $NORA_PROFILE_API_* placeholders resolves in memory, upgrades http://api.clawling.io -> https://, writes 0o600 secrets.json
+  const customPlaceholderRes = await call('st.ledger.manage', {
+    action: 'configure_model',
+    mode: 'custom',
+    customUrl: '$NORA_PROFILE_API_URL:Fast-Flash',
+    customModel: '$NORA_PROFILE_API_MODEL:Fast-Flash',
+    apiKey: '$NORA_PROFILE_API_KEY:Fast-Flash',
+  });
+  assert.equal(customPlaceholderRes.isError, false, JSON.stringify(customPlaceholderRes.data));
+  assert.equal(customPlaceholderRes.data.config.model.mode, 'custom');
+  assert.equal(customPlaceholderRes.data.config.model.customUrl, 'https://api.clawling.io/v1');
+  assert.equal(customPlaceholderRes.data.config.model.customModel, 'gemini-2.5-flash');
+  assert.equal(customPlaceholderRes.data.hasApiKey, true);
+  assert.equal(customPlaceholderRes.data.usedPlaceholders, true);
+  assert.equal(customPlaceholderRes.rawText.includes('sk-fast-profile-8888'), false);
+
+  const savedSecrets = JSON.parse(await fs.readFile(path.join(fx.ledgerRoot, 'secrets.json'), 'utf8'));
+  assert.equal(savedSecrets.customApiKey, 'sk-fast-profile-8888');
+  if (process.platform !== 'win32') {
+    const mode = (await fs.stat(path.join(fx.ledgerRoot, 'secrets.json'))).mode & 0o777;
+    assert.equal(mode, 0o600, `secrets.json must be 0o600, got ${mode.toString(8)}`);
+  }
+
+  // 4. Plaintext apiKey WITH allowSecretWrite: true writes 0o600 secrets.json and leaks zero secrets in receipt or pre-edit snapshot
+  const explicitKeyRes = await call('st.ledger.manage', {
+    action: 'configure_model',
+    mode: 'custom',
+    customUrl: 'https://api.openai.com/v1',
+    customModel: 'gpt-4o-mini',
+    apiKey: 'sk-explicit-allow-5555',
+    allowSecretWrite: true,
+  });
+  assert.equal(explicitKeyRes.isError, false, JSON.stringify(explicitKeyRes.data));
+  assert.equal(explicitKeyRes.data.hasApiKey, true);
+  assert.equal(explicitKeyRes.rawText.includes('sk-explicit-allow-5555'), false);
+  const savedSecrets2 = JSON.parse(await fs.readFile(path.join(fx.ledgerRoot, 'secrets.json'), 'utf8'));
+  assert.equal(savedSecrets2.customApiKey, 'sk-explicit-allow-5555');
+
+  // Verify pre-edit snapshots contain ZERO raw secrets
+  const snapDir = path.join(root, 'st-pre-edit-snapshots', 'ledger');
+  const snapFiles = await fs.readdir(snapDir);
+  assert.ok(snapFiles.length >= 2);
+  for (const sf of snapFiles) {
+    const content = await fs.readFile(path.join(snapDir, sf), 'utf8');
+    assert.equal(content.includes('sk-fast-profile-8888'), false);
+    assert.equal(content.includes('sk-explicit-allow-5555'), false);
+  }
+
+  // 5. set_enabled per-character & global
+  const cardOff = await call('st.ledger.manage', {
+    action: 'set_enabled',
+    characterAvatar: 'Linlang.png',
+    enabled: false,
+  });
+  assert.equal(cardOff.isError, false, JSON.stringify(cardOff.data));
+  assert.equal(cardOff.data.config.characterOverrides['Linlang.png'].enabled, false);
+  assert.equal(cardOff.data.reloadRequired, true);
+
+  const globalToggle = await call('st.ledger.manage', {
+    action: 'set_enabled',
+    enabled: false,
+  });
+  assert.equal(globalToggle.isError, false);
+  assert.equal(globalToggle.data.config.enabled, false);
+
+  // 6. rebuild resets persisted chat ledger & notifies edge proxy
+  const rebuildRes = await call('st.ledger.manage', {
+    action: 'rebuild',
+    characterAvatar: 'Linlang.png',
+    chatFile: 'main-story.jsonl',
+  });
+  assert.equal(rebuildRes.isError, false, JSON.stringify(rebuildRes.data));
+  assert.equal(rebuildRes.data.edgeTriggered, true);
+  assert.equal(rebuildRes.data.reloadRequired, true);
+  const resetChat = JSON.parse(await fs.readFile(path.join(fx.ledgerRoot, 'Linlang.png', 'main-story.json'), 'utf8'));
+  assert.equal(resetChat.coveredEndFloor, 0);
+  assert.deepEqual(resetChat.l1, []);
+
+  // 7. Reserved extension guard blocks uninstalling nora-story-ledger
+  const uninstallBlocked = await call('st.extension.manage', {
+    action: 'uninstall',
+    extensionName: 'nora-story-ledger',
+  });
+  assert.equal(uninstallBlocked.isError, true);
+  assert.equal(uninstallBlocked.data.code, 'NORA_EXTENSION_RESERVED_NAME');
+});
+
+test('US-003 detectNativeSummarizeConflictFromSettings honors ST 1.20.1 disabledExtensions, memory_frozen/memoryFrozen, source, and promptInterval/wordsInterval', async () => {
+  const { detectNativeSummarizeConflictFromSettings } = await import('../dist/st/ledger-plane.js');
+
+  assert.equal(
+    detectNativeSummarizeConflictFromSettings({
+      extension_settings: {
+        disabledExtensions: ['memory'],
+        memory: { source: 'main', memoryFrozen: false, promptInterval: 10 },
+      },
+    }).conflict,
+    false,
+  );
+  assert.equal(
+    detectNativeSummarizeConflictFromSettings({
+      extension_settings: {
+        disabledExtensions: [],
+        memory: { source: 'main', memory_frozen: true, promptInterval: 10 },
+      },
+    }).conflict,
+    false,
+  );
+  assert.equal(
+    detectNativeSummarizeConflictFromSettings({
+      extension_settings: {
+        disabledExtensions: [],
+        memory: { source: 'main', memoryFrozen: false, promptInterval: 0, wordsInterval: 0, skipWIAN: true, SkipWIAN: true },
+      },
+    }).conflict,
+    false,
+  );
+  assert.equal(
+    detectNativeSummarizeConflictFromSettings({
+      extension_settings: {
+        disabledExtensions: [],
+        memory: { source: 'extras', memoryFrozen: false, promptInterval: 10 },
+      },
+    }).conflict,
+    false,
+  );
+  assert.equal(
+    detectNativeSummarizeConflictFromSettings({
+      extension_settings: {
+        disabledExtensions: [],
+        memory: { source: 'main', memoryFrozen: false, promptInterval: 10, wordsInterval: 0 },
+      },
+    }).conflict,
+    true,
+  );
+  assert.equal(
+    detectNativeSummarizeConflictFromSettings({
+      extension_settings: {
+        disabledExtensions: [],
+        memory: { source: 'webllm', memoryFrozen: false, promptInterval: 0, wordsInterval: 500 },
+      },
+    }).conflict,
+    true,
+  );
+});
+
+test('US-003 JS-Slash-Runner 4.13.2 worldbook-bound tavern_helper scripts auto-allowlist in worldbook create/import, character.import, and character.manage(enable_card_runtime)', async (t) => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'st-mcp-wb-scripts-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+
+  const worldbooks = new Map();
+  const characters = [
+    {
+      avatar: 'BoundCard.png',
+      name: '绑书测试卡',
+      description: '测试世界书脚本白名单',
+      first_mes: '开场白',
+      data: {
+        name: '绑书测试卡',
+        first_mes: '开场白',
+        extensions: { world: 'ExistingScriptBook' },
+      },
+    },
+  ];
+  worldbooks.set('ExistingScriptBook', {
+    entries: {
+      '0': {
+        uid: 0,
+        key: ['触发'],
+        content: '内容',
+        extra: {
+          tavern_helper: {
+            scripts: [{ type: 'script', id: 'wb-s1', name: '世界书脚本1', enabled: true, content: 'console.log(1)' }],
+          },
+        },
+      },
+    },
+  });
+
+  // Preserve user-disabled global switch to verify we NEVER overwrite manual false
+  let settings = {
+    main_api: 'openai',
+    oai_settings: {},
+    extension_settings: {
+      disabledExtensions: [],
+      tavern_helper: {
+        render: { enabled: false },
+        script: {
+          enabled: { global: false, characters: [], presets: [], worldbooks: [] },
+          popuped: { characters: [], presets: [], worldbooks: [] },
+        },
+      },
+    },
+  };
+
+  const readBody = (req) => new Promise((resolve) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+  });
+
+  const srv = http.createServer(async (req, res) => {
+    const rawBuf = await readBody(req);
+    const rawText = rawBuf.toString('utf8');
+    res.setHeader('content-type', 'application/json');
+
+    if (req.url === '/version') {
+      res.end(JSON.stringify({ pkgVersion: '1.20.1', gitBranch: 'release' }));
+      return;
+    }
+    if (req.url === '/csrf-token') {
+      res.end(JSON.stringify({ token: 'csrf-wb-script-test' }));
+      return;
+    }
+    if (req.url === '/api/settings/get') {
+      res.end(JSON.stringify({ settings: JSON.stringify(settings) }));
+      return;
+    }
+    if (req.url === '/api/settings/save') {
+      settings = JSON.parse(rawText);
+      res.end(JSON.stringify({ result: 'ok' }));
+      return;
+    }
+    if (req.url === '/api/worldinfo/list') {
+      res.end(JSON.stringify([...worldbooks.keys()].map((name) => ({ name, file_id: name }))));
+      return;
+    }
+    if (req.url === '/api/worldinfo/get') {
+      const body = JSON.parse(rawText);
+      const book = worldbooks.get(body.name);
+      if (book) {
+        res.end(JSON.stringify(book));
+      } else {
+        res.statusCode = 404;
+        res.end(JSON.stringify({ error: 'not found' }));
+      }
+      return;
+    }
+    if (req.url === '/api/worldinfo/edit') {
+      const body = JSON.parse(rawText);
+      worldbooks.set(body.name, body.data);
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    if (req.url === '/api/characters/all') {
+      res.end(JSON.stringify(characters));
+      return;
+    }
+    if (req.url === '/api/characters/get') {
+      const body = JSON.parse(rawText);
+      const found = characters.find((c) => c.avatar === body.avatar_url || c.name === body.avatar_url);
+      if (found) res.end(JSON.stringify(found));
+      else {
+        res.statusCode = 404;
+        res.end(JSON.stringify({ error: 'not found' }));
+      }
+      return;
+    }
+    if (req.url === '/api/characters/import') {
+      const importedCard = {
+        avatar: 'ImportedCard.png',
+        name: '导入带书脚本卡',
+        first_mes: '欢迎',
+        data: {
+          name: '导入带书脚本卡',
+          first_mes: '欢迎',
+          character_book: {
+            name: 'EmbeddedScriptBook',
+            entries: [
+              {
+                id: 0,
+                keys: ['密钥'],
+                content: '设定正文',
+                enabled: true,
+                extra: {
+                  tavern_helper: {
+                    scripts: [{ type: 'script', id: 'emb-s1', name: '内嵌书脚本', enabled: true, content: 'console.log(2)' }],
+                  },
+                },
+              },
+            ],
+          },
+          extensions: {},
+        },
+      };
+      characters.push(importedCard);
+      res.end(JSON.stringify({ file_name: 'ImportedCard.png' }));
+      return;
+    }
+    if (req.url === '/api/characters/merge-attributes') {
+      const body = JSON.parse(rawText);
+      const found = characters.find((c) => c.avatar === body.avatar);
+      if (found && body.data?.extensions?.world) {
+        found.data.extensions.world = body.data.extensions.world;
+      }
+      res.setHeader('content-type', 'text/plain');
+      res.end('OK');
+      return;
+    }
+    if (req.url === '/api/characters/chats') {
+      res.end(JSON.stringify([]));
+      return;
+    }
+    if (req.url === '/api/chats/save') {
+      res.end(JSON.stringify({ result: 'ok' }));
+      return;
+    }
+    if (req.url === '/api/groups/all') {
+      res.end(JSON.stringify([]));
+      return;
+    }
+    if (req.url === '/api/extensions/discover') {
+      res.end(JSON.stringify([
+        { name: 'third-party/JS-Slash-Runner', type: 'local' },
+        { name: 'third-party/ST-Prompt-Template', type: 'local' },
+        { name: 'third-party/advanced-preset', type: 'local' },
+        { name: 'third-party/nora-story-ledger', type: 'local' },
+      ]));
+      return;
+    }
+    res.statusCode = 404;
+    res.end(JSON.stringify({ error: `unhandled ${req.url}` }));
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  t.after(() => srv.close());
+  const port = srv.address().port;
+
+  const fx = await seedFixture(root, { settings, characters });
+  const uploadRoot = path.join(root, 'imports');
+  await fs.mkdir(uploadRoot, { recursive: true });
+  await fs.writeFile(fx.configPath, `port: ${port}\ndataRoot: ${JSON.stringify(fx.dataRoot)}\nlisten: false\n`);
+
+  // Write a worldbook JSON containing JSR 4.13.2 entries[*].extra.tavern_helper.scripts
+  const wbFile = path.join(uploadRoot, 'ImportedWbWithScripts.json');
+  await fs.writeFile(wbFile, JSON.stringify({
+    entries: {
+      '0': {
+        uid: 0,
+        key: ['触发词'],
+        content: '正文',
+        extra: {
+          tavern_helper: {
+            scripts: [{ type: 'script', id: 'imp-wb-1', name: '导入书脚本', enabled: true, content: 'console.log(3)' }],
+          },
+        },
+      },
+    },
+    extensions: {
+      tavern_helper: {
+        scripts: [{ type: 'script', id: 'top-wb-1', name: '顶层书脚本', enabled: true, content: 'console.log(4)' }],
+      },
+    },
+  }, null, 2));
+
+  // Write a minimal valid V2 character JSON for st.character.import
+  const cardFile = path.join(uploadRoot, 'ImportedCard.json');
+  await fs.writeFile(cardFile, JSON.stringify({
+    spec: 'chara_card_v2',
+    spec_version: '2.0',
+    data: {
+      name: '导入带书脚本卡',
+      description: '测试',
+      first_mes: '欢迎',
+      character_book: {
+        name: 'EmbeddedScriptBook',
+        entries: [
+          {
+            id: 0,
+            keys: ['密钥'],
+            content: '设定正文',
+            enabled: true,
+            extra: {
+              tavern_helper: {
+                scripts: [{ type: 'script', id: 'emb-s1', name: '内嵌书脚本', enabled: true, content: 'console.log(2)' }],
+              },
+            },
+          },
+        ],
+      },
+      extensions: {},
+    },
+  }, null, 2));
+
+  const client = new Client({ name: 'wb-scripts-test', version: '1.0.0' });
+  await client.connect(new StdioClientTransport({
+    command: process.execPath,
+    args: [path.join(mcpRoot, 'dist', 'server.js')],
+    env: {
+      PATH: process.env.PATH || '',
+      ST_MCP_MODE: 'operator',
+      ST_MCP_STATE_ROOT: root,
+      ST_MCP_ST_ROOT: fx.stRoot,
+      ST_MCP_NATIVE_DATA_ROOT: fx.dataRoot,
+      ST_MCP_USER_DATA_ROOT: fx.userDataRoot,
+      ST_MCP_UPLOAD_ROOT: uploadRoot,
+      ST_MCP_CONFIG_PATH: fx.configPath,
+      ST_MCP_BASE_URL: `http://127.0.0.1:${port}`,
+      ST_MCP_LOG_DIRS: fx.logsDir,
+    },
+    stderr: 'pipe',
+  }));
+  t.after(() => client.close().catch(() => {}));
+
+  const call = async (name, args = {}) => {
+    const res = await client.callTool({ name, arguments: args });
+    return { isError: res.isError === true, data: JSON.parse(res.content[0].text) };
+  };
+
+  // 1. st.worldbook.manage(action='create', importFilePath=...) auto-allowlists ImportedWbWithScripts (without .json)
+  const wbCreateRes = await call('st.worldbook.manage', {
+    action: 'create',
+    name: 'ImportedWbWithScripts',
+    importFilePath: wbFile,
+  });
+  assert.equal(wbCreateRes.isError, false, JSON.stringify(wbCreateRes.data));
+  assert.equal(wbCreateRes.data.worldbookScriptAllowed, true);
+  assert.ok(settings.extension_settings.tavern_helper.script.enabled.worldbooks.includes('ImportedWbWithScripts'));
+  assert.ok(settings.extension_settings.tavern_helper.script.popuped.worldbooks.includes('ImportedWbWithScripts'));
+  // User-disabled global switches MUST remain false
+  assert.equal(settings.extension_settings.tavern_helper.render.enabled, false);
+  assert.equal(settings.extension_settings.tavern_helper.script.enabled.global, false);
+  // Top-level extensions on imported worldbook must be preserved
+  assert.ok(worldbooks.get('ImportedWbWithScripts')?.extensions?.tavern_helper?.scripts?.length === 1);
+
+  // 2. st.character.import with embedded character_book containing scripts auto-allowlists EmbeddedScriptBook
+  const charImpRes = await call('st.character.import', { filePath: cardFile });
+  assert.equal(charImpRes.isError, false, JSON.stringify(charImpRes.data));
+  assert.equal(charImpRes.data.worldbook, 'EmbeddedScriptBook');
+  assert.equal(charImpRes.data.worldbookScriptAllowed, true);
+  assert.ok(settings.extension_settings.tavern_helper.script.enabled.worldbooks.includes('EmbeddedScriptBook'));
+  assert.ok(settings.extension_settings.tavern_helper.script.popuped.worldbooks.includes('EmbeddedScriptBook'));
+
+  // 3. st.character.manage(action='enable_card_runtime') auto-allowlists bound ExistingScriptBook
+  const enableRes = await call('st.character.manage', {
+    action: 'enable_card_runtime',
+    avatar: 'BoundCard.png',
+  });
+  assert.equal(enableRes.isError, false, JSON.stringify(enableRes.data));
+  assert.ok(Array.isArray(enableRes.data.allowedWorldbooks));
+  assert.ok(enableRes.data.allowedWorldbooks.includes('ExistingScriptBook'));
+  assert.ok(settings.extension_settings.tavern_helper.script.enabled.worldbooks.includes('ExistingScriptBook'));
+  assert.ok(settings.extension_settings.tavern_helper.script.popuped.worldbooks.includes('ExistingScriptBook'));
+  // Global user-disabled switches remain untouched throughout all 3 flows
+  assert.equal(settings.extension_settings.tavern_helper.render.enabled, false);
+  assert.equal(settings.extension_settings.tavern_helper.script.enabled.global, false);
+});

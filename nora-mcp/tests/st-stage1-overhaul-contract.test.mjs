@@ -21,7 +21,7 @@ import { fetchPublicCardToStaging } from '../dist/st/external-cards.js';
 
 const mcpRoot = fileURLToPath(new URL('..', import.meta.url));
 
-const EXPECTED_53_TOOLS = [
+const EXPECTED_55_TOOLS = [
   // 1. Instance, persona & telemetry (3)
   'nora.status',
   'nora.telemetry.manage',
@@ -55,11 +55,13 @@ const EXPECTED_53_TOOLS = [
   'st.connection.get',
   'st.connection.configure',
   'st.connection.profile_manage',
-  // 7. Chats & groups (5)
+  // 7. Chats, story ledger & groups (7)
   'st.chat.read_recent',
   'st.chat.search',
   'st.chat.authors_note',
   'st.chat.manage',
+  'st.ledger.read',
+  'st.ledger.manage',
   'st.group.manage',
   // 8. Appearance, themes & backgrounds (4)
   'st.appearance.get',
@@ -94,7 +96,7 @@ function extractFirstSentence(description) {
   return match ? match[0] : text;
 }
 
-test('Stage 1.2 contract: tools/list exposes exactly 53 orthogonal 3.0 tools, 0 legacy tools, 100% <=80-char first sentence, and key parameter .describe()', async t => {
+test('Stage 1.2 contract: tools/list exposes exactly 55 orthogonal 3.0 tools, 0 legacy tools, 100% <=80-char first sentence, and key parameter .describe()', async t => {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'st-mcp-53-')));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const dataRoot = path.join(root, 'vanilla-st');
@@ -128,8 +130,8 @@ test('Stage 1.2 contract: tools/list exposes exactly 53 orthogonal 3.0 tools, 0 
 
   const { tools } = await client.listTools();
   const names = tools.map((item) => item.name).sort();
-  assert.equal(names.length, 53, `Expected exactly 53 tools, got ${names.length}`);
-  assert.deepEqual(names, EXPECTED_53_TOOLS);
+  assert.equal(names.length, 55, `Expected exactly 55 tools, got ${names.length}`);
+  assert.deepEqual(names, EXPECTED_55_TOOLS);
 
   // Verify zero 1.x or meta-introspection tools
   for (const name of names) {
@@ -152,7 +154,7 @@ test('Stage 1.2 contract: tools/list exposes exactly 53 orthogonal 3.0 tools, 0 
 
   const byName = new Map(tools.map((item) => [item.name, item]));
 
-  // Verify 12 high-frequency inline signatures in <=80 char first sentence
+  // Verify 13 high-frequency inline signatures in <=80 char first sentence
   for (const [toolName, pattern] of [
     ['nora.status', /\{\}/],
     ['st.play.snapshot', /\{avatar\?\}|\{all:true\}/],
@@ -160,6 +162,7 @@ test('Stage 1.2 contract: tools/list exposes exactly 53 orthogonal 3.0 tools, 0 
     ['st.character.import', /\{filePath\}/],
     ['st.card.preflight', /\{filePath\}/],
     ['st.chat.read_recent', /\{avatar\?/],
+    ['st.ledger.read', /\{characterAvatar\?,chatFile\?\}/],
     ['st.connection.get', /\{\}|probe/],
     ['st.preset.list', /\{\}/],
     ['st.worldbook.list', /\{\}/],
@@ -471,7 +474,7 @@ test('Regression contract: zero isVanillaSt/1.x dead branches in nora-mcp/src an
   }
 
   // Helper to assert every st.*/nora.* tool name in a serialized payload is in the active 53 tools and zero confirm:true / confirm=true
-  const activeSet = new Set(EXPECTED_53_TOOLS);
+  const activeSet = new Set(EXPECTED_55_TOOLS);
   function assertOnlyActive53ToolHints(label, payload) {
     const text = typeof payload === 'string' ? payload : JSON.stringify(payload);
     assert.doesNotMatch(text, /confirm\s*[:=]\s*true/i, `${label} must not emit stale confirm: true / confirm=true`);

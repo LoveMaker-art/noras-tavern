@@ -103,11 +103,11 @@ await describe("discovery", async () => {
     const { READ_TOOLS, WRITE_TOOLS, visibleTools } = await import("../dist/tool-policy.js");
     const serverEntry = fileURLToPath(new URL('../dist/server.js', import.meta.url));
 
-    test('server source declares exactly the 53 supported 3.0 MCP tools', async () => {
+    test('server source declares exactly the 55 supported 3.0 MCP tools', async () => {
         const source = await fs.readFile(new URL('../src/server.ts', import.meta.url), 'utf8');
         const declared = [...source.matchAll(/server\.tool\(\s*["']([^"']+)["']/g)].map(match => match[1]).sort();
         const supported = [...new Set([...READ_TOOLS, ...WRITE_TOOLS])].sort();
-        assert.equal(declared.length, 53);
+        assert.equal(declared.length, 55);
         assert.deepEqual(declared, supported);
     });
 

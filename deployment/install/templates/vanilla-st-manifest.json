@@ -104,6 +104,14 @@
       "targetDirName": "advanced-preset",
       "enabledByDefault": true,
       "bundled": true
+    },
+    {
+      "id": "nora-story-ledger",
+      "displayName": "诺拉剧情账本 (Nora Story Ledger)",
+      "sourceRelPath": "app/native-extensions/nora-story-ledger",
+      "targetDirName": "nora-story-ledger",
+      "enabledByDefault": true,
+      "bundled": true
     }
   ],
   "mobileTheme": {

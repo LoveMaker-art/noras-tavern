@@ -108,6 +108,7 @@ class VanillaStMigrationTests(unittest.TestCase):
             "app/native-extensions/JS-Slash-Runner-vanilla",
             "app/native-extensions/ST-Prompt-Template",
             "app/native-extensions/advanced-preset",
+            "app/native-extensions/nora-story-ledger",
         ):
             (source_root / rel).mkdir(parents=True, exist_ok=True)
             (source_root / rel / "manifest.json").write_text(
@@ -328,6 +329,8 @@ class VanillaStMigrationTests(unittest.TestCase):
             self.assertNotIn("third-party/JS-Slash-Runner", new_settings["extension_settings"]["disabledExtensions"])
             self.assertTrue((target_user / "extensions/advanced-preset/manifest.json").is_file())
             self.assertNotIn("third-party/advanced-preset", new_settings["extension_settings"]["disabledExtensions"])
+            self.assertTrue((target_user / "extensions/nora-story-ledger/manifest.json").is_file())
+            self.assertNotIn("third-party/nora-story-ledger", new_settings["extension_settings"]["disabledExtensions"])
 
             # 4. secrets.json union merge keeps existing target key, adds missing legacy key, strips nora_mvu, mode 0600
             secrets_path = target_user / "secrets.json"

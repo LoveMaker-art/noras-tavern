@@ -135,8 +135,10 @@ test('Stdio MCP server identifies itself as st-mcp 0.4.0 when started with ST_MC
     assert.equal(serverVersion?.version, '0.4.0');
 
     const { tools } = await client.listTools();
-    assert.equal(tools.length, 43, 'vanilla-st read-only must expose the 43 active read-capable tools (19 read-only + 24 mixed read/write)');
+    assert.equal(tools.length, 45, 'vanilla-st read-only must expose the 45 active read-capable tools (20 read-only + 25 mixed read/write)');
     assert.ok(tools.some(t => t.name === 'st.play.snapshot'));
+    assert.ok(tools.some(t => t.name === 'st.ledger.read'));
+    assert.ok(tools.some(t => t.name === 'st.ledger.manage'));
     assert.ok(tools.some(t => t.name === 'st.chat.authors_note'));
     assert.ok(tools.some(t => t.name === 'st.worldbook.settings'));
     assert.ok(tools.some(t => t.name === 'st.tag.manage'));
@@ -169,7 +171,7 @@ test('Stdio MCP server identifies itself as st-mcp 0.4.0 when started with ST_MC
     }
 });
 
-test('Stdio MCP exposes exactly 53 pure 3.0 tools in operator mode with zero 1.x legacy or meta tools', async t => {
+test('Stdio MCP exposes exactly 55 pure 3.0 tools in operator mode with zero 1.x legacy or meta tools', async t => {
     const tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'st-mcp-surface-')));
     t.after(() => fs.rm(tmp, { recursive: true, force: true }));
 
@@ -191,7 +193,7 @@ test('Stdio MCP exposes exactly 53 pure 3.0 tools in operator mode with zero 1.x
 
     const vanillaToolDefs = (await vanillaClient.listTools()).tools;
     const vanillaTools = vanillaToolDefs.map((item) => item.name);
-    assert.equal(vanillaTools.length, 53, '3.0 operator must expose exactly 53 active tools (50 st.* + 3 nora.*)');
+    assert.equal(vanillaTools.length, 55, '3.0 operator must expose exactly 55 active tools (52 st.* + 3 nora.*)');
 
     const appearanceUpdateTool = vanillaToolDefs.find((item) => item.name === 'st.appearance.update');
     assert.ok(appearanceUpdateTool, 'st.appearance.update must be registered in 3.0 operator mode');
@@ -219,7 +221,7 @@ test('Stdio MCP exposes exactly 53 pure 3.0 tools in operator mode with zero 1.x
         'st.worldbook.settings', 'st.worldbook.manage', 'st.worldbook.entry',
         'st.tag.manage', 'st.preset.manage', 'st.theme.manage',
         'st.regex.manage', 'st.quick_reply.manage', 'st.user_persona.manage',
-        'st.chat.manage', 'st.group.manage', 'st.background.manage',
+        'st.chat.manage', 'st.ledger.read', 'st.ledger.manage', 'st.group.manage', 'st.background.manage',
         'st.variables.manage', 'st.tokenizer.count', 'st.snapshot.manage',
         'st.databank.manage', 'st.summarize.manage', 'st.vectors.manage', 'st.translate.manage',
         'st.sprites.manage', 'st.gallery.manage', 'st.assets.manage', 'st.advanced_ui.manage', 'st.config.inspect',

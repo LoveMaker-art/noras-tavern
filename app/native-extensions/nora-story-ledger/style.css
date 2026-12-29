@@ -1,0 +1,127 @@
+/* Nora Story Ledger v3 — native-theme-adaptive collapsible panel (zero floating chat overlay) */
+
+#nora-story-ledger-settings .nora-ledger-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 6px 0;
+  flex-wrap: wrap;
+}
+
+#nora-story-ledger-settings .nora-ledger-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  font-size: 0.92em;
+}
+
+#nora-story-ledger-settings .nora-ledger-status {
+  font-size: 0.85em;
+  opacity: 0.85;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--SmartThemeBlurTintColor, rgba(0, 0, 0, 0.18));
+  border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.12));
+  margin: 6px 0;
+  word-break: break-word;
+}
+
+#nora-story-ledger-settings .nora-ledger-warn {
+  font-size: 0.84em;
+  padding: 6px 8px;
+  border-radius: 6px;
+  margin: 6px 0;
+  border: 1px solid rgba(245, 166, 35, 0.55);
+  background: rgba(245, 166, 35, 0.12);
+}
+
+#nora-story-ledger-settings .nora-ledger-section {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.12));
+}
+
+#nora-story-ledger-settings .nora-ledger-section-title {
+  font-size: 0.86em;
+  font-weight: 600;
+  opacity: 0.9;
+  margin-bottom: 4px;
+}
+
+#nora-story-ledger-settings .nora-ledger-scene {
+  font-size: 0.88em;
+  line-height: 1.45;
+  margin: 4px 0;
+}
+
+#nora-story-ledger-settings .nora-ledger-list {
+  margin: 4px 0 6px 16px;
+  padding: 0;
+  font-size: 0.86em;
+  line-height: 1.45;
+}
+
+#nora-story-ledger-settings .nora-ledger-list li {
+  margin-bottom: 3px;
+}
+
+#nora-story-ledger-settings .nora-ledger-details {
+  margin: 6px 0;
+  border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.1));
+  border-radius: 6px;
+  padding: 4px 8px;
+}
+
+#nora-story-ledger-settings .nora-ledger-details summary {
+  cursor: pointer;
+  font-size: 0.88em;
+  font-weight: 600;
+  padding: 2px 0;
+}
+
+#nora-story-ledger-settings .nora-ledger-chapter {
+  margin: 6px 0;
+  padding: 6px;
+  border-radius: 4px;
+  background: var(--SmartThemeBlurTintColor, rgba(0, 0, 0, 0.14));
+  font-size: 0.85em;
+  line-height: 1.45;
+}
+
+#nora-story-ledger-settings .nora-ledger-chapter-head {
+  font-weight: 600;
+  margin-bottom: 2px;
+}
+
+#nora-story-ledger-settings .nora-ledger-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 6px 0;
+  font-size: 0.86em;
+}
+
+#nora-story-ledger-settings .nora-ledger-field input,
+#nora-story-ledger-settings .nora-ledger-field select {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+#nora-story-ledger-settings .nora-ledger-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+  flex-wrap: wrap;
+}
+
+#nora-story-ledger-settings .nora-ledger-empty {
+  font-size: 0.84em;
+  opacity: 0.7;
+  font-style: italic;
+}
+
+#nora-story-ledger-settings .nora-ledger-hidden {
+  display: none;
+}

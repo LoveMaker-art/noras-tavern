@@ -25,6 +25,7 @@ export type PreEditSnapshotDomain =
   | "persona"
   | "variables"
   | "snapshot"
+  | "ledger"
   | "advanced";
 
 export const DEFAULT_MAX_PRE_EDIT_SNAPSHOTS = 5;

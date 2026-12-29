@@ -214,6 +214,24 @@ provision_vanilla_st_data(
     assert.equal(apUninstallBlocked.isError, true, 'Uninstalling built-in advanced-preset must be blocked');
     assert.equal(apUninstallBlocked.data.code, 'NORA_EXTENSION_RESERVED_NAME');
 
+    const ledgerExt = extRegistry.data.extensions?.find((e) => e.name === 'third-party/nora-story-ledger' || e.name === 'nora-story-ledger');
+    assert.ok(ledgerExt, `Blank baseline must include nora-story-ledger extension: ${JSON.stringify(extRegistry.data.extensions)}`);
+    assert.equal(ledgerExt.enabled, true, 'nora-story-ledger must be enabled by default on blank baseline');
+
+    const ledgerUninstallBlocked = await call('st.extension.manage', {
+        action: 'uninstall',
+        extensionName: 'nora-story-ledger',
+        confirm: true,
+    });
+    assert.equal(ledgerUninstallBlocked.isError, true, 'Uninstalling built-in nora-story-ledger must be blocked');
+    assert.equal(ledgerUninstallBlocked.data.code, 'NORA_EXTENSION_RESERVED_NAME');
+
+    const listedTools = (await client.listTools()).tools;
+    assert.equal(listedTools.length, 55, `Blank baseline stdio st-mcp must expose 55 tools, got ${listedTools.length}`);
+    const ledgerReadBlank = await call('st.ledger.read', {});
+    assert.equal(ledgerReadBlank.isError, false, JSON.stringify(ledgerReadBlank.data));
+    assert.equal(ledgerReadBlank.data.status, 'no-character');
+
     const apSettings = await call('st.extension.manage', { action: 'settings_get', extensionKey: 'advancedPreset' });
     assert.equal(apSettings.isError, false, JSON.stringify(apSettings.data));
     assert.deepEqual(apSettings.data.settings?.presets?.petals?.active?.ref, {

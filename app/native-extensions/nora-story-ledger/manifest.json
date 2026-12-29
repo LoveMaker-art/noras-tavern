@@ -1,0 +1,13 @@
+{
+  "display_name": "诺拉剧情账本",
+  "loading_order": 50,
+  "requires": [],
+  "optional": [],
+  "js": "index.js",
+  "css": "style.css",
+  "author": "Nora Tavern",
+  "version": "1.0.0",
+  "auto_update": false,
+  "generate_interceptor": "noraStoryLedgerInterceptor",
+  "i18n": {}
+}

@@ -150,6 +150,7 @@ def build_release_bundle(
         "app/native-extensions/JS-Slash-Runner-vanilla/manifest.json": json.dumps({"display_name": "JS-Slash-Runner", "js": "index.js"}).encode("utf-8"),
         "app/native-extensions/ST-Prompt-Template/manifest.json": json.dumps({"display_name": "ST-Prompt-Template", "js": "index.js"}).encode("utf-8"),
         "app/native-extensions/advanced-preset/manifest.json": json.dumps({"display_name": "Advanced Preset", "js": "dist/index.js", "auto_update": False}).encode("utf-8"),
+        "app/native-extensions/nora-story-ledger/manifest.json": json.dumps({"display_name": "诺拉剧情账本", "loading_order": 50, "js": "index.js", "css": "style.css", "auto_update": False, "generate_interceptor": "noraStoryLedgerInterceptor"}).encode("utf-8"),
     }
     ops_files = {
         "ops/marker.txt": ops_marker,
@@ -795,6 +796,7 @@ class UpdateVanillaStLifecycleTests(unittest.TestCase):
             self.assertEqual((home / "tavern-state/vanilla-st/default-user/characters/Hero.png").read_bytes(), b"HERO-PNG-BYTES")
             self.assertTrue((home / "tavern-state/vanilla-st/default-user/extensions/JS-Slash-Runner/manifest.json").is_file())
             self.assertTrue((home / "tavern-state/vanilla-st/default-user/extensions/advanced-preset/manifest.json").is_file())
+            self.assertTrue((home / "tavern-state/vanilla-st/default-user/extensions/nora-story-ledger/manifest.json").is_file())
 
             # nora-instance.json & config.yaml switched to 8000 vanilla-st + NORA_MCP_HERMES_HOME
             inst = json.loads((home / "nora-instance.json").read_text(encoding="utf-8"))
@@ -949,6 +951,7 @@ class UpdateVanillaStLifecycleTests(unittest.TestCase):
             self.assertEqual((fx1["user_dir"] / "OpenAI Settings/Nora-CN-RP-Default.json").read_text(encoding="utf-8"), '{"temperature":0.77}\n')
             self.assertTrue((fx1["user_dir"] / "extensions/JS-Slash-Runner/manifest.json").is_file())
             self.assertTrue((fx1["user_dir"] / "extensions/advanced-preset/manifest.json").is_file())
+            self.assertTrue((fx1["user_dir"] / "extensions/nora-story-ledger/manifest.json").is_file())
             self.assertTrue((fx1["user_dir"] / "OpenAI Settings/AP · Petals Preset.json").is_file())
             upgraded_st_settings = json.loads((fx1["user_dir"] / "settings.json").read_text(encoding="utf-8"))
             self.assertEqual(upgraded_st_settings["oai_settings"]["preset_settings_openai"], "Default")

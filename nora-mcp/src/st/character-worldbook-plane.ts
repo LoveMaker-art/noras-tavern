@@ -19,7 +19,9 @@ import {
   deepMergePlainObjects,
   ensureCardRuntimeAllowed,
   ensureCardsRuntimeAllowedBatch,
+  ensureWorldbookScriptsAllowed,
   extractTavernHelperScripts,
+  worldbookHasTavernHelperScripts,
   fetchCharacterCard,
   type HttpSubset,
   inspectCardRuntimeReadiness,
@@ -672,6 +674,7 @@ export class StCharacterWorldbookPlane {
     }
 
     let entries: Record<string, Record<string, unknown>> = {};
+    let topLevelExtensions: Record<string, unknown> | undefined;
     if (request.importFilePath) {
       assertNotCredentialPath(request.importFilePath);
       const resolved = await resolveInsideAllowedRoots(buildAllowedImportRoots(this.config), request.importFilePath, {
@@ -690,18 +693,32 @@ export class StCharacterWorldbookPlane {
         throw new NoraRequestError("Worldbook JSON must be an object containing 'entries'.", "NORA_WORLDBOOK_INVALID");
       }
       entries = normalizeEntriesObject(parsed.entries);
+      if (isRecord(parsed.extensions)) {
+        topLevelExtensions = structuredClone(parsed.extensions);
+      }
     } else if (request.entries !== undefined) {
       entries = normalizeEntriesObject(request.entries);
     }
 
+    const bookPayload: Record<string, unknown> = {
+      entries,
+      ...(topLevelExtensions ? { extensions: topLevelExtensions } : {}),
+    };
+
     await this.http.post("/api/worldinfo/edit", {
       name: safeName,
-      data: { entries },
+      data: bookPayload,
     });
 
     const after = await this.http.post("/api/worldinfo/get", { name: safeName });
     if (!isRecord(after) || !isRecord(after.entries)) {
       throw new NoraRequestError("Worldbook readback failed after creation.", "NORA_WORLDBOOK_VERIFY_FAILED");
+    }
+
+    let worldbookScriptAllowed = false;
+    if (worldbookHasTavernHelperScripts(bookPayload) || worldbookHasTavernHelperScripts(after)) {
+      const wbAllow = await ensureWorldbookScriptsAllowed(this.http, [safeName]);
+      worldbookScriptAllowed = wbAllow.allowedWorldbooks.includes(safeName);
     }
 
     return {
@@ -711,6 +728,7 @@ export class StCharacterWorldbookPlane {
       reloadRequired: true,
       book: safeName,
       entryCount: Object.keys(after.entries).length,
+      ...(worldbookScriptAllowed ? { worldbookScriptAllowed } : {}),
     };
   }
 
@@ -1989,6 +2007,49 @@ export class StCharacterWorldbookPlane {
         return !hasGreetingField;
       };
 
+      const collectBoundWorldbooksWithScripts = async (
+        cards: Array<{ avatar: string; card: Record<string, unknown> }>,
+      ): Promise<string[]> => {
+        const candidateNames = new Set<string>();
+        let charLore: Array<{ name: string; extraBooks: string[] }> = [];
+        try {
+          const { settings } = await readStSettings(this.http);
+          const wi = isRecord(settings.world_info)
+            ? settings.world_info
+            : (isRecord(settings.world_info_settings) && isRecord(settings.world_info_settings.world_info)
+              ? settings.world_info_settings.world_info
+              : null);
+          charLore = normalizeCharLoreList(wi?.charLore);
+        } catch {
+          charLore = [];
+        }
+        for (const { avatar: av, card } of cards) {
+          const dataExt = isRecord(card.data) && isRecord(card.data.extensions) ? card.data.extensions : null;
+          const topExt = isRecord(card.extensions) ? card.extensions : null;
+          const primary = (typeof dataExt?.world === "string" && dataExt.world.trim())
+            || (typeof topExt?.world === "string" && topExt.world.trim())
+            || "";
+          if (primary) candidateNames.add(primary);
+          const stem = av.replace(/\.png$/i, "");
+          const charName = typeof card.name === "string" ? card.name.trim() : "";
+          for (const item of charLore) {
+            if (item.name === stem || item.name === av || (charName && item.name === charName)) {
+              for (const extra of item.extraBooks) {
+                if (extra) candidateNames.add(extra);
+              }
+            }
+          }
+        }
+        const scripted: string[] = [];
+        for (const bookName of candidateNames) {
+          const bookData = await this.http.post("/api/worldinfo/get", { name: bookName }).catch(() => null);
+          if (worldbookHasTavernHelperScripts(bookData)) {
+            scripted.push(bookName);
+          }
+        }
+        return scripted;
+      };
+
       const isBatchAll = request.all === true;
       const batchAvatars = Array.isArray(request.avatars)
         ? [...new Set(request.avatars.map((a) => String(a || "").trim()).filter(Boolean))]
@@ -2058,6 +2119,13 @@ export class StCharacterWorldbookPlane {
         }
 
         const batchRes = await ensureCardsRuntimeAllowedBatch(this.http, targets);
+        const boundScriptedBooks = request.enableTavernHelperScripts === false
+          ? []
+          : await collectBoundWorldbooksWithScripts(resolvedCards);
+        const wbAllowRes = boundScriptedBooks.length > 0
+          ? await ensureWorldbookScriptsAllowed(this.http, boundScriptedBooks)
+          : null;
+        const anyChanged = batchRes.changed || Boolean(wbAllowRes?.changed);
         const authorizedCharacters = batchRes.results.map((item) => {
           const meta = metaByAvatar.get(item.avatar);
           return {
@@ -2073,15 +2141,18 @@ export class StCharacterWorldbookPlane {
 
         return {
           ok: true,
-          saved: batchRes.changed,
+          saved: anyChanged,
           verified: true,
-          reloadRequired: batchRes.changed,
+          reloadRequired: anyChanged,
           action: "enable_card_runtime",
           mode: isBatchAll ? "all" : "batch",
           scannedCount,
-          changed: batchRes.changed,
+          changed: anyChanged,
           authorizedCount: authorizedCharacters.length,
           authorizedCharacters,
+          ...(wbAllowRes && wbAllowRes.allowedWorldbooks.length > 0
+            ? { allowedWorldbooks: wbAllowRes.allowedWorldbooks }
+            : {}),
           tavernHelperRenderEnabled: batchRes.tavernHelperRenderEnabled,
           tavernHelperGlobalScriptsEnabled: batchRes.tavernHelperGlobalScriptsEnabled,
         };
@@ -2099,20 +2170,30 @@ export class StCharacterWorldbookPlane {
         allowRegex,
         allowTavernHelperScripts,
       });
+      const boundScriptedBooks = request.enableTavernHelperScripts === false
+        ? []
+        : await collectBoundWorldbooksWithScripts([{ avatar: safeAvatar, card: existing }]);
+      const wbAllowRes = boundScriptedBooks.length > 0
+        ? await ensureWorldbookScriptsAllowed(this.http, boundScriptedBooks)
+        : null;
+      const anyChanged = allowRes.changed || Boolean(wbAllowRes?.changed);
       const runtimeReadiness = await inspectCardRuntimeReadiness(this.http, safeAvatar, existing);
       const characterName = typeof existing.name === "string" ? existing.name : safeAvatar;
       return {
         ok: true,
-        saved: allowRes.changed,
+        saved: anyChanged,
         verified: true,
-        reloadRequired: allowRes.changed,
+        reloadRequired: anyChanged,
         action: "enable_card_runtime",
         avatar: safeAvatar,
         characterName,
         cardProfile: profile.cardProfile,
-        changed: allowRes.changed,
+        changed: anyChanged,
         regexAllowed: allowRes.regexAllowed,
         tavernHelperScriptAllowed: allowRes.tavernHelperScriptAllowed,
+        ...(wbAllowRes && wbAllowRes.allowedWorldbooks.length > 0
+          ? { allowedWorldbooks: wbAllowRes.allowedWorldbooks }
+          : {}),
         tavernHelperRenderEnabled: allowRes.tavernHelperRenderEnabled,
         tavernHelperGlobalScriptsEnabled: allowRes.tavernHelperGlobalScriptsEnabled,
         authorizedCount: (allowRegex || allowTavernHelperScripts) ? 1 : 0,

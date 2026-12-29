@@ -18,6 +18,7 @@ import {
   type ExternalAppFetchOptions,
 } from "./card-guide-extractor.js";
 import { type ChatCandidate, discoverActiveCharacters, parseJsonlChatSafely } from "./chat-reader.js";
+import { buildLedgerSummaryForPlaySnapshot } from "./ledger-plane.js";
 import { assertNotCredentialPath, assertSafeRelativeSegment, resolveInsideRoot } from "./path-guard.js";
 import { buildPresetL1Diagnostics, computePresetPromptStats } from "./presets-regex-qr-plane.js";
 import { redactSecrets } from "./redact.js";
@@ -968,7 +969,7 @@ async function buildMultiCardPlaySnapshot(
  * and stays strictly <= 12,000 chars in < 150ms.
  */
 export async function buildPlaySnapshot(
-  config: Pick<NoraMcpConfig, "userDataRoot"> & Partial<Pick<NoraMcpConfig, "runtimeMode">>,
+  config: Pick<NoraMcpConfig, "userDataRoot"> & Partial<Pick<NoraMcpConfig, "runtimeMode" | "stateRoot">>,
   http: HttpSubset,
   request: PlaySnapshotRequest = {},
   externalFetchOptions?: ExternalAppFetchOptions,
@@ -1255,6 +1256,9 @@ export async function buildPlaySnapshot(
   const worldbook = buildWorldbookSnapshot(primaryBook, validBookObj, worldbookExists, extraBooks, globalBooks);
 
   // 4. Current session, connection & preset layer
+  const latestChatFile = typeof latestChat.chatFile === "string" ? latestChat.chatFile : null;
+  const ledgerSummary = await buildLedgerSummaryForPlaySnapshot(config, settings, canonicalAvatar, latestChatFile);
+
   const sessionAndPreset: Record<string, unknown> = {
     latestChat,
     connection: buildConnectionSummary(settings),
@@ -1279,6 +1283,7 @@ export async function buildPlaySnapshot(
       resolvedBy,
     },
     ...(suggestedActions.length > 0 ? { suggestedAction: suggestedActions[0], suggestedActions } : {}),
+    ledgerSummary,
     recentCandidates,
     cardOpening,
     components,

@@ -3791,3 +3791,244 @@ test("Stage 2 US-003: SW fetch keys CacheStorage strictly by pathname+search for
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("P0 dynamic <script type=\"module\"> normalizer aligns src/type setters, setAttribute, and appendChild/insertBefore with #nora-edge-importmap while leaving classic/cross-origin scripts untouched", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "st-edge-mod-script-norm-"));
+  const upstream = http.createServer((req, res) => {
+    res.writeHead(200, { "Content-Type": "text/plain" });
+    res.end(`upstream:${req.url}`);
+  });
+  await new Promise((r) => upstream.listen(0, "127.0.0.1", r));
+  const upstreamPort = upstream.address().port;
+
+  let edgeServer;
+  try {
+    const { stRoot, publicRoot } = createFakeStTree(tmp, { version: "1.20.1" });
+    fs.mkdirSync(path.join(publicRoot, "scripts", "extensions", "tts"), { recursive: true });
+    fs.writeFileSync(path.join(publicRoot, "scripts", "extensions", "tts", "index.js"), "export class EdgeTtsProvider {}\n");
+
+    const dataRoot = path.join(tmp, "data");
+    const jsrDistDir = path.join(dataRoot, "default-user", "extensions", "JS-Slash-Runner", "dist");
+    fs.mkdirSync(jsrDistDir, { recursive: true });
+    fs.writeFileSync(path.join(jsrDistDir, "index.vanilla.js"), "export const jsr = 1;\n");
+
+    const edge = createEdgeProxyServer({ stRoot, upstreamPort, dataRoot, telemetry: false });
+    edgeServer = edge.server;
+    await new Promise((r) => edgeServer.listen(0, "127.0.0.1", r));
+    const port = edgeServer.address().port;
+
+    const rootRes = await httpRequest({ port, reqPath: "/", headers: { "Accept-Encoding": "identity" } });
+    assert.equal(rootRes.status, 200);
+    const html = rootRes.body.toString("utf8");
+
+    // Preserve Stage 2 invariant: no HTMLLinkElement.prototype or head.appendChild= hijacking
+    assert.doesNotMatch(html, /HTMLLinkElement\.prototype|head\.appendChild\s*=/);
+
+    const mapJsonRaw = html.match(/<script type="importmap" id="nora-edge-importmap">([\s\S]*?)<\/script>/)?.[1];
+    const telJs = html.match(/<script id="nora-edge-telemetry">([\s\S]*?)<\/script>/)?.[1];
+    assert.ok(mapJsonRaw && telJs, "root HTML must include importmap and telemetry script");
+    const imports = JSON.parse(mapJsonRaw).imports;
+
+    const jsrBare = "/scripts/extensions/third-party/JS-Slash-Runner/dist/index.vanilla.js";
+    const ttsBare = "/scripts/extensions/tts/index.js";
+    const jsrFingerprinted = imports[jsrBare];
+    const ttsFingerprinted = imports[ttsBare];
+    assert.match(jsrFingerprinted, /^\/scripts\/extensions\/third-party\/JS-Slash-Runner\/dist\/index\.vanilla\.js\?v=[0-9a-f]{10}$/);
+    assert.match(ttsFingerprinted, /^\/scripts\/extensions\/tts\/index\.js\?v=[0-9a-f]{10}$/);
+
+    // DOM-faithful Node / Element / HTMLScriptElement mock inside VM sandbox
+    class MockNode {
+      constructor(tagName = "#node") {
+        this.nodeType = tagName.startsWith("#") ? 11 : 1;
+        this.tagName = tagName.toUpperCase();
+        this.children = [];
+        this._attrs = new Map();
+      }
+      appendChild(child) {
+        this.children.push(child);
+        return child;
+      }
+      insertBefore(newNode, refNode) {
+        const idx = refNode ? this.children.indexOf(refNode) : -1;
+        if (idx >= 0) this.children.splice(idx, 0, newNode);
+        else this.children.push(newNode);
+        return newNode;
+      }
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = (n) => {
+          for (const c of n.children || []) {
+            if (c.tagName === "SCRIPT" && c._attrs.has("src")) {
+              if (sel === 'script[type="module"][src]') {
+                if (String(c._attrs.get("type") || "").trim().toLowerCase() === "module") out.push(c);
+              } else if (sel === "script[type][src]") {
+                if (c._attrs.has("type")) out.push(c);
+              } else {
+                out.push(c);
+              }
+            }
+            walk(c);
+          }
+        };
+        walk(this);
+        return out;
+      }
+    }
+
+    class MockElement extends MockNode {
+      getAttribute(name) {
+        const k = String(name).toLowerCase();
+        return this._attrs.has(k) ? this._attrs.get(k) : null;
+      }
+      setAttribute(name, value) {
+        this._attrs.set(String(name).toLowerCase(), String(value));
+      }
+    }
+
+    class MockHTMLScriptElement extends MockElement {
+      constructor() {
+        super("script");
+      }
+      get src() {
+        return this._attrs.get("src") || "";
+      }
+      set src(val) {
+        this._attrs.set("src", String(val));
+      }
+      get type() {
+        return this._attrs.get("type") || "";
+      }
+      set type(val) {
+        this._attrs.set("type", String(val));
+      }
+    }
+
+    const head = new MockElement("head");
+    const body = new MockElement("body");
+    const importMapNode = { id: "nora-edge-importmap", textContent: mapJsonRaw };
+    const sandbox = {
+      URL,
+      URLSearchParams,
+      Math,
+      Number,
+      String,
+      Boolean,
+      Object,
+      Array,
+      RegExp,
+      Promise,
+      JSON,
+      Date,
+      parseFloat,
+      isFinite,
+      encodeURIComponent,
+      TextEncoder,
+      Node: MockNode,
+      Element: MockElement,
+      HTMLScriptElement: MockHTMLScriptElement,
+      Blob: class { constructor(p) { this.p = p; } },
+      Response: class { constructor(b, o) { this.b = b; this.status = o?.status || 200; this.ok = true; } },
+      Event: class { constructor(t) { this.type = t; } },
+      XMLHttpRequest: class { open() {} send() {} addEventListener() {} },
+      performance: { now: () => 1, setResourceTimingBufferSize() {}, getEntriesByType: () => [] },
+      setTimeout: () => 0,
+      clearTimeout: () => {},
+      setInterval: () => 0,
+      clearInterval: () => {},
+      navigator: { language: "zh-CN", sendBeacon: () => true },
+      location: { origin: "https://demo.apps.clawling.io", hostname: "demo.apps.clawling.io", pathname: "/", search: "", href: "https://demo.apps.clawling.io/" },
+      localStorage: { getItem: () => null, setItem: () => {} },
+      document: {
+        readyState: "complete",
+        head,
+        body,
+        documentElement: { style: { setProperty() {} } },
+        getElementById: (id) => (id === "nora-edge-importmap" ? importMapNode : null),
+        createElement: (tag) => (String(tag).toLowerCase() === "script" ? new MockHTMLScriptElement() : new MockElement(tag)),
+        addEventListener: () => {},
+      },
+      fetch: async () => ({ ok: false, status: 404, headers: { get: () => "" }, text: async () => "", json: async () => ({}) }),
+      addEventListener: () => {},
+    };
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+    vm.runInNewContext(telJs, sandbox, { timeout: 2000 });
+
+    // Case 1: script.type = 'module' THEN script.src = '/scripts/extensions/third-party/JS-Slash-Runner/dist/index.vanilla.js'
+    const s1 = sandbox.document.createElement("script");
+    s1.type = "module";
+    s1.src = jsrBare;
+    assert.equal(s1.src, jsrFingerprinted, "Case 1: type='module' then src setter must map to importmap ?v=<10hex>");
+    assert.equal(s1.getAttribute("src"), jsrFingerprinted);
+
+    // Case 2: script.src = '/scripts/extensions/tts/index.js' THEN script.type = ' MODULE ' (case/whitespace insensitive)
+    const s2 = sandbox.document.createElement("script");
+    s2.src = ttsBare;
+    assert.equal(s2.src, ttsBare, "Before type='module', src stays bare");
+    s2.type = " MODULE ";
+    assert.equal(s2.src, ttsFingerprinted, "Case 2: setting type='module' after src must normalize existing src in-place");
+    assert.equal(s2.getAttribute("src"), ttsFingerprinted);
+
+    // Case 3: setAttribute('type','module') + setAttribute('src', ...) AND reverse order
+    const s3a = sandbox.document.createElement("script");
+    s3a.setAttribute("type", "module");
+    s3a.setAttribute("src", ttsBare);
+    assert.equal(s3a.getAttribute("src"), ttsFingerprinted, "Case 3a: setAttribute type then src must normalize");
+
+    const s3b = sandbox.document.createElement("script");
+    s3b.setAttribute("src", jsrBare);
+    s3b.setAttribute("type", "module");
+    assert.equal(s3b.getAttribute("src"), jsrFingerprinted, "Case 3b: setAttribute src then type must normalize");
+
+    // Idempotent if already fingerprinted
+    s3b.setAttribute("src", jsrFingerprinted);
+    assert.equal(s3b.getAttribute("src"), jsrFingerprinted, "Already-fingerprinted src must stay unchanged");
+
+    // Case 4: Container appendChild (innerHTML-style raw script bypassing setters) & direct insertBefore
+    const container = new MockElement("div");
+    const rawNested = new MockHTMLScriptElement();
+    rawNested._attrs.set("type", "module");
+    rawNested._attrs.set("src", jsrBare);
+    container.children.push(rawNested);
+    head.appendChild(container);
+    assert.equal(rawNested.getAttribute("src"), jsrFingerprinted, "Case 4a: appendChild container must normalize nested module script");
+
+    const rawDirect = new MockHTMLScriptElement();
+    rawDirect._attrs.set("type", "module");
+    rawDirect._attrs.set("src", ttsBare);
+    head.insertBefore(rawDirect, null);
+    assert.equal(rawDirect.getAttribute("src"), ttsFingerprinted, "Case 4b: insertBefore must normalize direct module script");
+
+    // Case 5: Classic <script src="..."> (non-module) and cross-origin module URL stay 100% untouched
+    const sClassic = sandbox.document.createElement("script");
+    sClassic.src = ttsBare;
+    head.appendChild(sClassic);
+    assert.equal(sClassic.src, ttsBare, "Case 5a: classic script without type='module' must not be rewritten");
+
+    const sClassicExplicit = sandbox.document.createElement("script");
+    sClassicExplicit.type = "text/javascript";
+    sClassicExplicit.src = jsrBare;
+    head.appendChild(sClassicExplicit);
+    assert.equal(sClassicExplicit.src, jsrBare, "Case 5b: text/javascript script must not be rewritten");
+
+    const sCrossOrigin = sandbox.document.createElement("script");
+    sCrossOrigin.type = "module";
+    sCrossOrigin.src = "https://cdn.example.com/scripts/extensions/tts/index.js";
+    head.appendChild(sCrossOrigin);
+    assert.equal(
+      sCrossOrigin.src,
+      "https://cdn.example.com/scripts/extensions/tts/index.js",
+      "Case 5c: cross-origin module script must remain untouched",
+    );
+
+    const sExistingQuery = sandbox.document.createElement("script");
+    sExistingQuery.type = "module";
+    sExistingQuery.src = `${ttsBare}?custom=1`;
+    head.appendChild(sExistingQuery);
+    assert.equal(sExistingQuery.src, `${ttsBare}?custom=1`, "Case 5d: module script with existing query must remain untouched");
+  } finally {
+    if (edgeServer) await new Promise((r) => edgeServer.close(r));
+    await new Promise((r) => upstream.close(r));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
