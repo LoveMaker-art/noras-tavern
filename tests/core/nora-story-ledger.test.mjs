@@ -842,6 +842,226 @@ test("core.mjs enforces KeyedLock single-flight, 2500ms cooldown, <1ms preemptio
   }
 });
 
+test("core.mjs rebuild() aborts in-flight compression, blocks stale disk/error writes via epoch+abort, chains fresh run, and coalesces rapid double rebuilds", async () => {
+  const tmp = makeTempDir("nora-ledger-rebuild-race-");
+  try {
+    const { dataRoot, userRoot } = createFakeStTree(tmp);
+    fs.writeFileSync(
+      path.join(userRoot, "settings.json"),
+      JSON.stringify({
+        main_api: "openai",
+        oai_settings: {
+          chat_completion_source: "custom",
+          custom_url: "https://llm.example.test/v1",
+          custom_model: "slow-thinker",
+        },
+      }),
+    );
+    fs.writeFileSync(
+      path.join(userRoot, "secrets.json"),
+      JSON.stringify({ api_key_custom: [{ id: "k1", value: "sk-race-secret-0001", active: true }] }),
+      { mode: 0o600 },
+    );
+
+    const makeJsonResponse = (title, sceneBrief) => new Response(
+      JSON.stringify({
+        choices: [{
+          message: {
+            content: JSON.stringify({
+              title,
+              summary: `${title}摘要`,
+              ledger: {
+                scene_brief: sceneBrief,
+                facts: [`事实:${title}`],
+                open_threads: [`伏笔:${title}`],
+                resolved_threads: [],
+              },
+            }),
+          },
+        }],
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+
+    const waitUntil = async (pred, timeoutMs = 1500) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (pred()) return;
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      throw new Error("Timed out waiting for condition");
+    };
+
+    // --- Scenario A: rebuild() during in-flight compression ---
+    {
+      const calls = [];
+      const engine = createStoryLedgerEngine({
+        stateRoot: tmp,
+        dataRoot,
+        cooldownMs: 0,
+        fetchImpl: async (_url, init) => {
+          let resolveFetch;
+          let rejectFetch;
+          const deferred = new Promise((res, rej) => {
+            resolveFetch = res;
+            rejectFetch = rej;
+          });
+          calls.push({
+            signal: init.signal,
+            body: JSON.parse(String(init.body || "{}")),
+            resolve: resolveFetch,
+            reject: rejectFetch,
+          });
+          return await deferred;
+        },
+      });
+
+      const chat18 = makeConversation(18);
+      const oldPromise = engine.compressChatNow({ characterId: "c-race-a", chatId: "race-a", chat: chat18 });
+      await waitUntil(() => calls.length === 1);
+      assert.equal(calls[0].signal.aborted, false);
+
+      // Trigger rebuild while old compression is still awaiting fetchImpl
+      const rebuildRes = engine.rebuild({ characterId: "c-race-a", chatId: "race-a", chat: chat18 });
+      assert.equal(rebuildRes.ok, true);
+      assert.equal(rebuildRes.action, "started");
+      // (a) Old request AbortSignal is aborted synchronously
+      assert.equal(calls[0].signal.aborted, true);
+
+      // (b) Even if old fetchImpl forcibly resolves stale JSON ignoring AbortSignal, it must NOT overwrite disk
+      calls[0].resolve(makeJsonResponse("STALE_OLD_RUN", "STALE_SCENE"));
+      const oldResult = await oldPromise;
+      assert.equal(oldResult.aborted, true);
+
+      // (c) Rebuild chains and executes a real fresh compression (not skipped as in_flight)
+      await waitUntil(() => calls.length === 2);
+      // Before fresh call finishes, disk state must remain cleanly reset (zero stale data)
+      const midState = engine.getState({ characterId: "c-race-a", chatId: "race-a" });
+      assert.equal(midState.chatState.coveredEndFloor, 0);
+      assert.equal(midState.chatState.l1.length, 0);
+      assert.equal(midState.chatState.ledger.scene_brief, "");
+
+      calls[1].resolve(makeJsonResponse("FRESH_REBUILD_CH1", "FRESH_REBUILD_SCENE"));
+      await waitUntil(() => !engine.getState({ characterId: "c-race-a", chatId: "race-a" }).inFlight);
+
+      const finalState = engine.getState({ characterId: "c-race-a", chatId: "race-a" });
+      assert.equal(calls.length, 2);
+      assert.equal(finalState.chatState.coveredEndFloor, 16);
+      assert.equal(finalState.chatState.l1.length, 1);
+      assert.equal(finalState.chatState.l1[0].title, "FRESH_REBUILD_CH1");
+      assert.equal(finalState.chatState.ledger.scene_brief, "FRESH_REBUILD_SCENE");
+      assert.equal(finalState.chatState.modelMeta?.lastError ?? null, null);
+    }
+
+    // --- Scenario B1: rebuild() during foreground busy while old compression is in flight (including non-AbortError reject) ---
+    {
+      let activeFg = 0;
+      const calls = [];
+      const engine = createStoryLedgerEngine({
+        stateRoot: tmp,
+        dataRoot,
+        cooldownMs: 0,
+        getActiveGenerationCount: () => activeFg,
+        fetchImpl: async (_url, init) => {
+          let resolveFetch;
+          let rejectFetch;
+          const deferred = new Promise((res, rej) => {
+            resolveFetch = res;
+            rejectFetch = rej;
+          });
+          calls.push({ signal: init.signal, resolve: resolveFetch, reject: rejectFetch });
+          return await deferred;
+        },
+      });
+
+      const chat18 = makeConversation(18);
+      const oldPromise = engine.compressChatNow({ characterId: "c-race-fg", chatId: "race-fg-busy", chat: chat18 });
+      await waitUntil(() => calls.length === 1);
+
+      activeFg = 1;
+      const busyRebuild = engine.rebuild({ characterId: "c-race-fg", chatId: "race-fg-busy", chat: chat18 });
+      assert.equal(busyRebuild.ok, true);
+      assert.equal(busyRebuild.action, "reset_deferred");
+      assert.equal(busyRebuild.reason, "foreground_busy");
+      assert.equal(calls[0].signal.aborted, true);
+
+      // Even if old fetchImpl rejects with a non-AbortError, stale lastError must NOT be persisted
+      calls[0].reject(new Error("stale socket hang up"));
+      const oldResult = await oldPromise;
+      assert.equal(oldResult.aborted, true);
+
+      // Give microtasks a tick to ensure no spurious rebuild compression started while foreground busy
+      await new Promise((r) => setTimeout(r, 25));
+      assert.equal(calls.length, 1);
+      const stBusy = engine.getState({ characterId: "c-race-fg", chatId: "race-fg-busy" });
+      assert.equal(stBusy.inFlight, false);
+      assert.equal(stBusy.chatState.coveredEndFloor, 0);
+      assert.equal(stBusy.chatState.l1.length, 0);
+      assert.equal(stBusy.chatState.modelMeta?.lastError ?? null, null);
+    }
+
+    // --- Scenario B2: two rapid consecutive rebuild() calls coalesce so only the latest epoch compresses ---
+    {
+      const calls = [];
+      const engine = createStoryLedgerEngine({
+        stateRoot: tmp,
+        dataRoot,
+        cooldownMs: 0,
+        fetchImpl: async (_url, init) => {
+          let resolveFetch;
+          let rejectFetch;
+          const deferred = new Promise((res, rej) => {
+            resolveFetch = res;
+            rejectFetch = rej;
+          });
+          calls.push({
+            signal: init.signal,
+            body: JSON.parse(String(init.body || "{}")),
+            resolve: resolveFetch,
+            reject: rejectFetch,
+          });
+          return await deferred;
+        },
+      });
+
+      const chatOld = makeConversation(18);
+      const chatEpoch1 = makeConversation(18).map((m, idx) => (idx === 1 ? { ...m, mes: "EPOCH_ONE_UNIQUE_MARKER" } : m));
+      const chatEpoch2 = makeConversation(18).map((m, idx) => (idx === 1 ? { ...m, mes: "EPOCH_TWO_UNIQUE_MARKER" } : m));
+
+      const oldPromise = engine.compressChatNow({ characterId: "c-race-double", chatId: "race-double", chat: chatOld });
+      await waitUntil(() => calls.length === 1);
+
+      const rb1 = engine.rebuild({ characterId: "c-race-double", chatId: "race-double", chat: chatEpoch1 });
+      const rb2 = engine.rebuild({ characterId: "c-race-double", chatId: "race-double", chat: chatEpoch2 });
+      assert.equal(rb1.action, "started");
+      assert.equal(rb2.action, "started");
+      assert.equal(calls[0].signal.aborted, true);
+
+      // Settle old run with stale data
+      calls[0].resolve(makeJsonResponse("STALE_PRE_DOUBLE", "STALE_DOUBLE_SCENE"));
+      await oldPromise;
+
+      // Only the latest epoch (epoch 2) should start a new LLM call
+      await waitUntil(() => calls.length === 2);
+      await new Promise((r) => setTimeout(r, 25));
+      assert.equal(calls.length, 2, "Double rebuild must coalesce so only the latest epoch runs");
+      const userPrompt = String(calls[1].body?.messages?.[1]?.content || "");
+      assert.ok(userPrompt.includes("EPOCH_TWO_UNIQUE_MARKER"), "Latest epoch chat must be compressed");
+      assert.equal(userPrompt.includes("EPOCH_ONE_UNIQUE_MARKER"), false, "Superseded epoch 1 must not run");
+
+      calls[1].resolve(makeJsonResponse("EPOCH_TWO_CHAPTER", "EPOCH_TWO_SCENE"));
+      await waitUntil(() => !engine.getState({ characterId: "c-race-double", chatId: "race-double" }).inFlight);
+
+      const stDouble = engine.getState({ characterId: "c-race-double", chatId: "race-double" });
+      assert.equal(stDouble.chatState.l1.length, 1);
+      assert.equal(stDouble.chatState.l1[0].title, "EPOCH_TWO_CHAPTER");
+      assert.equal(stDouble.chatState.ledger.scene_brief, "EPOCH_TWO_SCENE");
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 // ---------------------------------------------------------------------------
 // 6. st-edge-proxy.mjs: /__nora_edge/ledger/* routes, authEnabled 403, CSRF/Origin/64KB guards,
 //    SW isCacheable===false, telemetry exclusion, live foreground preemption

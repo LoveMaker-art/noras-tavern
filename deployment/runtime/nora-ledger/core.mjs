@@ -106,14 +106,24 @@ export function createStoryLedgerEngine({
   llmTimeoutMs = undefined,
 } = {}) {
   const store = createLedgerStore({ stateRoot });
-  const inFlightKeys = new Set();
-  const activeControllers = new Set();
+  const inFlightRuns = new Map();
+  const keyEpochs = new Map();
   const pendingCooldownTimers = new Map();
   let lastForegroundEndMs = 0;
   let closed = false;
 
   function lockKeyFor(characterId, chatId) {
     return `${normalizeCharacterKey(characterId)}::${normalizeChatKey(chatId)}`;
+  }
+
+  function getEpoch(key) {
+    return keyEpochs.get(key) || 0;
+  }
+
+  function bumpEpoch(key) {
+    const next = getEpoch(key) + 1;
+    keyEpochs.set(key, next);
+    return next;
   }
 
   function clearPendingTimer(key) {
@@ -154,9 +164,9 @@ export function createStoryLedgerEngine({
     const err = new Error("Preempted by foreground generation");
     err.name = "AbortError";
     err.code = "LEDGER_PREEMPTED";
-    for (const controller of activeControllers) {
+    for (const run of inFlightRuns.values()) {
       try {
-        controller.abort(err);
+        run.controller.abort(err);
       } catch {
         // ignore abort listener errors
       }
@@ -326,177 +336,203 @@ export function createStoryLedgerEngine({
     };
   }
 
-  async function compressChatNow({ characterId, chatId, chat = null }) {
-    if (closed) return { ok: false, skipped: true, reason: "engine_closed", compressedChunks: 0, mergedL2Count: 0 };
+  function compressChatNow({ characterId, chatId, chat = null }) {
+    if (closed) {
+      return Promise.resolve({ ok: false, skipped: true, reason: "engine_closed", compressedChunks: 0, mergedL2Count: 0 });
+    }
 
     const config = store.readConfig();
     if (!store.isCharacterEnabled(config, characterId)) {
-      return { ok: true, skipped: true, reason: "disabled", compressedChunks: 0, mergedL2Count: 0 };
+      return Promise.resolve({ ok: true, skipped: true, reason: "disabled", compressedChunks: 0, mergedL2Count: 0 });
     }
 
     const fg = checkForegroundStatus();
     if (fg.busy) {
-      return { ok: true, skipped: true, reason: fg.reason, compressedChunks: 0, mergedL2Count: 0 };
+      return Promise.resolve({ ok: true, skipped: true, reason: fg.reason, compressedChunks: 0, mergedL2Count: 0 });
     }
 
     const messages = resolveChatMessages(characterId, chatId, chat);
     if (!Array.isArray(messages) || messages.length === 0) {
-      return { ok: true, skipped: true, reason: "empty_chat", compressedChunks: 0, mergedL2Count: 0 };
+      return Promise.resolve({ ok: true, skipped: true, reason: "empty_chat", compressedChunks: 0, mergedL2Count: 0 });
     }
 
     const key = lockKeyFor(characterId, chatId);
-    if (inFlightKeys.has(key)) {
-      return { ok: true, skipped: true, reason: "in_flight", compressedChunks: 0, mergedL2Count: 0 };
+    if (inFlightRuns.has(key)) {
+      return Promise.resolve({ ok: true, skipped: true, reason: "in_flight", compressedChunks: 0, mergedL2Count: 0 });
     }
 
-    inFlightKeys.add(key);
     const controller = new AbortController();
-    activeControllers.add(controller);
+    const myEpoch = getEpoch(key);
+    const runEntry = { controller, promise: null, epoch: myEpoch };
+    inFlightRuns.set(key, runEntry);
 
-    let compressedChunks = 0;
-    let mergedL2Count = 0;
+    const isStaleOrAborted = () => closed || controller.signal.aborted || getEpoch(key) !== myEpoch;
 
-    try {
-      const digests = computeFloorDigests(messages);
-      const { state } = loadOrInheritState(characterId, chatId, digests);
-      const turns = segmentChatIntoTurns(messages);
-      const protectedTurnStartIndex = turns.length - config.keepRecentTurns;
+    const runPromise = (async () => {
+      let compressedChunks = 0;
+      let mergedL2Count = 0;
 
-      if (protectedTurnStartIndex <= 0) {
-        return { ok: true, skipped: false, compressedChunks: 0, mergedL2Count: 0, coveredEndFloor: state.coveredEndFloor };
-      }
+      try {
+        const digests = computeFloorDigests(messages);
+        const { state } = loadOrInheritState(characterId, chatId, digests);
+        const turns = segmentChatIntoTurns(messages);
+        const protectedTurnStartIndex = turns.length - config.keepRecentTurns;
 
-      const eligibleTurns = turns.filter(
-        (t) => t.turnIndex < protectedTurnStartIndex && t.startFloor > state.coveredEndFloor,
-      );
-
-      if (eligibleTurns.length < config.chunkTurns && state.l1.length < config.l2MergeChunks) {
-        return { ok: true, skipped: false, compressedChunks: 0, mergedL2Count: 0, coveredEndFloor: state.coveredEndFloor };
-      }
-
-      const target = resolveModelTarget({
-        config,
-        store,
-        dataRoot,
-        stateRoot: store.stateRoot,
-      });
-
-      // Process eligible chunks sequentially (8 turns each by default), checking abort between chunks
-      let cursor = 0;
-      while (eligibleTurns.length - cursor >= config.chunkTurns) {
-        if (controller.signal.aborted || checkForegroundStatus().busy) {
-          return { ok: true, aborted: true, compressedChunks, mergedL2Count, coveredEndFloor: state.coveredEndFloor };
+        if (protectedTurnStartIndex <= 0) {
+          return { ok: true, skipped: false, compressedChunks: 0, mergedL2Count: 0, coveredEndFloor: state.coveredEndFloor };
         }
 
-        const chunk = eligibleTurns.slice(cursor, cursor + config.chunkTurns);
-        const startFloor = chunk[0].startFloor;
-        const endFloor = chunk[chunk.length - 1].endFloor;
-        const cleanedLines = [];
-        for (let f = startFloor; f <= endFloor; f += 1) {
-          const line = cleanFloorForSummary(messages[f]);
-          if (line) cleanedLines.push(line);
+        const eligibleTurns = turns.filter(
+          (t) => t.turnIndex < protectedTurnStartIndex && t.startFloor > state.coveredEndFloor,
+        );
+
+        if (eligibleTurns.length < config.chunkTurns && state.l1.length < config.l2MergeChunks) {
+          return { ok: true, skipped: false, compressedChunks: 0, mergedL2Count: 0, coveredEndFloor: state.coveredEndFloor };
         }
 
-        const chapterIndex = Number(state.nextL1Seq) || (state.l1.length + state.archivedL1.length + 1);
-        const prevLedger = normalizeAndConvergeLedger(state.ledger);
-
-        const { data, latencyMs } = await invokeModelJson({
-          target,
-          systemPrompt: L1_SYSTEM_PROMPT,
-          userPrompt: buildL1UserPrompt({ prevLedger, chapterIndex, startFloor, endFloor, cleanedLines }),
-          signal: controller.signal,
-          fetchImpl,
-          ...(llmTimeoutMs !== undefined ? { timeoutMs: llmTimeoutMs } : {}),
+        const target = resolveModelTarget({
+          config,
+          store,
+          dataRoot,
+          stateRoot: store.stateRoot,
         });
 
-        const nextLedger = normalizeAndConvergeLedger(data.ledger, prevLedger);
-        const l1Node = {
-          id: `L1-${chapterIndex}`,
-          chapterIndex,
-          startFloor,
-          endFloor,
-          turnCount: chunk.length,
-          title: truncateBounded(data.title || `第${chapterIndex}章`, LEDGER_LIMITS.l1TitleMaxChars),
-          summary: truncateBounded(data.summary || "", LEDGER_LIMITS.l1SummaryMaxChars),
-          prefixSignature: computePrefixSignature(digests, endFloor),
-          ledgerSnapshot: structuredClone(nextLedger),
-          createdAt: new Date().toISOString(),
-        };
-
-        state.l1.push(l1Node);
-        state.nextL1Seq = chapterIndex + 1;
-        state.coveredEndFloor = endFloor;
-        state.ledger = nextLedger;
-        updateLatencyMeta(state, target, latencyMs);
-        store.writeChatLedger(characterId, chatId, state);
-
-        compressedChunks += 1;
-        cursor += config.chunkTurns;
-
-        // Roll over to L2 when active L1 reaches l2MergeChunks (default 6)
-        while (state.l1.length >= config.l2MergeChunks) {
-          if (controller.signal.aborted || checkForegroundStatus().busy) {
+        // Process eligible chunks sequentially (8 turns each by default), checking abort/epoch between chunks
+        let cursor = 0;
+        while (eligibleTurns.length - cursor >= config.chunkTurns) {
+          if (isStaleOrAborted() || checkForegroundStatus().busy) {
             return { ok: true, aborted: true, compressedChunks, mergedL2Count, coveredEndFloor: state.coveredEndFloor };
           }
-          const batch = state.l1.slice(0, config.l2MergeChunks);
-          const volumeIndex = Number(state.nextL2Seq) || (state.l2.length + 1);
-          const lastInBatch = batch[batch.length - 1];
 
-          const l2Res = await invokeModelJson({
+          const chunk = eligibleTurns.slice(cursor, cursor + config.chunkTurns);
+          const startFloor = chunk[0].startFloor;
+          const endFloor = chunk[chunk.length - 1].endFloor;
+          const cleanedLines = [];
+          for (let f = startFloor; f <= endFloor; f += 1) {
+            const line = cleanFloorForSummary(messages[f]);
+            if (line) cleanedLines.push(line);
+          }
+
+          const chapterIndex = Number(state.nextL1Seq) || (state.l1.length + state.archivedL1.length + 1);
+          const prevLedger = normalizeAndConvergeLedger(state.ledger);
+
+          const { data, latencyMs } = await invokeModelJson({
             target,
-            systemPrompt: L2_SYSTEM_PROMPT,
-            userPrompt: buildL2UserPrompt({ volumeIndex, chapters: batch }),
+            systemPrompt: L1_SYSTEM_PROMPT,
+            userPrompt: buildL1UserPrompt({ prevLedger, chapterIndex, startFloor, endFloor, cleanedLines }),
             signal: controller.signal,
             fetchImpl,
             ...(llmTimeoutMs !== undefined ? { timeoutMs: llmTimeoutMs } : {}),
           });
 
-          const l2Node = {
-            id: `L2-${volumeIndex}`,
-            volumeIndex,
-            startFloor: batch[0].startFloor,
-            endFloor: lastInBatch.endFloor,
-            mergedL1Ids: batch.map((c) => c.id),
-            title: truncateBounded(l2Res.data.title || `第${volumeIndex}卷`, LEDGER_LIMITS.l2TitleMaxChars),
-            summary: truncateBounded(l2Res.data.summary || "", LEDGER_LIMITS.l2SummaryMaxChars),
-            prefixSignature: lastInBatch.prefixSignature,
-            ledgerSnapshot: structuredClone(lastInBatch.ledgerSnapshot),
+          if (isStaleOrAborted()) {
+            return { ok: true, aborted: true, compressedChunks, mergedL2Count };
+          }
+
+          const nextLedger = normalizeAndConvergeLedger(data.ledger, prevLedger);
+          const l1Node = {
+            id: `L1-${chapterIndex}`,
+            chapterIndex,
+            startFloor,
+            endFloor,
+            turnCount: chunk.length,
+            title: truncateBounded(data.title || `第${chapterIndex}章`, LEDGER_LIMITS.l1TitleMaxChars),
+            summary: truncateBounded(data.summary || "", LEDGER_LIMITS.l1SummaryMaxChars),
+            prefixSignature: computePrefixSignature(digests, endFloor),
+            ledgerSnapshot: structuredClone(nextLedger),
             createdAt: new Date().toISOString(),
           };
 
-          state.l2.push(l2Node);
-          state.nextL2Seq = volumeIndex + 1;
-          state.archivedL1 = [...state.archivedL1, ...batch].slice(-LEDGER_LIMITS.maxArchivedL1);
-          state.l1 = state.l1.slice(config.l2MergeChunks);
-          updateLatencyMeta(state, target, l2Res.latencyMs);
+          state.l1.push(l1Node);
+          state.nextL1Seq = chapterIndex + 1;
+          state.coveredEndFloor = endFloor;
+          state.ledger = nextLedger;
+          updateLatencyMeta(state, target, latencyMs);
           store.writeChatLedger(characterId, chatId, state);
-          mergedL2Count += 1;
+
+          compressedChunks += 1;
+          cursor += config.chunkTurns;
+
+          // Roll over to L2 when active L1 reaches l2MergeChunks (default 6)
+          while (state.l1.length >= config.l2MergeChunks) {
+            if (isStaleOrAborted() || checkForegroundStatus().busy) {
+              return { ok: true, aborted: true, compressedChunks, mergedL2Count, coveredEndFloor: state.coveredEndFloor };
+            }
+            const batch = state.l1.slice(0, config.l2MergeChunks);
+            const volumeIndex = Number(state.nextL2Seq) || (state.l2.length + 1);
+            const lastInBatch = batch[batch.length - 1];
+
+            const l2Res = await invokeModelJson({
+              target,
+              systemPrompt: L2_SYSTEM_PROMPT,
+              userPrompt: buildL2UserPrompt({ volumeIndex, chapters: batch }),
+              signal: controller.signal,
+              fetchImpl,
+              ...(llmTimeoutMs !== undefined ? { timeoutMs: llmTimeoutMs } : {}),
+            });
+
+            if (isStaleOrAborted()) {
+              return { ok: true, aborted: true, compressedChunks, mergedL2Count };
+            }
+
+            const l2Node = {
+              id: `L2-${volumeIndex}`,
+              volumeIndex,
+              startFloor: batch[0].startFloor,
+              endFloor: lastInBatch.endFloor,
+              mergedL1Ids: batch.map((c) => c.id),
+              title: truncateBounded(l2Res.data.title || `第${volumeIndex}卷`, LEDGER_LIMITS.l2TitleMaxChars),
+              summary: truncateBounded(l2Res.data.summary || "", LEDGER_LIMITS.l2SummaryMaxChars),
+              prefixSignature: lastInBatch.prefixSignature,
+              ledgerSnapshot: structuredClone(lastInBatch.ledgerSnapshot),
+              createdAt: new Date().toISOString(),
+            };
+
+            state.l2.push(l2Node);
+            state.nextL2Seq = volumeIndex + 1;
+            state.archivedL1 = [...state.archivedL1, ...batch].slice(-LEDGER_LIMITS.maxArchivedL1);
+            state.l1 = state.l1.slice(config.l2MergeChunks);
+            updateLatencyMeta(state, target, l2Res.latencyMs);
+            store.writeChatLedger(characterId, chatId, state);
+            mergedL2Count += 1;
+          }
+        }
+
+        return { ok: true, skipped: false, compressedChunks, mergedL2Count, coveredEndFloor: state.coveredEndFloor };
+      } catch (err) {
+        if (
+          err?.code === "LEDGER_REBUILD_ABORTED"
+          || err?.code === "LEDGER_PREEMPTED"
+          || err?.name === "AbortError"
+          || isStaleOrAborted()
+        ) {
+          return { ok: true, aborted: true, compressedChunks, mergedL2Count };
+        }
+        // Record redacted lastError cleanly and stop (ZERO retry timers!)
+        const safeError = redactSensitiveText(err?.message || String(err));
+        try {
+          if (!isStaleOrAborted()) {
+            const existing = store.readChatLedger(characterId, chatId) || createEmptyChatLedgerState({ characterId, chatId });
+            existing.modelMeta = {
+              ...(isRecord(existing.modelMeta) ? existing.modelMeta : {}),
+              lastError: safeError.slice(0, 320),
+              lastErrorAt: new Date().toISOString(),
+            };
+            store.writeChatLedger(characterId, chatId, existing);
+          }
+        } catch {
+          // never throw on telemetry/error persistence
+        }
+        return { ok: false, error: safeError, compressedChunks, mergedL2Count };
+      } finally {
+        if (inFlightRuns.get(key)?.controller === controller) {
+          inFlightRuns.delete(key);
         }
       }
+    })();
 
-      return { ok: true, skipped: false, compressedChunks, mergedL2Count, coveredEndFloor: state.coveredEndFloor };
-    } catch (err) {
-      if (err?.code === "LEDGER_PREEMPTED" || err?.name === "AbortError") {
-        return { ok: true, aborted: true, compressedChunks, mergedL2Count };
-      }
-      // Record redacted lastError cleanly and stop (ZERO retry timers!)
-      const safeError = redactSensitiveText(err?.message || String(err));
-      try {
-        const existing = store.readChatLedger(characterId, chatId) || createEmptyChatLedgerState({ characterId, chatId });
-        existing.modelMeta = {
-          ...(isRecord(existing.modelMeta) ? existing.modelMeta : {}),
-          lastError: safeError.slice(0, 320),
-          lastErrorAt: new Date().toISOString(),
-        };
-        store.writeChatLedger(characterId, chatId, existing);
-      } catch {
-        // never throw on telemetry/error persistence
-      }
-      return { ok: false, error: safeError, compressedChunks, mergedL2Count };
-    } finally {
-      activeControllers.delete(controller);
-      inFlightKeys.delete(key);
-    }
+    runEntry.promise = runPromise;
+    return runPromise;
   }
 
   function notify({ characterId, chatId, chat = null, deferIfCooldown = true }) {
@@ -512,7 +548,7 @@ export function createStoryLedgerEngine({
     }
 
     const key = lockKeyFor(characterId, chatId);
-    if (inFlightKeys.has(key)) {
+    if (inFlightRuns.has(key)) {
       return { ok: true, action: "in_flight" };
     }
 
@@ -540,7 +576,20 @@ export function createStoryLedgerEngine({
   function rebuild({ characterId, chatId, chat = null }) {
     if (closed) return { ok: false, action: "closed" };
     const key = lockKeyFor(characterId, chatId);
+    const myEpoch = bumpEpoch(key);
     clearPendingTimer(key);
+
+    const prev = inFlightRuns.get(key);
+    if (prev) {
+      const abortErr = new Error("Aborted by ledger rebuild");
+      abortErr.name = "AbortError";
+      abortErr.code = "LEDGER_REBUILD_ABORTED";
+      try {
+        prev.controller.abort(abortErr);
+      } catch {
+        // ignore abort listener errors
+      }
+    }
 
     const messages = resolveChatMessages(characterId, chatId, chat);
     const fresh = createEmptyChatLedgerState({ characterId, chatId });
@@ -553,7 +602,15 @@ export function createStoryLedgerEngine({
     if (fg.busy) {
       return { ok: true, action: "reset_deferred", reason: fg.reason };
     }
-    void compressChatNow({ characterId, chatId, chat });
+    if (prev) {
+      void prev.promise.finally(() => {
+        if (!closed && getEpoch(key) === myEpoch && !checkForegroundStatus().busy) {
+          void compressChatNow({ characterId, chatId, chat });
+        }
+      });
+    } else {
+      void compressChatNow({ characterId, chatId, chat });
+    }
     return { ok: true, action: "started" };
   }
 
@@ -567,7 +624,7 @@ export function createStoryLedgerEngine({
     return {
       ok: true,
       config,
-      inFlight: characterId && chatId ? inFlightKeys.has(lockKeyFor(characterId, chatId)) : inFlightKeys.size > 0,
+      inFlight: characterId && chatId ? inFlightRuns.has(lockKeyFor(characterId, chatId)) : inFlightRuns.size > 0,
       nativeSummarizeConflict: nativeSummarize.conflict,
       nativeSummarizeConflictDetail: nativeSummarize.detail,
       chatState: chatState
@@ -627,9 +684,9 @@ export function createStoryLedgerEngine({
     const err = new Error("Ledger engine shutdown");
     err.name = "AbortError";
     err.code = "LEDGER_PREEMPTED";
-    for (const controller of activeControllers) {
+    for (const run of inFlightRuns.values()) {
       try {
-        controller.abort(err);
+        run.controller.abort(err);
       } catch {
         // ignore
       }
