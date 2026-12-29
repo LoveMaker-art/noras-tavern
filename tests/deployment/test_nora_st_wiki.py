@@ -93,6 +93,16 @@ PETALS_BENCHMARK = (
 )
 
 
+# 5 Nora Story Ledger v3 queries that must hit 11-memory / 18-extensions / 19-nora-cloud-and-play in 1 hop.
+STORY_LEDGER_BENCHMARK = (
+    ("聊太长角色失忆怎么办", ("11-memory.md",)),
+    ("诺拉剧情账本在哪关", ("11-memory.md", "18-extensions.md")),
+    ("后台总结太慢能换便宜模型吗", ("11-memory.md", "19-nora-cloud-and-play.md")),
+    ("剧情账本 改楼 删楼 分支 会剧透吗", ("11-memory.md", "19-nora-cloud-and-play.md")),
+    ("四基线扩展 诺拉剧情账本 魔法棒", ("18-extensions.md",)),
+)
+
+
 def _resolve_file(source_rel: str, projected_rel: str) -> Path:
     src = REPO_ROOT / source_rel
     if src.is_file():
@@ -626,6 +636,35 @@ class NoraStWikiPluginTests(unittest.TestCase):
 
             fallback = tool["handler"]({"query": ""})
             self.assertIn("1.20.1", fallback)
+
+    def test_story_ledger_1_hop_retrieval_and_zero_internal_jargon(self):
+        _, tool, _ = self._register_handler("test_nora_st_wiki_story_ledger")
+        for doc_name in ("11-memory.md", "18-extensions.md", "19-nora-cloud-and-play.md"):
+            doc_text = (self.real_st_kb / doc_name).read_text(encoding="utf-8")
+            for forbidden in ("st-mcp", "HEAVY_FRONTEND_REGEX_PROTECTED", "NORA_SENSITIVE_FIELD_DENIED"):
+                self.assertNotIn(forbidden, doc_text, f"{doc_name} must not leak internal token {forbidden!r}")
+
+        with mock.patch.dict(os.environ, {"NORA_ST_WIKI_DIR": str(self.real_st_kb)}):
+            for query, expected_files in STORY_LEDGER_BENCHMARK:
+                with self.subTest(query=query, expected=expected_files):
+                    res = tool["handler"]({"query": query, "top_k": 3})
+                    self.assertLessEqual(len(res), 4500)
+                    self.assertTrue(
+                        any(f"st-kb/{fname}" in res for fname in expected_files),
+                        f"Expected one of {expected_files} in Top 3 for {query!r}, got:\n{res[:600]}",
+                    )
+                    self.assertIn("诺拉剧情账本", res, f"Expected 诺拉剧情账本 in result for {query!r}")
+
+            off_res = tool["handler"]({"query": "诺拉剧情账本在哪关", "top_k": 3})
+            self.assertIn("对当前这张卡生效", off_res)
+
+            model_res = tool["handler"]({"query": "后台总结太慢能换便宜模型吗", "top_k": 3})
+            self.assertIn("后台整理模型", model_res)
+            self.assertIn("使用已存连接配置档", model_res)
+
+            rewind_res = tool["handler"]({"query": "剧情账本 改楼 删楼 分支 会剧透吗", "top_k": 3})
+            self.assertIn("回退", rewind_res)
+            self.assertIn("分支", rewind_res)
 
 
 class NoraStWikiDeploymentIntegrationTests(unittest.TestCase):

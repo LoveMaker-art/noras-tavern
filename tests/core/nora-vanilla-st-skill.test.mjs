@@ -375,6 +375,23 @@ test('Gate 4: standalone 20-doc nora/st-kb, 4 orthogonal flat skills, zero-middl
     layout.rules.some(([src, dst]) => src === 'nora/st-kb/' && dst === 'ops/st-kb/'),
     'tooling/source-layout.json must map nora/st-kb/ -> ops/st-kb/',
   );
+  assert.ok(
+    layout.rules.some(([src, dst]) => src === 'deployment/runtime/nora-ledger/' && dst === 'ops/scripts/nora-ledger/'),
+    'tooling/source-layout.json must map deployment/runtime/nora-ledger/ -> ops/scripts/nora-ledger/',
+  );
+
+  // 4 protected baseline extensions (including nora-story-ledger)
+  const stManifest = JSON.parse(readText('deployment/install/templates/vanilla-st-manifest.json'));
+  assert.equal(stManifest.extensions.length, 4, 'vanilla-st-manifest.json must declare exact 4 baseline extensions');
+  assert.deepEqual(
+    stManifest.extensions.map(e => e.id).sort(),
+    ['JS-Slash-Runner', 'ST-Prompt-Template', 'advanced-preset', 'nora-story-ledger'],
+    'vanilla-st-manifest.json must include nora-story-ledger as the 4th protected baseline extension',
+  );
+  const ledgerExtManifest = JSON.parse(readText('app/native-extensions/nora-story-ledger/manifest.json'));
+  assert.equal(ledgerExtManifest.loading_order, 50);
+  assert.equal(ledgerExtManifest.auto_update, false);
+  assert.equal(ledgerExtManifest.generate_interceptor, 'noraStoryLedgerInterceptor');
 
   // Beta.20 skill alignment: Chinese no-card/preset triggers, SOUL-first handoff, Petals coordination & CardForge status-bar restraint
   const tavernSkill = readText('nora/skills/creative/tavern/SKILL.md');
@@ -447,6 +464,56 @@ test('Gate 4: standalone 20-doc nora/st-kb, 4 orthogonal flat skills, zero-middl
   ]) {
     assert.ok(tavernSkill.includes(skillRule), `tavern/SKILL.md must enforce v3.1.1 contract token: ${skillRule}`);
   }
+
+  // nora-story-ledger v3 (US-004): 20-doc st-kb pure facts, wiki synonyms, tavern skill long-story contract, ADR 0028 & public docs
+  const memKb = readText('nora/st-kb/11-memory.md');
+  for (const fact of [
+    '诺拉剧情账本',
+    '18',
+    '10',
+    '8',
+    '6',
+    'chat.jsonl',
+    '跟随当前酒馆主模型',
+    '使用已存连接配置档',
+    '自定义独立副模型',
+    '重新整理当前聊天',
+  ]) {
+    assert.ok(memKb.includes(fact), `nora/st-kb/11-memory.md must document story ledger pure fact: ${fact}`);
+  }
+  for (const fact of ['四基线扩展', '诺拉剧情账本', 'nora-story-ledger', '对当前这张卡生效', '魔法棒']) {
+    assert.ok(extKb.includes(fact), `nora/st-kb/18-extensions.md must document 4th baseline extension fact: ${fact}`);
+  }
+  const cloudKb = readText('nora/st-kb/19-nora-cloud-and-play.md');
+  for (const fact of ['诺拉剧情账本', '让路', '回退', '分支', '零悬浮球']) {
+    assert.ok(cloudKb.includes(fact), `nora/st-kb/19-nora-cloud-and-play.md must document story ledger runtime fact: ${fact}`);
+  }
+  for (const synonym of ['剧情账本', '诺拉剧情账本', '后台整理模型', '幽灵窗口']) {
+    assert.ok(wikiSrc.includes(synonym), `nora-st-wiki/__init__.py must include story ledger synonym: ${synonym}`);
+  }
+  for (const skillRule of [
+    'st.ledger.read',
+    'st.ledger.manage',
+    'slowMainModelHint',
+    'follow_main',
+    '25000',
+  ]) {
+    assert.ok(tavernSkill.includes(skillRule), `tavern/SKILL.md must enforce story ledger companion contract: ${skillRule}`);
+  }
+
+  const adr0028Path = 'docs/adr/0028-zero-intrusion-story-ledger-v3-and-edge-ghost-window.md';
+  assert.ok(fs.existsSync(path.join(ROOT, adr0028Path)), `Missing ${adr0028Path}`);
+  const adr0028 = readText(adr0028Path);
+  for (const token of ['nora-story-ledger', 'generate_interceptor', '55', 'st.ledger.read', 'st.ledger.manage']) {
+    assert.ok(adr0028.includes(token), `${adr0028Path} must document ${token}`);
+  }
+  assert.ok(readText('docs/adr/README.md').includes('0028-zero-intrusion-story-ledger-v3-and-edge-ghost-window.md'));
+  for (const docPath of ['README.md', 'README.en.md', 'docs/REPOSITORY.md', 'nora-mcp/README.md']) {
+    const docText = readText(docPath);
+    assert.ok(docText.includes('55'), `${docPath} must reflect 55 st-mcp tools`);
+    assert.ok(docText.includes('nora-story-ledger'), `${docPath} must document nora-story-ledger`);
+  }
+  assert.ok(readText('deployment/README.md').includes('nora-ledger'), 'deployment/README.md must document deployment/runtime/nora-ledger/');
 
   const cardforgeSkill = readText('nora/skills/creative/nora-cardforge/SKILL.md');
   assert.ok(

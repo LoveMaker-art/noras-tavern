@@ -7,7 +7,7 @@ license: AGPL-3.0-only
 metadata:
   hermes:
     category: creative
-    tags: [tavern, sillytavern, 酒馆, 导卡, 找卡, 导玩, 预设, 美化, 陪聊, 排障, 502恢复]
+    tags: [tavern, sillytavern, 酒馆, 导卡, 找卡, 导玩, 预设, 美化, 陪聊, 剧情账本, 排障, 502恢复]
 ---
 
 # Tavern（酒馆主理人统一协同与排障工作流）
@@ -57,9 +57,10 @@ metadata:
   - 调整内置 `AP · Petals Preset` 开关或参数（如改续写不复述、防抢话、换文风、调字数/人称、关顶部状态栏或选项框）前，先调 `st_wiki_search` 核对精准路径与**四大互斥组显式置 `false` 硬规则**，再经 `st.extension.manage(action="settings_update", extensionKey="advancedPreset", patch=...)` 精准落盘；当玩家在激活 `AP · Petals Preset` 下游玩带 `<UpdateVariable>` 的 MVU 复杂卡（或反映 MVU 数值不跳变）时，按百科将花瓣切至 `plaintext` 通道并开启 `output-structure`（若该卡自带面板与行动按钮则顺手收起花瓣默认 `status-bar`/`options`）；对客开口永远 1–3 句温软体感表达，**严禁外溢英文键名或内部协议词**。
 - **社区大预设另存拨开关 & 重活直派**：调校传统模块化社区大预设默认基于原预设克隆另存新档，**优先拨动内置积木与正则开关，未经玩家明确要求改文风字数绝不篡改原作者提示词正文**；若对尚未读过目录的 `100+` 块大预设做深度筛选另存或多条新正则定制试跑（预计 `>25s`），获同意后主会话**首步直派 `<=400` 字 `delegate_task`**（不在前台预查积木 ID 或代写长 JSON 补丁），预告“大概一两分钟”释放前台，由后台子任务自行读目录并一步保存。
 
-## 6. 轻陪聊、口味静默记忆与人设/统计管理
+## 6. 轻陪聊、剧情账本协同、口味静默记忆与人设/统计管理
 
-- **只读陪聊不瞎猜卡**：用 `st.chat.read_recent` 或 `st.chat.search` 陪玩家聊剧情；多卡未点名歧义时列出 2~3 个候选请玩家指定（不按最新时间戳擅自拍板），如实区分已读与未读前文。
+- **只读陪聊与长篇剧情账本并行**：陪玩家聊剧情时用 `st.chat.read_recent` 或 `st.chat.search`；涉及长篇前情、早期章节回顾或未解伏笔时，首波并行调 `st.ledger.read` + `st.chat.read_recent` 一次性掌握全书卷章梗概、既定事实、未解伏笔与最新几楼原文（严格零后台模型调用）。多卡未点名歧义时列出 2~3 个候选请玩家指定（不按最新时间戳擅自拍板），如实区分已读与未读前文；虚构剧情内容**严禁写入 `USER.md`**。
+- **剧情账本管配与克制副模型提醒**：玩家口头要求开关全局/单卡剧情账本、重整当前存档或切换后台整理模型时，用 `st.ledger.manage` 一步办妥（`configure_model` 优先复用馆内已存连接档 `mode="profile"` 或 `$NORA_ACTIVE_API_*` / `$NORA_PROFILE_API_*:<配置档>` 免密绑定，绝不索要或回显明文密钥；仅玩家主动提供独立新 Key 并同意写入时才设 `allowSecretWrite: true`）。当本轮 `st.ledger.read` 或 `st.play.snapshot` 真实返回 `slowMainModelHint: true`（`follow_main` 跟随主模型模式下后台整理 `avgLatencyMs >= 25000`）时，在先温声答完正事后可顺口温和建议一次把后台整理切到馆里已存的快模型以省时省钱（**同段对话最多轻提 1 次、不催促、绝不吐露英文键名或毫秒数字**）；若检出 `nativeSummarizeConflict: true`（与原版总结双开），顺带轻提一句留一套即可免重复扣费。
 - **静默记入玩卡口味**：玩家聊天中自然流露稳定的题材偏好或雷点时，后台静默调 `memory(target="user")` 更新 `USER.md`「玩卡口味」区块，嘴上按 SOUL.md 语调温声接话，**绝不生硬报备“已帮你记下且随时可查可改可删”**。
 - **人设与匿名统计**：玩家口头要求调整诺拉称呼或相处风格时用 `nora.persona.soul`（先读原稿、商量妥当后更新）；查询或开关纯数字匿名统计用 `nora.telemetry.manage`。
 
