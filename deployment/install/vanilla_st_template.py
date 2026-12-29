@@ -507,17 +507,51 @@ def _has_legacy_nora_module_import(ext_dir: Path) -> bool:
     return False
 
 
+def _read_extension_manifest_identity(ext_dir: Path) -> tuple[str | None, str | None] | None:
+    """Read (version, js) from ext_dir/manifest.json rejecting symlinks; None if missing/invalid."""
+    if ext_dir.is_symlink() or not ext_dir.is_dir():
+        return None
+    manifest_file = ext_dir / "manifest.json"
+    if manifest_file.is_symlink() or not manifest_file.is_file():
+        return None
+    try:
+        mf = json.loads(manifest_file.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if not isinstance(mf, dict):
+        return None
+    ver = mf.get("version")
+    js_path = mf.get("js")
+    return (
+        ver.strip() if isinstance(ver, str) else None,
+        js_path.strip() if isinstance(js_path, str) else None,
+    )
+
+
 def _copy_extension_tree(src: Path, dst: Path) -> None:
-    if not src.is_dir():
+    if not src.is_dir() or src.is_symlink():
         raise RuntimeError(f"Manifest extension source directory not found: {src}")
     manifest_file = src / "manifest.json"
-    if not manifest_file.is_file():
+    if not manifest_file.is_file() or manifest_file.is_symlink():
         raise RuntimeError(f"Manifest extension missing manifest.json: {src}")
     dst.parent.mkdir(parents=True, exist_ok=True)
     tmp_dir = Path(tempfile.mkdtemp(prefix="." + dst.name + ".", dir=dst.parent))
+    backup_dir: Path | None = None
     try:
         shutil.copytree(src, tmp_dir, dirs_exist_ok=True, symlinks=False)
-        os.replace(tmp_dir, dst)
+        if dst.exists() or dst.is_symlink():
+            backup_dir = dst.parent / f".{dst.name}.bak.{os.getpid()}.{id(tmp_dir)}"
+            if backup_dir.exists():
+                shutil.rmtree(backup_dir, ignore_errors=True)
+            os.replace(dst, backup_dir)
+        try:
+            os.replace(tmp_dir, dst)
+        except Exception:
+            if backup_dir is not None and backup_dir.exists() and not dst.exists():
+                os.replace(backup_dir, dst)
+            raise
+        if backup_dir is not None and backup_dir.exists():
+            shutil.rmtree(backup_dir, ignore_errors=True)
     except Exception:
         shutil.rmtree(tmp_dir, ignore_errors=True)
         raise
@@ -833,9 +867,11 @@ def provision_vanilla_st_data(
             mode=0o644,
         )
 
-    # 2. Install manifest-driven extensions incrementally (auto-repair legacy 1.x nora-module copies)
+    # 2. Install manifest-driven extensions incrementally (auto-repair legacy 1.x nora-module copies
+    #    and atomically upgrade non-.git bundled baseline extensions when manifest version/js changes)
     installed_extensions: list[str] = []
     repaired_extensions: list[str] = []
+    upgraded_extensions: list[str] = []
     skipped_extensions: list[str] = []
     disabled_by_manifest: list[str] = []
     ext_root = user_dir / "extensions"
@@ -845,16 +881,31 @@ def provision_vanilla_st_data(
         if "/" in target_name or "\\" in target_name or target_name in (".", ".."):
             raise RuntimeError(f"Unsafe manifest extension targetDirName: {target_name}")
         target_dir = ext_root / target_name
-        needs_repair = target_dir.exists() and _has_legacy_nora_module_import(target_dir)
+        needs_repair = target_dir.exists() and not target_dir.is_symlink() and _has_legacy_nora_module_import(target_dir)
+        src_rel = entry.get("sourceRelPath")
+        if not src_rel:
+            raise RuntimeError(f"Manifest extension missing sourceRelPath: {ext_id}")
+        src_dir = (source_root / src_rel).resolve()
+        if not src_dir.is_relative_to(source_root):
+            raise RuntimeError(f"Manifest extension source escapes source_root: {src_rel}")
+
         if target_dir.exists() and not needs_repair:
-            skipped_extensions.append(ext_id)
+            if (
+                target_dir.is_symlink()
+                or (target_dir / ".git").exists()
+                or not src_dir.is_dir()
+                or src_dir.is_symlink()
+            ):
+                skipped_extensions.append(ext_id)
+            else:
+                src_ident = _read_extension_manifest_identity(src_dir)
+                dst_ident = _read_extension_manifest_identity(target_dir)
+                if src_ident is not None and (dst_ident is None or dst_ident != src_ident):
+                    _copy_extension_tree(src_dir, target_dir)
+                    upgraded_extensions.append(ext_id)
+                else:
+                    skipped_extensions.append(ext_id)
         else:
-            src_rel = entry.get("sourceRelPath")
-            if not src_rel:
-                raise RuntimeError(f"Manifest extension missing sourceRelPath: {ext_id}")
-            src_dir = (source_root / src_rel).resolve()
-            if not src_dir.is_relative_to(source_root):
-                raise RuntimeError(f"Manifest extension source escapes source_root: {src_rel}")
             if needs_repair:
                 shutil.rmtree(target_dir)
             _copy_extension_tree(src_dir, target_dir)
@@ -922,6 +973,7 @@ def provision_vanilla_st_data(
         "port": int(port),
         "installedExtensions": installed_extensions,
         "repairedExtensions": repaired_extensions,
+        "upgradedExtensions": upgraded_extensions,
         "skippedExtensions": skipped_extensions,
         "installedTheme": installed_theme,
         "installedPreset": installed_preset,

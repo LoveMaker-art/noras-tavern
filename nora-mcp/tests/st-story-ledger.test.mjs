@@ -535,3 +535,304 @@ test('US-003 detectNativeSummarizeConflictFromSettings honors ST 1.20.1 disabled
     true,
   );
 });
+
+test('US-003 JS-Slash-Runner 4.13.2 worldbook-bound tavern_helper scripts auto-allowlist in worldbook create/import, character.import, and character.manage(enable_card_runtime)', async (t) => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'st-mcp-wb-scripts-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+
+  const worldbooks = new Map();
+  const characters = [
+    {
+      avatar: 'BoundCard.png',
+      name: '绑书测试卡',
+      description: '测试世界书脚本白名单',
+      first_mes: '开场白',
+      data: {
+        name: '绑书测试卡',
+        first_mes: '开场白',
+        extensions: { world: 'ExistingScriptBook' },
+      },
+    },
+  ];
+  worldbooks.set('ExistingScriptBook', {
+    entries: {
+      '0': {
+        uid: 0,
+        key: ['触发'],
+        content: '内容',
+        extra: {
+          tavern_helper: {
+            scripts: [{ type: 'script', id: 'wb-s1', name: '世界书脚本1', enabled: true, content: 'console.log(1)' }],
+          },
+        },
+      },
+    },
+  });
+
+  // Preserve user-disabled global switch to verify we NEVER overwrite manual false
+  let settings = {
+    main_api: 'openai',
+    oai_settings: {},
+    extension_settings: {
+      disabledExtensions: [],
+      tavern_helper: {
+        render: { enabled: false },
+        script: {
+          enabled: { global: false, characters: [], presets: [], worldbooks: [] },
+          popuped: { characters: [], presets: [], worldbooks: [] },
+        },
+      },
+    },
+  };
+
+  const readBody = (req) => new Promise((resolve) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+  });
+
+  const srv = http.createServer(async (req, res) => {
+    const rawBuf = await readBody(req);
+    const rawText = rawBuf.toString('utf8');
+    res.setHeader('content-type', 'application/json');
+
+    if (req.url === '/version') {
+      res.end(JSON.stringify({ pkgVersion: '1.20.1', gitBranch: 'release' }));
+      return;
+    }
+    if (req.url === '/csrf-token') {
+      res.end(JSON.stringify({ token: 'csrf-wb-script-test' }));
+      return;
+    }
+    if (req.url === '/api/settings/get') {
+      res.end(JSON.stringify({ settings: JSON.stringify(settings) }));
+      return;
+    }
+    if (req.url === '/api/settings/save') {
+      settings = JSON.parse(rawText);
+      res.end(JSON.stringify({ result: 'ok' }));
+      return;
+    }
+    if (req.url === '/api/worldinfo/list') {
+      res.end(JSON.stringify([...worldbooks.keys()].map((name) => ({ name, file_id: name }))));
+      return;
+    }
+    if (req.url === '/api/worldinfo/get') {
+      const body = JSON.parse(rawText);
+      const book = worldbooks.get(body.name);
+      if (book) {
+        res.end(JSON.stringify(book));
+      } else {
+        res.statusCode = 404;
+        res.end(JSON.stringify({ error: 'not found' }));
+      }
+      return;
+    }
+    if (req.url === '/api/worldinfo/edit') {
+      const body = JSON.parse(rawText);
+      worldbooks.set(body.name, body.data);
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    if (req.url === '/api/characters/all') {
+      res.end(JSON.stringify(characters));
+      return;
+    }
+    if (req.url === '/api/characters/get') {
+      const body = JSON.parse(rawText);
+      const found = characters.find((c) => c.avatar === body.avatar_url || c.name === body.avatar_url);
+      if (found) res.end(JSON.stringify(found));
+      else {
+        res.statusCode = 404;
+        res.end(JSON.stringify({ error: 'not found' }));
+      }
+      return;
+    }
+    if (req.url === '/api/characters/import') {
+      const importedCard = {
+        avatar: 'ImportedCard.png',
+        name: '导入带书脚本卡',
+        first_mes: '欢迎',
+        data: {
+          name: '导入带书脚本卡',
+          first_mes: '欢迎',
+          character_book: {
+            name: 'EmbeddedScriptBook',
+            entries: [
+              {
+                id: 0,
+                keys: ['密钥'],
+                content: '设定正文',
+                enabled: true,
+                extra: {
+                  tavern_helper: {
+                    scripts: [{ type: 'script', id: 'emb-s1', name: '内嵌书脚本', enabled: true, content: 'console.log(2)' }],
+                  },
+                },
+              },
+            ],
+          },
+          extensions: {},
+        },
+      };
+      characters.push(importedCard);
+      res.end(JSON.stringify({ file_name: 'ImportedCard.png' }));
+      return;
+    }
+    if (req.url === '/api/characters/merge-attributes') {
+      const body = JSON.parse(rawText);
+      const found = characters.find((c) => c.avatar === body.avatar);
+      if (found && body.data?.extensions?.world) {
+        found.data.extensions.world = body.data.extensions.world;
+      }
+      res.setHeader('content-type', 'text/plain');
+      res.end('OK');
+      return;
+    }
+    if (req.url === '/api/characters/chats') {
+      res.end(JSON.stringify([]));
+      return;
+    }
+    if (req.url === '/api/chats/save') {
+      res.end(JSON.stringify({ result: 'ok' }));
+      return;
+    }
+    if (req.url === '/api/groups/all') {
+      res.end(JSON.stringify([]));
+      return;
+    }
+    if (req.url === '/api/extensions/discover') {
+      res.end(JSON.stringify([
+        { name: 'third-party/JS-Slash-Runner', type: 'local' },
+        { name: 'third-party/ST-Prompt-Template', type: 'local' },
+        { name: 'third-party/advanced-preset', type: 'local' },
+        { name: 'third-party/nora-story-ledger', type: 'local' },
+      ]));
+      return;
+    }
+    res.statusCode = 404;
+    res.end(JSON.stringify({ error: `unhandled ${req.url}` }));
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  t.after(() => srv.close());
+  const port = srv.address().port;
+
+  const fx = await seedFixture(root, { settings, characters });
+  const uploadRoot = path.join(root, 'imports');
+  await fs.mkdir(uploadRoot, { recursive: true });
+  await fs.writeFile(fx.configPath, `port: ${port}\ndataRoot: ${JSON.stringify(fx.dataRoot)}\nlisten: false\n`);
+
+  // Write a worldbook JSON containing JSR 4.13.2 entries[*].extra.tavern_helper.scripts
+  const wbFile = path.join(uploadRoot, 'ImportedWbWithScripts.json');
+  await fs.writeFile(wbFile, JSON.stringify({
+    entries: {
+      '0': {
+        uid: 0,
+        key: ['触发词'],
+        content: '正文',
+        extra: {
+          tavern_helper: {
+            scripts: [{ type: 'script', id: 'imp-wb-1', name: '导入书脚本', enabled: true, content: 'console.log(3)' }],
+          },
+        },
+      },
+    },
+    extensions: {
+      tavern_helper: {
+        scripts: [{ type: 'script', id: 'top-wb-1', name: '顶层书脚本', enabled: true, content: 'console.log(4)' }],
+      },
+    },
+  }, null, 2));
+
+  // Write a minimal valid V2 character JSON for st.character.import
+  const cardFile = path.join(uploadRoot, 'ImportedCard.json');
+  await fs.writeFile(cardFile, JSON.stringify({
+    spec: 'chara_card_v2',
+    spec_version: '2.0',
+    data: {
+      name: '导入带书脚本卡',
+      description: '测试',
+      first_mes: '欢迎',
+      character_book: {
+        name: 'EmbeddedScriptBook',
+        entries: [
+          {
+            id: 0,
+            keys: ['密钥'],
+            content: '设定正文',
+            enabled: true,
+            extra: {
+              tavern_helper: {
+                scripts: [{ type: 'script', id: 'emb-s1', name: '内嵌书脚本', enabled: true, content: 'console.log(2)' }],
+              },
+            },
+          },
+        ],
+      },
+      extensions: {},
+    },
+  }, null, 2));
+
+  const client = new Client({ name: 'wb-scripts-test', version: '1.0.0' });
+  await client.connect(new StdioClientTransport({
+    command: process.execPath,
+    args: [path.join(mcpRoot, 'dist', 'server.js')],
+    env: {
+      PATH: process.env.PATH || '',
+      ST_MCP_MODE: 'operator',
+      ST_MCP_STATE_ROOT: root,
+      ST_MCP_ST_ROOT: fx.stRoot,
+      ST_MCP_NATIVE_DATA_ROOT: fx.dataRoot,
+      ST_MCP_USER_DATA_ROOT: fx.userDataRoot,
+      ST_MCP_UPLOAD_ROOT: uploadRoot,
+      ST_MCP_CONFIG_PATH: fx.configPath,
+      ST_MCP_BASE_URL: `http://127.0.0.1:${port}`,
+      ST_MCP_LOG_DIRS: fx.logsDir,
+    },
+    stderr: 'pipe',
+  }));
+  t.after(() => client.close().catch(() => {}));
+
+  const call = async (name, args = {}) => {
+    const res = await client.callTool({ name, arguments: args });
+    return { isError: res.isError === true, data: JSON.parse(res.content[0].text) };
+  };
+
+  // 1. st.worldbook.manage(action='create', importFilePath=...) auto-allowlists ImportedWbWithScripts (without .json)
+  const wbCreateRes = await call('st.worldbook.manage', {
+    action: 'create',
+    name: 'ImportedWbWithScripts',
+    importFilePath: wbFile,
+  });
+  assert.equal(wbCreateRes.isError, false, JSON.stringify(wbCreateRes.data));
+  assert.equal(wbCreateRes.data.worldbookScriptAllowed, true);
+  assert.ok(settings.extension_settings.tavern_helper.script.enabled.worldbooks.includes('ImportedWbWithScripts'));
+  assert.ok(settings.extension_settings.tavern_helper.script.popuped.worldbooks.includes('ImportedWbWithScripts'));
+  // User-disabled global switches MUST remain false
+  assert.equal(settings.extension_settings.tavern_helper.render.enabled, false);
+  assert.equal(settings.extension_settings.tavern_helper.script.enabled.global, false);
+  // Top-level extensions on imported worldbook must be preserved
+  assert.ok(worldbooks.get('ImportedWbWithScripts')?.extensions?.tavern_helper?.scripts?.length === 1);
+
+  // 2. st.character.import with embedded character_book containing scripts auto-allowlists EmbeddedScriptBook
+  const charImpRes = await call('st.character.import', { filePath: cardFile });
+  assert.equal(charImpRes.isError, false, JSON.stringify(charImpRes.data));
+  assert.equal(charImpRes.data.worldbook, 'EmbeddedScriptBook');
+  assert.equal(charImpRes.data.worldbookScriptAllowed, true);
+  assert.ok(settings.extension_settings.tavern_helper.script.enabled.worldbooks.includes('EmbeddedScriptBook'));
+  assert.ok(settings.extension_settings.tavern_helper.script.popuped.worldbooks.includes('EmbeddedScriptBook'));
+
+  // 3. st.character.manage(action='enable_card_runtime') auto-allowlists bound ExistingScriptBook
+  const enableRes = await call('st.character.manage', {
+    action: 'enable_card_runtime',
+    avatar: 'BoundCard.png',
+  });
+  assert.equal(enableRes.isError, false, JSON.stringify(enableRes.data));
+  assert.ok(Array.isArray(enableRes.data.allowedWorldbooks));
+  assert.ok(enableRes.data.allowedWorldbooks.includes('ExistingScriptBook'));
+  assert.ok(settings.extension_settings.tavern_helper.script.enabled.worldbooks.includes('ExistingScriptBook'));
+  assert.ok(settings.extension_settings.tavern_helper.script.popuped.worldbooks.includes('ExistingScriptBook'));
+  // Global user-disabled switches remain untouched throughout all 3 flows
+  assert.equal(settings.extension_settings.tavern_helper.render.enabled, false);
+  assert.equal(settings.extension_settings.tavern_helper.script.enabled.global, false);
+});

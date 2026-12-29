@@ -1662,6 +1662,146 @@ export async function inspectCardRuntimeReadiness(
   };
 }
 
+export function extractWorldbookTavernHelperScripts(book: unknown): TavernHelperScriptInfo[] {
+  if (!isRecord(book)) return [];
+  const out: TavernHelperScriptInfo[] = [];
+  if (isRecord(book.extensions)) {
+    out.push(...extractTavernHelperScripts(book.extensions));
+  }
+  const rawEntries = Array.isArray(book.entries)
+    ? book.entries
+    : (isRecord(book.entries) ? Object.values(book.entries) : []);
+  for (const entry of rawEntries) {
+    if (!isRecord(entry)) continue;
+    if (isRecord(entry.extra)) {
+      out.push(...extractTavernHelperScripts(entry.extra));
+    }
+    if (isRecord(entry.extensions)) {
+      out.push(...extractTavernHelperScripts(entry.extensions));
+    }
+  }
+  if (isRecord(book.originalData)) {
+    out.push(...extractWorldbookTavernHelperScripts(book.originalData));
+  }
+  return out;
+}
+
+export function worldbookHasTavernHelperScripts(book: unknown): boolean {
+  return extractWorldbookTavernHelperScripts(book).length > 0;
+}
+
+export interface EnsureWorldbookScriptsAllowedResult {
+  changed: boolean;
+  allowedWorldbooks: string[];
+  addedWorldbooks: string[];
+  tavernHelperRenderEnabled: boolean;
+  tavernHelperGlobalScriptsEnabled: boolean;
+}
+
+/**
+ * Incrementally allowlists JS-Slash-Runner 4.13.2 worldbook-bound scripts in:
+ * - `extension_settings.tavern_helper.script.enabled.worldbooks`
+ * - `extension_settings.tavern_helper.script.popuped.worldbooks`
+ * Worldbook names are stored without `.json` suffix. Never overwrites user-disabled
+ * `render.enabled = false` or `script.enabled.global = false`.
+ */
+export async function ensureWorldbookScriptsAllowed(
+  http: Pick<NoraHttpClient, "post">,
+  worldbookNames: string[],
+): Promise<EnsureWorldbookScriptsAllowedResult> {
+  const normalizedNames = [
+    ...new Set(
+      worldbookNames
+        .map((raw) => String(raw || "").trim().replace(/\.json$/i, ""))
+        .filter(Boolean)
+        .map((name) => assertSafeRelativeSegment(name, "worldbook name")),
+    ),
+  ];
+
+  const { settings } = await readStSettings(http);
+  const extSettings: Record<string, unknown> = isRecord(settings.extension_settings)
+    ? structuredClone(settings.extension_settings)
+    : {};
+
+  if (normalizedNames.length === 0) {
+    const finalTh = isRecord(extSettings.tavern_helper) ? extSettings.tavern_helper : {};
+    const finalRender = isRecord(finalTh.render) ? finalTh.render : {};
+    const finalScript = isRecord(finalTh.script) ? finalTh.script : {};
+    const finalEnabled = isRecord(finalScript.enabled) ? finalScript.enabled : {};
+    return {
+      changed: false,
+      allowedWorldbooks: [],
+      addedWorldbooks: [],
+      tavernHelperRenderEnabled: finalRender.enabled !== false,
+      tavernHelperGlobalScriptsEnabled: finalEnabled.global !== false,
+    };
+  }
+
+  const th: Record<string, unknown> = isRecord(extSettings.tavern_helper)
+    ? structuredClone(extSettings.tavern_helper)
+    : {};
+  const thScript: Record<string, unknown> = isRecord(th.script) ? { ...th.script } : {};
+  const thEnabled: Record<string, unknown> = isRecord(thScript.enabled) ? { ...thScript.enabled } : {};
+  const thPopuped: Record<string, unknown> = isRecord(thScript.popuped) ? { ...thScript.popuped } : {};
+
+  const enabledBooks = asStringArray(thEnabled.worldbooks);
+  const popupedBooks = asStringArray(thPopuped.worldbooks);
+  const addedEnabled: string[] = [];
+  let popupChanged = false;
+
+  for (const name of normalizedNames) {
+    if (!enabledBooks.includes(name)) {
+      enabledBooks.push(name);
+      addedEnabled.push(name);
+    }
+    if (!popupedBooks.includes(name)) {
+      popupedBooks.push(name);
+      popupChanged = true;
+    }
+  }
+
+  const changed = addedEnabled.length > 0 || popupChanged;
+  let finalExt = extSettings;
+  if (changed) {
+    thEnabled.worldbooks = enabledBooks;
+    thPopuped.worldbooks = popupedBooks;
+    thScript.enabled = thEnabled;
+    thScript.popuped = thPopuped;
+    th.script = thScript;
+    extSettings.tavern_helper = th;
+
+    await saveStSettings(http, {
+      ...settings,
+      extension_settings: extSettings,
+    });
+    const after = await readStSettings(http);
+    finalExt = isRecord(after.settings.extension_settings) ? after.settings.extension_settings : {};
+    const afterTh = isRecord(finalExt.tavern_helper) ? finalExt.tavern_helper : {};
+    const afterScript = isRecord(afterTh.script) ? afterTh.script : {};
+    const afterEnabled = asStringArray(isRecord(afterScript.enabled) ? afterScript.enabled.worldbooks : []);
+    const afterPopuped = asStringArray(isRecord(afterScript.popuped) ? afterScript.popuped.worldbooks : []);
+    for (const name of normalizedNames) {
+      if (!afterEnabled.includes(name) || !afterPopuped.includes(name)) {
+        throw new NoraRequestError("Failed to verify tavern_helper worldbook script allowlist update.", "NORA_SETTINGS_VERIFY_FAILED");
+      }
+    }
+  }
+
+  const finalTh = isRecord(finalExt.tavern_helper) ? finalExt.tavern_helper : {};
+  const finalRender = isRecord(finalTh.render) ? finalTh.render : {};
+  const finalScript = isRecord(finalTh.script) ? finalTh.script : {};
+  const finalEnabled = isRecord(finalScript.enabled) ? finalScript.enabled : {};
+  const finalEnabledBooks = asStringArray(finalEnabled.worldbooks);
+
+  return {
+    changed,
+    allowedWorldbooks: normalizedNames.filter((n) => finalEnabledBooks.includes(n)),
+    addedWorldbooks: addedEnabled,
+    tavernHelperRenderEnabled: finalRender.enabled !== false,
+    tavernHelperGlobalScriptsEnabled: finalEnabled.global !== false,
+  };
+}
+
 /**
  * Single atomic read-modify-save-readback writer for character runtime allowlists:
  * - `extension_settings.character_allowed_regex`

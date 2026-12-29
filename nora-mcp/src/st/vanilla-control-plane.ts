@@ -34,7 +34,9 @@ import {
   capturePreEditSnapshot,
   classifyCardProfile,
   ensureCardRuntimeAllowed,
+  ensureWorldbookScriptsAllowed,
   fetchCharacterCard,
+  worldbookHasTavernHelperScripts,
   measureJsonChars,
   RESERVED_EXTENSION_NAMES,
   resolveSnapshotStateRoot,
@@ -625,6 +627,7 @@ export class VanillaStControlPlane {
 
     let regexAllowed = false;
     let tavernHelperScriptAllowed = false;
+    let worldbookScriptAllowed = false;
     let tavernHelperRenderEnabled: boolean | null = null;
     let tavernHelperGlobalScriptsEnabled: boolean | null = null;
 
@@ -637,6 +640,13 @@ export class VanillaStControlPlane {
       tavernHelperScriptAllowed = allowRes.tavernHelperScriptAllowed;
       tavernHelperRenderEnabled = allowRes.tavernHelperRenderEnabled;
       tavernHelperGlobalScriptsEnabled = allowRes.tavernHelperGlobalScriptsEnabled;
+    }
+
+    if (worldbook && (worldbookHasTavernHelperScripts(convertedBook) || worldbookHasTavernHelperScripts(embeddedBook))) {
+      const wbAllow = await ensureWorldbookScriptsAllowed(this.http, [worldbook]);
+      worldbookScriptAllowed = wbAllow.allowedWorldbooks.includes(worldbook);
+      if (tavernHelperRenderEnabled === null) tavernHelperRenderEnabled = wbAllow.tavernHelperRenderEnabled;
+      if (tavernHelperGlobalScriptsEnabled === null) tavernHelperGlobalScriptsEnabled = wbAllow.tavernHelperGlobalScriptsEnabled;
     }
 
     let localRawCardForSeed: Record<string, unknown> | null = null;
@@ -682,6 +692,7 @@ export class VanillaStControlPlane {
       worldbookEntryCount,
       regexAllowed,
       tavernHelperScriptAllowed,
+      ...(worldbookScriptAllowed ? { worldbookScriptAllowed } : {}),
       tavernHelperRenderEnabled,
       tavernHelperGlobalScriptsEnabled,
       chat: seedRes.chatId,
