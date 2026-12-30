@@ -1147,3 +1147,60 @@ test('US-001 st.ledger.read / st.play.snapshot expose phase/pendingCatchupChunks
   assert.equal(savedAfterRebuild.historyFloorOffset, 0);
   assert.equal(savedAfterRebuild.rev, 2);
 });
+
+test('rework: ledger-plane MAX_CHAT_JSONL_BYTES (256MB) guard skips oversized chat.jsonl without reading into RAM', async (t) => {
+  const ledgerPlane = await import(path.join(mcpRoot, 'dist', 'st', 'ledger-plane.js'));
+  assert.equal(ledgerPlane.MAX_CHAT_JSONL_BYTES, 256 * 1024 * 1024, 'ledger-plane must export MAX_CHAT_JSONL_BYTES = 256MB');
+
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'st-mcp-ledger-maxbytes-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+
+  const characters = [
+    {
+      avatar: 'Huge.png',
+      name: '巨档测试',
+      description: '测试',
+      first_mes: '开场白',
+      data: { name: '巨档测试', first_mes: '开场白', extensions: {} },
+    },
+  ];
+  const settings = {
+    main_api: 'openai',
+    oai_settings: { chat_completion_source: 'custom', custom_url: 'https://api.example.com/v1', custom_model: 'fast-model' },
+    extension_settings: { disabledExtensions: [] },
+  };
+  const fx = await seedFixture(root, { settings, characters });
+
+  // Create a 256MB + 1B sparse file (0 real disk blocks allocated)
+  const hugeDir = path.join(fx.userDataRoot, 'chats', 'Huge');
+  await fs.mkdir(hugeDir, { recursive: true });
+  const hugeChatPath = path.join(hugeDir, 'huge-story.jsonl');
+  await fs.writeFile(hugeChatPath, `${JSON.stringify({ user_name: '主角', character_name: '巨档测试' })}\n${JSON.stringify({ name: '巨档测试', is_user: false, mes: '序章' })}\n`);
+  await fs.truncate(hugeChatPath, 256 * 1024 * 1024 + 1);
+
+  const stat = await fs.lstat(hugeChatPath);
+  assert.equal(stat.size, 256 * 1024 * 1024 + 1);
+
+  const httpStub = {
+    async post(endpoint) {
+      if (endpoint === '/api/characters/all') return characters;
+      if (endpoint === '/api/characters/chats') return [{ file_name: 'huge-story.jsonl', last_mes: '2026-12-30' }];
+      return {};
+    },
+  };
+  const cfg = {
+    mode: 'read-only',
+    stateRoot: root,
+    userDataRoot: fx.userDataRoot,
+    baseUrl: 'http://127.0.0.1:8000',
+  };
+
+  // Must NOT throw RangeError/ERR_STRING_TOO_LONG or OOM; skips oversized jsonl cleanly and returns totalFloors = 0
+  const plane = new ledgerPlane.StLedgerPlane(cfg, httpStub);
+  const result = await plane.readLedger({
+    characterAvatar: 'Huge.png',
+    chatFile: 'huge-story.jsonl',
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.totalFloors, 0, 'Oversized >256MB chat.jsonl must be skipped by size guard');
+});

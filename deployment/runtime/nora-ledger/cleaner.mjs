@@ -519,11 +519,25 @@ export function applySafePromptOnlyRegexes(text, scripts, { isUser = undefined }
           for (const t of script.trimStrings) {
             trimmedMatch = trimmedMatch.split(t).join("");
           }
-          // Support $1..$9 capture references before expanding {{match}} safely
-          const groups = args.slice(0, -2);
-          let out = script.replaceString.replace(/\$(\d+)/g, (_m, idxStr) => {
-            const idx = Number(idxStr) - 1;
-            return idx >= 0 && idx < groups.length && typeof groups[idx] === "string" ? groups[idx] : "";
+          // Support $1..$N & $<name> capture references accurately even when regex has named groups
+          const hasNamedGroups = args.length >= 3
+            && typeof args[args.length - 1] === "object"
+            && args[args.length - 1] !== null
+            && typeof args[args.length - 2] === "string"
+            && typeof args[args.length - 3] === "number";
+          const namedGroups = hasNamedGroups ? args[args.length - 1] : null;
+          const groups = hasNamedGroups ? args.slice(0, -3) : args.slice(0, -2);
+          let out = script.replaceString.replace(/\$(\$|&|(\d+)|<([^>]+)>)/g, (_m, tok, idxStr, groupName) => {
+            if (tok === "$") return "$";
+            if (tok === "&") return trimmedMatch;
+            if (idxStr !== undefined) {
+              const idx = Number(idxStr) - 1;
+              return idx >= 0 && idx < groups.length && typeof groups[idx] === "string" ? groups[idx] : "";
+            }
+            if (groupName !== undefined && namedGroups && Object.prototype.hasOwnProperty.call(namedGroups, groupName)) {
+              return typeof namedGroups[groupName] === "string" ? namedGroups[groupName] : "";
+            }
+            return "";
           });
           out = out.replace(/\{\{match\}\}/gi, () => trimmedMatch);
           return out;

@@ -4630,3 +4630,226 @@ test("US-003 panel renders accurate 8-state status copy, catchup/skip-history bu
   );
   assert.equal(promptBlock.includes("[当前场景]"), false, "<nora_story_memory> must no longer use bare [当前场景]");
 });
+
+// ---------------------------------------------------------------------------
+// Rework fixes: ST 1.20.1 Wand DOM selectors & non-toggle collapse guard,
+// MESSAGE_RECEIVED first_message/quiet filter, and named-group regex $N align
+// ---------------------------------------------------------------------------
+test("US-003 rework: openLedgerPanelFromWand targets ST 1.20.1 #rm_extensions_block and #extensions-settings-button .drawer-toggle, supports fallback IDs, and prevents second-click re-collapse", async () => {
+  const mod = await import("../../app/native-extensions/nora-story-ledger/index.js");
+  assert.equal(typeof mod.openLedgerPanelFromWand, "function", "index.js must export openLedgerPanelFromWand");
+
+  const makeClassList = (initial = []) => {
+    const set = new Set(initial);
+    return {
+      contains: (c) => set.has(c),
+      add: (c) => set.add(c),
+      remove: (c) => set.delete(c),
+      toggle: (c, force) => (force === undefined ? (set.has(c) ? set.delete(c) : set.add(c)) : (force ? set.add(c) : set.delete(c))),
+    };
+  };
+
+  // Case 1: Official ST 1.20.1 DOM (#rm_extensions_block + #extensions-settings-button .drawer-toggle)
+  let outerToggleClicks = 0;
+  let outerBtnClicks = 0;
+  let innerHeaderClicks = 0;
+  let scrollCalls = 0;
+  let refreshCalls = 0;
+
+  const rmExtDrawer = { classList: makeClassList([]) };
+  const body = { style: { display: "" }, _computedDisplay: "none" };
+  const icon = { classList: makeClassList(["down"]) };
+  const header = {
+    click: () => {
+      innerHeaderClicks += 1;
+      // Simulate ST inline-drawer toggle behavior
+      if (body._computedDisplay === "none") {
+        body._computedDisplay = "block";
+        body.style.display = "block";
+        icon.classList.remove("down");
+        icon.classList.add("up");
+      } else {
+        body._computedDisplay = "none";
+        body.style.display = "none";
+        icon.classList.remove("up");
+        icon.classList.add("down");
+      }
+    },
+  };
+  const drawerToggle = {
+    click: () => {
+      outerToggleClicks += 1;
+      rmExtDrawer.classList.add("openDrawer");
+    },
+  };
+  const extBtn = {
+    click: () => { outerBtnClicks += 1; },
+    querySelector: (sel) => (sel === ".drawer-toggle" ? drawerToggle : null),
+  };
+  const root = { scrollIntoView: () => { scrollCalls += 1; } };
+  const fakeDoc = {
+    getElementById: (id) => {
+      if (id === "rm_extensions_block") return rmExtDrawer;
+      if (id === "extensions-settings-button") return extBtn;
+      return null;
+    },
+  };
+
+  const origGetComputedStyle = globalThis.getComputedStyle;
+  try {
+    globalThis.getComputedStyle = (node) => ({ display: node._computedDisplay ?? (node.style?.display || "block") });
+
+    // First click: opens #rm_extensions_block via .drawer-toggle AND expands collapsed inner drawer
+    mod.openLedgerPanelFromWand({
+      doc: fakeDoc,
+      root,
+      header,
+      body,
+      icon,
+      onRefresh: () => { refreshCalls += 1; },
+    });
+    assert.equal(outerToggleClicks, 1, "Must click #extensions-settings-button .drawer-toggle to open #rm_extensions_block");
+    assert.equal(outerBtnClicks, 0, "Must prefer .drawer-toggle over outer #extensions-settings-button wrapper");
+    assert.equal(innerHeaderClicks, 1, "Must click header once to expand collapsed inner drawer");
+    assert.equal(scrollCalls, 1);
+    assert.equal(refreshCalls, 1);
+
+    // Second click while already open (icon has 'up' & computed display is 'block'): MUST NOT re-collapse!
+    mod.openLedgerPanelFromWand({
+      doc: fakeDoc,
+      root,
+      header,
+      body,
+      icon,
+      onRefresh: () => { refreshCalls += 1; },
+    });
+    assert.equal(outerToggleClicks, 1, "Already-open #rm_extensions_block must not be toggled closed");
+    assert.equal(innerHeaderClicks, 1, "Already-open inner drawer must NOT be re-collapsed on second wand click");
+    assert.equal(scrollCalls, 2);
+    assert.equal(refreshCalls, 2);
+
+    // Edge case: body.style.display is "" (CSS-driven) while getComputedStyle(body).display === "block" & icon lacks 'up' -> still must NOT click
+    const cssOpenBody = { style: { display: "" }, _computedDisplay: "block" };
+    const noUpIcon = { classList: makeClassList(["down"]) };
+    let cssOpenClicks = 0;
+    mod.openLedgerPanelFromWand({
+      doc: fakeDoc,
+      root,
+      header: { click: () => { cssOpenClicks += 1; } },
+      body: cssOpenBody,
+      icon: noUpIcon,
+      onRefresh: () => {},
+    });
+    assert.equal(cssOpenClicks, 0, "Must check getComputedStyle(body).display === 'none' instead of assuming empty style.display means collapsed");
+
+    // Case 2: Legacy fallback (#extensions-settings-block & #extensions-settings-button without .drawer-toggle)
+    let fallbackBtnClicks = 0;
+    const legacyDrawer = { classList: makeClassList([]) };
+    const legacyBtn = {
+      click: () => {
+        fallbackBtnClicks += 1;
+        legacyDrawer.classList.add("openDrawer");
+      },
+      querySelector: () => null,
+    };
+    const legacyDoc = {
+      getElementById: (id) => {
+        if (id === "extensions-settings-block") return legacyDrawer;
+        if (id === "extensions-settings-button") return legacyBtn;
+        return null;
+      },
+    };
+    const collapsedBody2 = { style: { display: "none" }, _computedDisplay: "none" };
+    const collapsedIcon2 = { classList: makeClassList(["down"]) };
+    let header2Clicks = 0;
+    mod.openLedgerPanelFromWand({
+      doc: legacyDoc,
+      root,
+      header: { click: () => { header2Clicks += 1; } },
+      body: collapsedBody2,
+      icon: collapsedIcon2,
+      onRefresh: () => {},
+    });
+    assert.equal(fallbackBtnClicks, 1, "Must fall back to #extensions-settings-button when .drawer-toggle is absent");
+    assert.equal(header2Clicks, 1);
+  } finally {
+    if (origGetComputedStyle === undefined) {
+      delete globalThis.getComputedStyle;
+    } else {
+      globalThis.getComputedStyle = origGetComputedStyle;
+    }
+  }
+});
+
+test("US-003 rework: registerLedgerEvents ignores MESSAGE_RECEIVED when type is 'first_message' or 'quiet' and still notifies on normal replies", async () => {
+  const mod = await import("../../app/native-extensions/nora-story-ledger/index.js");
+  const listeners = new Map();
+  const notified = [];
+  let refreshCount = 0;
+
+  const fakeCtx = {
+    characterId: 0,
+    characters: [{ avatar: "linlang.png", name: "琳琅" }],
+    groupId: null,
+    chat: [{ is_user: false, is_system: false, name: "琳琅", mes: "第一楼开场白" }],
+    getCurrentChatId: () => "greeting-only",
+    event_types: {
+      CHAT_CHANGED: "chat_id_changed",
+      GENERATION_ENDED: "generation_ended",
+      MESSAGE_RECEIVED: "message_received",
+      MESSAGE_EDITED: "message_edited",
+      MESSAGE_DELETED: "message_deleted",
+      MESSAGE_SWIPED: "message_swiped",
+    },
+    eventSource: {
+      on: (ev, fn) => {
+        const list = listeners.get(ev) || [];
+        list.push(fn);
+        listeners.set(ev, list);
+      },
+    },
+    setExtensionPrompt: () => {},
+  };
+
+  mod.registerLedgerEvents({
+    getContext: () => fakeCtx,
+    fetchImpl: async (url, init) => {
+      notified.push({ url, body: JSON.parse(init.body) });
+      return { ok: true, json: async () => ({ ok: true }) };
+    },
+    onRefresh: () => { refreshCount += 1; },
+  });
+
+  const recvHandlers = listeners.get("message_received") || [];
+  assert.ok(recvHandlers.length >= 1);
+
+  // 1. first_message & quiet must be ignored completely (0 /notify calls)
+  for (const fn of recvHandlers) fn(0, "first_message");
+  for (const fn of recvHandlers) fn(1, "quiet");
+  assert.equal(notified.length, 0, "MESSAGE_RECEIVED with type='first_message' or 'quiet' must NOT call /notify");
+  assert.equal(refreshCount, 0);
+
+  // 2. Normal message (undefined / 'normal') fires /notify
+  for (const fn of recvHandlers) fn(2, "normal");
+  for (const fn of recvHandlers) fn(3);
+  assert.equal(notified.length, 2, "Normal MESSAGE_RECEIVED must call /notify");
+  assert.equal(refreshCount, 2);
+});
+
+test("US-002 rework: applySafePromptOnlyRegexes aligns $1..$N and $<name> accurately when regex contains named capture groups", async () => {
+  const { applySafePromptOnlyRegexes } = await import("../../deployment/runtime/nora-ledger/cleaner.mjs");
+
+  // Named capture groups + {{match}} & trimStrings triggers the replacer function path!
+  const scripts = [
+    {
+      disabled: false,
+      promptOnly: true,
+      findRegex: "/(?<role>\\[SYS\\]):(?<payload>[^\\s]+)/g",
+      replaceString: "$1|$2|$3|$<role>=$<payload>|{{match}}",
+      trimStrings: ["[SYS]:"],
+    },
+  ];
+  const out = applySafePromptOnlyRegexes("前文 [SYS]:任务已更新 后文", scripts, { isUser: false });
+  // $1='[SYS]', $2='任务已更新', $3='' (must NOT leak numeric offset or full string!), $<role>='[SYS]', $<payload>='任务已更新', {{match}}='任务已更新'
+  assert.equal(out, "前文 [SYS]|任务已更新||[SYS]=任务已更新|任务已更新 后文");
+});

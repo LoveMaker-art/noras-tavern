@@ -591,11 +591,15 @@ export function registerLedgerEvents({
     }
   }
 
-  for (const key of ["GENERATION_ENDED", "MESSAGE_RECEIVED"]) {
-    const ev = eventTypes[key];
-    if (ev) {
-      eventSource.on(ev, fireNotify);
-    }
+  if (eventTypes.GENERATION_ENDED) {
+    eventSource.on(eventTypes.GENERATION_ENDED, fireNotify);
+  }
+
+  if (eventTypes.MESSAGE_RECEIVED) {
+    eventSource.on(eventTypes.MESSAGE_RECEIVED, (_messageId, type) => {
+      if (type === "first_message" || type === "quiet") return;
+      fireNotify();
+    });
   }
 
   for (const key of ["MESSAGE_EDITED", "MESSAGE_DELETED", "MESSAGE_SWIPED"]) {
@@ -747,6 +751,34 @@ export function buildLedgerWarningMessages(data) {
     warnings.push(`有 ${skippedModerationCount} 章因当前整理模型的安全限制略过详细摘要（不影响后续正常整理），可在下方切换副模型后点击「重新整理当前聊天」补全。`);
   }
   return warnings;
+}
+
+export function openLedgerPanelFromWand({
+  doc = typeof document !== "undefined" ? document : null,
+  root,
+  header,
+  body,
+  icon,
+  onRefresh = null,
+} = {}) {
+  if (!doc || !root || !header || !body) return;
+  const extDrawer = doc.getElementById("rm_extensions_block") || doc.getElementById("extensions-settings-block");
+  const extBtn = doc.getElementById("extensions-settings-button");
+  const extToggle = extBtn?.querySelector?.(".drawer-toggle") || extBtn;
+  if (extToggle && extDrawer && !extDrawer.classList?.contains("openDrawer")) {
+    extToggle.click();
+  }
+  const isCollapsed = !icon?.classList?.contains("up")
+    && (typeof globalThis.getComputedStyle === "function"
+      ? globalThis.getComputedStyle(body).display === "none"
+      : (!body.style?.display || body.style.display === "none"));
+  if (isCollapsed) {
+    header.click();
+  }
+  root.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+  if (typeof onRefresh === "function") {
+    onRefresh();
+  }
 }
 
 export const noraStoryLedgerInterceptor = createLedgerInterceptor();
@@ -1155,16 +1187,14 @@ function mountBrowserUi() {
     const wandLabel = el("span", "", "诺拉剧情账本");
     wandItem.append(wandIcon, wandLabel);
     wandItem.addEventListener("click", () => {
-      const extBtn = document.getElementById("extensions-settings-button");
-      const extDrawer = document.getElementById("extensions-settings-block");
-      if (extBtn && extDrawer && !extDrawer.classList.contains("openDrawer")) {
-        extBtn.click();
-      }
-      if (!body.style.display || body.style.display === "none") {
-        header.click();
-      }
-      root.scrollIntoView({ behavior: "smooth", block: "nearest" });
-      void refreshPanel();
+      openLedgerPanelFromWand({
+        doc: document,
+        root,
+        header,
+        body,
+        icon,
+        onRefresh: () => { void refreshPanel(); },
+      });
     });
     wandMenu.append(wandItem);
   }

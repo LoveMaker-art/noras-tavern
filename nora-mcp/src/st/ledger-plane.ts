@@ -28,6 +28,7 @@ export const LEDGER_CONFIG_SCHEMA = "nora-story-ledger-config/1";
 export const LEDGER_CHAT_SCHEMA = "nora-story-ledger-chat/1";
 export const LEDGER_SECRETS_SCHEMA = "nora-story-ledger-secrets/1";
 export const SLOW_MAIN_MODEL_THRESHOLD_MS = 25_000;
+export const MAX_CHAT_JSONL_BYTES = 256 * 1024 * 1024;
 
 const DEFAULT_READ_MAX_CHARS = 10_000;
 
@@ -185,7 +186,7 @@ async function readChatFloorsForLedger(
     const dirStat = await fs.lstat(path.dirname(candidate)).catch(() => null);
     if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) continue;
     const fileStat = await fs.lstat(candidate).catch(() => null);
-    if (!fileStat || fileStat.isSymbolicLink() || !fileStat.isFile()) continue;
+    if (!fileStat || fileStat.isSymbolicLink() || !fileStat.isFile() || fileStat.size > MAX_CHAT_JSONL_BYTES) continue;
     const realFile = await fs.realpath(candidate).catch(() => null);
     if (!realFile || !realFile.startsWith(realChatsRoot + path.sep)) continue;
     try {
