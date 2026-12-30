@@ -2,22 +2,30 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import {
-    assertSafeReleasePath,
-    collectRuntimeFiles,
-    releaseModuleFor,
-} from '../../tooling/release/release-source.mjs';
 import { parsePublicCardInput } from '../dist/st/external-cards.js';
 
 const mcpRoot = fileURLToPath(new URL('..', import.meta.url));
 const repoRoot = path.resolve(mcpRoot, '..');
 const catalogPath = path.join(mcpRoot, 'data', 'nora-catalog.json');
+
+async function loadReleaseSourceModule() {
+    const candidates = [
+        path.join(repoRoot, 'tooling', 'release', 'release-source.mjs'),
+        path.join(repoRoot, 'ops', 'scripts', 'release-source.mjs'),
+    ];
+    const target = candidates.find(candidate => fsSync.existsSync(candidate));
+    if (!target) {
+        throw new Error(`release-source.mjs not found in ${candidates.join(' or ')}`);
+    }
+    return import(pathToFileURL(target).href);
+}
 
 const BANNED_COMMUNITY_NAME_RE = /类脑|odysseia|[oοΟ][δΔ][υΥ][σΣ][σΣ][εΕ][ιΙ][αΑ]/i;
 const EXPECTED_CATALOG_SHA256 = 'c481129a15f51d03b52acbb410d3c4da0030fd1da2fcdac47048013de2a9604f';
@@ -27,6 +35,11 @@ async function loadCuratedModule() {
 }
 
 test('US-001 packaging: nora-catalog.json matches verified v2.1 SHA-256, has zero banned names, and is packaged under nora-mcp', async t => {
+    const {
+        assertSafeReleasePath,
+        collectRuntimeFiles,
+        releaseModuleFor,
+    } = await loadReleaseSourceModule();
     const raw = await fs.readFile(catalogPath, 'utf8');
     const sha = crypto.createHash('sha256').update(raw, 'utf8').digest('hex');
     assert.equal(sha, EXPECTED_CATALOG_SHA256, 'nora-catalog.json must match verified v2.1 SHA-256');
