@@ -72,6 +72,7 @@ interface RawCatalogCard {
   name: string;
   aliases?: string[];
   recommendable?: boolean;
+  qualityRank?: number;
   creator?: string;
   contentRating?: string;
   origin?: string;
@@ -97,6 +98,7 @@ interface RawCatalogPreset {
   name: string;
   aliases?: string[];
   recommendable?: boolean;
+  qualityRank?: number;
   archetype?: string;
   targetModels?: string[];
   bestForCardTypes?: string[];
@@ -596,10 +598,17 @@ function matchesPointedCaution(coreQuery: string, name: string, aliases: string[
   return false;
 }
 
-function computeInternalQuality(score?: RawCatalogScore, source?: RawCatalogSource): number {
-  const overall = typeof score?.overall === "number" && Number.isFinite(score.overall) ? score.overall : 0;
-  const reactions = typeof source?.communityReactions === "number" && Number.isFinite(source.communityReactions)
-    ? Math.max(0, source.communityReactions)
+function computeInternalQuality(
+  item: { qualityRank?: number; score?: RawCatalogScore; source?: RawCatalogSource },
+  poolSize: number,
+): number {
+  if (typeof item.qualityRank === "number" && Number.isFinite(item.qualityRank) && item.qualityRank >= 1) {
+    const denom = Math.max(1, poolSize);
+    return 1 + (denom - item.qualityRank + 1) / denom;
+  }
+  const overall = typeof item.score?.overall === "number" && Number.isFinite(item.score.overall) ? item.score.overall : 0;
+  const reactions = typeof item.source?.communityReactions === "number" && Number.isFinite(item.source.communityReactions)
+    ? Math.max(0, item.source.communityReactions)
     : 0;
   return overall + Math.min(0.45, Math.log10(reactions + 1) * 0.1);
 }
@@ -791,7 +800,7 @@ export async function searchCuratedCnCatalog(
         titleMatchTier: matchScore.titleMatchTier,
         domainMatchTier: matchScore.domainMatchTier,
         relevance: matchScore.relevance,
-        quality: computeInternalQuality(card.score, card.source),
+        quality: computeInternalQuality(card, catalog.cards.length),
         projected: projectCardItem(card, instanceMvuStatus, false),
       });
     }
@@ -830,7 +839,7 @@ export async function searchCuratedCnCatalog(
           titleMatchTier: matchScore.titleMatchTier,
           domainMatchTier: matchScore.domainMatchTier,
           relevance: matchScore.relevance,
-          quality: computeInternalQuality(preset.score, preset.source),
+          quality: computeInternalQuality(preset, catalog.presets.length),
           projected: projectPresetItem(preset, false),
         });
       }

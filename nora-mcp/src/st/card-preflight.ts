@@ -3,7 +3,7 @@ import path from "node:path";
 import zlib from "node:zlib";
 import YAML from "yaml";
 import { NoraRequestError } from "../errors.js";
-import { type CardProfileKind, classifyCardProfile } from "./st-helpers.js";
+import { type CardProfileKind, classifyCardProfile, extractTavernHelperScripts } from "./st-helpers.js";
 
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const MAX_CARD_BYTES = 64 * 1024 * 1024;
@@ -40,6 +40,10 @@ const STANDARD_EXTENSION_KEYS = new Set([
   "quick_replies",
   "MagVarUpdate",
   "mvu_settings",
+  "nora_curated",
+  "SPreset",
+  "character_Popup",
+  "extra_Metadata",
 ]);
 
 export interface DetectedDependency {
@@ -772,16 +776,24 @@ export async function parseCardForPreflight(resolvedFilePath: string): Promise<P
       && value !== undefined
       && value !== false;
   });
-  const hasMvuSignal = hasMvuExtensionKey
-    || /<UpdateVariable\b|registerMvuSchema|\[mvu_update\]|mvu_plot|\[InitVar\]/i.test(fullSignalText)
+  const hasExplicitMagVarUpdateProtocol = /registerMvuSchema|\[mvu_update\]|mvu_plot|\[InitVar\]/i.test(fullSignalText)
+    || /\bMvu\./.test(fullSignalText)
     || (/\b_\.set\s*\(/.test(fullSignalText) && /\bstat_data\b/i.test(fullSignalText));
+  const hasUpdateVariableTag = /<UpdateVariable\b/i.test(fullSignalText);
+  const enabledHelperScripts = extractTavernHelperScripts(extensions).filter((script) => script.enabled !== false);
+  const hasSelfContainedUpdateVariableParser = enabledHelperScripts.some((script) => /UpdateVariable/i.test(script.content))
+    && enabledHelperScripts.every((script) => !/MagVarUpdate|registerMvuSchema|mvu_settings/i.test(script.content));
 
-  if (hasMvuSignal) {
+  const needsExternalMagVarUpdate = hasMvuExtensionKey
+    || hasExplicitMagVarUpdateProtocol
+    || (hasUpdateVariableTag && !hasSelfContainedUpdateVariableParser);
+
+  if (needsExternalMagVarUpdate) {
     addDep({
       id: "MagVarUpdate",
       canonicalRef: "third-party/MagVarUpdate",
       repoUrl: MAG_VAR_UPDATE_REPO_URL,
-      reason: "Card uses MagVarUpdate (MVU) variable system (<UpdateVariable>, [InitVar], [mvu_update], mvu_plot, registerMvuSchema, or _.set/stat_data).",
+      reason: "Card uses MagVarUpdate (MVU) variable system (<UpdateVariable>, [InitVar], [mvu_update], mvu_plot, registerMvuSchema, Mvu.*, or _.set/stat_data).",
     });
   }
 
@@ -834,7 +846,6 @@ export async function parseCardForPreflight(resolvedFilePath: string): Promise<P
     personaChars,
     regexAndHelperText,
   );
-  const hasUpdateVariableTag = /<UpdateVariable\b/i.test(fullSignalText);
   const hasStatusBarRegex = regexScripts.some(
     (script) => isRecord(script) && /(?:status[-_ ]?bar|状态栏|StatusData|StatusPlaceHolderImpl|\bhud\b)/i.test(
       `${typeof script.scriptName === "string" ? script.scriptName : ""} ${typeof script.findRegex === "string" ? script.findRegex : ""} ${typeof script.replaceString === "string" ? script.replaceString : ""}`,

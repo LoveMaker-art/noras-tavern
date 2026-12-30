@@ -573,6 +573,15 @@ test('Gate 5: zero explicit low-profile community names in customer-facing KB/sk
     );
   }
 
+  const catalogRaw = readText('nora-mcp/data/nora-catalog.json');
+  for (const forbidden of [/"score"\s*:/, /"archetype"\s*:/, /honest-v\d+/i, /\bPR0[1-5]\b/i, /[（(]\s*PR0[1-5]/i]) {
+    assert.equal(
+      catalogRaw.match(forbidden),
+      null,
+      `nora-mcp/data/nora-catalog.json on disk must not match ${forbidden}`,
+    );
+  }
+
   // Packaging contract: nora-mcp/data/nora-catalog.json ships inside the nora-mcp release module
   assert.doesNotThrow(() => assertSafeReleasePath('nora-mcp/data/nora-catalog.json'));
   assert.equal(releaseModuleFor('nora-mcp/data/nora-catalog.json'), 'nora-mcp');
@@ -597,6 +606,7 @@ test('Gate 5: zero explicit low-profile community names in customer-facing KB/sk
     'dirty_acu_test_save',
     'empty_cloud_shell',
     'non_standard_client_bundle',
+    '绝不镜像复读社区名',
   ]) {
     assert.ok(tavernSkill.includes(token), `nora/skills/creative/tavern/SKILL.md must document ADR 0029 contract token: ${token}`);
   }

@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import http from 'node:http';
@@ -28,25 +27,38 @@ async function loadReleaseSourceModule() {
 }
 
 const BANNED_COMMUNITY_NAME_RE = /类脑|odysseia|[oοΟ][δΔ][υΥ][σΣ][σΣ][εΕ][ιΙ][αΑ]/i;
-const EXPECTED_CATALOG_SHA256 = 'c481129a15f51d03b52acbb410d3c4da0030fd1da2fcdac47048013de2a9604f';
+const BANNED_DISK_RUBRIC_RE = /"score"\s*:|"archetype"\s*:|honest-v\d+|\bPR0[1-9]\b|[（(]\s*PR0[1-9]/i;
 
 async function loadCuratedModule() {
     return import('../dist/st/curated-catalog.js');
 }
 
-test('US-001 packaging: nora-catalog.json matches verified v2.1 SHA-256, has zero banned names, and is packaged under nora-mcp', async t => {
+test('US-001 packaging: nora-catalog.json is purified at rest (qualityRank, zero score/archetype/rubric/banned names) and packaged under nora-mcp', async t => {
     const {
         assertSafeReleasePath,
         collectRuntimeFiles,
         releaseModuleFor,
     } = await loadReleaseSourceModule();
     const raw = await fs.readFile(catalogPath, 'utf8');
-    const sha = crypto.createHash('sha256').update(raw, 'utf8').digest('hex');
-    assert.equal(sha, EXPECTED_CATALOG_SHA256, 'nora-catalog.json must match verified v2.1 SHA-256');
     assert.equal(BANNED_COMMUNITY_NAME_RE.test(raw), false, 'nora-catalog.json must contain zero overt community names');
+    assert.equal(BANNED_DISK_RUBRIC_RE.test(raw), false, 'nora-catalog.json on disk must contain zero score/archetype/honest-v*/PR0x tokens');
 
     const parsed = JSON.parse(raw);
     assert.equal(parsed.schemaVersion, 'nora-catalog-v2.1');
+    assert.equal(parsed.cards.length, 94);
+    assert.equal(parsed.presets.length, 4);
+    for (const [listName, list] of [['cards', parsed.cards], ['presets', parsed.presets]]) {
+        const ranks = list.map(item => item.qualityRank);
+        assert.ok(
+            ranks.every(r => Number.isInteger(r) && r >= 1 && r <= list.length),
+            `${listName} must carry integer qualityRank 1..${list.length}`,
+        );
+        assert.equal(new Set(ranks).size, list.length, `${listName} qualityRank values must be unique 1..${list.length}`);
+        for (const item of list) {
+            assert.equal('score' in item, false, `${listName} item ${item.name} must not persist score on disk`);
+            assert.equal('archetype' in item, false, `${listName} item ${item.name} must not persist archetype on disk`);
+        }
+    }
 
     const pkg = JSON.parse(await fs.readFile(path.join(mcpRoot, 'package.json'), 'utf8'));
     assert.ok(Array.isArray(pkg.files) && pkg.files.includes('data'), 'nora-mcp/package.json files must include "data"');
@@ -86,6 +98,7 @@ test('US-001 Scenario 1: curated_cn genre search & natural Chinese query return 
     assert.equal(dazhou.mvuReadyOnInstance, true, 'out_of_box card must always report mvuReadyOnInstance=true');
     assert.equal('score' in dazhou, false, 'score must be stripped from output');
     assert.equal('archetype' in dazhou, false, 'archetype must be stripped from output');
+    assert.equal('qualityRank' in dazhou, false, 'qualityRank must be stripped from output');
     assert.ok(dazhou.reviewNotesForNoraTranslation, 'reviewNotesForNoraTranslation must wrap highlights/cautions');
     assert.ok(typeof byDomain.presentationHint === 'string' && byDomain.presentationHint.length > 0);
 
@@ -227,13 +240,13 @@ test('US-001 path security & mtimeMs cache: ST_MCP_CATALOG_PATH blocks traversal
             name: '测试一剑',
             aliases: ['一剑'],
             recommendable: true,
+            qualityRank: 1,
             contentRating: 'SFW',
             origin: '原创',
             primaryDomain: '东方古风与仙侠',
             domains: ['东方古风与仙侠'],
             focuses: [],
             styleTags: ['修仙'],
-            score: { overall: 8.1, tier: 'S', scale: '1-10 honest-v3' },
             oneLiner: '初版测试卡',
             highlights: ['亮点一'],
             cautions: [],

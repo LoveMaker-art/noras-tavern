@@ -607,3 +607,159 @@ test('US-002 Scenario 2 & 3: 0-worldbook 1v1 text card has zero false positives,
     assert.ok(largeReport.fileSizeBytes >= 20 * 1024 * 1024);
     assert.equal(largeReport.largeCardMemoryRisk, true);
 });
+
+test('US-002 Regression: self-contained tavern_helper offline UpdateVariable card & passive metadata keys emit zero false missing deps while preserving Petals sync hint', async t => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'nora-preflight-self-mvu-')));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const uploadRoot = path.join(root, 'imports');
+    const userDataRoot = path.join(root, 'vanilla-st', 'default-user');
+    await fs.mkdir(uploadRoot, { recursive: true });
+
+    const petalsSettings = {
+        oai_settings: { preset_settings_openai: 'AP · Petals Preset' },
+        extension_settings: {
+            disabledExtensions: [],
+            advancedPreset: {
+                presets: {
+                    petals: {
+                        active: {
+                            diff: {
+                                connection: { transport: 'structured' },
+                                modules: { 'output-structure': false, 'status-bar': true },
+                            },
+                        },
+                    },
+                },
+            },
+        },
+    };
+    const http = {
+        get: async route => {
+            if (route === '/api/extensions/discover') {
+                return [
+                    { type: 'system', name: 'regex' },
+                    { type: 'local', name: 'third-party/JS-Slash-Runner' },
+                    { type: 'local', name: 'third-party/ST-Prompt-Template' },
+                ];
+            }
+            throw new Error(`unexpected GET ${route}`);
+        },
+        post: async route => {
+            if (route === '/api/settings/get') return { settings: JSON.stringify(petalsSettings) };
+            throw new Error(`unexpected POST ${route}`);
+        },
+    };
+    const plane = new VanillaStControlPlane({
+        stateRoot: root,
+        stRoot: root,
+        userDataRoot,
+        uploadRoot,
+        gitTimeoutMs: 60000,
+    }, http);
+
+    // 1. Self-contained offline MVU card with embedded enabled tavern_helper parser + passive metadata keys
+    const selfContainedPath = path.join(uploadRoot, 'self-contained-mvu.json');
+    await fs.writeFile(selfContainedPath, JSON.stringify({
+        spec: 'chara_card_v2',
+        spec_version: '2.0',
+        data: {
+            name: '自包含离线状态卡',
+            description: '常规角色设定内容。'.repeat(50),
+            post_history_instructions: '每轮末尾输出 <UpdateVariable>hp=hp-1</UpdateVariable>',
+            first_mes: '你推开了门。',
+            extensions: {
+                nora_curated: { pack: 'demo' },
+                SPreset: { preset: 'x' },
+                character_Popup: { seen: true },
+                extra_Metadata: { version: 1 },
+                tavern_helper: {
+                    scripts: [
+                        {
+                            id: 'offline-parser',
+                            name: '离线变量解析器',
+                            enabled: true,
+                            content: 'const re = /<UpdateVariable>([\\s\\S]*?)<\\/UpdateVariable>/; function parseUpdateVariable(txt) { return txt.match(re); }',
+                        },
+                    ],
+                },
+            },
+        },
+    }));
+    const selfReport = await plane.preflightCard(selfContainedPath);
+    assert.equal(selfReport.ok, true);
+    assert.deepEqual(
+        selfReport.missing,
+        [],
+        `Self-contained offline UpdateVariable card with passive metadata keys must have 0 missing deps, got: ${JSON.stringify(selfReport.missing)}`,
+    );
+    assert.equal(
+        selfReport.dependencies.some(d => d.id === 'MagVarUpdate'),
+        false,
+        'Self-contained offline UpdateVariable card must not require external MagVarUpdate',
+    );
+    assert.equal(selfReport.petalsSyncHints.activePresetIsPetals, true);
+    assert.equal(
+        selfReport.petalsSyncHints.switchToPlaintextAndOutputStructure,
+        true,
+        'Petals sync hint must stay true for self-contained <UpdateVariable> cards under active AP · Petals Preset',
+    );
+
+    // 2. Same passive metadata + prompt-only <UpdateVariable> (no enabled tavern_helper parser) MUST still report MagVarUpdate
+    const promptOnlyPath = path.join(uploadRoot, 'prompt-only-mvu.json');
+    await fs.writeFile(promptOnlyPath, JSON.stringify({
+        spec: 'chara_card_v2',
+        spec_version: '2.0',
+        data: {
+            name: '外置MVU卡',
+            description: '常规角色设定内容。'.repeat(50),
+            post_history_instructions: '输出 <UpdateVariable>hp: 99</UpdateVariable>',
+            first_mes: '开场。',
+            extensions: {
+                nora_curated: { pack: 'demo' },
+            },
+        },
+    }));
+    const promptOnlyReport = await plane.preflightCard(promptOnlyPath);
+    assert.ok(
+        promptOnlyReport.missing.some(d => d.id === 'MagVarUpdate'),
+        'Prompt-only <UpdateVariable> card without embedded parser must still report missing MagVarUpdate',
+    );
+    assert.equal(
+        promptOnlyReport.missing.some(d => d.id === 'nora_curated'),
+        false,
+        'nora_curated must never be reported as a missing extension',
+    );
+
+    // 3. Embedded tavern_helper script referencing Mvu.* protocol MUST still report MagVarUpdate
+    const mvuApiCardPath = path.join(uploadRoot, 'mvu-api-helper.json');
+    await fs.writeFile(mvuApiCardPath, JSON.stringify({
+        spec: 'chara_card_v2',
+        spec_version: '2.0',
+        data: {
+            name: '调用Mvu接口卡',
+            description: '常规角色设定内容。'.repeat(50),
+            post_history_instructions: '输出 <UpdateVariable>hp: 99</UpdateVariable>',
+            first_mes: '开场。',
+            extensions: {
+                tavern_helper: [
+                    ['scripts', [
+                        {
+                            type: 'script',
+                            value: {
+                                id: 's1',
+                                name: 'Mvu联动脚本',
+                                enabled: true,
+                                content: '/* UpdateVariable */ Mvu.setMvuVariable(data, "hp", 10);',
+                            },
+                        },
+                    ]],
+                ],
+            },
+        },
+    }));
+    const mvuApiReport = await plane.preflightCard(mvuApiCardPath);
+    assert.ok(
+        mvuApiReport.missing.some(d => d.id === 'MagVarUpdate'),
+        'Card calling Mvu.* API must still require external MagVarUpdate',
+    );
+});
