@@ -14,6 +14,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import { hasUnclosedThinkingDialect, stripThinkingDialects } from "./cleaner.mjs";
 import { redactSensitiveText } from "./store.mjs";
 
 export const DEFAULT_LLM_TIMEOUT_MS = 120_000;
@@ -540,10 +541,7 @@ export function resolveModelTarget({ config, store, dataRoot, stateRoot }) {
 }
 
 function stripThinkingBlocks(rawText) {
-  let text = String(rawText ?? "");
-  text = text.replace(/<(?:think|thinking|thought|reasoning)\b[^>]*>[\s\S]*?<\/(?:think|thinking|thought|reasoning)>/gi, "");
-  text = text.replace(/<(?:think|thinking|thought|reasoning)\b[^>]*>[\s\S]*$/gi, "");
-  return text.trim();
+  return stripThinkingDialects(rawText, { mode: "output" }).text.trim();
 }
 
 function extractXmlTagContent(text, tagName) {
@@ -1029,11 +1027,7 @@ export function isTruncatedFinishReason(finishReason) {
 }
 
 export function hasUnclosedThinkingBlock(rawText) {
-  const strippedClosed = String(rawText ?? "").replace(
-    /<(think|thinking|thought|reasoning)\b[^>]*>[\s\S]*?<\/\1>/gi,
-    "",
-  );
-  return /<(?:think|thinking|thought|reasoning)\b[^>]*>/i.test(strippedClosed);
+  return hasUnclosedThinkingDialect(rawText);
 }
 
 export function isRefusalProse(text) {

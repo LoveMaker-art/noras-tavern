@@ -3633,3 +3633,549 @@ test("US-001 review fix #1: L2 rollover success preserves consecutiveModerationS
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+// ---------------------------------------------------------------------------
+// 12. Phase 2 (US-002): Zero-blacklist heavy-frontend, static promptOnly regex,
+//     7+ dialect thinking chains, cross-floor status dedup, and AI trailing menu
+// ---------------------------------------------------------------------------
+function buildMinimalPngWithCardChunk(cardObj, keyword = "chara") {
+  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const makeChunk = (type, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length, 0);
+    const typeBuf = Buffer.from(type, "latin1");
+    const crc = Buffer.alloc(4); // fast reader ignores CRC
+    return Buffer.concat([len, typeBuf, data, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(1, 0);
+  ihdr.writeUInt32BE(1, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  const payloadB64 = Buffer.from(JSON.stringify(cardObj), "utf8").toString("base64");
+  const textData = Buffer.concat([Buffer.from(keyword, "latin1"), Buffer.from([0]), Buffer.from(payloadB64, "latin1")]);
+  return Buffer.concat([
+    sig,
+    makeChunk("IHDR", ihdr),
+    makeChunk("tEXt", textData),
+    makeChunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+test("US-002 Stage 0 & Stage 2: Base64 media stop, BOM/zero-width strip, and 7+ dialect asymmetric thinking cleanup", async () => {
+  const cleanerMod = await import("../../deployment/runtime/nora-ledger/cleaner.mjs");
+  const routerMod = await import("../../deployment/runtime/nora-ledger/model-router.mjs");
+
+  const hugeB64 = "A".repeat(320);
+  const rawStage0 = [
+    `\uFEFF\u200B她推开\u200C木门\u200D，看见画卷\u2060。`,
+    `<img class="cg" src="data:image/png;base64,${hugeB64}" alt="cg" />`,
+    `![插画](data:image/jpeg;base64,${hugeB64})`,
+    `附带原图：data:image/webp;base64,${hugeB64}`,
+    `背景音乐：data:audio/mpeg;base64,${hugeB64}`,
+    `片段视频：data:video/mp4;base64,${hugeB64}`,
+  ].join("\n");
+
+  const cleaned0 = cleanerMod.cleanMessageText(rawStage0);
+  assert.equal(cleaned0.includes("\uFEFF"), false);
+  assert.equal(cleaned0.includes("\u200B"), false);
+  assert.equal(cleaned0.includes("\u200C"), false);
+  assert.equal(cleaned0.includes("\u200D"), false);
+  assert.equal(cleaned0.includes("\u2060"), false);
+  assert.equal(cleaned0.includes("base64,"), false);
+  assert.equal(cleaned0.includes(hugeB64), false);
+  assert.ok(cleaned0.includes("她推开木门，看见画卷。"));
+  assert.ok(cleaned0.includes("[图片]"));
+  assert.ok(cleaned0.includes("[媒体]"));
+
+  // Stage 2 (Input side): all 9 XML dialects + Gemma <|channel>thought...<channel|>
+  const multiDialectInput = [
+    "<think>t1</think>",
+    "<thinking>t2</thinking>",
+    "<thought>t3</thought>",
+    "<reasoning>t4</reasoning>",
+    "<analysis>t5</analysis>",
+    "<analyze>t6</analyze>",
+    "<reflect>t7</reflect>",
+    "<reflection>t8</reflection>",
+    "<inner_monologue>t9</inner_monologue>",
+    "<|channel>thought\nGemma internal reasoning step\n<channel|>",
+    "雨停了，青石板上倒映着灯笼微光。",
+  ].join("\n");
+  const cleanedDialects = cleanerMod.cleanMessageText(multiDialectInput);
+  assert.equal(cleanedDialects, "雨停了，青石板上倒映着灯笼微光。");
+
+  // Leading orphan closing tag (from assistant prefill)
+  const orphanXml = "预填思考草稿：先整理时间线与伏笔\n</think>\n她将锦囊轻轻放在案几上。";
+  assert.equal(cleanerMod.cleanMessageText(orphanXml), "她将锦囊轻轻放在案几上。");
+
+  const orphanGemma = "Gemma prefill draft thought<channel|>他回身拉住门闩，低声示警。";
+  assert.equal(cleanerMod.cleanMessageText(orphanGemma), "他回身拉住门闩，低声示警。");
+
+  // Asymmetric unclosed opening tag: INPUT side preserves prose (never swallows floor!)
+  const unclosedInputXml = "<think>她举起油灯照亮石壁，发现一行古老刻字。";
+  assert.equal(cleanerMod.cleanMessageText(unclosedInputXml), "她举起油灯照亮石壁，发现一行古老刻字。");
+  const unclosedInputGemma = "<|channel>thought\n他推开暗门走进密室。";
+  assert.equal(cleanerMod.cleanMessageText(unclosedInputGemma), "他推开暗门走进密室。");
+
+  // Asymmetric OUTPUT side (model-router.mjs): strips orphan close & Gemma paired blocks,
+  // while unclosed dialects STILL trigger hasUnclosedThinkingBlock + LEDGER_TRUNCATED!
+  const outOrphan = routerMod.extractStructuredFromModelResponse(
+    "预填草稿：检查人物关系\n</think>\n<title>石室秘闻</title><summary>两人发现密室刻字。</summary><scene_brief>石室</scene_brief>",
+  );
+  assert.equal(outOrphan.title, "石室秘闻");
+  assert.equal(outOrphan.summary, "两人发现密室刻字。");
+
+  const outGemma = routerMod.extractStructuredFromModelResponse(
+    "<|channel>thought\nPlan XML fields\n<channel|><title>暗门启封</title><summary>进入密室。</summary><scene_brief>暗门</scene_brief>",
+  );
+  assert.equal(outGemma.title, "暗门启封");
+
+  const outGemmaOrphan = routerMod.extractStructuredFromModelResponse(
+    "Prefill Gemma draft<channel|><title>孤立闭标签</title><summary>正常解析。</summary>",
+  );
+  assert.equal(outGemmaOrphan.title, "孤立闭标签");
+
+  assert.equal(routerMod.hasUnclosedThinkingBlock("<|channel>thought\nstill reasoning..."), true);
+  assert.equal(routerMod.hasUnclosedThinkingBlock("<analysis>still analyzing..."), true);
+  assert.equal(routerMod.hasUnclosedThinkingBlock("<reflect>still reflecting..."), true);
+  assert.equal(routerMod.hasUnclosedThinkingBlock("<inner_monologue>still thinking..."), true);
+  assert.equal(routerMod.hasUnclosedThinkingBlock("prefill</think><title>ok</title>"), false);
+
+  await assert.rejects(
+    routerMod.invokeModelJson({
+      target: { mode: "custom", source: "custom", protocol: "openai", url: "https://example.test/v1", model: "m", apiKey: "sk-1", maxTokens: 16384 },
+      systemPrompt: "sys",
+      userPrompt: "usr",
+      fetchImpl: async () => new Response(
+        JSON.stringify({ choices: [{ message: { content: "<|channel>thought\n截断在思考链里没有闭合" }, finish_reason: "stop" }] }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    }),
+    (err) => err?.code === "LEDGER_TRUNCATED",
+  );
+});
+
+test("US-002 Stage 1: loadSafePromptOnlyRegexScripts & applySafePromptOnlyRegexes honor static filter, skip depth/macro/ReDoS, and guard >95% wipe", async () => {
+  const cleanerMod = await import("../../deployment/runtime/nora-ledger/cleaner.mjs");
+  assert.equal(typeof cleanerMod.loadSafePromptOnlyRegexScripts, "function");
+  assert.equal(typeof cleanerMod.applySafePromptOnlyRegexes, "function");
+
+  const tmp = makeTempDir("nora-ledger-us002-regex-");
+  try {
+    const { dataRoot, userRoot } = createFakeStTree(tmp);
+    fs.mkdirSync(path.join(userRoot, "characters"), { recursive: true });
+    fs.mkdirSync(path.join(userRoot, "OpenAI Settings"), { recursive: true });
+
+    fs.writeFileSync(
+      path.join(userRoot, "settings.json"),
+      JSON.stringify({
+        oai_settings: { preset_settings_openai: "PetalsPreset" },
+        extension_settings: {
+          character_allowed_regex: ["linlang.png"],
+          preset_allowed_regex: { openai: ["PetalsPreset"] },
+          regex: [
+            {
+              id: "g-ok",
+              scriptName: "strip-map",
+              disabled: false,
+              promptOnly: true,
+              substituteRegex: 0,
+              minDepth: null,
+              maxDepth: null,
+              placement: [2],
+              findRegex: "/<decor_map>[\\s\\S]*?<\\/decor_map>/gi",
+              replaceString: "",
+            },
+            {
+              id: "g-disabled",
+              scriptName: "disabled-rule",
+              disabled: true,
+              promptOnly: true,
+              substituteRegex: 0,
+              placement: [2],
+              findRegex: "/DISABLED_KEEP/g",
+              replaceString: "",
+            },
+            {
+              id: "g-not-prompt-only",
+              scriptName: "display-only",
+              disabled: false,
+              promptOnly: false,
+              substituteRegex: 0,
+              placement: [2],
+              findRegex: "/DISPLAY_KEEP/g",
+              replaceString: "",
+            },
+            {
+              id: "g-min-depth",
+              scriptName: "min-depth-rule",
+              disabled: false,
+              promptOnly: true,
+              minDepth: 5,
+              maxDepth: null,
+              substituteRegex: 0,
+              placement: [2],
+              findRegex: "/MIN_DEPTH_KEEP/g",
+              replaceString: "",
+            },
+            {
+              id: "g-max-depth-zero",
+              scriptName: "max-depth-rule",
+              disabled: false,
+              promptOnly: true,
+              minDepth: null,
+              maxDepth: 0,
+              substituteRegex: 0,
+              placement: [2],
+              findRegex: "/MAX_DEPTH_KEEP/g",
+              replaceString: "",
+            },
+            {
+              id: "g-macro",
+              scriptName: "macro-rule",
+              disabled: false,
+              promptOnly: true,
+              substituteRegex: 1,
+              placement: [2],
+              findRegex: "/MACRO_KEEP/g",
+              replaceString: "",
+            },
+            {
+              id: "g-redos",
+              scriptName: "redos-evil",
+              disabled: false,
+              promptOnly: true,
+              substituteRegex: 0,
+              placement: [2],
+              findRegex: "/(a+)+$/g",
+              replaceString: "",
+            },
+          ],
+        },
+      }),
+    );
+
+    fs.writeFileSync(
+      path.join(userRoot, "OpenAI Settings", "PetalsPreset.json"),
+      JSON.stringify({
+        extensions: {
+          regex_scripts: [
+            {
+              id: "p-ok",
+              scriptName: "preset-strip-footer",
+              disabled: false,
+              promptOnly: true,
+              substituteRegex: 0,
+              placement: [2],
+              findRegex: "/\\[PRESET_DECOR\\][\\s\\S]*?\\[\\/PRESET_DECOR\\]/g",
+              replaceString: "",
+            },
+          ],
+        },
+      }),
+    );
+
+    const cardPng = buildMinimalPngWithCardChunk({
+      spec: "chara_card_v3",
+      data: {
+        name: "琳琅",
+        extensions: {
+          regex_scripts: [
+            {
+              id: "c-ok",
+              scriptName: "char-strip-hud",
+              disabled: false,
+              promptOnly: true,
+              substituteRegex: 0,
+              placement: [2],
+              findRegex: "/<card_banner>[\\s\\S]*?<\\/card_banner>/gi",
+              replaceString: "",
+            },
+          ],
+        },
+      },
+    }, "ccv3");
+    fs.writeFileSync(path.join(userRoot, "characters", "linlang.png"), cardPng);
+
+    const loaded = cleanerMod.loadSafePromptOnlyRegexScripts(dataRoot, "linlang.png");
+    assert.equal(loaded.length, 3, "must load exactly global g-ok + preset p-ok + allowed char c-ok");
+
+    const sampleAi = [
+      "<decor_map>X:12 Y:99</decor_map>",
+      "[PRESET_DECOR]华丽边框[/PRESET_DECOR]",
+      "<card_banner>学院公告横幅</card_banner>",
+      "DISABLED_KEEP DISPLAY_KEEP MIN_DEPTH_KEEP MAX_DEPTH_KEEP MACRO_KEEP",
+      "夜色沉沉，她独自站在藏书阁屋檐下，注视着远方亮起的火把。",
+    ].join("\n");
+    const appliedAi = cleanerMod.applySafePromptOnlyRegexes(sampleAi, loaded, { isUser: false });
+    assert.equal(appliedAi.includes("X:12 Y:99"), false);
+    assert.equal(appliedAi.includes("华丽边框"), false);
+    assert.equal(appliedAi.includes("学院公告横幅"), false);
+    for (const keep of ["DISABLED_KEEP", "DISPLAY_KEEP", "MIN_DEPTH_KEEP", "MAX_DEPTH_KEEP", "MACRO_KEEP", "夜色沉沉"]) {
+      assert.ok(appliedAi.includes(keep), `must NOT strip ${keep}`);
+    }
+
+    // placement: [2] must NOT touch user message
+    const userMsg = "<decor_map>玩家手打示例</decor_map>";
+    assert.equal(cleanerMod.applySafePromptOnlyRegexes(userMsg, loaded, { isUser: true }), userMsg);
+
+    // Unauthorized character does NOT load character-scoped regex
+    const loadedOther = cleanerMod.loadSafePromptOnlyRegexScripts(dataRoot, "other.png");
+    assert.equal(loadedOther.length, 2);
+
+    // >95% non-code prose wipe triggers rollback protection gate
+    const longProse = "暮春时节，江南烟雨蒙蒙，古镇青石巷里飘着茶香与栀子花味。".repeat(6);
+    assert.ok(longProse.length > 100);
+    const destructiveScripts = [
+      {
+        disabled: false,
+        promptOnly: true,
+        substituteRegex: 0,
+        findRegex: "/[\\s\\S]+/g",
+        replaceString: "",
+      },
+    ];
+    const guarded = cleanerMod.applySafePromptOnlyRegexes(longProse, destructiveScripts, { isUser: false });
+    assert.equal(guarded, longProse, "destructive regex wiping >95% of >100-char prose must roll back");
+
+    // >64KB input guard skips regex safely without hanging
+    const hugeInput = `${"a".repeat(70000)}!`;
+    assert.equal(cleanerMod.applySafePromptOnlyRegexes(hugeInput, loaded, { isUser: false }), hugeInput);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("US-002 Stage 3 & Stage 4: cleanChapterFloorsForSummary deduplicates repeated KV status panels without blacklist, preserves single story blocks, and trims AI-only trailing options", async () => {
+  const cleanerMod = await import("../../deployment/runtime/nora-ledger/cleaner.mjs");
+  assert.equal(typeof cleanerMod.cleanChapterFloorsForSummary, "function");
+
+  const floors = [];
+  for (let t = 1; t <= 8; t += 1) {
+    floors.push({
+      floor: t * 2 - 1,
+      is_user: true,
+      is_system: false,
+      name: "主角",
+      mes: t === 2
+        ? "接下来你打算怎么安排？\n1. 先查清玉佩来历\n2. 通知长老加强戒备"
+        : `第${t}轮玩家行动：继续调查学院秘辛。`,
+    });
+
+    const loc = t >= 5 ? "藏书阁" : "演武场";
+    const mp = t >= 6 ? "85/100" : "100/100";
+    const repeatedPanel = t <= 6
+      ? [
+        "<玄玉状态栏>",
+        "境界：金丹中期",
+        `地点：${loc}`,
+        `灵力：${mp}`,
+        "服饰：青色院服",
+        "可选行动：",
+        "1. 去后山闭关",
+        "2. 回宿舍休息",
+        "</玄玉状态栏>",
+      ].join("\n")
+      : "";
+
+    const singleStoryBlock = t === 4
+      ? "\n<宗门战果榜>\n第一名：林尘\n第二名：苏瑶\n第三名：赵无极\n</宗门战果榜>"
+      : (t === 3 ? "\n<书信>\n师妹亲启：\n山门生变，速归。\n</书信>" : "");
+
+    const trailingNoDividerMenu = t === 7
+      ? `\n\n${"她沿着长廊缓步前行，窗外秋雨渐急，灯影在青砖地上拉得很长，隐约传来远处钟声与脚步回响。".repeat(3)}\n接下来你打算：\n1. 暗中跟踪黑衣长老\n2. 返回宿舍继续参悟\n3. 立即向掌门禀报`
+      : (t === 8
+        ? `\n\n${"The lantern flickered along the stone corridor while distant footsteps echoed past the sealed archive door and rain drummed against the high lattice windows. ".repeat(2)}\nWhat do you do?\nA. Enter the archive vault\nB. Wait behind the pillar`
+        : "");
+
+    floors.push({
+      floor: t * 2,
+      is_user: false,
+      is_system: false,
+      name: "琳琅",
+      mes: `<正文>第${t}轮剧情推进：她与你交换线索。${singleStoryBlock}${trailingNoDividerMenu}</正文>\n${repeatedPanel}`,
+    });
+  }
+
+  const cleanedEntries = cleanerMod.cleanChapterFloorsForSummary(floors);
+  assert.equal(cleanedEntries.length, 16);
+
+  // 1. Player floor #2 numbered list MUST be 100% preserved (never trim player messages!)
+  const user2 = cleanedEntries.find((e) => e.floor === 3);
+  assert.ok(user2.text.includes("先查清玉佩来历"), "Stage 4 must never trim player numbered lists");
+  assert.ok(user2.text.includes("通知长老加强戒备"), "Stage 4 must never trim player numbered lists");
+
+  // 2. Repeated <玄玉状态栏> across 6 AI floors:
+  //    - candidate options inside panel stripped on ALL floors
+  //    - unchanged static KV ('境界：金丹中期', '服饰：青色院服') appear ONLY on floor 1 (floor=2), dropped on floors 2..6
+  //    - changed KV ('地点：藏书阁' on t=5/floor=10, '灵力：85/100' on t=6/floor=12) preserved!
+  const aiEntries = cleanedEntries.filter((e) => !e.isUser);
+  for (const e of aiEntries) {
+    assert.equal(e.text.includes("去后山闭关"), false, `candidate option inside status panel must be stripped on floor ${e.floor}`);
+    assert.equal(e.text.includes("回宿舍休息"), false, `candidate option inside status panel must be stripped on floor ${e.floor}`);
+  }
+  const realmOccurrences = aiEntries.filter((e) => e.text.includes("境界：金丹中期"));
+  assert.equal(realmOccurrences.length, 1, "static unchanged KV line must appear only once in chapter");
+  assert.equal(realmOccurrences[0].floor, 2);
+
+  const attireOccurrences = aiEntries.filter((e) => e.text.includes("服饰：青色院服"));
+  assert.equal(attireOccurrences.length, 1, "static unchanged KV line must be deduplicated across chapter");
+
+  const ai5 = aiEntries.find((e) => e.floor === 10);
+  assert.ok(ai5.text.includes("地点：藏书阁"), "changed KV delta must be preserved on the floor it changes");
+  assert.equal(ai5.text.includes("境界：金丹中期"), false);
+
+  const ai6 = aiEntries.find((e) => e.floor === 12);
+  assert.ok(ai6.text.includes("灵力：85/100"), "changed KV delta must be preserved on the floor it changes");
+
+  // 3. Single-occurrence story blocks (<宗门战果榜>, <书信>) 100% preserved!
+  const ai4 = aiEntries.find((e) => e.floor === 8);
+  assert.ok(ai4.text.includes("第一名：林尘") && ai4.text.includes("第三名：赵无极"), "<宗门战果榜> must be 100% preserved");
+  const ai3 = aiEntries.find((e) => e.floor === 6);
+  assert.ok(ai3.text.includes("师妹亲启") && ai3.text.includes("山门生变，速归"), "<书信> must be 100% preserved");
+
+  // 4. Exempt <正文> narrative preserved on every AI floor
+  for (let t = 1; t <= 8; t += 1) {
+    const ai = aiEntries.find((e) => e.floor === t * 2);
+    assert.ok(ai.text.includes(`第${t}轮剧情推进`), `exempt <正文> narrative must be preserved on turn ${t}`);
+  }
+
+  // 5. Stage 4 no-divider AI trailing menus stripped (ZH & EN)
+  const ai7 = aiEntries.find((e) => e.floor === 14);
+  assert.ok(ai7.text.includes("她沿着长廊缓步前行"));
+  assert.equal(ai7.text.includes("暗中跟踪黑衣长老"), false);
+  assert.equal(ai7.text.includes("接下来你打算"), false);
+
+  const ai8 = aiEntries.find((e) => e.floor === 16);
+  assert.ok(ai8.text.includes("The lantern flickered"));
+  assert.equal(ai8.text.includes("Enter the archive vault"), false);
+  assert.equal(ai8.text.includes("What do you do?"), false);
+
+  // 6. Safety: an AI message whose numbered list occupies >35% without --- divider is NOT falsely wiped
+  const mostlyListAi = "简短前言。\n你的选择：\n1. 这是很长很长的第一条正宗剧情说明内容，占据了大部分篇幅\n2. 这是很长很长的第二条正宗剧情说明内容，同样占据了大部分篇幅";
+  const keptList = cleanerMod.cleanMessageText(mostlyListAi, { isUser: false });
+  assert.ok(keptList.includes("第一条正宗剧情说明"), "no-divider list outside trailing 35% must not be falsely wiped");
+});
+
+test("US-002 core.mjs integrates static promptOnly regexes, chapter-level denoising, and L1_SYSTEM_PROMPT option guardrail", async () => {
+  const coreMod = await import("../../deployment/runtime/nora-ledger/core.mjs");
+  assert.ok(
+    /候选|未选|选项|分支菜单/.test(coreMod.L1_SYSTEM_PROMPT),
+    "L1_SYSTEM_PROMPT must include soft guardrail to ignore residual trailing unselected action options",
+  );
+
+  const tmp = makeTempDir("nora-ledger-us002-e2e-");
+  try {
+    const { dataRoot, userRoot } = createFakeStTree(tmp);
+    fs.writeFileSync(
+      path.join(userRoot, "settings.json"),
+      JSON.stringify({
+        main_api: "openai",
+        oai_settings: { chat_completion_source: "custom", custom_url: "https://gw.example.test/v1", custom_model: "denoise-m" },
+        extension_settings: {
+          regex: [
+            {
+              id: "r1",
+              scriptName: "strip-widget",
+              disabled: false,
+              promptOnly: true,
+              substituteRegex: 0,
+              placement: [2],
+              findRegex: "/<promo_widget>[\\s\\S]*?<\\/promo_widget>/gi",
+              replaceString: "",
+            },
+            {
+              id: "r2",
+              scriptName: "depth-skip",
+              disabled: false,
+              promptOnly: true,
+              minDepth: 4,
+              substituteRegex: 0,
+              placement: [2],
+              findRegex: "/KEEP_DEPTH_TOKEN/g",
+              replaceString: "",
+            },
+          ],
+        },
+      }),
+    );
+    fs.writeFileSync(
+      path.join(userRoot, "secrets.json"),
+      JSON.stringify({ api_key_custom: [{ id: "k1", value: "sk-denoise-key", active: true }] }),
+      { mode: 0o600 },
+    );
+
+    const capturedPrompts = [];
+    const engine = createStoryLedgerEngine({
+      stateRoot: tmp,
+      dataRoot,
+      cooldownMs: 0,
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(String(init.body || "{}"));
+        capturedPrompts.push(String(body.messages?.[1]?.content || ""));
+        return new Response(
+          JSON.stringify({
+            choices: [{
+              message: {
+                content: "预填草稿</think><title>去噪测试章</title><summary>完成重前端去噪归档。</summary><scene_brief>藏书阁</scene_brief><facts>- 保留战果榜</facts>",
+              },
+              finish_reason: "stop",
+            }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      },
+    });
+
+    const hugeB64 = "B".repeat(256);
+    const chat = [
+      { is_user: false, is_system: false, name: "琳琅", mes: "开场白：秋夜风起。" },
+    ];
+    for (let t = 1; t <= 18; t += 1) {
+      chat.push({
+        is_user: true,
+        is_system: false,
+        name: "主角",
+        mes: t === 1 ? "你的选择：\n1. 玩家保留项一\n2. 玩家保留项二" : `第${t}轮行动。`,
+      });
+      const loc = t === 6 ? "秘境入口" : "青云殿";
+      chat.push({
+        is_user: false,
+        is_system: false,
+        name: "琳琅",
+        mes: [
+          `<|channel>thought\n第${t}轮思考\n<channel|>`,
+          `<promo_widget>静态广告${t}</promo_widget>`,
+          t === 2 ? "KEEP_DEPTH_TOKEN" : "",
+          t === 3 ? `<img src="data:image/png;base64,${hugeB64}">` : "",
+          `第${t}轮剧情：我们在长廊交谈，确认密室机关的位置与暗号，准备子时行动。`.repeat(2),
+          t === 4 ? "<宗门战果榜>\n第一名：林尘\n</宗门战果榜>" : "",
+          `<玄玉状态栏>\n境界：筑基\n地点：${loc}\n可选行动：\n1. 离开这里\n2. 原地等待\n</玄玉状态栏>`,
+          "接下来你打算：\n1. 翻墙潜入\n2. 正门硬闯",
+        ].filter(Boolean).join("\n"),
+      });
+    }
+
+    const res = await engine.compressChatNow({ characterId: "linlang.png", chatId: "denoise-chat", chat });
+    assert.equal(res.ok, true);
+    assert.equal(res.compressedChunks, 1);
+    assert.equal(capturedPrompts.length, 1);
+
+    const prompt = capturedPrompts[0];
+    assert.ok(prompt.includes("[图片]"), "Base64 image must be replaced by [图片]");
+    assert.equal(prompt.includes(hugeB64), false);
+    assert.equal(prompt.includes("静态广告"), false, "static promptOnly regex must strip <promo_widget>");
+    assert.ok(prompt.includes("KEEP_DEPTH_TOKEN"), "minDepth>0 promptOnly regex must be skipped");
+    assert.equal(prompt.includes("第1轮思考"), false, "Gemma thought channel must be stripped");
+    assert.ok(prompt.includes("第一名：林尘"), "single-occurrence story block must be preserved");
+    assert.ok(prompt.includes("地点：秘境入口"), "changed KV delta must be preserved");
+    assert.equal(prompt.includes("离开这里"), false, "status panel options must be stripped");
+    assert.equal(prompt.includes("翻墙潜入"), false, "AI trailing no-divider menu must be stripped");
+    assert.ok(prompt.includes("玩家保留项一"), "player numbered list must be preserved");
+    const realmMatches = prompt.match(/境界：筑基/g) || [];
+    assert.equal(realmMatches.length, 1, "static unchanged KV line must appear only once in chapter prompt");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

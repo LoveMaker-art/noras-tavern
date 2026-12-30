@@ -1,7 +1,17 @@
 /**
  * Public entrypoint for Nora Story Ledger v3 server runtime (`deployment/runtime/nora-ledger/`).
  */
-export { cleanFloorForSummary, cleanMessageText } from "./cleaner.mjs";
+export {
+  THINKING_XML_TAG_NAMES,
+  applySafePromptOnlyRegexes,
+  cleanChapterFloorsForSummary,
+  cleanFloorForSummary,
+  cleanMessageText,
+  hasUnclosedThinkingDialect,
+  isSafeRegexPattern,
+  loadSafePromptOnlyRegexScripts,
+  stripThinkingDialects,
+} from "./cleaner.mjs";
 export {
   EMPTY_RESPONSE_RECOVERY_PATCH,
   L1_SYSTEM_PROMPT,

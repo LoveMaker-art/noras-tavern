@@ -13,7 +13,10 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { cleanMessageText } from "./cleaner.mjs";
+import {
+  cleanChapterFloorsForSummary,
+  loadSafePromptOnlyRegexScripts,
+} from "./cleaner.mjs";
 import {
   LEDGER_LIMITS,
   buildMemoryPromptBlock,
@@ -50,6 +53,7 @@ export const L1_SYSTEM_PROMPT = [
   "3. 中性功能化转写规则：遇到露骨感官、生理细节或血腥暴力描写时，将其转化为中性、非露骨的状态与关系演进摘要——仅记录涉及人物、关系/处境/因果状态发生了何种实质变化及遗留伏笔，做到零露骨细节、零说教拒答、零漏记关键状态转折。",
   "</ledger_archivist_protocol>",
   "请仅依据 <story_transcript> 与上一检查点账本更新章节摘要与单套极简账本，严禁编造未发生事件，严禁输出任何数值/属性/好感度面板或 HTML。",
+  "若角色发言末尾残留候选行动选项或剧情分支菜单，请一律忽略未选分支，仅记录角色与玩家实际发生和选定的行动。",
   "请严格只按以下扁平 XML 分节标签输出（标签内无需转义双引号，列表项每行以 `- ` 开头，无内容时标签内留空）：",
   "<title><=20字章节标题</title>",
   "<summary><=350字章节梗概</summary>",
@@ -822,6 +826,11 @@ export function createStoryLedgerEngine({
           ...(retryBaseDelayMs !== undefined ? { retryBaseDelayMs } : {}),
         });
 
+        // Load safe static `promptOnly: true` ST regex scripts once per compression run
+        const promptOnlyRegexScripts = eligibleTurns.length >= config.chunkTurns
+          ? loadSafePromptOnlyRegexScripts(dataRoot, characterId)
+          : [];
+
         // Process eligible chunks sequentially (8 turns each by default), bounded by effectiveMaxChunks()
         let cursor = 0;
         while (eligibleTurns.length - cursor >= config.chunkTurns && compressedChunks < effectiveMaxChunks()) {
@@ -839,18 +848,21 @@ export function createStoryLedgerEngine({
           const chunk = eligibleTurns.slice(cursor, cursor + config.chunkTurns);
           const startFloor = chunk[0].startFloor;
           const endFloor = chunk[chunk.length - 1].endFloor;
-          const floorEntries = [];
+          const rawChunkFloors = [];
           for (let f = startFloor; f <= endFloor; f += 1) {
             const msg = messages[f];
             if (!msg || typeof msg !== "object" || msg.is_system) continue;
-            const cleaned = cleanMessageText(typeof msg.mes === "string" ? msg.mes : "");
-            if (!cleaned) continue;
-            const isUser = Boolean(msg.is_user);
-            const speaker = typeof msg.name === "string" && msg.name.trim()
-              ? msg.name.trim()
-              : (isUser ? "玩家" : "角色");
-            floorEntries.push({ floor: f, isUser, speaker, text: cleaned });
+            rawChunkFloors.push({
+              floor: f,
+              is_user: Boolean(msg.is_user),
+              is_system: false,
+              name: typeof msg.name === "string" ? msg.name : "",
+              mes: typeof msg.mes === "string" ? msg.mes : "",
+            });
           }
+          const floorEntries = cleanChapterFloorsForSummary(rawChunkFloors, {
+            promptOnlyRegexScripts,
+          });
 
           const chapterIndex = Number(state.nextL1Seq) || (state.l1.length + state.archivedL1.length + 1);
           const prevLedger = normalizeAndConvergeLedger(state.ledger);
