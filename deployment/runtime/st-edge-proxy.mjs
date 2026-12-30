@@ -3100,12 +3100,33 @@ export function createEdgeProxyServer({
           chatId: body.chatId,
           chat: Array.isArray(body.chat) ? body.chat : null,
           floorDigests: Array.isArray(body.floorDigests) ? body.floorDigests : null,
+          readOnly: body.readOnly === true,
         });
         sendLedgerJson(res, 200, { ok: true, ...result });
         return;
       }
       if (action === "notify") {
         const result = await resolvedLedgerEngine.notify({
+          characterId: body.characterId,
+          chatId: body.chatId,
+          chat: Array.isArray(body.chat) ? body.chat : null,
+          floorDigests: Array.isArray(body.floorDigests) ? body.floorDigests : null,
+          reconcileOnly: body.reconcileOnly === true,
+        });
+        sendLedgerJson(res, 200, result);
+        return;
+      }
+      if (action === "catchup") {
+        const result = await resolvedLedgerEngine.catchup({
+          characterId: body.characterId,
+          chatId: body.chatId,
+          chat: Array.isArray(body.chat) ? body.chat : null,
+        });
+        sendLedgerJson(res, 200, result);
+        return;
+      }
+      if (action === "skip-history") {
+        const result = await resolvedLedgerEngine.skipHistory({
           characterId: body.characterId,
           chatId: body.chatId,
           chat: Array.isArray(body.chat) ? body.chat : null,

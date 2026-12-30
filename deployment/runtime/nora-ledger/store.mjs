@@ -29,6 +29,7 @@ export const DEFAULT_LEDGER_CONFIG = Object.freeze({
   keepRecentTurns: 10,
   chunkTurns: 8,
   l2MergeChunks: 6,
+  autoMaxChunksPerRun: 2,
   characterOverrides: Object.freeze({}),
   model: Object.freeze({
     mode: "follow_main",
@@ -95,6 +96,21 @@ function clampInt(val, fallback, min, max) {
   return Math.max(min, Math.min(max, Math.floor(n)));
 }
 
+function normalizeNonNegInt(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n) || n < 0) return 0;
+  return Math.floor(n);
+}
+
+function hydrateChatLedgerEnvelope(data) {
+  if (!isRecord(data)) return null;
+  return {
+    ...data,
+    rev: normalizeNonNegInt(data.rev),
+    historyFloorOffset: normalizeNonNegInt(data.historyFloorOffset),
+  };
+}
+
 export function normalizeLedgerConfig(raw) {
   const src = isRecord(raw) ? raw : {};
   const rawModel = isRecord(src.model) ? src.model : {};
@@ -119,6 +135,7 @@ export function normalizeLedgerConfig(raw) {
     keepRecentTurns: clampInt(src.keepRecentTurns, DEFAULT_LEDGER_CONFIG.keepRecentTurns, 2, 50),
     chunkTurns: clampInt(src.chunkTurns, DEFAULT_LEDGER_CONFIG.chunkTurns, 2, 32),
     l2MergeChunks: clampInt(src.l2MergeChunks, DEFAULT_LEDGER_CONFIG.l2MergeChunks, 2, 24),
+    autoMaxChunksPerRun: clampInt(src.autoMaxChunksPerRun, DEFAULT_LEDGER_CONFIG.autoMaxChunksPerRun, 1, 16),
     characterOverrides: overrides,
     model: {
       mode,
@@ -552,6 +569,29 @@ export function createLedgerStore({ stateRoot }) {
     };
   }
 
+  function readDiskChatRev(filePath) {
+    assertNoSymlinkChain(ledgerRoot, filePath);
+    let stat;
+    try {
+      stat = fs.lstatSync(filePath);
+    } catch (err) {
+      if (err?.code === "ENOENT") return { exists: false, rev: 0 };
+      throw err;
+    }
+    if (stat.isSymbolicLink()) {
+      const err = new Error("Symlink file is forbidden in nora-ledger");
+      err.code = "LEDGER_SYMLINK_FORBIDDEN";
+      throw err;
+    }
+    if (!stat.isFile()) return { exists: false, rev: 0 };
+    try {
+      const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+      return { exists: true, rev: isRecord(parsed) ? normalizeNonNegInt(parsed.rev) : 0 };
+    } catch {
+      return { exists: true, rev: 0 };
+    }
+  }
+
   function readChatLedger(characterId, chatId) {
     const { cacheKey, filePath } = chatFilePath(characterId, chatId);
     const res = readCachedJson(filePath, chatCache.get(cacheKey) || null);
@@ -560,17 +600,37 @@ export function createLedgerStore({ stateRoot }) {
       return null;
     }
     setChatCache(cacheKey, res.cache);
-    return isRecord(res.data) ? res.data : null;
+    return hydrateChatLedgerEnvelope(res.data);
   }
 
-  function writeChatLedger(characterId, chatId, state) {
+  function writeChatLedger(characterId, chatId, state, { expectedRev = null } = {}) {
     const { cacheKey, filePath } = chatFilePath(characterId, chatId);
+    const diskInfo = readDiskChatRev(filePath);
+    if (expectedRev !== null && expectedRev !== undefined) {
+      const wantRev = normalizeNonNegInt(expectedRev);
+      if (diskInfo.rev !== wantRev) {
+        chatCache.delete(cacheKey);
+        const err = new Error(`Ledger rev conflict on disk (expected ${wantRev}, actual ${diskInfo.rev})`);
+        err.code = "LEDGER_REV_CONFLICT";
+        err.expectedRev = wantRev;
+        err.actualRev = diskInfo.rev;
+        throw err;
+      }
+    }
+    const nextRev = Math.max(diskInfo.rev, normalizeNonNegInt(state?.rev)) + 1;
+    const historyFloorOffset = normalizeNonNegInt(state?.historyFloorOffset);
     const payload = {
       ...state,
       schema: LEDGER_CHAT_SCHEMA,
+      rev: nextRev,
+      historyFloorOffset,
       updatedAt: new Date().toISOString(),
     };
     atomicWriteJsonFileSync(ledgerRoot, filePath, payload, 0o600);
+    if (isRecord(state)) {
+      state.rev = nextRev;
+      state.historyFloorOffset = historyFloorOffset;
+    }
     try {
       const stat = fs.lstatSync(filePath, { bigint: true });
       setChatCache(cacheKey, { mtimeNs: stat.mtimeNs, mtimeMs: Number(stat.mtimeMs), size: stat.size, data: structuredClone(payload) });
@@ -607,7 +667,7 @@ export function createLedgerStore({ stateRoot }) {
         const res = readCachedJson(filePath, chatCache.get(cacheKey) || null);
         if (res.exists && isRecord(res.data)) {
           setChatCache(cacheKey, res.cache);
-          out.push(res.data);
+          out.push(hydrateChatLedgerEnvelope(res.data));
         }
       } catch {
         // skip unreadable or invalid sibling files

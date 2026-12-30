@@ -28,6 +28,7 @@ export const LEDGER_CONFIG_SCHEMA = "nora-story-ledger-config/1";
 export const LEDGER_CHAT_SCHEMA = "nora-story-ledger-chat/1";
 export const LEDGER_SECRETS_SCHEMA = "nora-story-ledger-secrets/1";
 export const SLOW_MAIN_MODEL_THRESHOLD_MS = 25_000;
+export const MAX_CHAT_JSONL_BYTES = 256 * 1024 * 1024;
 
 const DEFAULT_READ_MAX_CHARS = 10_000;
 
@@ -46,6 +47,7 @@ export interface LedgerConfig {
   keepRecentTurns: number;
   chunkTurns: number;
   l2MergeChunks: number;
+  autoMaxChunksPerRun: number;
   characterOverrides: Record<string, { enabled: boolean }>;
   model: LedgerModelConfig;
   updatedAt: string | null;
@@ -53,10 +55,25 @@ export interface LedgerConfig {
 
 export type LedgerPauseReason = "moderation" | "auth_or_quota" | null;
 
+export type LedgerPhase =
+  | "disabled"
+  | "in_flight"
+  | "queued"
+  | "paused"
+  | "error"
+  | "short_chat"
+  | "pending_catchup"
+  | "ready";
+
 export interface LedgerSummary {
   enabled: boolean;
+  phase: LedgerPhase;
   coveredEndFloor: number;
   totalFloors: number;
+  totalTurns: number;
+  minTriggerTurns: number;
+  pendingCatchupChunks: number;
+  historyFloorOffset: number;
   l1Count: number;
   l2Count: number;
   openThreadsCount: number;
@@ -77,7 +94,7 @@ export interface LedgerReadRequest {
 }
 
 export interface LedgerManageRequest {
-  action: "status" | "set_enabled" | "configure_model" | "rebuild";
+  action: "status" | "set_enabled" | "configure_model" | "rebuild" | "catchup" | "skip_history";
   enabled?: boolean;
   characterAvatar?: string;
   chatFile?: string;
@@ -92,6 +109,7 @@ export interface LedgerManageRequest {
   keepRecentTurns?: number;
   chunkTurns?: number;
   l2MergeChunks?: number;
+  autoMaxChunksPerRun?: number;
   confirm?: boolean;
 }
 
@@ -103,6 +121,176 @@ function clampInt(val: unknown, fallback: number, min: number, max: number): num
   const n = Number(val);
   if (!Number.isFinite(n)) return fallback;
   return Math.max(min, Math.min(max, Math.floor(n)));
+}
+
+function normalizeNonNegInt(val: unknown): number {
+  const n = Number(val);
+  if (!Number.isFinite(n) || n < 0) return 0;
+  return Math.floor(n);
+}
+
+interface LightChatFloor {
+  is_user: boolean;
+  is_system: boolean;
+}
+
+interface LightChatTurn {
+  turnIndex: number;
+  startFloor: number;
+  endFloor: number;
+}
+
+function segmentFloorsIntoTurns(floors: LightChatFloor[]): LightChatTurn[] {
+  const turns: LightChatTurn[] = [];
+  let current: LightChatTurn | null = null;
+  for (let i = 0; i < floors.length; i += 1) {
+    const floor = floors[i];
+    if (floor.is_system) {
+      if (current) current.endFloor = i;
+      continue;
+    }
+    if (floor.is_user) {
+      if (current) turns.push(current);
+      current = { turnIndex: turns.length, startFloor: i, endFloor: i };
+    } else if (current) {
+      current.endFloor = i;
+    }
+  }
+  if (current) turns.push(current);
+  return turns;
+}
+
+async function readChatFloorsForLedger(
+  userDataRoot: string | undefined,
+  characterAvatar: string,
+  chatFile: string | null,
+): Promise<LightChatFloor[] | null> {
+  if (!userDataRoot || !characterAvatar || !chatFile) return null;
+  const chatsRoot = path.join(path.resolve(userDataRoot), "chats");
+  const rootStat = await fs.lstat(chatsRoot).catch(() => null);
+  if (!rootStat || rootStat.isSymbolicLink() || !rootStat.isDirectory()) return null;
+  const realChatsRoot = await fs.realpath(chatsRoot).catch(() => null);
+  if (!realChatsRoot) return null;
+
+  const rawChar = characterAvatar.trim();
+  const rawChat = chatFile.trim().replace(/\.jsonl$/i, "");
+  if (!rawChar || !rawChat || rawChar.includes("..") || /[/\\\0]/.test(rawChar) || rawChat.includes("..") || /[/\\\0]/.test(rawChat)) {
+    return null;
+  }
+  const stem = stripImageExt(rawChar);
+  const candidates = stem && stem !== rawChar ? [stem, rawChar] : [rawChar];
+
+  for (const dirName of candidates) {
+    const candidate = path.resolve(realChatsRoot, dirName, `${rawChat}.jsonl`);
+    if (!candidate.startsWith(realChatsRoot + path.sep)) continue;
+    const dirStat = await fs.lstat(path.dirname(candidate)).catch(() => null);
+    if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) continue;
+    const fileStat = await fs.lstat(candidate).catch(() => null);
+    if (!fileStat || fileStat.isSymbolicLink() || !fileStat.isFile() || fileStat.size > MAX_CHAT_JSONL_BYTES) continue;
+    const realFile = await fs.realpath(candidate).catch(() => null);
+    if (!realFile || !realFile.startsWith(realChatsRoot + path.sep)) continue;
+    try {
+      const raw = await fs.readFile(realFile, "utf8");
+      const floors: LightChatFloor[] = [];
+      for (const line of raw.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        try {
+          const parsed = JSON.parse(trimmed);
+          if (isRecord(parsed) && typeof parsed.mes === "string") {
+            floors.push({
+              is_user: Boolean(parsed.is_user),
+              is_system: Boolean(parsed.is_system),
+            });
+          }
+        } catch {
+          // ignore malformed line
+        }
+      }
+      return floors;
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
+function computeLedgerProgressAndPhase(params: {
+  config: LedgerConfig;
+  enabled: boolean;
+  chatState: Record<string, unknown> | null;
+  jsonlFloors: LightChatFloor[] | null;
+  moderationPaused: boolean;
+  lastError: string | null;
+}): {
+  phase: LedgerPhase;
+  totalFloors: number;
+  totalTurns: number;
+  minTriggerTurns: number;
+  pendingCatchupChunks: number;
+  historyFloorOffset: number;
+} {
+  const { config, enabled, chatState, jsonlFloors, moderationPaused, lastError } = params;
+  const minTriggerTurns = config.keepRecentTurns + config.chunkTurns;
+  const coveredEndFloor = normalizeNonNegInt(chatState?.coveredEndFloor);
+  const historyFloorOffset = normalizeNonNegInt(chatState?.historyFloorOffset);
+  const floorCutoff = Math.max(coveredEndFloor, historyFloorOffset);
+  const digestFloors = Array.isArray(chatState?.floorDigests) ? chatState.floorDigests.length : 0;
+  const hasSummaries = Boolean(
+    chatState
+    && ((Array.isArray(chatState.l1) && chatState.l1.length > 0)
+      || (Array.isArray(chatState.l2) && chatState.l2.length > 0)),
+  );
+
+  let totalFloors: number;
+  let totalTurns: number;
+  let pendingCatchupChunks: number;
+
+  if (jsonlFloors && jsonlFloors.length > 0 && (digestFloors === 0 || jsonlFloors.length >= coveredEndFloor)) {
+    const turns = segmentFloorsIntoTurns(jsonlFloors);
+    totalFloors = Math.max(jsonlFloors.length, digestFloors);
+    totalTurns = turns.length;
+    const protectedTurnStartIndex = turns.length - config.keepRecentTurns;
+    if (protectedTurnStartIndex <= 0) {
+      pendingCatchupChunks = 0;
+    } else {
+      let eligible = 0;
+      for (let i = 0; i < protectedTurnStartIndex; i += 1) {
+        if (turns[i].startFloor > floorCutoff) eligible += 1;
+      }
+      pendingCatchupChunks = Math.floor(eligible / config.chunkTurns);
+    }
+  } else {
+    totalFloors = digestFloors;
+    totalTurns = Math.floor(Math.max(0, totalFloors - 1) / 2);
+    const coveredTurnsApprox = Math.floor(floorCutoff / 2);
+    const eligibleApprox = Math.max(0, totalTurns - config.keepRecentTurns - coveredTurnsApprox);
+    pendingCatchupChunks = Math.floor(eligibleApprox / config.chunkTurns);
+  }
+
+  let phase: LedgerPhase;
+  if (!enabled) {
+    phase = "disabled";
+  } else if (moderationPaused) {
+    phase = "paused";
+  } else if (lastError) {
+    phase = "error";
+  } else if (pendingCatchupChunks > 0) {
+    phase = "pending_catchup";
+  } else if (totalTurns < minTriggerTurns && !hasSummaries && historyFloorOffset === 0) {
+    phase = "short_chat";
+  } else {
+    phase = "ready";
+  }
+
+  return {
+    phase,
+    totalFloors,
+    totalTurns,
+    minTriggerTurns,
+    pendingCatchupChunks,
+    historyFloorOffset,
+  };
 }
 
 export function sanitizeLedgerSegment(raw: string, label = "segment"): string {
@@ -154,6 +342,7 @@ export function normalizeLedgerConfig(raw: unknown): LedgerConfig {
     keepRecentTurns: clampInt(src.keepRecentTurns, 10, 2, 50),
     chunkTurns: clampInt(src.chunkTurns, 8, 2, 32),
     l2MergeChunks: clampInt(src.l2MergeChunks, 6, 2, 24),
+    autoMaxChunksPerRun: clampInt(src.autoMaxChunksPerRun, 2, 1, 16),
     characterOverrides: overrides,
     model: {
       mode,
@@ -442,18 +631,32 @@ export async function buildLedgerSummaryForPlaySnapshot(
   const ledgerRoot = getLedgerRoot(config);
   const { config: ledgerCfg } = await readLedgerConfigAndSecretStatus(ledgerRoot);
   const conflict = detectNativeSummarizeConflictFromSettings(settings);
-  const { chatState } = await findChatLedgerState(ledgerRoot, characterAvatar, chatFile);
+  const { chatState, resolvedChatId } = await findChatLedgerState(ledgerRoot, characterAvatar, chatFile);
+  const effectiveChatFile = chatFile || (resolvedChatId ? `${resolvedChatId}.jsonl` : null);
+  const jsonlFloors = await readChatFloorsForLedger(config.userDataRoot, characterAvatar, effectiveChatFile);
 
+  const enabled = isCharacterLedgerEnabled(ledgerCfg, characterAvatar);
   const rawLedger = chatState && isRecord(chatState.ledger) ? chatState.ledger : {};
   const meta = buildSanitizedModelMeta(chatState?.modelMeta, ledgerCfg.model.mode, chatState);
   const rawScene = typeof rawLedger.scene_brief === "string" ? redactSecrets(rawLedger.scene_brief).trim() : "";
+  const progress = computeLedgerProgressAndPhase({
+    config: ledgerCfg,
+    enabled,
+    chatState,
+    jsonlFloors,
+    moderationPaused: meta.moderationPaused === true,
+    lastError: typeof meta.lastError === "string" ? meta.lastError : null,
+  });
 
   return {
-    enabled: isCharacterLedgerEnabled(ledgerCfg, characterAvatar),
-    coveredEndFloor: typeof chatState?.coveredEndFloor === "number" && Number.isFinite(chatState.coveredEndFloor)
-      ? Math.max(0, Math.floor(chatState.coveredEndFloor))
-      : 0,
-    totalFloors: Array.isArray(chatState?.floorDigests) ? chatState.floorDigests.length : 0,
+    enabled,
+    phase: progress.phase,
+    coveredEndFloor: normalizeNonNegInt(chatState?.coveredEndFloor),
+    totalFloors: progress.totalFloors,
+    totalTurns: progress.totalTurns,
+    minTriggerTurns: progress.minTriggerTurns,
+    pendingCatchupChunks: progress.pendingCatchupChunks,
+    historyFloorOffset: progress.historyFloorOffset,
     l1Count: Array.isArray(chatState?.l1) ? chatState.l1.length : 0,
     l2Count: Array.isArray(chatState?.l2) ? chatState.l2.length : 0,
     openThreadsCount: Array.isArray(rawLedger.open_threads) ? rawLedger.open_threads.length : 0,
@@ -558,10 +761,12 @@ export class StLedgerPlane {
     const publicConfig = { ...cfgState.config, hasCustomApiKey: cfgState.hasCustomApiKey };
 
     if (!target.characterAvatar) {
+      const minTriggerTurns = cfgState.config.keepRecentTurns + cfgState.config.chunkTurns;
       return {
         ok: true,
         readOnly: true,
         status: "no-character",
+        phase: cfgState.config.enabled ? "short_chat" : "disabled",
         characterAvatar: null,
         characterName: null,
         chatFile: null,
@@ -571,6 +776,10 @@ export class StLedgerPlane {
         nativeSummarizeConflictDetail: conflict.detail,
         coveredEndFloor: 0,
         totalFloors: 0,
+        totalTurns: 0,
+        minTriggerTurns,
+        pendingCatchupChunks: 0,
+        historyFloorOffset: 0,
         skippedModerationCount: 0,
         moderationPaused: false,
         pauseReason: null,
@@ -586,9 +795,20 @@ export class StLedgerPlane {
       target.characterAvatar,
       target.chatFile,
     );
+    const effectiveChatFile = target.chatFile || (resolvedChatId ? `${resolvedChatId}.jsonl` : null);
+    const jsonlFloors = await readChatFloorsForLedger(this.config.userDataRoot, target.characterAvatar, effectiveChatFile);
+    const enabled = isCharacterLedgerEnabled(cfgState.config, target.characterAvatar);
 
     const rawLedger = chatState && isRecord(chatState.ledger) ? chatState.ledger : {};
     const sanitizedMeta = buildSanitizedModelMeta(chatState?.modelMeta, cfgState.config.model.mode, chatState);
+    const progress = computeLedgerProgressAndPhase({
+      config: cfgState.config,
+      enabled,
+      chatState,
+      jsonlFloors,
+      moderationPaused: sanitizedMeta.moderationPaused === true,
+      lastError: typeof sanitizedMeta.lastError === "string" ? sanitizedMeta.lastError : null,
+    });
     const l2 = Array.isArray(chatState?.l2)
       ? chatState.l2.filter(isRecord).map((v) => ({
         id: v.id ?? null,
@@ -616,16 +836,21 @@ export class StLedgerPlane {
       ok: true,
       readOnly: true,
       status: chatState ? "ready" : "empty",
+      phase: progress.phase,
       characterAvatar: target.characterAvatar,
       characterName: target.characterName,
-      chatFile: target.chatFile || (resolvedChatId ? `${resolvedChatId}.jsonl` : null),
+      chatFile: effectiveChatFile,
       resolvedBy: target.resolvedBy,
-      enabled: isCharacterLedgerEnabled(cfgState.config, target.characterAvatar),
+      enabled,
       config: publicConfig,
       nativeSummarizeConflict: conflict.conflict,
       nativeSummarizeConflictDetail: conflict.detail,
-      coveredEndFloor: typeof chatState?.coveredEndFloor === "number" ? chatState.coveredEndFloor : 0,
-      totalFloors: Array.isArray(chatState?.floorDigests) ? chatState.floorDigests.length : 0,
+      coveredEndFloor: normalizeNonNegInt(chatState?.coveredEndFloor),
+      totalFloors: progress.totalFloors,
+      totalTurns: progress.totalTurns,
+      minTriggerTurns: progress.minTriggerTurns,
+      pendingCatchupChunks: progress.pendingCatchupChunks,
+      historyFloorOffset: progress.historyFloorOffset,
       inheritedFromChatId: typeof chatState?.inheritedFromChatId === "string" ? chatState.inheritedFromChatId : null,
       skippedModerationCount: sanitizedMeta.skippedModerationCount,
       moderationPaused: sanitizedMeta.moderationPaused,
@@ -718,6 +943,9 @@ export class StLedgerPlane {
         }
         if (request.l2MergeChunks !== undefined) {
           next.l2MergeChunks = clampInt(request.l2MergeChunks, next.l2MergeChunks, 2, 24);
+        }
+        if (request.autoMaxChunksPerRun !== undefined) {
+          next.autoMaxChunksPerRun = clampInt(request.autoMaxChunksPerRun, next.autoMaxChunksPerRun, 1, 16);
         }
       }
       next.updatedAt = new Date().toISOString();
@@ -896,6 +1124,164 @@ export class StLedgerPlane {
       }, candidateSecrets);
     }
 
+    if (request.action === "catchup") {
+      const target = await resolveTargetCharacterAndChat(this.config, this.http, request.characterAvatar, request.chatFile);
+      if (!target.characterAvatar) {
+        throw new NoraRequestError("No active or specified character found to catch up story ledger.", "NORA_NOT_FOUND");
+      }
+      const { resolvedChatId } = await findChatLedgerState(
+        ledgerRoot,
+        target.characterAvatar,
+        target.chatFile,
+      );
+      const effectiveChatId = resolvedChatId || (target.chatFile ? normalizeLedgerChatKey(target.chatFile) : null);
+      if (!effectiveChatId) {
+        throw new NoraRequestError("No chat file found for character to catch up story ledger.", "NORA_NOT_FOUND");
+      }
+
+      let edgeTriggered = false;
+      let edgeAction: string | null = null;
+      try {
+        const base = this.config.baseUrl.replace(/\/+$/, "");
+        const res = await fetch(`${base}/__nora_edge/ledger/catchup`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Nora-Ledger": "1",
+          },
+          body: JSON.stringify({
+            characterId: target.characterAvatar,
+            chatId: effectiveChatId,
+          }),
+          signal: AbortSignal.timeout(2500),
+        });
+        edgeTriggered = res.ok;
+        if (res.ok) {
+          const parsed = await res.json().catch(() => null);
+          if (isRecord(parsed) && typeof parsed.action === "string") {
+            edgeAction = parsed.action;
+          }
+        }
+      } catch {
+        edgeTriggered = false;
+      }
+
+      return deepRedact({
+        ok: true,
+        action: "catchup",
+        characterAvatar: target.characterAvatar,
+        chatFile: `${effectiveChatId}.jsonl`,
+        edgeTriggered,
+        ...(edgeAction ? { edgeAction } : {}),
+        reloadRequired: false,
+      });
+    }
+
+    if (request.action === "skip_history") {
+      const target = await resolveTargetCharacterAndChat(this.config, this.http, request.characterAvatar, request.chatFile);
+      if (!target.characterAvatar) {
+        throw new NoraRequestError("No active or specified character found to skip old ledger history.", "NORA_NOT_FOUND");
+      }
+      const [cfgState, found] = await Promise.all([
+        readLedgerConfigAndSecretStatus(ledgerRoot),
+        findChatLedgerState(ledgerRoot, target.characterAvatar, target.chatFile),
+      ]);
+      const { chatState, resolvedChatId, storageCharKey } = found;
+      const effectiveChatId = resolvedChatId || (target.chatFile ? normalizeLedgerChatKey(target.chatFile) : null);
+      if (!effectiveChatId) {
+        throw new NoraRequestError("No chat file found for character to skip old ledger history.", "NORA_NOT_FOUND");
+      }
+
+      const effectiveChatFile = `${effectiveChatId}.jsonl`;
+      const jsonlFloors = await readChatFloorsForLedger(this.config.userDataRoot, target.characterAvatar, effectiveChatFile);
+      const turns = segmentFloorsIntoTurns(jsonlFloors || []);
+      const protectedTurnStartIndex = turns.length - cfgState.config.keepRecentTurns;
+      const existingOffset = normalizeNonNegInt(chatState?.historyFloorOffset);
+      const nextOffset = protectedTurnStartIndex > 0
+        ? Math.max(existingOffset, Math.max(0, turns[protectedTurnStartIndex].startFloor - 1))
+        : existingOffset;
+
+      const preEditSnapshot = await capturePreEditSnapshot({
+        stateRoot,
+        domain: "ledger",
+        targetKey: `${storageCharKey}-${effectiveChatId}`,
+        operation: "st.ledger.manage.skip_history",
+        state: chatState || { empty: true },
+      });
+
+      const nextRev = normalizeNonNegInt(chatState?.rev) + 1;
+      const prevMeta = chatState && isRecord(chatState.modelMeta) ? chatState.modelMeta : {
+        mode: "follow_main",
+        source: null,
+        model: null,
+        lastLatencyMs: null,
+        avgLatencyMs: null,
+        totalCalls: 0,
+        lastError: null,
+        lastCompressedAt: null,
+        consecutiveModerationSkips: 0,
+        skippedModerationCount: 0,
+        moderationPaused: false,
+        pauseReason: null,
+        moderationPausedModelSig: null,
+      };
+      const nextState = {
+        schema: LEDGER_CHAT_SCHEMA,
+        rev: nextRev,
+        historyFloorOffset: nextOffset,
+        characterId: target.characterAvatar,
+        chatId: effectiveChatId,
+        floorDigests: Array.isArray(chatState?.floorDigests) ? chatState.floorDigests : [],
+        coveredEndFloor: normalizeNonNegInt(chatState?.coveredEndFloor),
+        nextL1Seq: normalizeNonNegInt(chatState?.nextL1Seq) || 1,
+        nextL2Seq: normalizeNonNegInt(chatState?.nextL2Seq) || 1,
+        l2: Array.isArray(chatState?.l2) ? chatState.l2 : [],
+        l1: Array.isArray(chatState?.l1) ? chatState.l1 : [],
+        archivedL1: Array.isArray(chatState?.archivedL1) ? chatState.archivedL1 : [],
+        ledger: chatState && isRecord(chatState.ledger)
+          ? chatState.ledger
+          : { scene_brief: "", facts: [], open_threads: [], resolved_threads: [] },
+        inheritedFromChatId: typeof chatState?.inheritedFromChatId === "string" ? chatState.inheritedFromChatId : null,
+        modelMeta: { ...prevMeta, lastError: null },
+        updatedAt: new Date().toISOString(),
+      };
+      const chatPath = path.join(ledgerRoot, storageCharKey, `${effectiveChatId}.json`);
+      await writeLedgerJsonFile(ledgerRoot, chatPath, nextState);
+
+      let edgeTriggered = false;
+      try {
+        const base = this.config.baseUrl.replace(/\/+$/, "");
+        const res = await fetch(`${base}/__nora_edge/ledger/skip-history`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Nora-Ledger": "1",
+          },
+          body: JSON.stringify({
+            characterId: target.characterAvatar,
+            chatId: effectiveChatId,
+          }),
+          signal: AbortSignal.timeout(2500),
+        });
+        edgeTriggered = res.ok;
+      } catch {
+        edgeTriggered = false;
+      }
+
+      return deepRedact({
+        ok: true,
+        action: "skip_history",
+        characterAvatar: target.characterAvatar,
+        chatFile: effectiveChatFile,
+        historyFloorOffset: nextState.historyFloorOffset,
+        coveredEndFloor: nextState.coveredEndFloor,
+        rev: nextState.rev,
+        edgeTriggered,
+        preEditSnapshot,
+        reloadRequired: true,
+      });
+    }
+
     // action === "rebuild"
     const target = await resolveTargetCharacterAndChat(this.config, this.http, request.characterAvatar, request.chatFile);
     if (!target.characterAvatar) {
@@ -921,6 +1307,8 @@ export class StLedgerPlane {
 
     const resetState = {
       schema: LEDGER_CHAT_SCHEMA,
+      rev: normalizeNonNegInt(chatState?.rev) + 1,
+      historyFloorOffset: 0,
       characterId: target.characterAvatar,
       chatId: effectiveChatId,
       floorDigests: [],

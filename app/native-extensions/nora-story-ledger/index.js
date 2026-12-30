@@ -219,15 +219,157 @@ export function trimCoreChatGhostWindow(coreChat, rawChat, coveredEndFloor, keep
   return { trimmed: true, removedCount, keptTailCoreCount };
 }
 
-async function computeBrowserFloorDigests(rawChat) {
-  if (!Array.isArray(rawChat) || rawChat.length === 0 || rawChat.length > MAX_DIGEST_FLOORS) {
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+function encodeUtf8Bytes(str) {
+  const s = String(str ?? "");
+  if (typeof TextEncoder !== "undefined") {
+    return new TextEncoder().encode(s);
+  }
+  const out = [];
+  for (let i = 0; i < s.length; i += 1) {
+    let cp = s.charCodeAt(i);
+    if (cp >= 0xd800 && cp <= 0xdbff) {
+      if (i + 1 < s.length) {
+        const next = s.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          cp = ((cp - 0xd800) << 10) + (next - 0xdc00) + 0x10000;
+          i += 1;
+        } else {
+          cp = 0xfffd;
+        }
+      } else {
+        cp = 0xfffd;
+      }
+    } else if (cp >= 0xdc00 && cp <= 0xdfff) {
+      cp = 0xfffd;
+    }
+    if (cp < 0x80) {
+      out.push(cp);
+    } else if (cp < 0x800) {
+      out.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f));
+    } else if (cp < 0x10000) {
+      out.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+    } else {
+      out.push(
+        0xf0 | (cp >> 18),
+        0x80 | ((cp >> 12) & 0x3f),
+        0x80 | ((cp >> 6) & 0x3f),
+        0x80 | (cp & 0x3f),
+      );
+    }
+  }
+  return new Uint8Array(out);
+}
+
+/**
+ * Zero-dependency pure-JS UTF-8 SHA-256 fallback for LAN non-HTTPS origins where
+ * `crypto.subtle` is undefined. Byte-for-byte identical to Node `crypto.createHash("sha256")`.
+ */
+export function sha256HexFallback(input) {
+  const bytes = encodeUtf8Bytes(input);
+  const byteLen = bytes.length;
+  const paddedLen = (byteLen + 9 + 63) & ~63;
+  const padded = new Uint8Array(paddedLen);
+  padded.set(bytes);
+  padded[byteLen] = 0x80;
+
+  const bitLenHi = Math.floor(byteLen / 0x20000000);
+  const bitLenLo = (byteLen << 3) >>> 0;
+  const dv = new DataView(padded.buffer);
+  dv.setUint32(paddedLen - 8, bitLenHi, false);
+  dv.setUint32(paddedLen - 4, bitLenLo, false);
+
+  let h0 = 0x6a09e667;
+  let h1 = 0xbb67ae85;
+  let h2 = 0x3c6ef372;
+  let h3 = 0xa54ff53a;
+  let h4 = 0x510e527f;
+  let h5 = 0x9b05688c;
+  let h6 = 0x1f83d9ab;
+  let h7 = 0x5be0cd19;
+
+  const w = new Uint32Array(64);
+  for (let offset = 0; offset < paddedLen; offset += 64) {
+    for (let i = 0; i < 16; i += 1) {
+      w[i] = dv.getUint32(offset + i * 4, false);
+    }
+    for (let i = 16; i < 64; i += 1) {
+      const w15 = w[i - 15];
+      const w2 = w[i - 2];
+      const s0 = ((w15 >>> 7) | (w15 << 25)) ^ ((w15 >>> 18) | (w15 << 14)) ^ (w15 >>> 3);
+      const s1 = ((w2 >>> 17) | (w2 << 15)) ^ ((w2 >>> 19) | (w2 << 13)) ^ (w2 >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+
+    let a = h0;
+    let b = h1;
+    let c = h2;
+    let d = h3;
+    let e = h4;
+    let f = h5;
+    let g = h6;
+    let h = h7;
+
+    for (let i = 0; i < 64; i += 1) {
+      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
+      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (S0 + maj) >>> 0;
+
+      h = g;
+      g = f;
+      f = e;
+      e = (d + temp1) >>> 0;
+      d = c;
+      c = b;
+      b = a;
+      a = (temp1 + temp2) >>> 0;
+    }
+
+    h0 = (h0 + a) >>> 0;
+    h1 = (h1 + b) >>> 0;
+    h2 = (h2 + c) >>> 0;
+    h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0;
+    h5 = (h5 + f) >>> 0;
+    h6 = (h6 + g) >>> 0;
+    h7 = (h7 + h) >>> 0;
+  }
+
+  return (
+    h0.toString(16).padStart(8, "0")
+    + h1.toString(16).padStart(8, "0")
+    + h2.toString(16).padStart(8, "0")
+    + h3.toString(16).padStart(8, "0")
+    + h4.toString(16).padStart(8, "0")
+    + h5.toString(16).padStart(8, "0")
+    + h6.toString(16).padStart(8, "0")
+    + h7.toString(16).padStart(8, "0")
+  );
+}
+
+export async function computeBrowserFloorDigests(rawChat, { allowEmpty = false } = {}) {
+  if (!Array.isArray(rawChat) || rawChat.length > MAX_DIGEST_FLOORS) {
     return null;
+  }
+  if (rawChat.length === 0) {
+    return allowEmpty ? [] : null;
   }
   const subtle = globalThis.crypto?.subtle;
-  if (!subtle || typeof subtle.digest !== "function" || typeof TextEncoder === "undefined") {
-    return null;
-  }
-  const encoder = new TextEncoder();
+  const canUseSubtle = Boolean(subtle && typeof subtle.digest === "function" && typeof TextEncoder !== "undefined");
+  const encoder = canUseSubtle ? new TextEncoder() : null;
   const digests = new Array(rawChat.length);
   for (let i = 0; i < rawChat.length; i += 1) {
     const floor = rawChat[i];
@@ -237,13 +379,21 @@ async function computeBrowserFloorDigests(rawChat) {
       name: typeof floor?.name === "string" ? floor.name : "",
       mes: typeof floor?.mes === "string" ? floor.mes : "",
     });
-    const hashBuf = await subtle.digest("SHA-256", encoder.encode(canonical));
-    const bytes = new Uint8Array(hashBuf);
-    let hex = "";
-    for (let b = 0; b < bytes.length; b += 1) {
-      hex += bytes[b].toString(16).padStart(2, "0");
+    if (canUseSubtle) {
+      try {
+        const hashBuf = await subtle.digest("SHA-256", encoder.encode(canonical));
+        const bytes = new Uint8Array(hashBuf);
+        let hex = "";
+        for (let b = 0; b < bytes.length; b += 1) {
+          hex += bytes[b].toString(16).padStart(2, "0");
+        }
+        digests[i] = hex;
+        continue;
+      } catch {
+        // Fall through to pure-JS SHA-256 when subtle rejects in insecure context
+      }
     }
-    digests[i] = hex;
+    digests[i] = sha256HexFallback(canonical);
   }
   return digests;
 }
@@ -294,9 +444,13 @@ export function createLedgerInterceptor({
       return;
     }
 
+    const isRegenOrSwipe = type === "swipe" || type === "regenerate";
     let floorDigests = null;
     try {
       floorDigests = await computeBrowserFloorDigests(target.rawChat);
+      if (isRegenOrSwipe && Array.isArray(floorDigests) && floorDigests.length > 0) {
+        floorDigests = floorDigests.slice(0, -1);
+      }
     } catch {
       floorDigests = null;
     }
@@ -305,6 +459,7 @@ export function createLedgerInterceptor({
       characterId: target.characterId,
       chatId: target.chatId,
       ...(floorDigests ? { floorDigests } : {}),
+      ...(isRegenOrSwipe ? { readOnly: true } : {}),
     };
 
     const data = await fetchJsonWithTimeout(
@@ -375,6 +530,45 @@ export function registerLedgerEvents({
     }
   };
 
+  const fireReconcileNotify = () => {
+    const liveCtx = getContext();
+    clearLedgerExtensionPrompt(liveCtx);
+    const target = resolveActiveChatTarget(liveCtx);
+    if (!target) {
+      if (typeof onRefresh === "function") onRefresh();
+      return;
+    }
+    void (async () => {
+      let floorDigests = null;
+      try {
+        floorDigests = await computeBrowserFloorDigests(target.rawChat, { allowEmpty: true });
+      } catch {
+        floorDigests = null;
+      }
+      const body = {
+        characterId: target.characterId,
+        chatId: target.chatId,
+        reconcileOnly: true,
+        ...(Array.isArray(floorDigests) ? { floorDigests } : {}),
+      };
+      try {
+        await fetchImpl(`${LEDGER_BASE}/notify`, {
+          method: "POST",
+          headers: LEDGER_HEADERS,
+          credentials: "same-origin",
+          cache: "no-store",
+          body: JSON.stringify(body),
+        });
+      } catch {
+        // never break UI on reconcile fetch error
+      } finally {
+        if (typeof onRefresh === "function") {
+          onRefresh();
+        }
+      }
+    })();
+  };
+
   if (eventTypes.CHAT_CHANGED) {
     eventSource.on(eventTypes.CHAT_CHANGED, () => {
       clearLedgerExtensionPrompt(getContext());
@@ -397,13 +591,143 @@ export function registerLedgerEvents({
     }
   }
 
-  for (const key of ["GENERATION_ENDED", "MESSAGE_RECEIVED", "MESSAGE_EDITED", "MESSAGE_DELETED", "MESSAGE_SWIPED"]) {
+  if (eventTypes.GENERATION_ENDED) {
+    eventSource.on(eventTypes.GENERATION_ENDED, fireNotify);
+  }
+
+  if (eventTypes.MESSAGE_RECEIVED) {
+    eventSource.on(eventTypes.MESSAGE_RECEIVED, (_messageId, type) => {
+      if (type === "first_message" || type === "quiet") return;
+      fireNotify();
+    });
+  }
+
+  for (const key of ["MESSAGE_EDITED", "MESSAGE_DELETED", "MESSAGE_SWIPED"]) {
     const ev = eventTypes[key];
     if (ev) {
-      eventSource.on(ev, fireNotify);
+      eventSource.on(ev, fireReconcileNotify);
     }
   }
   return true;
+}
+
+export function formatLedgerSceneTitle(coveredEndFloor) {
+  const floor = Number(coveredEndFloor);
+  if (Number.isInteger(floor) && floor > 0) {
+    return `前情收束场景（至第 ${floor} 楼）`;
+  }
+  return "前情收束场景";
+}
+
+export function buildLedgerStatusView(data, target) {
+  const empty = {
+    phase: "unavailable",
+    statusText: "剧情账本服务暂不可用（当前不影响正常聊天）。",
+    showCatchupButton: false,
+    catchupButtonText: "",
+    showSkipHistoryButton: false,
+    skipHistoryButtonText: "跳过旧历史从当前楼记起",
+  };
+  if (!data || !data.ok) return empty;
+  if (!target) {
+    return {
+      ...empty,
+      phase: "no_target",
+      statusText: "打开任意角色卡聊天后，将在此显示剧情进度与分章目录。",
+    };
+  }
+
+  const cfg = data.config && typeof data.config === "object" ? data.config : {};
+  const cs = data.chatState && typeof data.chatState === "object" ? data.chatState : null;
+  const coveredEndFloor = Number(cs?.coveredEndFloor || 0) || 0;
+  const totalFloors = Number(data.totalFloors ?? cs?.totalFloors ?? coveredEndFloor ?? 0) || 0;
+  const totalTurns = Number(data.totalTurns ?? cs?.totalTurns ?? 0) || 0;
+  const minTriggerTurns = Number(
+    data.minTriggerTurns
+      ?? cs?.minTriggerTurns
+      ?? ((Number(cfg.keepRecentTurns) || 10) + (Number(cfg.chunkTurns) || 8)),
+  ) || 18;
+  const pendingCatchupChunks = Math.max(0, Number(data.pendingCatchupChunks ?? cs?.pendingCatchupChunks ?? 0) || 0);
+  const historyFloorOffset = Math.max(0, Number(data.historyFloorOffset ?? cs?.historyFloorOffset ?? 0) || 0);
+  const autoMaxChunks = Math.max(1, Number(cfg.autoMaxChunksPerRun) || 2);
+  const l1Count = Array.isArray(cs?.l1) ? cs.l1.length : 0;
+  const l2Count = Array.isArray(cs?.l2) ? cs.l2.length : 0;
+  const chCount = l1Count + l2Count;
+  const pauseReason = cs?.pauseReason ?? cs?.modelMeta?.pauseReason ?? null;
+  const lastError = cs?.modelMeta?.lastError ? String(cs.modelMeta.lastError).trim() : "";
+
+  const globalEnabled = cfg.enabled !== false;
+  const cardOverride = cfg.characterOverrides?.[target.characterId];
+  const cardEnabled = !(cardOverride && cardOverride.enabled === false);
+
+  let phase = typeof data.phase === "string" && data.phase ? data.phase : null;
+  if (!phase) {
+    if (!globalEnabled || !cardEnabled) phase = "disabled";
+    else if (data.inFlight) phase = "in_flight";
+    else if (data.queued) phase = "queued";
+    else if (cs?.moderationPaused || cs?.modelMeta?.moderationPaused) phase = "paused";
+    else if (lastError) phase = "error";
+    else if (pendingCatchupChunks > 0) phase = "pending_catchup";
+    else if (coveredEndFloor > 0 || historyFloorOffset > 0) phase = "ready";
+    else phase = "short_chat";
+  }
+
+  let statusText = "";
+  switch (phase) {
+    case "disabled":
+      statusText = `当前角色「${target.characterName}」已暂停剧情账本，聊天按原生全文发送。`;
+      break;
+    case "in_flight":
+      statusText = `正在后台静默整理「${target.characterName}」的前文章节（你随时可发消息，会自动让路）…`;
+      break;
+    case "queued":
+      statusText = `「${target.characterName}」已排入后台整理队列（全局单通道防限流，轮到后自动整理）…`;
+      break;
+    case "paused":
+      statusText = pauseReason === "auth_or_quota"
+        ? "后台整理已暂停（整理模型密钥或额度异常），请检查配置或在下方切换模型后点击「重新整理当前聊天」。"
+        : "后台整理已暂停（连续触发当前模型安全限制），建议在下方切换独立副模型后点击「重新整理当前聊天」。";
+      break;
+    case "error":
+      statusText = `上次后台整理失败（不影响正常聊天）：${lastError ? lastError.slice(0, 120) : "请检查整理模型配置或稍后重试"}`;
+      break;
+    case "pending_catchup":
+      if (coveredEndFloor > 0) {
+        statusText = `已整理 1–${coveredEndFloor} 楼（共 ${totalFloors} 楼 · ${chCount} 卷/章），尚有 ${pendingCatchupChunks} 章前文待追平（发消息每轮自动追 ${autoMaxChunks} 章）。`;
+      } else {
+        statusText = `检测到 ${totalFloors} 楼未整理旧存档（共约 ${totalTurns} 轮，尚有 ${pendingCatchupChunks} 章待整理；发消息每轮自动追 ${autoMaxChunks} 章）。`;
+      }
+      break;
+    case "short_chat":
+      statusText = `当前为短篇阶段（已聊 ${totalTurns} 轮，满 ${minTriggerTurns} 轮自动开始后台整理，目前原汁原味不裁剪）。`;
+      break;
+    case "ready":
+    default:
+      if (coveredEndFloor > 0 && historyFloorOffset > 0) {
+        statusText = `已整理至第 ${coveredEndFloor} 楼（第 1–${historyFloorOffset} 楼旧历史已按设置跳过 · 共 ${totalFloors} 楼 · ${chCount} 卷/章）。`;
+      } else if (coveredEndFloor > 0) {
+        statusText = `已整理 1–${coveredEndFloor} 楼（共 ${totalFloors} 楼 · ${chCount} 卷/章），剧情账本同步就绪。`;
+      } else if (historyFloorOffset > 0) {
+        statusText = `已跳过第 1–${historyFloorOffset} 楼旧历史（共 ${totalFloors} 楼），后续新聊满 ${Number(cfg.chunkTurns) || 8} 轮将从新楼层自动建账。`;
+      } else {
+        statusText = `剧情账本已就绪（共 ${totalFloors} 楼）。`;
+      }
+      break;
+  }
+
+  const canActCatchup = phase !== "disabled" && phase !== "in_flight" && phase !== "queued" && pendingCatchupChunks > 0;
+  const showCatchupButton = canActCatchup;
+  const catchupButtonText = showCatchupButton ? `立即追平前文（剩余 ${pendingCatchupChunks} 章）` : "";
+  const showSkipHistoryButton = canActCatchup && coveredEndFloor === 0 && historyFloorOffset === 0;
+
+  return {
+    phase,
+    statusText,
+    showCatchupButton,
+    catchupButtonText,
+    showSkipHistoryButton,
+    skipHistoryButtonText: "跳过旧历史从当前楼记起",
+  };
 }
 
 export function buildLedgerWarningMessages(data) {
@@ -427,6 +751,34 @@ export function buildLedgerWarningMessages(data) {
     warnings.push(`有 ${skippedModerationCount} 章因当前整理模型的安全限制略过详细摘要（不影响后续正常整理），可在下方切换副模型后点击「重新整理当前聊天」补全。`);
   }
   return warnings;
+}
+
+export function openLedgerPanelFromWand({
+  doc = typeof document !== "undefined" ? document : null,
+  root,
+  header,
+  body,
+  icon,
+  onRefresh = null,
+} = {}) {
+  if (!doc || !root || !header || !body) return;
+  const extDrawer = doc.getElementById("rm_extensions_block") || doc.getElementById("extensions-settings-block");
+  const extBtn = doc.getElementById("extensions-settings-button");
+  const extToggle = extBtn?.querySelector?.(".drawer-toggle") || extBtn;
+  if (extToggle && extDrawer && !extDrawer.classList?.contains("openDrawer")) {
+    extToggle.click();
+  }
+  const isCollapsed = !icon?.classList?.contains("up")
+    && (typeof globalThis.getComputedStyle === "function"
+      ? globalThis.getComputedStyle(body).display === "none"
+      : (!body.style?.display || body.style.display === "none"));
+  if (isCollapsed) {
+    header.click();
+  }
+  root.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+  if (typeof onRefresh === "function") {
+    onRefresh();
+  }
 }
 
 export const noraStoryLedgerInterceptor = createLedgerInterceptor();
@@ -480,6 +832,15 @@ function mountBrowserUi() {
 
   const statusBox = el("div", "nora-ledger-status", "正在读取账本状态…");
   const warnBox = el("div", "nora-ledger-warn nora-ledger-hidden");
+
+  const catchupRow = el("div", "nora-ledger-actions nora-ledger-catchup-actions nora-ledger-hidden");
+  const catchupBtn = el("button", "menu_button", "立即追平前文");
+  catchupBtn.type = "button";
+  catchupBtn.id = "nora-ledger-catchup-btn";
+  const skipHistoryBtn = el("button", "menu_button", "跳过旧历史从当前楼记起");
+  skipHistoryBtn.type = "button";
+  skipHistoryBtn.id = "nora-ledger-skip-history-btn";
+  catchupRow.append(catchupBtn, skipHistoryBtn);
 
   // 2. Model routing selector
   const modelSection = el("div", "nora-ledger-section");
@@ -537,9 +898,9 @@ function mountBrowserUi() {
 
   modelSection.append(modeField, profileWrap, customWrap, actionRow);
 
-  // 3. Story TOC (Current scene, open threads, facts, collapsible chapters)
+  // 3. Story TOC (Scene summary at covered floor, open threads, facts, collapsible chapters)
   const tocSection = el("div", "nora-ledger-section");
-  const sceneTitle = el("div", "nora-ledger-section-title", "当前场景");
+  const sceneTitle = el("div", "nora-ledger-section-title", "前情收束场景");
   const sceneText = el("div", "nora-ledger-scene nora-ledger-empty", "尚未生成剧情账本");
 
   const threadsTitle = el("div", "nora-ledger-section-title", "未解伏笔");
@@ -555,7 +916,7 @@ function mountBrowserUi() {
 
   tocSection.append(sceneTitle, sceneText, threadsTitle, threadsList, factsTitle, factsList, chaptersDetails);
 
-  body.append(toggleRow, statusBox, warnBox, tocSection, modelSection);
+  body.append(toggleRow, statusBox, warnBox, catchupRow, tocSection, modelSection);
   root.append(header, body);
   container.append(root);
 
@@ -647,20 +1008,15 @@ function mountBrowserUi() {
     syncModeVisibility();
 
     const cs = data.chatState;
-    if (!target) {
-      statusBox.textContent = "打开任意角色卡聊天后，将在此显示剧情进度与分章目录。";
-    } else if (!globalCheck.checked || !cardCheck.checked) {
-      statusBox.textContent = `当前角色「${target.characterName}」已暂停剧情账本，聊天按原生全文发送。`;
-    } else if (data.inFlight) {
-      statusBox.textContent = `正在后台静默整理「${target.characterName}」的前文章节（你随时可发消息，会自动让路）…`;
-    } else if (cs && cs.coveredEndFloor > 0) {
-      const chCount = (cs.l1?.length || 0) + (cs.l2?.length || 0);
-      statusBox.textContent = `已整理 1–${cs.coveredEndFloor} 楼（共 ${cs.totalFloors || cs.coveredEndFloor} 楼 · ${chCount} 卷/章）`;
-    } else {
-      const minTurns = (currentConfig.keepRecentTurns || 10) + (currentConfig.chunkTurns || 8);
-      statusBox.textContent = `当前为短篇阶段（满 ${minTurns} 轮自动开始后台整理，目前原汁原味不裁剪）。`;
-    }
+    const statusView = buildLedgerStatusView(data, target);
+    statusBox.textContent = statusView.statusText;
+    catchupBtn.textContent = statusView.catchupButtonText || "立即追平前文";
+    catchupBtn.classList.toggle("nora-ledger-hidden", !statusView.showCatchupButton);
+    skipHistoryBtn.textContent = statusView.skipHistoryButtonText;
+    skipHistoryBtn.classList.toggle("nora-ledger-hidden", !statusView.showSkipHistoryButton);
+    catchupRow.classList.toggle("nora-ledger-hidden", !statusView.showCatchupButton && !statusView.showSkipHistoryButton);
 
+    sceneTitle.textContent = formatLedgerSceneTitle(cs?.coveredEndFloor);
     const ledger = cs?.ledger || { scene_brief: "", facts: [], open_threads: [], resolved_threads: [] };
     if (ledger.scene_brief) {
       sceneText.textContent = ledger.scene_brief;
@@ -763,6 +1119,42 @@ function mountBrowserUi() {
     void saveConfigPatch({ model: modelPatch });
   });
 
+  catchupBtn.addEventListener("click", async () => {
+    const target = resolveActiveChatTarget(defaultGetContext());
+    if (!target) return;
+    statusBox.textContent = "已提交追平请求，正在后台串行追赶剩余前文章节…";
+    try {
+      await globalThis.fetch(`${LEDGER_BASE}/catchup`, {
+        method: "POST",
+        headers: LEDGER_HEADERS,
+        credentials: "same-origin",
+        cache: "no-store",
+        body: JSON.stringify({ characterId: target.characterId, chatId: target.chatId }),
+      });
+      await refreshPanel();
+    } catch {
+      statusBox.textContent = "追平请求提交失败，请稍后重试。";
+    }
+  });
+
+  skipHistoryBtn.addEventListener("click", async () => {
+    const target = resolveActiveChatTarget(defaultGetContext());
+    if (!target) return;
+    statusBox.textContent = "正在记录跳过旧历史偏移（0 模型消耗）…";
+    try {
+      await globalThis.fetch(`${LEDGER_BASE}/skip-history`, {
+        method: "POST",
+        headers: LEDGER_HEADERS,
+        credentials: "same-origin",
+        cache: "no-store",
+        body: JSON.stringify({ characterId: target.characterId, chatId: target.chatId }),
+      });
+      await refreshPanel();
+    } catch {
+      statusBox.textContent = "跳过旧历史失败，请稍后重试。";
+    }
+  });
+
   rebuildBtn.addEventListener("click", async () => {
     const target = resolveActiveChatTarget(defaultGetContext());
     if (!target) return;
@@ -795,16 +1187,14 @@ function mountBrowserUi() {
     const wandLabel = el("span", "", "诺拉剧情账本");
     wandItem.append(wandIcon, wandLabel);
     wandItem.addEventListener("click", () => {
-      const extBtn = document.getElementById("extensions-settings-button");
-      const extDrawer = document.getElementById("extensions-settings-block");
-      if (extBtn && extDrawer && !extDrawer.classList.contains("openDrawer")) {
-        extBtn.click();
-      }
-      if (!body.style.display || body.style.display === "none") {
-        header.click();
-      }
-      root.scrollIntoView({ behavior: "smooth", block: "nearest" });
-      void refreshPanel();
+      openLedgerPanelFromWand({
+        doc: document,
+        root,
+        header,
+        body,
+        icon,
+        onRefresh: () => { void refreshPanel(); },
+      });
     });
     wandMenu.append(wandItem);
   }

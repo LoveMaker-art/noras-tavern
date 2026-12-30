@@ -117,6 +117,11 @@
   flex-wrap: wrap;
 }
 
+#nora-story-ledger-settings .nora-ledger-catchup-actions {
+  margin-top: 4px;
+  margin-bottom: 6px;
+}
+
 #nora-story-ledger-settings .nora-ledger-empty {
   font-size: 0.84em;
   opacity: 0.7;

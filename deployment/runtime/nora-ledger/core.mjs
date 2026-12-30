@@ -13,7 +13,10 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { cleanMessageText } from "./cleaner.mjs";
+import {
+  cleanChapterFloorsForSummary,
+  loadSafePromptOnlyRegexScripts,
+} from "./cleaner.mjs";
 import {
   LEDGER_LIMITS,
   buildMemoryPromptBlock,
@@ -33,6 +36,7 @@ import {
   createLedgerStore,
   normalizeCharacterKey,
   normalizeChatKey,
+  readStChatJsonlReadOnly,
   readStChatJsonlStreamReadOnly,
   redactSensitiveText,
 } from "./store.mjs";
@@ -40,6 +44,7 @@ import {
 const DEFAULT_COOLDOWN_MS = 2500;
 const SLOW_MAIN_MODEL_THRESHOLD_MS = 25_000;
 const MAX_CONSECUTIVE_MODERATION_SKIPS = 3;
+const MAX_INLINE_STATS_ENTRIES = 64;
 
 export const L1_SYSTEM_PROMPT = [
   "<ledger_archivist_protocol>",
@@ -48,10 +53,11 @@ export const L1_SYSTEM_PROMPT = [
   "3. 中性功能化转写规则：遇到露骨感官、生理细节或血腥暴力描写时，将其转化为中性、非露骨的状态与关系演进摘要——仅记录涉及人物、关系/处境/因果状态发生了何种实质变化及遗留伏笔，做到零露骨细节、零说教拒答、零漏记关键状态转折。",
   "</ledger_archivist_protocol>",
   "请仅依据 <story_transcript> 与上一检查点账本更新章节摘要与单套极简账本，严禁编造未发生事件，严禁输出任何数值/属性/好感度面板或 HTML。",
+  "若角色发言末尾残留候选行动选项或剧情分支菜单，请一律忽略未选分支，仅记录角色与玩家实际发生和选定的行动。",
   "请严格只按以下扁平 XML 分节标签输出（标签内无需转义双引号，列表项每行以 `- ` 开头，无内容时标签内留空）：",
   "<title><=20字章节标题</title>",
   "<summary><=350字章节梗概</summary>",
-  "<scene_brief><=120字当前场景简述</scene_brief>",
+  "<scene_brief><=120字本章收束场景简述</scene_brief>",
   "<facts>",
   "- <=120字关键既定事实（最多16条）",
   "</facts>",
@@ -233,12 +239,17 @@ export function createStoryLedgerEngine({
   now = () => Date.now(),
   getActiveGenerationCount = () => 0,
   llmTimeoutMs = undefined,
+  retryBaseDelayMs = undefined,
 } = {}) {
   const store = createLedgerStore({ stateRoot });
-  const inFlightRuns = new Map();
+  // Global single-concurrency worker queue (maxGlobalConcurrency = 1, LIFO latest-active priority)
+  let activeWorker = null;
+  const pendingQueue = [];
   const keyEpochs = new Map();
   const pendingCooldownTimers = new Map();
+  const lastInlineChatStats = new Map();
   const csrfCache = new Map();
+  let queueResumeTimer = null;
   let lastForegroundEndMs = 0;
   let closed = false;
 
@@ -264,11 +275,146 @@ export function createStoryLedgerEngine({
     }
   }
 
+  function clearQueueResumeTimer() {
+    if (queueResumeTimer) {
+      clearTimeout(queueResumeTimer);
+      queueResumeTimer = null;
+    }
+  }
+
   function clearAllPendingTimers() {
+    clearQueueResumeTimer();
     for (const t of pendingCooldownTimers.values()) {
       clearTimeout(t);
     }
     pendingCooldownTimers.clear();
+  }
+
+  function recordInlineChatStats(key, messages) {
+    if (!Array.isArray(messages) || messages.length === 0) return;
+    const turns = segmentChatIntoTurns(messages);
+    if (lastInlineChatStats.has(key)) lastInlineChatStats.delete(key);
+    lastInlineChatStats.set(key, {
+      totalFloors: messages.length,
+      totalTurns: turns.length,
+      turnStartFloors: turns.map((t) => t.startFloor),
+    });
+    while (lastInlineChatStats.size > MAX_INLINE_STATS_ENTRIES) {
+      const oldest = lastInlineChatStats.keys().next().value;
+      if (oldest === undefined) break;
+      lastInlineChatStats.delete(oldest);
+    }
+  }
+
+  function isKeyQueued(key) {
+    return pendingQueue.some((entry) => entry.key === key);
+  }
+
+  function removeQueuedKey(key, resolvePayload = null) {
+    const idx = pendingQueue.findIndex((entry) => entry.key === key);
+    if (idx < 0) return null;
+    const [removed] = pendingQueue.splice(idx, 1);
+    if (resolvePayload && Array.isArray(removed.resolvers)) {
+      for (const resolve of removed.resolvers) {
+        try {
+          resolve(resolvePayload);
+        } catch {
+          // ignore
+        }
+      }
+      removed.resolvers.length = 0;
+    }
+    return removed;
+  }
+
+  function computePendingCatchupFromTurns(turnStartFloors, keepRecentTurns, chunkTurns, floorCutoff) {
+    const totalTurns = turnStartFloors.length;
+    const protectedTurnStartIndex = totalTurns - keepRecentTurns;
+    if (protectedTurnStartIndex <= 0) return 0;
+    let eligible = 0;
+    for (let i = 0; i < protectedTurnStartIndex; i += 1) {
+      if (turnStartFloors[i] > floorCutoff) eligible += 1;
+    }
+    return Math.floor(eligible / chunkTurns);
+  }
+
+  function computeProgressMetrics(config, characterId, chatId, chatState) {
+    const minTriggerTurns = config.keepRecentTurns + config.chunkTurns;
+    const coveredEndFloor = Number(chatState?.coveredEndFloor || 0);
+    const historyFloorOffset = Number.isInteger(chatState?.historyFloorOffset) && chatState.historyFloorOffset > 0
+      ? chatState.historyFloorOffset
+      : 0;
+    const floorCutoff = Math.max(coveredEndFloor, historyFloorOffset);
+    const digestFloors = Array.isArray(chatState?.floorDigests) ? chatState.floorDigests.length : 0;
+
+    if (characterId && chatId) {
+      const diskMessages = readStChatJsonlReadOnly(dataRoot, characterId, chatId);
+      if (Array.isArray(diskMessages) && diskMessages.length > 0 && (digestFloors === 0 || diskMessages.length >= coveredEndFloor)) {
+        const turns = segmentChatIntoTurns(diskMessages);
+        const turnStartFloors = turns.map((t) => t.startFloor);
+        return {
+          totalFloors: Math.max(diskMessages.length, digestFloors),
+          totalTurns: turns.length,
+          minTriggerTurns,
+          pendingCatchupChunks: computePendingCatchupFromTurns(turnStartFloors, config.keepRecentTurns, config.chunkTurns, floorCutoff),
+          historyFloorOffset,
+        };
+      }
+      try {
+        const inlineStats = lastInlineChatStats.get(lockKeyFor(characterId, chatId));
+        if (inlineStats && (digestFloors === 0 || inlineStats.totalFloors >= coveredEndFloor)) {
+          return {
+            totalFloors: Math.max(inlineStats.totalFloors, digestFloors),
+            totalTurns: inlineStats.totalTurns,
+            minTriggerTurns,
+            pendingCatchupChunks: computePendingCatchupFromTurns(
+              inlineStats.turnStartFloors,
+              config.keepRecentTurns,
+              config.chunkTurns,
+              floorCutoff,
+            ),
+            historyFloorOffset,
+          };
+        }
+      } catch {
+        // ignore invalid key
+      }
+    }
+
+    const totalFloors = digestFloors;
+    const totalTurns = Math.floor(Math.max(0, totalFloors - 1) / 2);
+    const coveredTurnsApprox = Math.floor(floorCutoff / 2);
+    const eligibleTurnsApprox = Math.max(0, totalTurns - config.keepRecentTurns - coveredTurnsApprox);
+    const pendingCatchupChunks = Math.floor(eligibleTurnsApprox / config.chunkTurns);
+    return {
+      totalFloors,
+      totalTurns,
+      minTriggerTurns,
+      pendingCatchupChunks,
+      historyFloorOffset,
+    };
+  }
+
+  function computeLedgerPhase({
+    enabled,
+    inFlight,
+    queued,
+    moderationPaused,
+    lastError,
+    pendingCatchupChunks,
+    totalTurns,
+    minTriggerTurns,
+    hasSummaries,
+    historyFloorOffset,
+  }) {
+    if (!enabled) return "disabled";
+    if (inFlight) return "in_flight";
+    if (queued) return "queued";
+    if (moderationPaused) return "paused";
+    if (lastError) return "error";
+    if (pendingCatchupChunks > 0) return "pending_catchup";
+    if (totalTurns < minTriggerTurns && !hasSummaries && historyFloorOffset === 0) return "short_chat";
+    return "ready";
   }
 
   function checkForegroundStatus() {
@@ -287,16 +433,16 @@ export function createStoryLedgerEngine({
 
   /**
    * Called synchronously by st-edge-proxy the instant a foreground generation enters.
-   * Aborts all in-flight background ledger LLM calls in <1ms and cancels cooldown timers.
+   * Aborts the active background ledger LLM worker in <1ms, cancels timers, and pauses queue dequeue.
    */
   function preemptForForegroundGeneration() {
     clearAllPendingTimers();
     const err = new Error("Preempted by foreground generation");
     err.name = "AbortError";
     err.code = "LEDGER_PREEMPTED";
-    for (const run of inFlightRuns.values()) {
+    if (activeWorker) {
       try {
-        run.controller.abort(err);
+        activeWorker.controller.abort(err);
       } catch {
         // ignore abort listener errors
       }
@@ -306,10 +452,25 @@ export function createStoryLedgerEngine({
   function markForegroundGenerationEnd() {
     if (Number(getActiveGenerationCount?.() || 0) === 0) {
       lastForegroundEndMs = now();
+      if (!closed && pendingQueue.length > 0 && !activeWorker) {
+        const fg = checkForegroundStatus();
+        if (!fg.busy) {
+          pumpQueue();
+        } else if (fg.reason === "foreground_cooldown") {
+          clearQueueResumeTimer();
+          queueResumeTimer = setTimeout(() => {
+            queueResumeTimer = null;
+            if (!closed && !checkForegroundStatus().busy) {
+              pumpQueue();
+            }
+          }, fg.remainingCooldownMs);
+          if (typeof queueResumeTimer.unref === "function") queueResumeTimer.unref();
+        }
+      }
     }
   }
 
-  function loadOrInheritState(characterId, chatId, digests) {
+  function loadOrInheritState(characterId, chatId, digests, { readOnly = false } = {}) {
     let state = store.readChatLedger(characterId, chatId);
     let dirty = false;
 
@@ -333,7 +494,7 @@ export function createStoryLedgerEngine({
       }
     }
 
-    if (dirty) {
+    if (dirty && !readOnly) {
       state = store.writeChatLedger(characterId, chatId, state);
     }
     return { state, dirty };
@@ -344,7 +505,7 @@ export function createStoryLedgerEngine({
     return readStChatJsonlStreamReadOnly(dataRoot, characterId, chatId);
   }
 
-  function finishGetContext(config, characterId, chatId, resolvedChat, floorDigests) {
+  function finishGetContext(config, characterId, chatId, resolvedChat, floorDigests, { readOnly = false } = {}) {
     const digests = Array.isArray(floorDigests) && floorDigests.length > 0
       ? floorDigests
       : (Array.isArray(resolvedChat) ? computeFloorDigests(resolvedChat) : []);
@@ -359,7 +520,7 @@ export function createStoryLedgerEngine({
       };
     }
 
-    const { state } = loadOrInheritState(characterId, chatId, digests);
+    const { state } = loadOrInheritState(characterId, chatId, digests, { readOnly });
     const effectiveCutEndFloor = computeEffectiveCutEndFloor(resolvedChat, state, config.keepRecentTurns);
     if (effectiveCutEndFloor <= 0) {
       return {
@@ -393,8 +554,10 @@ export function createStoryLedgerEngine({
       }
       promptState = {
         ...state,
+        coveredEndFloor: latestFit.endFloor,
         l2: l2Fit,
         l1: l1Candidates,
+        archivedL1: state.archivedL1.filter((n) => n.endFloor <= effectiveCutEndFloor),
         ledger: latestFit.ledgerSnapshot || state.ledger,
       };
     }
@@ -433,7 +596,7 @@ export function createStoryLedgerEngine({
     };
   }
 
-  function getContext({ characterId, chatId, chat = null, floorDigests = null }) {
+  function getContext({ characterId, chatId, chat = null, floorDigests = null, readOnly = false }) {
     const config = store.readConfig();
     if (!store.isCharacterEnabled(config, characterId)) {
       return {
@@ -447,15 +610,15 @@ export function createStoryLedgerEngine({
 
     if (Array.isArray(chat) || Array.isArray(floorDigests)) {
       const resolvedChat = Array.isArray(chat) ? chat : null;
-      return finishGetContext(config, characterId, chatId, resolvedChat, floorDigests);
+      return finishGetContext(config, characterId, chatId, resolvedChat, floorDigests, { readOnly: readOnly === true });
     }
 
     return resolveChatMessagesAsync(characterId, chatId, null).then((resolvedChat) =>
-      finishGetContext(config, characterId, chatId, resolvedChat, null),
+      finishGetContext(config, characterId, chatId, resolvedChat, null, { readOnly: readOnly === true }),
     );
   }
 
-  function updateLatencyMeta(state, target, latencyMs) {
+  function updateLatencyMeta(state, target, latencyMs, { resetModerationStreak = true } = {}) {
     const prev = isRecord(state.modelMeta) ? state.modelMeta : {};
     const prevCalls = Number(prev.totalCalls) || 0;
     const prevAvg = Number(prev.avgLatencyMs) || 0;
@@ -474,11 +637,11 @@ export function createStoryLedgerEngine({
       lastError: null,
       lastCompressedAt: new Date().toISOString(),
       slowMainModelHint: target.mode === "follow_main" && avgLatencyMs >= SLOW_MAIN_MODEL_THRESHOLD_MS,
-      consecutiveModerationSkips: 0,
+      consecutiveModerationSkips: resetModerationStreak ? 0 : (Number(prev.consecutiveModerationSkips) || 0),
       skippedModerationCount: countSkippedModerationNodes(state),
-      moderationPaused: false,
-      pauseReason: null,
-      moderationPausedModelSig: null,
+      moderationPaused: resetModerationStreak ? false : prev.moderationPaused === true,
+      pauseReason: resetModerationStreak ? null : (prev.pauseReason ?? null),
+      moderationPausedModelSig: resetModerationStreak ? null : (prev.moderationPausedModelSig ?? null),
     };
   }
 
@@ -504,46 +667,45 @@ export function createStoryLedgerEngine({
     return (
       err?.code === "LEDGER_REBUILD_ABORTED"
       || err?.code === "LEDGER_PREEMPTED"
+      || err?.code === "LEDGER_REV_CONFLICT"
       || err?.name === "AbortError"
     );
   }
 
-  function compressChatNow({ characterId, chatId, chat = null }) {
-    if (closed) {
-      return Promise.resolve({ ok: false, skipped: true, reason: "engine_closed", compressedChunks: 0, mergedL2Count: 0 });
-    }
-
-    const config = store.readConfig();
-    if (!store.isCharacterEnabled(config, characterId)) {
-      return Promise.resolve({ ok: true, skipped: true, reason: "disabled", compressedChunks: 0, mergedL2Count: 0 });
-    }
-
-    const fg = checkForegroundStatus();
-    if (fg.busy) {
-      return Promise.resolve({ ok: true, skipped: true, reason: fg.reason, compressedChunks: 0, mergedL2Count: 0 });
-    }
-
-    if (Array.isArray(chat) && chat.length === 0) {
-      return Promise.resolve({ ok: true, skipped: true, reason: "empty_chat", compressedChunks: 0, mergedL2Count: 0 });
-    }
-
-    const key = lockKeyFor(characterId, chatId);
-    if (inFlightRuns.has(key)) {
-      return Promise.resolve({ ok: true, skipped: true, reason: "in_flight", compressedChunks: 0, mergedL2Count: 0 });
-    }
-
+  function startWorker(job) {
+    const { key, characterId, chatId, chat = null, epoch: myEpoch } = job;
     const controller = new AbortController();
-    const myEpoch = getEpoch(key);
-    const runEntry = { controller, promise: null, epoch: myEpoch };
-    inFlightRuns.set(key, runEntry);
+    const workerEntry = {
+      key,
+      characterId,
+      chatId,
+      controller,
+      epoch: myEpoch,
+      drainAll: Boolean(job.drainAll),
+      maxChunks: job.drainAll ? Infinity : (Number.isFinite(Number(job.maxChunks)) ? Math.max(1, Math.floor(Number(job.maxChunks))) : Infinity),
+      promise: null,
+      resolvers: Array.isArray(job.resolvers) ? job.resolvers : [],
+    };
+    activeWorker = workerEntry;
 
     const isStaleOrAborted = () => closed || controller.signal.aborted || getEpoch(key) !== myEpoch;
+    const effectiveMaxChunks = () => (workerEntry.drainAll ? Infinity : workerEntry.maxChunks);
 
     const runPromise = (async () => {
       let compressedChunks = 0;
       let mergedL2Count = 0;
+      let expectedRev = null;
 
       try {
+        if (isStaleOrAborted() || checkForegroundStatus().busy) {
+          return { ok: true, aborted: true, compressedChunks: 0, mergedL2Count: 0 };
+        }
+
+        const config = store.readConfig();
+        if (!store.isCharacterEnabled(config, characterId)) {
+          return { ok: true, skipped: true, reason: "disabled", compressedChunks: 0, mergedL2Count: 0 };
+        }
+
         const messages = await resolveChatMessagesAsync(characterId, chatId, chat);
         if (isStaleOrAborted()) {
           return { ok: true, aborted: true, compressedChunks: 0, mergedL2Count: 0 };
@@ -552,10 +714,34 @@ export function createStoryLedgerEngine({
           return { ok: true, skipped: true, reason: "empty_chat", compressedChunks: 0, mergedL2Count: 0 };
         }
 
+        recordInlineChatStats(key, messages);
+
         const digests = computeFloorDigests(messages);
         const { state } = loadOrInheritState(characterId, chatId, digests);
+        expectedRev = Number.isInteger(state.rev) && state.rev >= 0 ? state.rev : 0;
+
+        const writeStateCas = () => {
+          if (isStaleOrAborted()) {
+            const err = new Error("Stale ledger worker aborted before write");
+            err.code = "LEDGER_REBUILD_ABORTED";
+            throw err;
+          }
+          const written = store.writeChatLedger(characterId, chatId, state, { expectedRev });
+          expectedRev = written.rev;
+          state.rev = written.rev;
+          return written;
+        };
+
         const turns = segmentChatIntoTurns(messages);
+        const turnStartFloors = turns.map((t) => t.startFloor);
         const protectedTurnStartIndex = turns.length - config.keepRecentTurns;
+
+        const calcRemainingPending = () => computePendingCatchupFromTurns(
+          turnStartFloors,
+          config.keepRecentTurns,
+          config.chunkTurns,
+          Math.max(Number(state.coveredEndFloor || 0), Number(state.historyFloorOffset || 0)),
+        );
 
         let target = null;
         let modelSignature = null;
@@ -577,6 +763,7 @@ export function createStoryLedgerEngine({
               compressedChunks: 0,
               mergedL2Count: 0,
               coveredEndFloor: state.coveredEndFloor,
+              pendingCatchupChunks: calcRemainingPending(),
             };
           }
           // Model, profile, URL, or API key changed -> auto-resume and reset consecutive skip counter
@@ -588,19 +775,34 @@ export function createStoryLedgerEngine({
             consecutiveModerationSkips: 0,
             skippedModerationCount: countSkippedModerationNodes(state),
           };
-          store.writeChatLedger(characterId, chatId, state);
+          writeStateCas();
         }
 
         if (protectedTurnStartIndex <= 0) {
-          return { ok: true, skipped: false, compressedChunks: 0, mergedL2Count: 0, coveredEndFloor: state.coveredEndFloor };
+          return {
+            ok: true,
+            skipped: false,
+            compressedChunks: 0,
+            mergedL2Count: 0,
+            coveredEndFloor: state.coveredEndFloor,
+            pendingCatchupChunks: 0,
+          };
         }
 
+        const floorCutoff = Math.max(Number(state.coveredEndFloor || 0), Number(state.historyFloorOffset || 0));
         const eligibleTurns = turns.filter(
-          (t) => t.turnIndex < protectedTurnStartIndex && t.startFloor > state.coveredEndFloor,
+          (t) => t.turnIndex < protectedTurnStartIndex && t.startFloor > floorCutoff,
         );
 
         if (eligibleTurns.length < config.chunkTurns && state.l1.length < config.l2MergeChunks) {
-          return { ok: true, skipped: false, compressedChunks: 0, mergedL2Count: 0, coveredEndFloor: state.coveredEndFloor };
+          return {
+            ok: true,
+            skipped: false,
+            compressedChunks: 0,
+            mergedL2Count: 0,
+            coveredEndFloor: state.coveredEndFloor,
+            pendingCatchupChunks: calcRemainingPending(),
+          };
         }
 
         if (!target) {
@@ -622,30 +824,46 @@ export function createStoryLedgerEngine({
           stUpstreamUrl,
           csrfCache,
           ...(llmTimeoutMs !== undefined ? { timeoutMs: llmTimeoutMs } : {}),
+          ...(retryBaseDelayMs !== undefined ? { retryBaseDelayMs } : {}),
         });
 
-        // Process eligible chunks sequentially (8 turns each by default), checking abort/epoch between chunks
+        // Load safe static `promptOnly: true` ST regex scripts once per compression run
+        const promptOnlyRegexScripts = eligibleTurns.length >= config.chunkTurns
+          ? loadSafePromptOnlyRegexScripts(dataRoot, characterId)
+          : [];
+
+        // Process eligible chunks sequentially (8 turns each by default), bounded by effectiveMaxChunks()
         let cursor = 0;
-        while (eligibleTurns.length - cursor >= config.chunkTurns) {
+        while (eligibleTurns.length - cursor >= config.chunkTurns && compressedChunks < effectiveMaxChunks()) {
           if (isStaleOrAborted() || checkForegroundStatus().busy) {
-            return { ok: true, aborted: true, compressedChunks, mergedL2Count, coveredEndFloor: state.coveredEndFloor };
+            return {
+              ok: true,
+              aborted: true,
+              compressedChunks,
+              mergedL2Count,
+              coveredEndFloor: state.coveredEndFloor,
+              pendingCatchupChunks: calcRemainingPending(),
+            };
           }
 
           const chunk = eligibleTurns.slice(cursor, cursor + config.chunkTurns);
           const startFloor = chunk[0].startFloor;
           const endFloor = chunk[chunk.length - 1].endFloor;
-          const floorEntries = [];
+          const rawChunkFloors = [];
           for (let f = startFloor; f <= endFloor; f += 1) {
             const msg = messages[f];
             if (!msg || typeof msg !== "object" || msg.is_system) continue;
-            const cleaned = cleanMessageText(typeof msg.mes === "string" ? msg.mes : "");
-            if (!cleaned) continue;
-            const isUser = Boolean(msg.is_user);
-            const speaker = typeof msg.name === "string" && msg.name.trim()
-              ? msg.name.trim()
-              : (isUser ? "玩家" : "角色");
-            floorEntries.push({ floor: f, isUser, speaker, text: cleaned });
+            rawChunkFloors.push({
+              floor: f,
+              is_user: Boolean(msg.is_user),
+              is_system: false,
+              name: typeof msg.name === "string" ? msg.name : "",
+              mes: typeof msg.mes === "string" ? msg.mes : "",
+            });
           }
+          const floorEntries = cleanChapterFloorsForSummary(rawChunkFloors, {
+            promptOnlyRegexScripts,
+          });
 
           const chapterIndex = Number(state.nextL1Seq) || (state.l1.length + state.archivedL1.length + 1);
           const prevLedger = normalizeAndConvergeLedger(state.ledger);
@@ -663,7 +881,7 @@ export function createStoryLedgerEngine({
             }
             if (firstErr?.code === "LEDGER_AUTH_OR_QUOTA") {
               const safeError = persistPauseMeta(state, target, modelSignature, "auth_or_quota", firstErr);
-              store.writeChatLedger(characterId, chatId, state);
+              writeStateCas();
               return {
                 ok: false,
                 paused: true,
@@ -672,6 +890,7 @@ export function createStoryLedgerEngine({
                 compressedChunks,
                 mergedL2Count,
                 coveredEndFloor: state.coveredEndFloor,
+                pendingCatchupChunks: calcRemainingPending(),
               };
             }
             if (firstErr?.code === "LEDGER_SOFT_REFUSED" || firstErr?.code === "LEDGER_CONTENT_FILTERED") {
@@ -699,7 +918,7 @@ export function createStoryLedgerEngine({
                 }
                 if (retryErr?.code === "LEDGER_AUTH_OR_QUOTA") {
                   const safeError = persistPauseMeta(state, target, modelSignature, "auth_or_quota", retryErr);
-                  store.writeChatLedger(characterId, chatId, state);
+                  writeStateCas();
                   return {
                     ok: false,
                     paused: true,
@@ -708,6 +927,7 @@ export function createStoryLedgerEngine({
                     compressedChunks,
                     mergedL2Count,
                     coveredEndFloor: state.coveredEndFloor,
+                    pendingCatchupChunks: calcRemainingPending(),
                   };
                 }
                 if (retryErr?.code === "LEDGER_SOFT_REFUSED" || retryErr?.code === "LEDGER_CONTENT_FILTERED") {
@@ -765,7 +985,7 @@ export function createStoryLedgerEngine({
               lastError: safeError,
               lastErrorAt: new Date().toISOString(),
             };
-            store.writeChatLedger(characterId, chatId, state);
+            writeStateCas();
 
             compressedChunks += 1;
             cursor += config.chunkTurns;
@@ -779,6 +999,7 @@ export function createStoryLedgerEngine({
                 compressedChunks,
                 mergedL2Count,
                 coveredEndFloor: state.coveredEndFloor,
+                pendingCatchupChunks: calcRemainingPending(),
               };
             }
             continue;
@@ -805,7 +1026,7 @@ export function createStoryLedgerEngine({
           state.coveredEndFloor = endFloor;
           state.ledger = nextLedger;
           updateLatencyMeta(state, target, latencyMs);
-          store.writeChatLedger(characterId, chatId, state);
+          writeStateCas();
 
           compressedChunks += 1;
           cursor += config.chunkTurns;
@@ -815,7 +1036,14 @@ export function createStoryLedgerEngine({
         // even if a previous run was preempted right after writing the 6th L1 node.
         while (state.l1.length >= config.l2MergeChunks) {
           if (isStaleOrAborted() || checkForegroundStatus().busy) {
-            return { ok: true, aborted: true, compressedChunks, mergedL2Count, coveredEndFloor: state.coveredEndFloor };
+            return {
+              ok: true,
+              aborted: true,
+              compressedChunks,
+              mergedL2Count,
+              coveredEndFloor: state.coveredEndFloor,
+              pendingCatchupChunks: calcRemainingPending(),
+            };
           }
           const batch = state.l1.slice(0, config.l2MergeChunks);
           const volumeIndex = Number(state.nextL2Seq) || (state.l2.length + 1);
@@ -834,7 +1062,7 @@ export function createStoryLedgerEngine({
             }
             if (firstL2Err?.code === "LEDGER_AUTH_OR_QUOTA") {
               const safeError = persistPauseMeta(state, target, modelSignature, "auth_or_quota", firstL2Err);
-              store.writeChatLedger(characterId, chatId, state);
+              writeStateCas();
               return {
                 ok: false,
                 paused: true,
@@ -843,6 +1071,7 @@ export function createStoryLedgerEngine({
                 compressedChunks,
                 mergedL2Count,
                 coveredEndFloor: state.coveredEndFloor,
+                pendingCatchupChunks: calcRemainingPending(),
               };
             }
             if (firstL2Err?.code === "LEDGER_SOFT_REFUSED" || firstL2Err?.code === "LEDGER_CONTENT_FILTERED") {
@@ -860,7 +1089,7 @@ export function createStoryLedgerEngine({
                 }
                 if (retryL2Err?.code === "LEDGER_AUTH_OR_QUOTA") {
                   const safeError = persistPauseMeta(state, target, modelSignature, "auth_or_quota", retryL2Err);
-                  store.writeChatLedger(characterId, chatId, state);
+                  writeStateCas();
                   return {
                     ok: false,
                     paused: true,
@@ -869,6 +1098,7 @@ export function createStoryLedgerEngine({
                     compressedChunks,
                     mergedL2Count,
                     coveredEndFloor: state.coveredEndFloor,
+                    pendingCatchupChunks: calcRemainingPending(),
                   };
                 }
                 if (retryL2Err?.code === "LEDGER_SOFT_REFUSED" || retryL2Err?.code === "LEDGER_CONTENT_FILTERED") {
@@ -919,7 +1149,7 @@ export function createStoryLedgerEngine({
           state.archivedL1 = [...state.archivedL1, ...batch].slice(-LEDGER_LIMITS.maxArchivedL1);
           state.l1 = state.l1.slice(config.l2MergeChunks);
           if (!degradedLocal && l2Res) {
-            updateLatencyMeta(state, target, l2Res.latencyMs);
+            updateLatencyMeta(state, target, l2Res.latencyMs, { resetModerationStreak: false });
           } else {
             state.modelMeta = {
               ...(isRecord(state.modelMeta) ? state.modelMeta : {}),
@@ -930,12 +1160,22 @@ export function createStoryLedgerEngine({
               lastCompressedAt: new Date().toISOString(),
             };
           }
-          store.writeChatLedger(characterId, chatId, state);
+          writeStateCas();
           mergedL2Count += 1;
         }
 
-        return { ok: true, skipped: false, compressedChunks, mergedL2Count, coveredEndFloor: state.coveredEndFloor };
+        return {
+          ok: true,
+          skipped: false,
+          compressedChunks,
+          mergedL2Count,
+          coveredEndFloor: state.coveredEndFloor,
+          pendingCatchupChunks: calcRemainingPending(),
+        };
       } catch (err) {
+        if (err?.code === "LEDGER_REV_CONFLICT") {
+          return { ok: true, aborted: true, reason: "rev_conflict", compressedChunks, mergedL2Count };
+        }
         if (
           err?.code === "LEDGER_REBUILD_ABORTED"
           || err?.code === "LEDGER_PREEMPTED"
@@ -949,37 +1189,174 @@ export function createStoryLedgerEngine({
         try {
           if (!isStaleOrAborted()) {
             const existing = store.readChatLedger(characterId, chatId) || createEmptyChatLedgerState({ characterId, chatId });
-            existing.modelMeta = {
-              ...(isRecord(existing.modelMeta) ? existing.modelMeta : {}),
-              lastError: safeError.slice(0, 320),
-              lastErrorAt: new Date().toISOString(),
-            };
-            store.writeChatLedger(characterId, chatId, existing);
+            if (expectedRev === null || existing.rev === expectedRev) {
+              existing.modelMeta = {
+                ...(isRecord(existing.modelMeta) ? existing.modelMeta : {}),
+                lastError: safeError.slice(0, 320),
+                lastErrorAt: new Date().toISOString(),
+              };
+              store.writeChatLedger(characterId, chatId, existing, expectedRev !== null ? { expectedRev } : {});
+            }
           }
         } catch {
-          // never throw on telemetry/error persistence
+          // never throw on telemetry/error persistence or rev conflict
         }
         return { ok: false, error: safeError, compressedChunks, mergedL2Count };
       } finally {
-        if (inFlightRuns.get(key)?.controller === controller) {
-          inFlightRuns.delete(key);
+        if (activeWorker?.controller === controller) {
+          activeWorker = null;
         }
       }
     })();
 
-    runEntry.promise = runPromise;
-    return runPromise;
+    const settledPromise = runPromise.then((res) => {
+      for (const resolve of workerEntry.resolvers) {
+        try {
+          resolve(res);
+        } catch {
+          // ignore
+        }
+      }
+      workerEntry.resolvers.length = 0;
+      pumpQueue();
+      return res;
+    });
+
+    workerEntry.promise = settledPromise;
+    return workerEntry;
   }
 
-  function finishNotify(characterId, chatId, inlineChat, messages, deferIfCooldown) {
+  function pumpQueue() {
+    if (closed || activeWorker || pendingQueue.length === 0) return;
+    if (checkForegroundStatus().busy) return;
+    while (pendingQueue.length > 0) {
+      const nextJob = pendingQueue.pop(); // LIFO: latest active archive first
+      if (getEpoch(nextJob.key) !== nextJob.epoch) {
+        for (const resolve of nextJob.resolvers || []) {
+          try {
+            resolve({ ok: true, aborted: true, compressedChunks: 0, mergedL2Count: 0 });
+          } catch {
+            // ignore
+          }
+        }
+        continue;
+      }
+      startWorker(nextJob);
+      return;
+    }
+  }
+
+  function enqueueOrStartJob({
+    characterId,
+    chatId,
+    chat = null,
+    maxChunks = Infinity,
+    drainAll = true,
+    waitResult = false,
+    forceEpoch = null,
+  }) {
+    const key = lockKeyFor(characterId, chatId);
+    const myEpoch = forceEpoch !== null ? forceEpoch : getEpoch(key);
+
+    if (activeWorker && activeWorker.key === key && activeWorker.epoch === myEpoch && !activeWorker.controller.signal.aborted) {
+      if (drainAll) {
+        activeWorker.drainAll = true;
+        activeWorker.maxChunks = Infinity;
+      }
+      if (waitResult) {
+        return Promise.resolve({ ok: true, skipped: true, reason: "in_flight", compressedChunks: 0, mergedL2Count: 0 });
+      }
+      return { ok: true, action: "in_flight", ...(drainAll ? { upgraded: true } : {}) };
+    }
+
+    if (activeWorker) {
+      const existing = removeQueuedKey(key);
+      const mergedDrainAll = Boolean(existing?.drainAll) || Boolean(drainAll);
+      const mergedMaxChunks = mergedDrainAll
+        ? Infinity
+        : Math.max(Number(existing?.maxChunks || 0), Number(maxChunks || 1));
+      const mergedEntry = {
+        key,
+        characterId,
+        chatId,
+        chat: Array.isArray(chat) ? chat : (existing?.chat ?? null),
+        drainAll: mergedDrainAll,
+        maxChunks: mergedMaxChunks,
+        epoch: myEpoch,
+        resolvers: existing ? existing.resolvers : [],
+      };
+      pendingQueue.push(mergedEntry);
+      if (waitResult) {
+        return new Promise((resolve) => {
+          mergedEntry.resolvers.push(resolve);
+        });
+      }
+      return { ok: true, action: "queued" };
+    }
+
+    const worker = startWorker({
+      key,
+      characterId,
+      chatId,
+      chat,
+      drainAll: Boolean(drainAll),
+      maxChunks: drainAll ? Infinity : maxChunks,
+      epoch: myEpoch,
+      resolvers: [],
+    });
+    if (waitResult) {
+      return worker.promise;
+    }
+    return { ok: true, action: "started" };
+  }
+
+  function compressChatNow({ characterId, chatId, chat = null, maxChunks = Infinity, drainAll = undefined }) {
+    if (closed) {
+      return Promise.resolve({ ok: false, skipped: true, reason: "engine_closed", compressedChunks: 0, mergedL2Count: 0 });
+    }
+
+    const config = store.readConfig();
+    if (!store.isCharacterEnabled(config, characterId)) {
+      return Promise.resolve({ ok: true, skipped: true, reason: "disabled", compressedChunks: 0, mergedL2Count: 0 });
+    }
+
+    const fg = checkForegroundStatus();
+    if (fg.busy) {
+      return Promise.resolve({ ok: true, skipped: true, reason: fg.reason, compressedChunks: 0, mergedL2Count: 0 });
+    }
+
+    if (Array.isArray(chat) && chat.length === 0) {
+      return Promise.resolve({ ok: true, skipped: true, reason: "empty_chat", compressedChunks: 0, mergedL2Count: 0 });
+    }
+
+    const effectiveDrainAll = drainAll !== undefined ? Boolean(drainAll) : !Number.isFinite(Number(maxChunks));
+    return enqueueOrStartJob({
+      characterId,
+      chatId,
+      chat,
+      maxChunks: effectiveDrainAll ? Infinity : maxChunks,
+      drainAll: effectiveDrainAll,
+      waitResult: true,
+    });
+  }
+
+  function finishNotifyOrCatchup(characterId, chatId, inlineChat, messages, deferIfCooldown, { drainAll }) {
     if (closed) return { ok: false, action: "closed" };
+    const config = store.readConfig();
+    const key = lockKeyFor(characterId, chatId);
     if (Array.isArray(messages) && messages.length > 0) {
+      recordInlineChatStats(key, messages);
       loadOrInheritState(characterId, chatId, computeFloorDigests(messages));
     }
 
-    const key = lockKeyFor(characterId, chatId);
-    if (inFlightRuns.has(key)) {
-      return { ok: true, action: "in_flight" };
+    const effectiveMaxChunks = drainAll ? Infinity : config.autoMaxChunksPerRun;
+
+    if (activeWorker && activeWorker.key === key && !activeWorker.controller.signal.aborted) {
+      if (drainAll) {
+        activeWorker.drainAll = true;
+        activeWorker.maxChunks = Infinity;
+      }
+      return { ok: true, action: "in_flight", ...(drainAll ? { upgraded: true } : {}) };
     }
 
     const fg = checkForegroundStatus();
@@ -989,7 +1366,14 @@ export function createStoryLedgerEngine({
         const timer = setTimeout(() => {
           pendingCooldownTimers.delete(key);
           if (!closed && !checkForegroundStatus().busy) {
-            void compressChatNow({ characterId, chatId, chat: inlineChat });
+            enqueueOrStartJob({
+              characterId,
+              chatId,
+              chat: inlineChat,
+              maxChunks: effectiveMaxChunks,
+              drainAll,
+              waitResult: false,
+            });
           }
         }, fg.remainingCooldownMs);
         if (typeof timer.unref === "function") timer.unref();
@@ -999,11 +1383,95 @@ export function createStoryLedgerEngine({
       return { ok: true, action: "deferred", reason: fg.reason };
     }
 
-    void compressChatNow({ characterId, chatId, chat: Array.isArray(inlineChat) ? inlineChat : messages });
-    return { ok: true, action: "started" };
+    return enqueueOrStartJob({
+      characterId,
+      chatId,
+      chat: Array.isArray(inlineChat) ? inlineChat : messages,
+      maxChunks: effectiveMaxChunks,
+      drainAll,
+      waitResult: false,
+    });
   }
 
-  function notify({ characterId, chatId, chat = null, deferIfCooldown = true }) {
+  function reconcileOnlyWithDigests(characterId, chatId, digests) {
+    const existing = store.readChatLedger(characterId, chatId);
+    if (!existing) {
+      return {
+        ok: true,
+        action: "reconciled",
+        rolledBack: false,
+        droppedL1Count: 0,
+        droppedL2Count: 0,
+        coveredEndFloor: 0,
+      };
+    }
+    const rb = reconcileForestWithDigests(existing, digests);
+    const written = store.writeChatLedger(characterId, chatId, existing);
+    return {
+      ok: true,
+      action: "reconciled",
+      rolledBack: rb.rolledBack,
+      droppedL1Count: rb.droppedL1Count,
+      droppedL2Count: rb.droppedL2Count,
+      coveredEndFloor: written.coveredEndFloor || 0,
+      rev: written.rev,
+    };
+  }
+
+  function notify({
+    characterId,
+    chatId,
+    chat = null,
+    floorDigests = null,
+    reconcileOnly = false,
+    deferIfCooldown = true,
+  }) {
+    if (closed) return { ok: false, action: "closed" };
+    if (reconcileOnly === true) {
+      const key = lockKeyFor(characterId, chatId);
+      bumpEpoch(key);
+      clearPendingTimer(key);
+      removeQueuedKey(key, { ok: true, aborted: true, compressedChunks: 0, mergedL2Count: 0 });
+      if (activeWorker && activeWorker.key === key) {
+        const abortErr = new Error("Aborted by ledger reconcileOnly notify");
+        abortErr.name = "AbortError";
+        abortErr.code = "LEDGER_REBUILD_ABORTED";
+        try {
+          activeWorker.controller.abort(abortErr);
+        } catch {
+          // ignore abort listener errors
+        }
+      }
+      if (Array.isArray(floorDigests)) {
+        lastInlineChatStats.delete(key);
+        return reconcileOnlyWithDigests(characterId, chatId, floorDigests.map((d) => String(d ?? "")));
+      }
+      if (Array.isArray(chat)) {
+        if (chat.length > 0) recordInlineChatStats(key, chat);
+        else lastInlineChatStats.delete(key);
+        return reconcileOnlyWithDigests(characterId, chatId, computeFloorDigests(chat));
+      }
+      return resolveChatMessagesAsync(characterId, chatId, null).then((messages) => {
+        const digests = Array.isArray(messages) ? computeFloorDigests(messages) : [];
+        return reconcileOnlyWithDigests(characterId, chatId, digests);
+      });
+    }
+
+    const config = store.readConfig();
+    if (!store.isCharacterEnabled(config, characterId)) {
+      return { ok: true, action: "disabled" };
+    }
+
+    if (Array.isArray(chat)) {
+      return finishNotifyOrCatchup(characterId, chatId, chat, chat, deferIfCooldown, { drainAll: false });
+    }
+
+    return resolveChatMessagesAsync(characterId, chatId, null).then((messages) =>
+      finishNotifyOrCatchup(characterId, chatId, null, messages, deferIfCooldown, { drainAll: false }),
+    );
+  }
+
+  function catchup({ characterId, chatId, chat = null, deferIfCooldown = true }) {
     if (closed) return { ok: false, action: "closed" };
     const config = store.readConfig();
     if (!store.isCharacterEnabled(config, characterId)) {
@@ -1011,20 +1479,98 @@ export function createStoryLedgerEngine({
     }
 
     if (Array.isArray(chat)) {
-      return finishNotify(characterId, chatId, chat, chat, deferIfCooldown);
+      return finishNotifyOrCatchup(characterId, chatId, chat, chat, deferIfCooldown, { drainAll: true });
     }
 
     return resolveChatMessagesAsync(characterId, chatId, null).then((messages) =>
-      finishNotify(characterId, chatId, null, messages, deferIfCooldown),
+      finishNotifyOrCatchup(characterId, chatId, null, messages, deferIfCooldown, { drainAll: true }),
     );
   }
 
-  function finishRebuild(key, myEpoch, prev, characterId, chatId, inlineChat, messages) {
+  function finishSkipHistory(key, myEpoch, characterId, chatId, messages) {
+    if (closed || getEpoch(key) !== myEpoch) {
+      return { ok: true, action: "superseded" };
+    }
+    if (!Array.isArray(messages) || messages.length === 0) {
+      return { ok: true, skipped: true, reason: "empty_chat", historyFloorOffset: 0, coveredEndFloor: 0, pendingCatchupChunks: 0 };
+    }
+
+    recordInlineChatStats(key, messages);
+    const config = store.readConfig();
+    const digests = computeFloorDigests(messages);
+    const { state } = loadOrInheritState(characterId, chatId, digests);
+    const turns = segmentChatIntoTurns(messages);
+    const protectedTurnStartIndex = turns.length - config.keepRecentTurns;
+
+    if (protectedTurnStartIndex <= 0) {
+      return {
+        ok: true,
+        skipped: true,
+        reason: "short_chat",
+        historyFloorOffset: state.historyFloorOffset || 0,
+        coveredEndFloor: state.coveredEndFloor || 0,
+        totalFloors: digests.length,
+        totalTurns: turns.length,
+        pendingCatchupChunks: 0,
+      };
+    }
+
+    const protectedStartFloor = turns[protectedTurnStartIndex].startFloor;
+    const nextOffset = Math.max(Number(state.historyFloorOffset || 0), Math.max(0, protectedStartFloor - 1));
+    state.historyFloorOffset = nextOffset;
+    state.floorDigests = digests;
+    if (isRecord(state.modelMeta)) {
+      state.modelMeta = { ...state.modelMeta, lastError: null };
+    }
+    const written = store.writeChatLedger(characterId, chatId, state);
+
+    return {
+      ok: true,
+      action: "skipped_history",
+      historyFloorOffset: written.historyFloorOffset,
+      coveredEndFloor: written.coveredEndFloor || 0,
+      rev: written.rev,
+      totalFloors: digests.length,
+      totalTurns: turns.length,
+      pendingCatchupChunks: 0,
+    };
+  }
+
+  function skipHistory({ characterId, chatId, chat = null }) {
+    if (closed) return { ok: false, action: "closed" };
+    const key = lockKeyFor(characterId, chatId);
+    const myEpoch = bumpEpoch(key);
+    clearPendingTimer(key);
+    removeQueuedKey(key, { ok: true, aborted: true, compressedChunks: 0, mergedL2Count: 0 });
+
+    if (activeWorker && activeWorker.key === key) {
+      const abortErr = new Error("Aborted by ledger skip_history");
+      abortErr.name = "AbortError";
+      abortErr.code = "LEDGER_REBUILD_ABORTED";
+      try {
+        activeWorker.controller.abort(abortErr);
+      } catch {
+        // ignore abort listener errors
+      }
+    }
+
+    if (Array.isArray(chat)) {
+      return finishSkipHistory(key, myEpoch, characterId, chatId, chat);
+    }
+
+    return resolveChatMessagesAsync(characterId, chatId, null).then((messages) =>
+      finishSkipHistory(key, myEpoch, characterId, chatId, messages),
+    );
+  }
+
+  function finishRebuild(key, myEpoch, prevSameKey, characterId, chatId, inlineChat, messages) {
     if (closed || getEpoch(key) !== myEpoch) {
       return { ok: true, action: "superseded" };
     }
     const fresh = createEmptyChatLedgerState({ characterId, chatId });
+    fresh.historyFloorOffset = 0;
     if (Array.isArray(messages) && messages.length > 0) {
+      recordInlineChatStats(key, messages);
       fresh.floorDigests = computeFloorDigests(messages);
     }
     store.writeChatLedger(characterId, chatId, fresh);
@@ -1034,16 +1580,19 @@ export function createStoryLedgerEngine({
       return { ok: true, action: "reset_deferred", reason: fg.reason };
     }
     const nextChat = Array.isArray(inlineChat) ? inlineChat : messages;
-    if (prev) {
-      void prev.promise.finally(() => {
-        if (!closed && getEpoch(key) === myEpoch && !checkForegroundStatus().busy) {
-          void compressChatNow({ characterId, chatId, chat: nextChat });
-        }
-      });
-    } else {
-      void compressChatNow({ characterId, chatId, chat: nextChat });
+    const queuedResult = enqueueOrStartJob({
+      characterId,
+      chatId,
+      chat: nextChat,
+      maxChunks: Infinity,
+      drainAll: true,
+      waitResult: false,
+      forceEpoch: myEpoch,
+    });
+    if (prevSameKey && queuedResult.action === "queued") {
+      return { ok: true, action: "started" };
     }
-    return { ok: true, action: "started" };
+    return queuedResult;
   }
 
   function rebuild({ characterId, chatId, chat = null }) {
@@ -1051,25 +1600,26 @@ export function createStoryLedgerEngine({
     const key = lockKeyFor(characterId, chatId);
     const myEpoch = bumpEpoch(key);
     clearPendingTimer(key);
+    removeQueuedKey(key, { ok: true, aborted: true, compressedChunks: 0, mergedL2Count: 0 });
 
-    const prev = inFlightRuns.get(key);
-    if (prev) {
+    const prevSameKey = Boolean(activeWorker && activeWorker.key === key);
+    if (prevSameKey) {
       const abortErr = new Error("Aborted by ledger rebuild");
       abortErr.name = "AbortError";
       abortErr.code = "LEDGER_REBUILD_ABORTED";
       try {
-        prev.controller.abort(abortErr);
+        activeWorker.controller.abort(abortErr);
       } catch {
         // ignore abort listener errors
       }
     }
 
     if (Array.isArray(chat)) {
-      return finishRebuild(key, myEpoch, prev, characterId, chatId, chat, chat);
+      return finishRebuild(key, myEpoch, prevSameKey, characterId, chatId, chat, chat);
     }
 
     return resolveChatMessagesAsync(characterId, chatId, null).then((messages) =>
-      finishRebuild(key, myEpoch, prev, characterId, chatId, null, messages),
+      finishRebuild(key, myEpoch, prevSameKey, characterId, chatId, null, messages),
     );
   }
 
@@ -1080,24 +1630,57 @@ export function createStoryLedgerEngine({
     if (characterId && chatId) {
       chatState = store.readChatLedger(characterId, chatId);
     }
+
+    const enabled = store.isCharacterEnabled(config, characterId);
+    const targetKey = characterId && chatId ? lockKeyFor(characterId, chatId) : null;
+    const inFlight = targetKey ? Boolean(activeWorker && activeWorker.key === targetKey) : Boolean(activeWorker);
+    const queued = targetKey ? isKeyQueued(targetKey) : pendingQueue.length > 0;
+    const metrics = computeProgressMetrics(config, characterId, chatId, chatState);
+
+    const rawMeta = chatState && isRecord(chatState.modelMeta) ? chatState.modelMeta : {};
+    const countedSkips = chatState ? countSkippedModerationNodes(chatState) : 0;
+    const skippedModerationCount = countedSkips > 0
+      ? countedSkips
+      : (typeof rawMeta.skippedModerationCount === "number" && Number.isFinite(rawMeta.skippedModerationCount)
+        ? Math.max(0, Math.floor(rawMeta.skippedModerationCount))
+        : 0);
+    const moderationPaused = rawMeta.moderationPaused === true;
+    const pauseReason = rawMeta.pauseReason === "moderation" || rawMeta.pauseReason === "auth_or_quota"
+      ? rawMeta.pauseReason
+      : null;
+    const lastError = typeof rawMeta.lastError === "string" && rawMeta.lastError.trim() ? rawMeta.lastError : null;
+    const hasSummaries = Boolean(
+      chatState
+      && ((Array.isArray(chatState.l1) && chatState.l1.length > 0)
+        || (Array.isArray(chatState.l2) && chatState.l2.length > 0)),
+    );
+
+    const phase = computeLedgerPhase({
+      enabled,
+      inFlight,
+      queued,
+      moderationPaused,
+      lastError,
+      pendingCatchupChunks: metrics.pendingCatchupChunks,
+      totalTurns: metrics.totalTurns,
+      minTriggerTurns: metrics.minTriggerTurns,
+      hasSummaries,
+      historyFloorOffset: metrics.historyFloorOffset,
+    });
+
     let normalizedChatState = null;
     if (chatState) {
-      const rawMeta = isRecord(chatState.modelMeta) ? chatState.modelMeta : {};
-      const countedSkips = countSkippedModerationNodes(chatState);
-      const skippedModerationCount = countedSkips > 0
-        ? countedSkips
-        : (typeof rawMeta.skippedModerationCount === "number" && Number.isFinite(rawMeta.skippedModerationCount)
-          ? Math.max(0, Math.floor(rawMeta.skippedModerationCount))
-          : 0);
-      const moderationPaused = rawMeta.moderationPaused === true;
-      const pauseReason = rawMeta.pauseReason === "moderation" || rawMeta.pauseReason === "auth_or_quota"
-        ? rawMeta.pauseReason
-        : null;
       normalizedChatState = {
+        rev: Number.isInteger(chatState.rev) && chatState.rev >= 0 ? chatState.rev : 0,
         characterId: chatState.characterId,
         chatId: chatState.chatId,
+        phase,
         coveredEndFloor: chatState.coveredEndFloor || 0,
-        totalFloors: Array.isArray(chatState.floorDigests) ? chatState.floorDigests.length : 0,
+        historyFloorOffset: metrics.historyFloorOffset,
+        totalFloors: metrics.totalFloors,
+        totalTurns: metrics.totalTurns,
+        minTriggerTurns: metrics.minTriggerTurns,
+        pendingCatchupChunks: metrics.pendingCatchupChunks,
         l2: Array.isArray(chatState.l2) ? chatState.l2 : [],
         l1: Array.isArray(chatState.l1) ? chatState.l1 : [],
         ledger: normalizeAndConvergeLedger(chatState.ledger),
@@ -1119,7 +1702,14 @@ export function createStoryLedgerEngine({
     return {
       ok: true,
       config,
-      inFlight: characterId && chatId ? inFlightRuns.has(lockKeyFor(characterId, chatId)) : inFlightRuns.size > 0,
+      inFlight,
+      queued,
+      phase,
+      totalFloors: metrics.totalFloors,
+      totalTurns: metrics.totalTurns,
+      minTriggerTurns: metrics.minTriggerTurns,
+      pendingCatchupChunks: metrics.pendingCatchupChunks,
+      historyFloorOffset: metrics.historyFloorOffset,
       nativeSummarizeConflict: nativeSummarize.conflict,
       nativeSummarizeConflictDetail: nativeSummarize.detail,
       chatState: normalizedChatState,
@@ -1173,11 +1763,21 @@ export function createStoryLedgerEngine({
     const err = new Error("Ledger engine shutdown");
     err.name = "AbortError";
     err.code = "LEDGER_PREEMPTED";
-    for (const run of inFlightRuns.values()) {
+    if (activeWorker) {
       try {
-        run.controller.abort(err);
+        activeWorker.controller.abort(err);
       } catch {
         // ignore
+      }
+    }
+    while (pendingQueue.length > 0) {
+      const entry = pendingQueue.pop();
+      for (const resolve of entry.resolvers || []) {
+        try {
+          resolve({ ok: true, aborted: true, compressedChunks: 0, mergedL2Count: 0 });
+        } catch {
+          // ignore
+        }
       }
     }
   }
@@ -1186,6 +1786,8 @@ export function createStoryLedgerEngine({
     store,
     getContext,
     notify,
+    catchup,
+    skipHistory,
     compressChatNow,
     rebuild,
     getState,

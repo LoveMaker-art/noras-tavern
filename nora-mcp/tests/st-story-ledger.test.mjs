@@ -74,6 +74,14 @@ function makeStubStServer(initialSettings, characters = []) {
       res.end(JSON.stringify({ ok: true, action: 'started' }));
       return;
     }
+    if (req.url === '/__nora_edge/ledger/catchup') {
+      res.end(JSON.stringify({ ok: true, action: 'started' }));
+      return;
+    }
+    if (req.url === '/__nora_edge/ledger/skip-history') {
+      res.end(JSON.stringify({ ok: true, action: 'skipped_history' }));
+      return;
+    }
     res.statusCode = 404;
     res.end(JSON.stringify({ error: 'not found' }));
   });
@@ -977,4 +985,222 @@ test('st.ledger.read and st.play.snapshot pass through skippedModerationCount, m
   assert.equal(snapRes.data.ledgerSummary.skippedModerationCount, 2);
   assert.equal(snapRes.data.ledgerSummary.moderationPaused, true);
   assert.equal(snapRes.data.ledgerSummary.pauseReason, 'moderation');
+});
+
+test('US-001 st.ledger.read / st.play.snapshot expose phase/pendingCatchupChunks/historyFloorOffset and st.ledger.manage supports catchup & skip_history', async (t) => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'st-mcp-ledger-us001-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+
+  const characters = [
+    {
+      avatar: 'Linlang.png',
+      name: '琳琅',
+      description: '旧宗门剑修',
+      first_mes: '开场白',
+      data: { name: '琳琅', first_mes: '开场白', extensions: {} },
+    },
+  ];
+  const settings = {
+    main_api: 'openai',
+    oai_settings: { chat_completion_source: 'custom', custom_url: 'https://api.example.com/v1', custom_model: 'fast-model' },
+    extension_settings: { disabledExtensions: [] },
+  };
+  // 65 floors (1 greeting + 32 turns) unorganized old chat with NO <chat>.json yet
+  const chatLines = [
+    { user_name: '主角', character_name: '琳琅', chat_metadata: {} },
+    { name: '琳琅', is_user: false, mes: '序章开场' },
+  ];
+  for (let i = 1; i <= 32; i += 1) {
+    chatLines.push({ name: '主角', is_user: true, mes: `第${i}轮提问` });
+    chatLines.push({ name: '琳琅', is_user: false, mes: `第${i}轮回应` });
+  }
+
+  const fx = await seedFixture(root, { settings, characters, chatLines });
+  const stub = makeStubStServer(settings, characters);
+  await new Promise((r) => stub.server.listen(0, '127.0.0.1', r));
+  t.after(() => stub.server.close());
+  const port = stub.server.address().port;
+  await fs.writeFile(fx.configPath, `port: ${port}\ndataRoot: ${JSON.stringify(fx.dataRoot)}\nlisten: false\n`);
+
+  // 1. Read-only mode: read & play.snapshot report pending_catchup (NOT short_chat!), and deny catchup / skip_history
+  const roClient = new Client({ name: 'ledger-us001-ro', version: '1.0.0' });
+  await roClient.connect(new StdioClientTransport({
+    command: process.execPath,
+    args: [path.join(mcpRoot, 'dist', 'server.js')],
+    env: {
+      PATH: process.env.PATH || '',
+      ST_MCP_MODE: 'read-only',
+      ST_MCP_STATE_ROOT: root,
+      ST_MCP_ST_ROOT: fx.stRoot,
+      ST_MCP_NATIVE_DATA_ROOT: fx.dataRoot,
+      ST_MCP_USER_DATA_ROOT: fx.userDataRoot,
+      ST_MCP_CONFIG_PATH: fx.configPath,
+      ST_MCP_BASE_URL: `http://127.0.0.1:${port}`,
+      ST_MCP_LOG_DIRS: fx.logsDir,
+    },
+    stderr: 'pipe',
+  }));
+  t.after(() => roClient.close().catch(() => {}));
+
+  const callRo = async (name, args = {}) => {
+    const res = await roClient.callTool({ name, arguments: args });
+    return { isError: res.isError === true, data: JSON.parse(res.content[0].text) };
+  };
+
+  const readUnorg = await callRo('st.ledger.read', {});
+  assert.equal(readUnorg.isError, false, JSON.stringify(readUnorg.data));
+  assert.equal(readUnorg.data.phase, 'pending_catchup');
+  assert.equal(readUnorg.data.totalFloors, 65);
+  assert.equal(readUnorg.data.totalTurns, 32);
+  assert.equal(readUnorg.data.minTriggerTurns, 18);
+  assert.equal(readUnorg.data.pendingCatchupChunks, 2);
+  assert.equal(readUnorg.data.historyFloorOffset, 0);
+
+  const snapUnorg = await callRo('st.play.snapshot', {});
+  assert.equal(snapUnorg.isError, false, JSON.stringify(snapUnorg.data));
+  assert.equal(snapUnorg.data.ledgerSummary.phase, 'pending_catchup');
+  assert.equal(snapUnorg.data.ledgerSummary.totalFloors, 65);
+  assert.equal(snapUnorg.data.ledgerSummary.totalTurns, 32);
+  assert.equal(snapUnorg.data.ledgerSummary.minTriggerTurns, 18);
+  assert.equal(snapUnorg.data.ledgerSummary.pendingCatchupChunks, 2);
+  assert.equal(snapUnorg.data.ledgerSummary.historyFloorOffset, 0);
+
+  const roCatchup = await callRo('st.ledger.manage', { action: 'catchup' });
+  assert.equal(roCatchup.isError, true);
+  assert.equal(roCatchup.data.code, 'NORA_READ_ONLY_DENIED');
+
+  const roSkip = await callRo('st.ledger.manage', { action: 'skip_history' });
+  assert.equal(roSkip.isError, true);
+  assert.equal(roSkip.data.code, 'NORA_READ_ONLY_DENIED');
+
+  // 2. Operator mode: catchup notifies edge, skip_history captures snapshot + writes offset/rev + bumps reload-rev + notifies edge
+  const opClient = new Client({ name: 'ledger-us001-op', version: '1.0.0' });
+  await opClient.connect(new StdioClientTransport({
+    command: process.execPath,
+    args: [path.join(mcpRoot, 'dist', 'server.js')],
+    env: {
+      PATH: process.env.PATH || '',
+      ST_MCP_MODE: 'operator',
+      ST_MCP_STATE_ROOT: root,
+      ST_MCP_ST_ROOT: fx.stRoot,
+      ST_MCP_NATIVE_DATA_ROOT: fx.dataRoot,
+      ST_MCP_USER_DATA_ROOT: fx.userDataRoot,
+      ST_MCP_CONFIG_PATH: fx.configPath,
+      ST_MCP_BASE_URL: `http://127.0.0.1:${port}`,
+      ST_MCP_LOG_DIRS: fx.logsDir,
+    },
+    stderr: 'pipe',
+  }));
+  t.after(() => opClient.close().catch(() => {}));
+
+  const callOp = async (name, args = {}) => {
+    const res = await opClient.callTool({ name, arguments: args });
+    return { isError: res.isError === true, data: JSON.parse(res.content[0].text) };
+  };
+
+  const catchupRes = await callOp('st.ledger.manage', {
+    action: 'catchup',
+    characterAvatar: 'Linlang.png',
+    chatFile: 'main-story.jsonl',
+  });
+  assert.equal(catchupRes.isError, false, JSON.stringify(catchupRes.data));
+  assert.equal(catchupRes.data.ok, true);
+  assert.equal(catchupRes.data.action, 'catchup');
+  assert.equal(catchupRes.data.edgeTriggered, true);
+  assert.ok(stub.requests.some((r) => r.url === '/__nora_edge/ledger/catchup'));
+
+  const skipRes = await callOp('st.ledger.manage', {
+    action: 'skip_history',
+    characterAvatar: 'Linlang.png',
+    chatFile: 'main-story.jsonl',
+  });
+  assert.equal(skipRes.isError, false, JSON.stringify(skipRes.data));
+  assert.equal(skipRes.data.ok, true);
+  assert.equal(skipRes.data.action, 'skip_history');
+  assert.equal(skipRes.data.historyFloorOffset, 44);
+  assert.equal(skipRes.data.edgeTriggered, true);
+  assert.equal(skipRes.data.reloadRequired, true);
+  assert.ok(skipRes.data.preEditSnapshot?.path);
+  assert.ok(stub.requests.some((r) => r.url === '/__nora_edge/ledger/skip-history'));
+
+  // Verify reload-rev bumped and disk <chat>.json persisted historyFloorOffset & rev >= 1
+  const revData = JSON.parse(await fs.readFile(path.join(fx.logsDir, 'mcp-reload-rev.json'), 'utf8'));
+  assert.equal(revData.tool, 'st.ledger.manage');
+  const savedDisk = JSON.parse(await fs.readFile(path.join(fx.ledgerRoot, 'Linlang.png', 'main-story.json'), 'utf8'));
+  assert.equal(savedDisk.historyFloorOffset, 44);
+  assert.equal(savedDisk.rev, 1);
+
+  // After skip_history, st.ledger.read reports pendingCatchupChunks = 0 and phase = 'ready'
+  const readAfterSkip = await callOp('st.ledger.read', {});
+  assert.equal(readAfterSkip.data.historyFloorOffset, 44);
+  assert.equal(readAfterSkip.data.pendingCatchupChunks, 0);
+  assert.equal(readAfterSkip.data.phase, 'ready');
+
+  // rebuild resets historyFloorOffset = 0 and bumps rev to 2
+  const rebuildRes = await callOp('st.ledger.manage', {
+    action: 'rebuild',
+    characterAvatar: 'Linlang.png',
+    chatFile: 'main-story.jsonl',
+  });
+  assert.equal(rebuildRes.isError, false, JSON.stringify(rebuildRes.data));
+  const savedAfterRebuild = JSON.parse(await fs.readFile(path.join(fx.ledgerRoot, 'Linlang.png', 'main-story.json'), 'utf8'));
+  assert.equal(savedAfterRebuild.historyFloorOffset, 0);
+  assert.equal(savedAfterRebuild.rev, 2);
+});
+
+test('rework: ledger-plane MAX_CHAT_JSONL_BYTES (256MB) guard skips oversized chat.jsonl without reading into RAM', async (t) => {
+  const ledgerPlane = await import(path.join(mcpRoot, 'dist', 'st', 'ledger-plane.js'));
+  assert.equal(ledgerPlane.MAX_CHAT_JSONL_BYTES, 256 * 1024 * 1024, 'ledger-plane must export MAX_CHAT_JSONL_BYTES = 256MB');
+
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'st-mcp-ledger-maxbytes-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+
+  const characters = [
+    {
+      avatar: 'Huge.png',
+      name: '巨档测试',
+      description: '测试',
+      first_mes: '开场白',
+      data: { name: '巨档测试', first_mes: '开场白', extensions: {} },
+    },
+  ];
+  const settings = {
+    main_api: 'openai',
+    oai_settings: { chat_completion_source: 'custom', custom_url: 'https://api.example.com/v1', custom_model: 'fast-model' },
+    extension_settings: { disabledExtensions: [] },
+  };
+  const fx = await seedFixture(root, { settings, characters });
+
+  // Create a 256MB + 1B sparse file (0 real disk blocks allocated)
+  const hugeDir = path.join(fx.userDataRoot, 'chats', 'Huge');
+  await fs.mkdir(hugeDir, { recursive: true });
+  const hugeChatPath = path.join(hugeDir, 'huge-story.jsonl');
+  await fs.writeFile(hugeChatPath, `${JSON.stringify({ user_name: '主角', character_name: '巨档测试' })}\n${JSON.stringify({ name: '巨档测试', is_user: false, mes: '序章' })}\n`);
+  await fs.truncate(hugeChatPath, 256 * 1024 * 1024 + 1);
+
+  const stat = await fs.lstat(hugeChatPath);
+  assert.equal(stat.size, 256 * 1024 * 1024 + 1);
+
+  const httpStub = {
+    async post(endpoint) {
+      if (endpoint === '/api/characters/all') return characters;
+      if (endpoint === '/api/characters/chats') return [{ file_name: 'huge-story.jsonl', last_mes: '2026-12-30' }];
+      return {};
+    },
+  };
+  const cfg = {
+    mode: 'read-only',
+    stateRoot: root,
+    userDataRoot: fx.userDataRoot,
+    baseUrl: 'http://127.0.0.1:8000',
+  };
+
+  // Must NOT throw RangeError/ERR_STRING_TOO_LONG or OOM; skips oversized jsonl cleanly and returns totalFloors = 0
+  const plane = new ledgerPlane.StLedgerPlane(cfg, httpStub);
+  const result = await plane.readLedger({
+    characterAvatar: 'Huge.png',
+    chatFile: 'huge-story.jsonl',
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.totalFloors, 0, 'Oversized >256MB chat.jsonl must be skipped by size guard');
 });
