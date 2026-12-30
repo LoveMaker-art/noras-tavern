@@ -21,6 +21,8 @@ export {
 export {
   CHAT_COMPLETION_SOURCE_CONFIG,
   extractJsonFromModelResponse,
+  extractStreamDeltaText,
+  extractStructuredFromModelResponse,
   invokeModelJson,
   resolveModelTarget,
   upgradeClawlingHttpUrl,
@@ -37,6 +39,7 @@ export {
   normalizeChatKey,
   normalizeLedgerConfig,
   readStChatJsonlReadOnly,
+  readStChatJsonlStreamReadOnly,
   redactSensitiveText,
   sanitizeSafeSegment,
 } from "./store.mjs";

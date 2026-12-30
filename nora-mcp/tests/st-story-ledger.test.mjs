@@ -835,4 +835,44 @@ test('US-003 JS-Slash-Runner 4.13.2 worldbook-bound tavern_helper scripts auto-a
   // Global user-disabled switches remain untouched throughout all 3 flows
   assert.equal(settings.extension_settings.tavern_helper.render.enabled, false);
   assert.equal(settings.extension_settings.tavern_helper.script.enabled.global, false);
+
+  // 4. MCP stdio st.snapshot.manage(action='list_pre_edit', domain='ledger') passes Zod schema and snapshots whitelist
+  const snapLedgerRes = await call('st.snapshot.manage', {
+    action: 'list_pre_edit',
+    domain: 'ledger',
+  });
+  assert.equal(snapLedgerRes.isError, false, JSON.stringify(snapLedgerRes.data));
+  assert.equal(snapLedgerRes.data.ok, true);
+  assert.equal(snapLedgerRes.data.action, 'list_pre_edit');
+});
+
+test('st.snapshot.manage list_pre_edit accepts domain="ledger" without throwing NORA_SNAPSHOT_INVALID', async (t) => {
+  const { capturePreEditSnapshot, manageSnapshots } = await import(path.join(mcpRoot, 'dist', 'st', 'snapshots.js'));
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'st-mcp-ledger-snap-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const userDataRoot = path.join(root, 'vanilla-st', 'default-user');
+  await fs.mkdir(userDataRoot, { recursive: true });
+
+  await capturePreEditSnapshot({
+    stateRoot: root,
+    domain: 'ledger',
+    targetKey: 'config',
+    operation: 'st.ledger.manage:set_enabled',
+    state: { enabled: true },
+  });
+
+  const httpMock = {
+    async post() {
+      throw new Error('list_pre_edit must not call ST HTTP');
+    },
+  };
+  const listed = await manageSnapshots(
+    { stateRoot: root, userDataRoot },
+    httpMock,
+    { action: 'list_pre_edit', domain: 'ledger' },
+  );
+  assert.equal(listed.ok, true);
+  assert.equal(listed.readOnly, true);
+  assert.equal(listed.count, 1);
+  assert.equal(listed.snapshots[0].domain, 'ledger');
 });

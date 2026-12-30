@@ -2291,6 +2291,7 @@ export function createEdgeProxyServer({
       resolvedLedgerEngine = createStoryLedgerEngine({
         stateRoot: resolvedStateRoot,
         dataRoot,
+        stUpstreamUrl: `http://${upstreamHost}:${upstreamPort}`,
         getActiveGenerationCount: () => activeGenerations.size,
         ...(ledgerOptions && typeof ledgerOptions === "object" ? ledgerOptions : {}),
       });
@@ -3045,7 +3046,7 @@ export function createEdgeProxyServer({
         const characterId = parsed.searchParams.get("characterId") || null;
         const chatId = parsed.searchParams.get("chatId") || null;
         try {
-          sendLedgerJson(res, 200, resolvedLedgerEngine.getState({ characterId, chatId }), isHead);
+          sendLedgerJson(res, 200, await resolvedLedgerEngine.getState({ characterId, chatId }), isHead);
         } catch (err) {
           const status = err?.code === "LEDGER_UNSAFE_PATH" || err?.code === "LEDGER_SYMLINK_FORBIDDEN" ? 400 : 500;
           sendLedgerJson(res, status, { ok: false, error: err?.code || "LEDGER_ERROR" }, isHead);
@@ -3094,7 +3095,7 @@ export function createEdgeProxyServer({
 
     try {
       if (action === "context") {
-        const result = resolvedLedgerEngine.getContext({
+        const result = await resolvedLedgerEngine.getContext({
           characterId: body.characterId,
           chatId: body.chatId,
           chat: Array.isArray(body.chat) ? body.chat : null,
@@ -3104,7 +3105,7 @@ export function createEdgeProxyServer({
         return;
       }
       if (action === "notify") {
-        const result = resolvedLedgerEngine.notify({
+        const result = await resolvedLedgerEngine.notify({
           characterId: body.characterId,
           chatId: body.chatId,
           chat: Array.isArray(body.chat) ? body.chat : null,
@@ -3118,7 +3119,7 @@ export function createEdgeProxyServer({
         return;
       }
       if (action === "rebuild") {
-        const result = resolvedLedgerEngine.rebuild({
+        const result = await resolvedLedgerEngine.rebuild({
           characterId: body.characterId,
           chatId: body.chatId,
           chat: Array.isArray(body.chat) ? body.chat : null,

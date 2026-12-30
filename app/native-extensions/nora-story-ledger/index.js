@@ -276,7 +276,11 @@ export function createLedgerInterceptor({
 } = {}) {
   return async function noraStoryLedgerInterceptor(coreChat, _contextSize, _abort, type, dryRun = false) {
     const ctx = getContext();
-    if (dryRun === true || type === "quiet") {
+    if (dryRun === true) {
+      return;
+    }
+    if (type === "quiet") {
+      clearLedgerExtensionPrompt(ctx);
       return;
     }
     if (!Array.isArray(coreChat) || coreChat.length === 0) {
@@ -378,6 +382,19 @@ export function registerLedgerEvents({
         onRefresh();
       }
     });
+  }
+
+  for (const clearKey of [
+    "CHAT_COMPLETION_SETTINGS_READY",
+    "TEXT_COMPLETION_SETTINGS_READY",
+    "GENERATION_STOPPED",
+  ]) {
+    const ev = eventTypes[clearKey];
+    if (ev) {
+      eventSource.on(ev, () => {
+        clearLedgerExtensionPrompt(getContext());
+      });
+    }
   }
 
   for (const key of ["GENERATION_ENDED", "MESSAGE_RECEIVED", "MESSAGE_EDITED", "MESSAGE_DELETED", "MESSAGE_SWIPED"]) {

@@ -31,7 +31,7 @@ import {
   createLedgerStore,
   normalizeCharacterKey,
   normalizeChatKey,
-  readStChatJsonlReadOnly,
+  readStChatJsonlStreamReadOnly,
   redactSensitiveText,
 } from "./store.mjs";
 
@@ -40,14 +40,26 @@ const SLOW_MAIN_MODEL_THRESHOLD_MS = 25_000;
 
 const L1_SYSTEM_PROMPT = [
   "你是长篇互动叙事的客观剧情书记员。只依据给出的剧情片段更新章节摘要与单套极简账本，严禁编造未发生事件，严禁输出任何数值/属性/好感度面板或 HTML。",
-  "请严格只输出一个合法 JSON 对象，字段如下：",
-  '{"title":"<=20字章节标题","summary":"<=350字章节梗概","ledger":{"scene_brief":"<=120字当前场景简述","facts":["<=120字关键既定事实，最多16条"],"open_threads":["<=100字未解伏笔或悬念，最多12条"],"resolved_threads":["<=100字近期已收束线索，最多6条"]}}',
+  "请严格只按以下扁平 XML 分节标签输出（标签内无需转义双引号，列表项每行以 `- ` 开头，无内容时标签内留空）：",
+  "<title><=20字章节标题</title>",
+  "<summary><=350字章节梗概</summary>",
+  "<scene_brief><=120字当前场景简述</scene_brief>",
+  "<facts>",
+  "- <=120字关键既定事实（最多16条）",
+  "</facts>",
+  "<open_threads>",
+  "- <=100字未解伏笔或悬念（最多12条）",
+  "</open_threads>",
+  "<resolved_threads>",
+  "- <=100字近期已收束线索（最多6条）",
+  "</resolved_threads>",
 ].join("\n");
 
 const L2_SYSTEM_PROMPT = [
   "你是长篇互动叙事的卷章编辑（L2 卷章总纲合并）。请将下面连续数个章节摘要合并为一段紧凑连贯的卷章总纲，保留关键人物关系、重大转折与尚未解决的核心因果。",
-  "请严格只输出一个合法 JSON 对象：",
-  '{"title":"<=24字本卷标题","summary":"<=550字卷章总纲"}',
+  "请严格只按以下扁平 XML 分节标签输出（标签内无需转义双引号）：",
+  "<title><=24字本卷标题</title>",
+  "<summary><=550字卷章总纲</summary>",
 ].join("\n");
 
 function isRecord(value) {
@@ -59,7 +71,7 @@ function buildL1UserPrompt({ prevLedger, chapterIndex, startFloor, endFloor, cle
   return [
     `[上一检查点账本]\n${prevJson}`,
     `[本段剧情（第 ${chapterIndex} 章，第 ${startFloor}–${endFloor} 楼）]\n${cleanedLines.join("\n\n")}`,
-    "请合并更新 ledger（保留仍然成立的关键事实与未解伏笔，将已解决的伏笔移入 resolved_threads，不要超过上限）并返回 JSON。",
+    "请合并更新 ledger（保留仍然成立的关键事实与未解伏笔，将已解决的伏笔移入 resolved_threads，不要超过上限）并严格按上述 XML 分节标签输出。",
   ].join("\n\n");
 }
 
@@ -111,6 +123,7 @@ export function detectNativeSummarizeConflict(dataRoot) {
 export function createStoryLedgerEngine({
   stateRoot,
   dataRoot = null,
+  stUpstreamUrl = null,
   fetchImpl = fetch,
   cooldownMs = DEFAULT_COOLDOWN_MS,
   now = () => Date.now(),
@@ -121,6 +134,7 @@ export function createStoryLedgerEngine({
   const inFlightRuns = new Map();
   const keyEpochs = new Map();
   const pendingCooldownTimers = new Map();
+  const csrfCache = new Map();
   let lastForegroundEndMs = 0;
   let closed = false;
 
@@ -221,24 +235,12 @@ export function createStoryLedgerEngine({
     return { state, dirty };
   }
 
-  function resolveChatMessages(characterId, chatId, inlineChat) {
-    if (Array.isArray(inlineChat)) return inlineChat;
-    return readStChatJsonlReadOnly(dataRoot, characterId, chatId);
+  function resolveChatMessagesAsync(characterId, chatId, inlineChat) {
+    if (Array.isArray(inlineChat)) return Promise.resolve(inlineChat);
+    return readStChatJsonlStreamReadOnly(dataRoot, characterId, chatId);
   }
 
-  function getContext({ characterId, chatId, chat = null, floorDigests = null }) {
-    const config = store.readConfig();
-    if (!store.isCharacterEnabled(config, characterId)) {
-      return {
-        apply: false,
-        reason: "disabled",
-        coveredEndFloor: 0,
-        keepRecentTurns: config.keepRecentTurns,
-        promptBlock: "",
-      };
-    }
-
-    const resolvedChat = Array.isArray(chat) ? chat : (Array.isArray(floorDigests) ? null : resolveChatMessages(characterId, chatId, null));
+  function finishGetContext(config, characterId, chatId, resolvedChat, floorDigests) {
     const digests = Array.isArray(floorDigests) && floorDigests.length > 0
       ? floorDigests
       : (Array.isArray(resolvedChat) ? computeFloorDigests(resolvedChat) : []);
@@ -327,6 +329,28 @@ export function createStoryLedgerEngine({
     };
   }
 
+  function getContext({ characterId, chatId, chat = null, floorDigests = null }) {
+    const config = store.readConfig();
+    if (!store.isCharacterEnabled(config, characterId)) {
+      return {
+        apply: false,
+        reason: "disabled",
+        coveredEndFloor: 0,
+        keepRecentTurns: config.keepRecentTurns,
+        promptBlock: "",
+      };
+    }
+
+    if (Array.isArray(chat) || Array.isArray(floorDigests)) {
+      const resolvedChat = Array.isArray(chat) ? chat : null;
+      return finishGetContext(config, characterId, chatId, resolvedChat, floorDigests);
+    }
+
+    return resolveChatMessagesAsync(characterId, chatId, null).then((resolvedChat) =>
+      finishGetContext(config, characterId, chatId, resolvedChat, null),
+    );
+  }
+
   function updateLatencyMeta(state, target, latencyMs) {
     const prev = isRecord(state.modelMeta) ? state.modelMeta : {};
     const prevCalls = Number(prev.totalCalls) || 0;
@@ -363,8 +387,7 @@ export function createStoryLedgerEngine({
       return Promise.resolve({ ok: true, skipped: true, reason: fg.reason, compressedChunks: 0, mergedL2Count: 0 });
     }
 
-    const messages = resolveChatMessages(characterId, chatId, chat);
-    if (!Array.isArray(messages) || messages.length === 0) {
+    if (Array.isArray(chat) && chat.length === 0) {
       return Promise.resolve({ ok: true, skipped: true, reason: "empty_chat", compressedChunks: 0, mergedL2Count: 0 });
     }
 
@@ -385,6 +408,14 @@ export function createStoryLedgerEngine({
       let mergedL2Count = 0;
 
       try {
+        const messages = await resolveChatMessagesAsync(characterId, chatId, chat);
+        if (isStaleOrAborted()) {
+          return { ok: true, aborted: true, compressedChunks: 0, mergedL2Count: 0 };
+        }
+        if (!Array.isArray(messages) || messages.length === 0) {
+          return { ok: true, skipped: true, reason: "empty_chat", compressedChunks: 0, mergedL2Count: 0 };
+        }
+
         const digests = computeFloorDigests(messages);
         const { state } = loadOrInheritState(characterId, chatId, digests);
         const turns = segmentChatIntoTurns(messages);
@@ -434,6 +465,8 @@ export function createStoryLedgerEngine({
             userPrompt: buildL1UserPrompt({ prevLedger, chapterIndex, startFloor, endFloor, cleanedLines }),
             signal: controller.signal,
             fetchImpl,
+            stUpstreamUrl,
+            csrfCache,
             ...(llmTimeoutMs !== undefined ? { timeoutMs: llmTimeoutMs } : {}),
           });
 
@@ -482,6 +515,8 @@ export function createStoryLedgerEngine({
             userPrompt: buildL2UserPrompt({ volumeIndex, chapters: batch }),
             signal: controller.signal,
             fetchImpl,
+            stUpstreamUrl,
+            csrfCache,
             ...(llmTimeoutMs !== undefined ? { timeoutMs: llmTimeoutMs } : {}),
           });
 
@@ -548,14 +583,8 @@ export function createStoryLedgerEngine({
     return runPromise;
   }
 
-  function notify({ characterId, chatId, chat = null, deferIfCooldown = true }) {
+  function finishNotify(characterId, chatId, inlineChat, messages, deferIfCooldown) {
     if (closed) return { ok: false, action: "closed" };
-    const config = store.readConfig();
-    if (!store.isCharacterEnabled(config, characterId)) {
-      return { ok: true, action: "disabled" };
-    }
-
-    const messages = resolveChatMessages(characterId, chatId, chat);
     if (Array.isArray(messages) && messages.length > 0) {
       loadOrInheritState(characterId, chatId, computeFloorDigests(messages));
     }
@@ -572,7 +601,7 @@ export function createStoryLedgerEngine({
         const timer = setTimeout(() => {
           pendingCooldownTimers.delete(key);
           if (!closed && !checkForegroundStatus().busy) {
-            void compressChatNow({ characterId, chatId, chat });
+            void compressChatNow({ characterId, chatId, chat: inlineChat });
           }
         }, fg.remainingCooldownMs);
         if (typeof timer.unref === "function") timer.unref();
@@ -582,7 +611,50 @@ export function createStoryLedgerEngine({
       return { ok: true, action: "deferred", reason: fg.reason };
     }
 
-    void compressChatNow({ characterId, chatId, chat });
+    void compressChatNow({ characterId, chatId, chat: Array.isArray(inlineChat) ? inlineChat : messages });
+    return { ok: true, action: "started" };
+  }
+
+  function notify({ characterId, chatId, chat = null, deferIfCooldown = true }) {
+    if (closed) return { ok: false, action: "closed" };
+    const config = store.readConfig();
+    if (!store.isCharacterEnabled(config, characterId)) {
+      return { ok: true, action: "disabled" };
+    }
+
+    if (Array.isArray(chat)) {
+      return finishNotify(characterId, chatId, chat, chat, deferIfCooldown);
+    }
+
+    return resolveChatMessagesAsync(characterId, chatId, null).then((messages) =>
+      finishNotify(characterId, chatId, null, messages, deferIfCooldown),
+    );
+  }
+
+  function finishRebuild(key, myEpoch, prev, characterId, chatId, inlineChat, messages) {
+    if (closed || getEpoch(key) !== myEpoch) {
+      return { ok: true, action: "superseded" };
+    }
+    const fresh = createEmptyChatLedgerState({ characterId, chatId });
+    if (Array.isArray(messages) && messages.length > 0) {
+      fresh.floorDigests = computeFloorDigests(messages);
+    }
+    store.writeChatLedger(characterId, chatId, fresh);
+
+    const fg = checkForegroundStatus();
+    if (fg.busy) {
+      return { ok: true, action: "reset_deferred", reason: fg.reason };
+    }
+    const nextChat = Array.isArray(inlineChat) ? inlineChat : messages;
+    if (prev) {
+      void prev.promise.finally(() => {
+        if (!closed && getEpoch(key) === myEpoch && !checkForegroundStatus().busy) {
+          void compressChatNow({ characterId, chatId, chat: nextChat });
+        }
+      });
+    } else {
+      void compressChatNow({ characterId, chatId, chat: nextChat });
+    }
     return { ok: true, action: "started" };
   }
 
@@ -604,27 +676,13 @@ export function createStoryLedgerEngine({
       }
     }
 
-    const messages = resolveChatMessages(characterId, chatId, chat);
-    const fresh = createEmptyChatLedgerState({ characterId, chatId });
-    if (Array.isArray(messages) && messages.length > 0) {
-      fresh.floorDigests = computeFloorDigests(messages);
+    if (Array.isArray(chat)) {
+      return finishRebuild(key, myEpoch, prev, characterId, chatId, chat, chat);
     }
-    store.writeChatLedger(characterId, chatId, fresh);
 
-    const fg = checkForegroundStatus();
-    if (fg.busy) {
-      return { ok: true, action: "reset_deferred", reason: fg.reason };
-    }
-    if (prev) {
-      void prev.promise.finally(() => {
-        if (!closed && getEpoch(key) === myEpoch && !checkForegroundStatus().busy) {
-          void compressChatNow({ characterId, chatId, chat });
-        }
-      });
-    } else {
-      void compressChatNow({ characterId, chatId, chat });
-    }
-    return { ok: true, action: "started" };
+    return resolveChatMessagesAsync(characterId, chatId, null).then((messages) =>
+      finishRebuild(key, myEpoch, prev, characterId, chatId, null, messages),
+    );
   }
 
   function getState({ characterId = null, chatId = null } = {}) {
