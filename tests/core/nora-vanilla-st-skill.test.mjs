@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { assertSafeReleasePath, releaseModuleFor } from '../../tooling/release/release-source.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -543,6 +544,81 @@ test('Gate 4: standalone 20-doc nora/st-kb, 4 orthogonal flat skills, zero-middl
     assert.ok(
       desc.length > 0 && desc.length <= 60,
       `${rel} frontmatter description must be 1..60 chars (Hermes SKILL_PROMPT_DESC_LIMIT=60), got ${desc.length}: ${desc}`,
+    );
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Gate 5: Curated CN card radar, deep preflight synergy & discreet community wording (ADR 0029)
+// ---------------------------------------------------------------------------
+test('Gate 5: zero explicit low-profile community names in customer-facing KB/skills/catalog, catalog packaging, and ADR 0029 docs', () => {
+  const explicitCommunityRe = /类脑|odysseia|[oοΟ][δΔ][υΥ][σΣ][σΣ][εΕ][ιΙ][αΑ]/i;
+
+  const customerFacingFiles = [
+    ...fs.readdirSync(path.join(ROOT, 'nora/st-kb'))
+      .filter(name => name.endsWith('.md'))
+      .sort()
+      .map(name => `nora/st-kb/${name}`),
+    ...ACTIVE_SKILLS.map(skill => `nora/skills/${skill}/SKILL.md`),
+    'nora-mcp/data/nora-catalog.json',
+  ];
+
+  for (const rel of customerFacingFiles) {
+    const text = readText(rel);
+    const match = text.match(explicitCommunityRe);
+    assert.equal(
+      match,
+      null,
+      `Customer-facing file ${rel} must not contain explicit low-profile community name (matched: ${match?.[0]})`,
+    );
+  }
+
+  // Packaging contract: nora-mcp/data/nora-catalog.json ships inside the nora-mcp release module
+  assert.doesNotThrow(() => assertSafeReleasePath('nora-mcp/data/nora-catalog.json'));
+  assert.equal(releaseModuleFor('nora-mcp/data/nora-catalog.json'), 'nora-mcp');
+  const releaseSourceSrc = readText('tooling/release/release-source.mjs');
+  assert.ok(
+    releaseSourceSrc.includes("'nora-mcp/data/nora-catalog.json'"),
+    'tooling/release/release-source.mjs must include nora-mcp/data/nora-catalog.json in collectRuntimeFiles',
+  );
+
+  // tavern/SKILL.md synergy for curated_cn radar & st.card.preflight 5-dimension checks
+  const tavernSkill = readText('nora/skills/creative/tavern/SKILL.md');
+  for (const token of [
+    'curated_cn',
+    'cautionMatches',
+    'discordUrl',
+    'mvuReadyOnInstance',
+    'MagVarUpdate',
+    'contextLoad',
+    'petalsSyncHints',
+    'largeCardMemoryRisk',
+    'packageHealthWarnings',
+    'dirty_acu_test_save',
+    'empty_cloud_shell',
+    'non_standard_client_bundle',
+  ]) {
+    assert.ok(tavernSkill.includes(token), `nora/skills/creative/tavern/SKILL.md must document ADR 0029 contract token: ${token}`);
+  }
+
+  // ADR 0029 & public documentation sync
+  const adr0029Path = 'docs/adr/0029-curated-chinese-card-radar-and-deep-card-preflight.md';
+  assert.ok(fs.existsSync(path.join(ROOT, adr0029Path)), `Missing ${adr0029Path}`);
+  const adr0029 = readText(adr0029Path);
+  for (const token of ['curated_cn', 'st.card.public', 'st.card.preflight', 'MagVarUpdate', 'contextLoad', 'petalsSyncHints', 'packageHealthWarnings']) {
+    assert.ok(adr0029.includes(token), `${adr0029Path} must document ${token}`);
+  }
+  assert.equal(
+    adr0029.match(explicitCommunityRe),
+    null,
+    `${adr0029Path} must keep discreet community wording`,
+  );
+  assert.ok(readText('docs/adr/README.md').includes('0029-curated-chinese-card-radar-and-deep-card-preflight.md'));
+  for (const docPath of ['nora-mcp/README.md', 'README.md', 'README.en.md']) {
+    const docText = readText(docPath);
+    assert.ok(
+      docText.includes('0029-curated-chinese-card-radar-and-deep-card-preflight.md'),
+      `${docPath} must link ADR 0029`,
     );
   }
 });
