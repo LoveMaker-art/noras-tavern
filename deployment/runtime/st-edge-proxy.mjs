@@ -472,7 +472,7 @@ try{if(performance&&typeof performance.setResourceTimingBufferSize==="function")
 var sid=Math.random().toString(36).slice(2,10),t0=Date.now(),sent={},done=false,longTasks=[],apis=[],inflight={},errs=[];
 var bootCache={},bootExp=Date.now()+120000,bootActive=true;
 var bootHints=["首次进馆正在缓存界面组件，完成后下次打开即秒进…","酒馆位于海外云端，国内直连较慢时，建议开启魔法后刷新"];
-var packPath=${packLiteral},cacheTag=${tagLiteral},swUrl=${swPathLiteral},packFiles=null,packMeta=null,packP=null,packHits=0,extPreloadsAdded=false,dclFired=false,preloadedSet={},importMapCache=null;
+var packPath=${packLiteral},cacheTag=${tagLiteral},swUrl=${swPathLiteral},packFiles=null,packMeta=null,packP=null,packHits=0,extPreloadsAdded=false,dclFired=false,preloadedSet={},importMapCache=null,extCssMapCache=null;
 var swInfo={supported:Boolean(navigator&&navigator.serviceWorker),controlled:Boolean(navigator&&navigator.serviceWorker&&navigator.serviceWorker.controller),registered:false,err:null};
 var READ_ONLY_POSTS={"/api/settings/get":1,"/api/secrets/read":1,"/api/characters/all":1,"/api/groups/all":1,"/api/backgrounds/all":1,"/api/backgrounds/folders":1,"/api/image-metadata/all":1,"/api/avatars/get":1,"/api/sd/comfy/workflows":1,"/api/speech/elevenlabs/voices":1,"/api/characters/get":1,"/api/chats/get":1,"/api/worldinfo/get":1,"/api/quick-replies/save":1,"/api/tokenizers/openai/count":1,"/_liveware/usage":1,"/cdn-cgi/rum":1};
 var utf8Enc=typeof TextEncoder==="function"?new TextEncoder():null;
@@ -531,7 +531,10 @@ function bucket(p,it){if(p.indexOf("/__nora_edge/boot-pack.")===0)return"bootPac
 function isApiTrackable(cp,m){if(cp.indexOf("/__nora_edge/ledger")===0)return false;return cp.indexOf("/api/")===0||cp==="/csrf-token"||cp==="/version"||cp.indexOf("/locales/")===0||m!=="GET";}
 function getImportMap(){if(importMapCache!==null)return importMapCache;try{var el=document.getElementById("nora-edge-importmap");if(el&&el.textContent){var parsed=JSON.parse(el.textContent);if(parsed&&parsed.imports&&typeof parsed.imports==="object"){importMapCache=parsed.imports;return importMapCache;}}}catch(e){}return null;}
 function resolveModuleUrl(href){if(!href)return href;var norm=href;try{var u=new URL(href,location.origin);if(u.origin!==location.origin||u.search||u.hash)return href;norm=u.pathname;}catch(e){if(href.indexOf("?")>=0||href.indexOf("#")>=0)return href;}var map=getImportMap();if(map&&Object.prototype.hasOwnProperty.call(map,norm))return map[norm];return href;}
+function getExtCssMap(){if(extCssMapCache!==null)return extCssMapCache;try{var el=document.getElementById("nora-edge-ext-cssmap");if(el&&el.textContent){var parsed=JSON.parse(el.textContent);if(parsed&&parsed.styles&&typeof parsed.styles==="object"){extCssMapCache=parsed.styles;return extCssMapCache;}}}catch(e){}return null;}
+function resolveExtCssUrl(href){if(!href)return href;var s=String(href);if(s.indexOf("?")>=0||s.indexOf("#")>=0)return href;var norm=s;try{var u=new URL(s,location.origin);if(u.origin!==location.origin||u.search||u.hash)return href;norm=u.pathname;}catch(e){return href;}if(norm.indexOf("/scripts/extensions/third-party/")!==0||norm.slice(-4).toLowerCase()!==".css")return href;var map=getExtCssMap();if(map&&Object.prototype.hasOwnProperty.call(map,norm))return map[norm];return href;}
 function isModuleScriptType(t){return typeof t==="string"&&t.trim().toLowerCase()==="module";}
+function isExtStyleLinkRel(rel,asAttr){if(typeof rel!=="string"||!rel)return false;var tokens=rel.trim().toLowerCase().split(/\\s+/);for(var i=0;i<tokens.length;i++){if(tokens[i]==="stylesheet")return true;if(tokens[i]==="preload"&&typeof asAttr==="string"&&asAttr.trim().toLowerCase()==="style")return true;}return false;}
 (function installModuleScriptNormalizer(){
   try{
     var scriptProto=typeof HTMLScriptElement!=="undefined"&&HTMLScriptElement.prototype?HTMLScriptElement.prototype:null;
@@ -539,6 +542,12 @@ function isModuleScriptType(t){return typeof t==="string"&&t.trim().toLowerCase(
     var origTypeDesc=scriptProto?Object.getOwnPropertyDescriptor(scriptProto,"type"):null;
     var origScriptSetAttr=scriptProto&&(typeof scriptProto.setAttribute==="function"?scriptProto.setAttribute:(typeof Element!=="undefined"&&Element.prototype&&typeof Element.prototype.setAttribute==="function"?Element.prototype.setAttribute:null));
     var origScriptGetAttr=scriptProto&&(typeof scriptProto.getAttribute==="function"?scriptProto.getAttribute:(typeof Element!=="undefined"&&Element.prototype&&typeof Element.prototype.getAttribute==="function"?Element.prototype.getAttribute:null));
+    var linkProto=typeof HTMLLinkElement!=="undefined"&&HTMLLinkElement.prototype?HTMLLinkElement.prototype:null;
+    var origLinkHrefDesc=linkProto?Object.getOwnPropertyDescriptor(linkProto,"href"):null;
+    var origLinkRelDesc=linkProto?Object.getOwnPropertyDescriptor(linkProto,"rel"):null;
+    var origLinkAsDesc=linkProto?Object.getOwnPropertyDescriptor(linkProto,"as"):null;
+    var origLinkSetAttr=linkProto&&(typeof linkProto.setAttribute==="function"?linkProto.setAttribute:(typeof Element!=="undefined"&&Element.prototype&&typeof Element.prototype.setAttribute==="function"?Element.prototype.setAttribute:null));
+    var origLinkGetAttr=linkProto&&(typeof linkProto.getAttribute==="function"?linkProto.getAttribute:(typeof Element!=="undefined"&&Element.prototype&&typeof Element.prototype.getAttribute==="function"?Element.prototype.getAttribute:null));
     function getScriptType(el){
       var t=origScriptGetAttr?origScriptGetAttr.call(el,"type"):null;
       if(!t&&origTypeDesc&&origTypeDesc.get)t=origTypeDesc.get.call(el);
@@ -557,13 +566,40 @@ function isModuleScriptType(t){return typeof t==="string"&&t.trim().toLowerCase(
         else el.src=mapped;
       }
     }
-    function normalizeModuleScriptNode(node){
+    function getLinkRel(el){
+      var rVal=origLinkGetAttr?origLinkGetAttr.call(el,"rel"):null;
+      if(!rVal&&origLinkRelDesc&&origLinkRelDesc.get)rVal=origLinkRelDesc.get.call(el);
+      return rVal||"";
+    }
+    function getLinkAs(el){
+      var aVal=origLinkGetAttr?origLinkGetAttr.call(el,"as"):null;
+      if(!aVal&&origLinkAsDesc&&origLinkAsDesc.get)aVal=origLinkAsDesc.get.call(el);
+      return aVal||"";
+    }
+    function normalizeExtStyleLinkEl(el){
+      if(!el||typeof el.tagName!=="string"||el.tagName.toUpperCase()!=="LINK")return;
+      if(!isExtStyleLinkRel(getLinkRel(el),getLinkAs(el)))return;
+      var raw=origLinkGetAttr?origLinkGetAttr.call(el,"href"):null;
+      if(!raw&&origLinkHrefDesc&&origLinkHrefDesc.get)raw=origLinkHrefDesc.get.call(el);
+      if(!raw||typeof raw!=="string")return;
+      var mapped=resolveExtCssUrl(raw);
+      if(mapped&&mapped!==raw){
+        if(origLinkSetAttr)origLinkSetAttr.call(el,"href",mapped);
+        else if(origLinkHrefDesc&&origLinkHrefDesc.set)origLinkHrefDesc.set.call(el,mapped);
+        else el.href=mapped;
+      }
+    }
+    function normalizeAssetNode(node){
       if(!node||typeof node!=="object")return;
       try{
-        if(typeof node.tagName==="string"&&node.tagName.toUpperCase()==="SCRIPT"){normalizeModuleScriptEl(node);return;}
+        var tag=typeof node.tagName==="string"?node.tagName.toUpperCase():"";
+        if(tag==="SCRIPT"){normalizeModuleScriptEl(node);return;}
+        if(tag==="LINK"){normalizeExtStyleLinkEl(node);return;}
         if(typeof node.querySelectorAll==="function"){
-          var list=node.querySelectorAll('script[type][src]');
-          for(var i=0;i<list.length;i++)normalizeModuleScriptEl(list[i]);
+          var scripts=node.querySelectorAll('script[type][src]');
+          for(var i=0;i<scripts.length;i++)normalizeModuleScriptEl(scripts[i]);
+          var links=node.querySelectorAll('link[rel][href]');
+          for(var j=0;j<links.length;j++)normalizeExtStyleLinkEl(links[j]);
         }
       }catch(e){}
     }
@@ -605,19 +641,69 @@ function isModuleScriptType(t){return typeof t==="string"&&t.trim().toLowerCase(
         };
       }
     }
+    if(linkProto){
+      if(origLinkHrefDesc&&origLinkHrefDesc.set&&origLinkHrefDesc.configurable!==false){
+        Object.defineProperty(linkProto,"href",{
+          configurable:true,
+          enumerable:origLinkHrefDesc.enumerable!==false,
+          get:origLinkHrefDesc.get,
+          set:function(val){
+            var next=val;
+            if(next!==null&&next!==undefined&&isExtStyleLinkRel(getLinkRel(this),getLinkAs(this))){next=resolveExtCssUrl(String(next));}
+            return origLinkHrefDesc.set.call(this,next);
+          }
+        });
+      }
+      if(origLinkRelDesc&&origLinkRelDesc.set&&origLinkRelDesc.configurable!==false){
+        Object.defineProperty(linkProto,"rel",{
+          configurable:true,
+          enumerable:origLinkRelDesc.enumerable!==false,
+          get:origLinkRelDesc.get,
+          set:function(val){
+            var ret=origLinkRelDesc.set.call(this,val);
+            if(isExtStyleLinkRel(String(val||""),getLinkAs(this)))normalizeExtStyleLinkEl(this);
+            return ret;
+          }
+        });
+      }
+      if(origLinkAsDesc&&origLinkAsDesc.set&&origLinkAsDesc.configurable!==false){
+        Object.defineProperty(linkProto,"as",{
+          configurable:true,
+          enumerable:origLinkAsDesc.enumerable!==false,
+          get:origLinkAsDesc.get,
+          set:function(val){
+            var ret=origLinkAsDesc.set.call(this,val);
+            if(isExtStyleLinkRel(getLinkRel(this),String(val||"")))normalizeExtStyleLinkEl(this);
+            return ret;
+          }
+        });
+      }
+      if(typeof origLinkSetAttr==="function"){
+        linkProto.setAttribute=function(name,value){
+          var lname=typeof name==="string"?name.toLowerCase():"";
+          var nextVal=value;
+          if(lname==="href"&&nextVal!==null&&nextVal!==undefined&&isExtStyleLinkRel(getLinkRel(this),getLinkAs(this))){
+            nextVal=resolveExtCssUrl(String(nextVal));
+          }
+          var ret=origLinkSetAttr.call(this,name,nextVal);
+          if((lname==="rel"||lname==="as")&&isExtStyleLinkRel(getLinkRel(this),getLinkAs(this)))normalizeExtStyleLinkEl(this);
+          return ret;
+        };
+      }
+    }
     if(typeof Node!=="undefined"&&Node.prototype){
       var origAppendChild=Node.prototype.appendChild;
       if(typeof origAppendChild==="function"){
-        Node.prototype.appendChild=function(child){normalizeModuleScriptNode(child);return origAppendChild.call(this,child);};
+        Node.prototype.appendChild=function(child){normalizeAssetNode(child);return origAppendChild.call(this,child);};
       }
       var origInsertBefore=Node.prototype.insertBefore;
       if(typeof origInsertBefore==="function"){
-        Node.prototype.insertBefore=function(newNode,refNode){normalizeModuleScriptNode(newNode);return origInsertBefore.call(this,newNode,refNode);};
+        Node.prototype.insertBefore=function(newNode,refNode){normalizeAssetNode(newNode);return origInsertBefore.call(this,newNode,refNode);};
       }
     }
   }catch(e){}
 })();
-function addHeadLink(rel,href,asAttr){if(rel==="modulepreload")href=resolveModuleUrl(href);if(!href||preloadedSet[rel+":"+href])return;preloadedSet[rel+":"+href]=1;try{var head=document.head||document.documentElement;if(!head)return;var l=document.createElement("link");l.rel=rel;l.href=href;if(asAttr)l.as=asAttr;head.appendChild(l);}catch(e){}}
+function addHeadLink(rel,href,asAttr){if(rel==="modulepreload")href=resolveModuleUrl(href);else if(isExtStyleLinkRel(rel,asAttr))href=resolveExtCssUrl(href);if(!href||preloadedSet[rel+":"+href])return;preloadedSet[rel+":"+href]=1;try{var head=document.head||document.documentElement;if(!head)return;var l=document.createElement("link");l.rel=rel;l.href=href;if(asAttr)l.as=asAttr;head.appendChild(l);}catch(e){}}
 function injectExtPreloads(){if(extPreloadsAdded||!packMeta)return;extPreloadsAdded=true;var mods=packMeta.extModules||[],styles=packMeta.extStyles||[];for(var i=0;i<mods.length;i++)addHeadLink("modulepreload",mods[i],null);for(var j=0;j<styles.length;j++)addHeadLink("preload",styles[j],"style");}
 try{if(typeof PerformanceObserver==="function"){var po=new PerformanceObserver(function(l){var es=l.getEntries();for(var i=0;i<es.length&&longTasks.length<40;i++){longTasks.push({s:r(es[i].startTime),d:r(es[i].duration)});}});po.observe({type:"longtask",buffered:true});}}catch(e){}
 var ofetch=window.fetch;
@@ -1549,6 +1635,7 @@ function scanThirdPartyExtModuleMap({ dataRoot = null, publicRoot, memo = null }
   }
 
   const hashByUrl = new Map();
+  const cssHashByUrl = new Map();
   const seenRealFiles = memo ? new Set() : null;
 
   for (const rootDir of roots) {
@@ -1577,10 +1664,13 @@ function scanThirdPartyExtModuleMap({ dataRoot = null, publicRoot, memo = null }
           continue;
         }
         if (!ent.isFile() || childParts.length < 2) continue;
-        if (!ent.name.endsWith(".js") && !ent.name.endsWith(".mjs")) continue;
+        const isJs = ent.name.endsWith(".js") || ent.name.endsWith(".mjs");
+        const isCss = ent.name.endsWith(".css");
+        if (!isJs && !isCss) continue;
 
         const urlPath = `${THIRD_PARTY_EXT_PREFIX}${childParts.map((seg) => encodeURIComponent(seg)).join("/")}`;
-        if (hashByUrl.has(urlPath)) continue;
+        const targetMap = isCss ? cssHashByUrl : hashByUrl;
+        if (targetMap.has(urlPath)) continue;
 
         let realFile;
         let stat;
@@ -1608,7 +1698,7 @@ function scanThirdPartyExtModuleMap({ dataRoot = null, publicRoot, memo = null }
             memo.set(realFile, { size: stat.size, mtimeMs: stat.mtimeMs, hash10 });
           }
         }
-        hashByUrl.set(urlPath, hash10);
+        targetMap.set(urlPath, hash10);
       }
     };
 
@@ -1621,15 +1711,31 @@ function scanThirdPartyExtModuleMap({ dataRoot = null, publicRoot, memo = null }
     }
   }
 
-  const sortedKeys = Array.from(hashByUrl.keys()).sort(compareAscii);
+  const sortedJsKeys = Array.from(hashByUrl.keys()).sort(compareAscii);
   const urlMap = {};
   const sigParts = [];
-  for (const urlPath of sortedKeys) {
+  for (const urlPath of sortedJsKeys) {
     const hash10 = hashByUrl.get(urlPath);
     urlMap[urlPath] = `${urlPath}?v=${hash10}`;
-    sigParts.push(`${urlPath}=${hash10}`);
+    sigParts.push(`js:${urlPath}=${hash10}`);
   }
-  return { urlMap, signature: sigParts.join("\n") };
+  const sortedCssKeys = Array.from(cssHashByUrl.keys()).sort(compareAscii);
+  const cssUrlMap = {};
+  for (const urlPath of sortedCssKeys) {
+    const hash10 = cssHashByUrl.get(urlPath);
+    cssUrlMap[urlPath] = `${urlPath}?v=${hash10}`;
+    sigParts.push(`css:${urlPath}=${hash10}`);
+  }
+  return { urlMap, cssUrlMap, signature: sigParts.join("\n") };
+}
+
+function escapeInlineJsonScript(obj) {
+  return JSON.stringify(obj)
+    .replace(/</g, "\\u003c")
+    .replace(/>/g, "\\u003e")
+    .replace(/&/g, "\\u0026")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
 }
 
 function buildImportMapTag(coreModuleUrlMap, extModuleUrlMap = null) {
@@ -1638,13 +1744,19 @@ function buildImportMapTag(coreModuleUrlMap, extModuleUrlMap = null) {
   for (const key of Object.keys(merged).sort(compareAscii)) {
     sortedImports[key] = merged[key];
   }
-  const safeJson = JSON.stringify({ imports: sortedImports })
-    .replace(/</g, "\\u003c")
-    .replace(/>/g, "\\u003e")
-    .replace(/&/g, "\\u0026")
-    .replace(/\u2028/g, "\\u2028")
-    .replace(/\u2029/g, "\\u2029");
+  const safeJson = escapeInlineJsonScript({ imports: sortedImports });
   return `<script type="importmap" id="nora-edge-importmap">${safeJson}</script>`;
+}
+
+function buildExtCssMapTag(cssUrlMap = null) {
+  const sortedStyles = {};
+  if (cssUrlMap && typeof cssUrlMap === "object") {
+    for (const key of Object.keys(cssUrlMap).sort(compareAscii)) {
+      sortedStyles[key] = cssUrlMap[key];
+    }
+  }
+  const safeJson = escapeInlineJsonScript({ styles: sortedStyles });
+  return `<script type="application/json" id="nora-edge-ext-cssmap">${safeJson}</script>`;
 }
 
 function resolveHtmlModuleHref(rawHref, moduleUrlMap) {
@@ -2056,7 +2168,8 @@ export function buildEdgeBundle(stRoot, { configPath = null, dataRoot = null, ex
 
   const initialExtScan = scanThirdPartyExtModuleMap({ dataRoot, publicRoot, memo: extModuleHashMemo });
   const initialImportMapTag = buildImportMapTag(coreModuleUrlMap, initialExtScan.urlMap);
-  const finalHtml = `${htmlBeforeImportMap}${initialImportMapTag}${htmlAfterImportMap}`;
+  const initialExtCssMapTag = buildExtCssMapTag(initialExtScan.cssUrlMap);
+  const finalHtml = `${htmlBeforeImportMap}${initialImportMapTag}\n    ${initialExtCssMapTag}${htmlAfterImportMap}`;
   const htmlVariants = precompress(finalHtml, true);
 
   return {
@@ -2241,7 +2354,8 @@ export function createEdgeProxyServer({
     });
     if (extScan.signature !== cachedRootHtmlSignature) {
       const importMapTag = buildImportMapTag(bundle.coreModuleUrlMap, extScan.urlMap);
-      const html = `${bundle.htmlBeforeImportMap}${importMapTag}${bundle.htmlAfterImportMap}`;
+      const extCssMapTag = buildExtCssMapTag(extScan.cssUrlMap);
+      const html = `${bundle.htmlBeforeImportMap}${importMapTag}\n    ${extCssMapTag}${bundle.htmlAfterImportMap}`;
       cachedRootHtmlVariants = precompress(html, true);
       cachedRootHtmlSignature = extScan.signature;
     }
