@@ -169,6 +169,44 @@ function buildStCustomAuthEnvelope(rawAuth, rawCredential, { rawCustomUrl, upgra
   return { version: 1, auth, credential };
 }
 
+function hasSecretEntryWithId(rawEntry, id) {
+  if (!id || !Array.isArray(rawEntry)) return false;
+  return rawEntry.some(
+    (item) => isRecord(item) && item.id === id && typeof item.value === "string" && item.value.trim().length > 0,
+  );
+}
+
+function hasOtherActiveSecret(rawEntry, excludedId = "") {
+  if (!Array.isArray(rawEntry)) return false;
+  return rawEntry.some(
+    (item) =>
+      isRecord(item)
+      && item.active === true
+      && item.id !== excludedId
+      && typeof item.value === "string"
+      && item.value.trim().length > 0,
+  );
+}
+
+function resolveFollowMainSecretId({ topBoundSecretId, seededSecretId, categorySecrets, profileMatchesSource }) {
+  if (
+    topBoundSecretId
+    && profileMatchesSource
+    && hasSecretEntryWithId(categorySecrets, topBoundSecretId)
+    && !hasOtherActiveSecret(categorySecrets, topBoundSecretId)
+  ) {
+    return topBoundSecretId;
+  }
+  if (
+    seededSecretId
+    && hasSecretEntryWithId(categorySecrets, seededSecretId)
+    && !hasOtherActiveSecret(categorySecrets, seededSecretId)
+  ) {
+    return seededSecretId;
+  }
+  return "";
+}
+
 function pickSecretValue(rawEntry, preferredIds = [], { strictPreferredOnly = false } = {}) {
   if (typeof rawEntry === "string") {
     if (strictPreferredOnly) return null;
@@ -337,10 +375,37 @@ export function resolveModelTarget({ config, store, dataRoot, stateRoot }) {
     ? oai.custom_provider_state.active
     : null;
   const activeCustomCred = activeCustomState ? parseCustomCredentialBinding(activeCustomState.credential) : null;
-  const ccCred = matchedCc?.credential || activeCustomCred;
+  const ccCred = (isExplicitProfile || rawSource === "custom")
+    ? (matchedCc?.credential || activeCustomCred)
+    : null;
+
+  const categorySecrets = secrets?.[sourceCfg.secretKey];
+  const seededSecretId = typeof defaultApiState?.seededSecretId === "string"
+    ? defaultApiState.seededSecretId.trim()
+    : "";
+  const matchedProfileApi = typeof matchedProfile?.api === "string"
+    ? matchedProfile.api.trim().toLowerCase()
+    : "";
+  const profileMatchesSource = !matchedProfileApi || matchedProfileApi === sourceCfg.source;
+
+  const verifiedFollowMainSecretId = !isExplicitProfile
+    ? resolveFollowMainSecretId({
+      topBoundSecretId,
+      seededSecretId,
+      categorySecrets,
+      profileMatchesSource,
+    })
+    : "";
 
   let secretKeyName = sourceCfg.secretKey;
-  let boundSecretId = topBoundSecretId;
+  let boundSecretId = isExplicitProfile
+    ? topBoundSecretId
+    : resolveFollowMainSecretId({
+      topBoundSecretId,
+      seededSecretId: "",
+      categorySecrets,
+      profileMatchesSource,
+    });
   if (!boundSecretId && ccCred) {
     secretKeyName = ccCred.secretKey;
     boundSecretId = ccCred.secretId;
@@ -348,9 +413,7 @@ export function resolveModelTarget({ config, store, dataRoot, stateRoot }) {
 
   const preferredIds = boundSecretId
     ? [boundSecretId]
-    : (!isExplicitProfile && typeof defaultApiState?.seededSecretId === "string" && defaultApiState.seededSecretId.trim()
-      ? [defaultApiState.seededSecretId.trim()]
-      : []);
+    : (verifiedFollowMainSecretId ? [verifiedFollowMainSecretId] : []);
 
   const apiKey = secrets
     ? pickSecretValue(secrets[secretKeyName], preferredIds, { strictPreferredOnly: Boolean(boundSecretId) })
@@ -406,10 +469,7 @@ export function resolveModelTarget({ config, store, dataRoot, stateRoot }) {
   }
 
   if (!customAuthEnvelope) {
-    const stSecretId = topBoundSecretId
-      || (!isExplicitProfile && typeof defaultApiState?.seededSecretId === "string" && defaultApiState.seededSecretId.trim()
-        ? defaultApiState.seededSecretId.trim()
-        : "");
+    const stSecretId = isExplicitProfile ? topBoundSecretId : verifiedFollowMainSecretId;
     if (stSecretId) {
       stParams.secret_id = stSecretId;
     }

@@ -2159,3 +2159,173 @@ test("nora-story-ledger/index.js clears extension prompt on type==='quiet', CHAT
     assert.equal(promptCalls.at(-1).value, "");
   }
 });
+
+test("model-router.mjs omits stale seededSecretId / mismatched selectedProfile secret_id in follow_main while preserving explicit profile secret_id", async () => {
+  const tmp = makeTempDir("nora-ledger-secret-id-guard-");
+  let fakeStServer;
+  try {
+    const { dataRoot, userRoot } = createFakeStTree(tmp);
+    const store = createLedgerStore({ stateRoot: tmp });
+
+    // Seed vanilla-st-default-api.json as on a pre-seeded ClawNest instance
+    fs.writeFileSync(
+      path.join(tmp, "vanilla-st-default-api.json"),
+      JSON.stringify({
+        schema: "nora-vanilla-st-default-api/1",
+        apiUrl: "https://api.clawling.io/v1",
+        model: "claude-opus-4-6",
+        seededSecretId: "seeded-custom-id",
+        seededProfileId: "prof-seeded",
+      }),
+    );
+
+    const writeSettings = (settingsObj) => {
+      fs.writeFileSync(path.join(userRoot, "settings.json"), JSON.stringify(settingsObj, null, 2));
+    };
+    const writeSecrets = (secretsObj) => {
+      fs.writeFileSync(path.join(userRoot, "secrets.json"), JSON.stringify(secretsObj, null, 2), { mode: 0o600 });
+    };
+
+    const baseProfiles = [
+      {
+        id: "prof-seeded",
+        name: "默认平台",
+        api: "custom",
+        model: "claude-opus-4-6",
+        "api-url": "https://api.clawling.io/v1",
+        "secret-id": "seeded-custom-id",
+      },
+      {
+        id: "prof-oai-alt",
+        name: "Alt-OpenAI",
+        api: "openai",
+        model: "gpt-4o-mini",
+        "secret-id": "oai-alt-id",
+      },
+    ];
+
+    // Case A: Seeded instance where user switched chat_completion_source to claude without clearing selectedProfile
+    writeSecrets({
+      api_key_custom: [{ id: "seeded-custom-id", value: "sk-seeded-custom", active: true }],
+      api_key_claude: [{ id: "claude-user-id", value: "sk-claude-user-key", active: true }],
+      api_key_openai: [
+        { id: "oai-main-id", value: "sk-oai-main-active", active: true },
+        { id: "oai-alt-id", value: "sk-oai-alt-bound", active: false },
+      ],
+    });
+    writeSettings({
+      main_api: "openai",
+      oai_settings: { chat_completion_source: "claude", claude_model: "claude-sonnet-4-5" },
+      extension_settings: { connectionManager: { selectedProfile: "prof-seeded", profiles: baseProfiles } },
+    });
+
+    const claudeFollow = resolveModelTarget({ config: DEFAULT_LEDGER_CONFIG, store, dataRoot, stateRoot: tmp });
+    assert.equal(claudeFollow.source, "claude");
+    assert.equal(claudeFollow.stParams.secret_id, undefined, "follow_main switched to claude must omit stale custom secret_id");
+    assert.equal(claudeFollow.apiKey, "sk-claude-user-key", "direct fallback must resolve active claude key");
+
+    // Verify against a strict ST 1.20.1 secrets.js:295 simulator (secretArray.find(s => id ? s.id === id : s.active))
+    const strictSecrets = JSON.parse(fs.readFileSync(path.join(userRoot, "secrets.json"), "utf8"));
+    fakeStServer = http.createServer((req, res) => {
+      if (req.method === "GET" && req.url === "/csrf-token") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ token: "strict-csrf" }));
+        return;
+      }
+      if (req.method === "POST" && req.url === "/api/backends/chat-completions/generate") {
+        const chunks = [];
+        req.on("data", (c) => chunks.push(c));
+        req.on("end", () => {
+          const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          const bucketKey = body.chat_completion_source === "claude" ? "api_key_claude" : "api_key_custom";
+          const arr = strictSecrets[bucketKey] || [];
+          const found = arr.find((s) => (body.secret_id ? s.id === body.secret_id : s.active));
+          if (!found?.value) {
+            res.writeHead(400, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ error: { message: "API key is missing" } }));
+            return;
+          }
+          res.writeHead(200, { "Content-Type": "text/event-stream" });
+          res.write(`data: ${JSON.stringify({ delta: { text: "<title>严检通过</title>\n<summary>命中活跃密钥</summary>" } })}\n\n`);
+          res.end();
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise((r) => fakeStServer.listen(0, "127.0.0.1", r));
+    const stUrl = `http://127.0.0.1:${fakeStServer.address().port}`;
+    const loopbackRes = await invokeModelJson({
+      target: claudeFollow,
+      systemPrompt: "sys",
+      userPrompt: "usr",
+      stUpstreamUrl: stUrl,
+      csrfCache: new Map(),
+    });
+    assert.equal(loopbackRes.data.title, "严检通过");
+
+    // Case B: Seeded instance where user switched to openai with no selectedProfile (only defaultApiState.seededSecretId exists)
+    writeSettings({
+      main_api: "openai",
+      oai_settings: { chat_completion_source: "openai", openai_model: "gpt-4o" },
+      extension_settings: { connectionManager: { selectedProfile: "", profiles: baseProfiles } },
+    });
+    const oaiFollow = resolveModelTarget({ config: DEFAULT_LEDGER_CONFIG, store, dataRoot, stateRoot: tmp });
+    assert.equal(oaiFollow.stParams.secret_id, undefined, "follow_main openai must not inject custom seededSecretId");
+    assert.equal(oaiFollow.apiKey, "sk-oai-main-active");
+
+    // Case C: Seeded instance staying on custom, but user added their own active key alongside inactive seededSecretId
+    writeSecrets({
+      api_key_custom: [
+        { id: "seeded-custom-id", value: "sk-seeded-custom", active: false },
+        { id: "user-custom-active", value: "sk-user-own-custom", active: true },
+      ],
+    });
+    writeSettings({
+      main_api: "openai",
+      oai_settings: { chat_completion_source: "custom", custom_url: "https://my.proxy.test/v1", custom_model: "my-model" },
+      extension_settings: { connectionManager: { selectedProfile: "prof-seeded", profiles: baseProfiles } },
+    });
+    const customUserActive = resolveModelTarget({ config: DEFAULT_LEDGER_CONFIG, store, dataRoot, stateRoot: tmp });
+    assert.equal(
+      customUserActive.stParams.secret_id,
+      undefined,
+      "follow_main must omit seededSecretId when user added another active key in the same category",
+    );
+    assert.equal(customUserActive.apiKey, "sk-user-own-custom");
+
+    // Case D: Unmodified seeded instance (seededSecretId exists in api_key_custom and no other active key exists)
+    writeSecrets({
+      api_key_custom: [{ id: "seeded-custom-id", value: "sk-seeded-custom", active: false }],
+    });
+    const customSeededOnly = resolveModelTarget({ config: DEFAULT_LEDGER_CONFIG, store, dataRoot, stateRoot: tmp });
+    assert.equal(customSeededOnly.stParams.secret_id, "seeded-custom-id");
+    assert.equal(customSeededOnly.apiKey, "sk-seeded-custom");
+
+    // Case E: Explicit profile mode ALWAYS passes profile['secret-id'] directly even when another key is active
+    writeSecrets({
+      api_key_openai: [
+        { id: "oai-main-id", value: "sk-oai-main-active", active: true },
+        { id: "oai-alt-id", value: "sk-oai-alt-bound", active: false },
+      ],
+    });
+    const explicitProf = resolveModelTarget({
+      config: {
+        ...DEFAULT_LEDGER_CONFIG,
+        model: { ...DEFAULT_LEDGER_CONFIG.model, mode: "profile", profileId: "prof-oai-alt" },
+      },
+      store,
+      dataRoot,
+      stateRoot: tmp,
+    });
+    assert.equal(explicitProf.stParams.secret_id, "oai-alt-id");
+    assert.equal(explicitProf.apiKey, "sk-oai-alt-bound");
+  } finally {
+    if (fakeStServer) {
+      fakeStServer.closeAllConnections?.();
+      await new Promise((r) => fakeStServer.close(r));
+    }
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
