@@ -876,3 +876,105 @@ test('st.snapshot.manage list_pre_edit accepts domain="ledger" without throwing 
   assert.equal(listed.count, 1);
   assert.equal(listed.snapshots[0].domain, 'ledger');
 });
+
+test('st.ledger.read and st.play.snapshot pass through skippedModerationCount, moderationPaused, pauseReason, and l1[*].status', async (t) => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'st-mcp-ledger-mod-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+
+  const characters = [
+    {
+      avatar: 'Linlang.png',
+      name: '琳琅',
+      description: '旧宗门剑修',
+      first_mes: '开场白',
+      data: { name: '琳琅', first_mes: '开场白', extensions: {} },
+    },
+  ];
+  const settings = {
+    main_api: 'openai',
+    oai_settings: { chat_completion_source: 'custom', custom_url: 'https://api.example.com/v1', custom_model: 'strict-model' },
+    extension_settings: { disabledExtensions: [] },
+  };
+  const chatLines = [
+    { user_name: '主角', character_name: '琳琅', chat_metadata: {} },
+    { name: '琳琅', is_user: false, mes: '开场' },
+  ];
+  const chatLedger = {
+    schema: 'nora-story-ledger-chat/1',
+    characterId: 'Linlang.png',
+    chatId: 'main-story',
+    floorDigests: Array.from({ length: 48 }, (_, i) => `d-${i}`),
+    coveredEndFloor: 48,
+    l2: [],
+    l1: [
+      { id: 'L1-1', status: 'skipped_moderation', chapterIndex: 1, startFloor: 1, endFloor: 16, title: '第1章（内容受限略过）', summary: '略过说明' },
+      { id: 'L1-2', status: 'ok', chapterIndex: 2, startFloor: 17, endFloor: 32, title: '第2章', summary: '正常摘要' },
+      { id: 'L1-3', status: 'skipped_moderation', chapterIndex: 3, startFloor: 33, endFloor: 48, title: '第3章（内容受限略过）', summary: '略过说明' },
+    ],
+    ledger: {
+      scene_brief: '客栈二楼',
+      facts: ['已取得令牌'],
+      open_threads: ['暗格去向'],
+      resolved_threads: [],
+    },
+    modelMeta: {
+      mode: 'follow_main',
+      source: 'custom',
+      model: 'strict-model',
+      skippedModerationCount: 2,
+      moderationPaused: true,
+      pauseReason: 'moderation',
+      consecutiveModerationSkips: 3,
+      moderationPausedModelSig: 'follow_main|custom|https://api.example.com/v1|strict-model|abcd1234',
+    },
+    updatedAt: '2026-12-30T10:00:00.000Z',
+  };
+
+  const fx = await seedFixture(root, { settings, characters, chatLines, chatLedger });
+  const stub = makeStubStServer(settings, characters);
+  await new Promise((r) => stub.server.listen(0, '127.0.0.1', r));
+  t.after(() => stub.server.close());
+  const port = stub.server.address().port;
+  await fs.writeFile(fx.configPath, `port: ${port}\ndataRoot: ${JSON.stringify(fx.dataRoot)}\nlisten: false\n`);
+
+  const client = new Client({ name: 'ledger-mod-test', version: '1.0.0' });
+  await client.connect(new StdioClientTransport({
+    command: process.execPath,
+    args: [path.join(mcpRoot, 'dist', 'server.js')],
+    env: {
+      PATH: process.env.PATH || '',
+      ST_MCP_MODE: 'read-only',
+      ST_MCP_STATE_ROOT: root,
+      ST_MCP_ST_ROOT: fx.stRoot,
+      ST_MCP_NATIVE_DATA_ROOT: fx.dataRoot,
+      ST_MCP_USER_DATA_ROOT: fx.userDataRoot,
+      ST_MCP_CONFIG_PATH: fx.configPath,
+      ST_MCP_BASE_URL: `http://127.0.0.1:${port}`,
+      ST_MCP_LOG_DIRS: fx.logsDir,
+    },
+    stderr: 'pipe',
+  }));
+  t.after(() => client.close().catch(() => {}));
+
+  const call = async (name, args = {}) => {
+    const res = await client.callTool({ name, arguments: args });
+    return { isError: res.isError === true, data: JSON.parse(res.content[0].text) };
+  };
+
+  const readRes = await call('st.ledger.read', {});
+  assert.equal(readRes.isError, false, JSON.stringify(readRes.data));
+  assert.equal(readRes.data.skippedModerationCount, 2);
+  assert.equal(readRes.data.moderationPaused, true);
+  assert.equal(readRes.data.pauseReason, 'moderation');
+  assert.equal(readRes.data.modelMeta.skippedModerationCount, 2);
+  assert.equal(readRes.data.modelMeta.moderationPaused, true);
+  assert.equal(readRes.data.modelMeta.pauseReason, 'moderation');
+  assert.equal(readRes.data.l1[0].status, 'skipped_moderation');
+  assert.equal(readRes.data.l1[1].status, 'ok');
+
+  const snapRes = await call('st.play.snapshot', {});
+  assert.equal(snapRes.isError, false, JSON.stringify(snapRes.data));
+  assert.equal(snapRes.data.ledgerSummary.skippedModerationCount, 2);
+  assert.equal(snapRes.data.ledgerSummary.moderationPaused, true);
+  assert.equal(snapRes.data.ledgerSummary.pauseReason, 'moderation');
+});

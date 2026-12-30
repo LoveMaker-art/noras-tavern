@@ -260,7 +260,7 @@ function getCachedStChatJsonl(realFile, stat) {
   }
   chatJsonlStreamCache.delete(realFile);
   chatJsonlStreamCache.set(realFile, cached);
-  return cached.messages;
+  return cached.messages.slice();
 }
 
 function setCachedStChatJsonl(realFile, stat, messages) {
@@ -270,7 +270,7 @@ function setCachedStChatJsonl(realFile, stat, messages) {
   chatJsonlStreamCache.set(realFile, {
     mtimeNs: stat.mtimeNs,
     size: stat.size,
-    messages,
+    messages: Array.isArray(messages) ? messages.slice() : [],
   });
   while (chatJsonlStreamCache.size > MAX_CHAT_JSONL_CACHE_ENTRIES) {
     const oldest = chatJsonlStreamCache.keys().next().value;

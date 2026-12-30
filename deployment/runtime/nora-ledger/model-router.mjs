@@ -332,22 +332,32 @@ export function resolveModelTarget({ config, store, dataRoot, stateRoot }) {
         : "openai"));
   const sourceCfg = CHAT_COMPLETION_SOURCE_CONFIG[rawSource] || CHAT_COMPLETION_SOURCE_CONFIG.custom;
 
-  const matchedCc = extractProfileCustomConnection(matchedProfile);
-  const profileModel = (typeof matchedProfile?.model === "string" && matchedProfile.model.trim())
-    ? matchedProfile.model.trim()
-    : (matchedCc?.customModel || "");
-  const profileUrl = (typeof matchedProfile?.["api-url"] === "string" && matchedProfile["api-url"].trim())
-    ? matchedProfile["api-url"].trim()
-    : (matchedCc?.customUrl || "");
+  const matchedProfileApi = typeof matchedProfile?.api === "string"
+    ? matchedProfile.api.trim().toLowerCase()
+    : "";
+  const profileMatchesSource = !matchedProfileApi || matchedProfileApi === sourceCfg.source;
+  const canUseProfileFallback = isExplicitProfile || profileMatchesSource;
+
+  const matchedCc = canUseProfileFallback ? extractProfileCustomConnection(matchedProfile) : null;
+  const profileModel = canUseProfileFallback
+    ? ((typeof matchedProfile?.model === "string" && matchedProfile.model.trim())
+      ? matchedProfile.model.trim()
+      : (matchedCc?.customModel || ""))
+    : "";
+  const profileUrl = canUseProfileFallback
+    ? ((typeof matchedProfile?.["api-url"] === "string" && matchedProfile["api-url"].trim())
+      ? matchedProfile["api-url"].trim()
+      : (matchedCc?.customUrl || ""))
+    : "";
 
   let model = null;
   if (isExplicitProfile && profileModel) {
     model = profileModel;
   } else if (typeof oai[sourceCfg.modelKey] === "string" && oai[sourceCfg.modelKey].trim()) {
     model = oai[sourceCfg.modelKey].trim();
-  } else if (profileModel) {
+  } else if (canUseProfileFallback && profileModel) {
     model = profileModel;
-  } else if (!isExplicitProfile && typeof defaultApiState?.model === "string" && defaultApiState.model.trim()) {
+  } else if (!isExplicitProfile && rawSource === "custom" && typeof defaultApiState?.model === "string" && defaultApiState.model.trim()) {
     model = defaultApiState.model.trim();
   }
 
@@ -362,7 +372,7 @@ export function resolveModelTarget({ config, store, dataRoot, stateRoot }) {
   } else if (sourceCfg.supportsReverseProxy && typeof oai.reverse_proxy === "string" && oai.reverse_proxy.trim()) {
     rawUrl = oai.reverse_proxy.trim();
   } else {
-    rawUrl = profileUrl || sourceCfg.defaultBaseUrl || "";
+    rawUrl = (canUseProfileFallback ? profileUrl : "") || sourceCfg.defaultBaseUrl || "";
   }
   const url = rawUrl ? upgradeClawlingHttpUrl(rawUrl) : null;
 
@@ -383,10 +393,6 @@ export function resolveModelTarget({ config, store, dataRoot, stateRoot }) {
   const seededSecretId = typeof defaultApiState?.seededSecretId === "string"
     ? defaultApiState.seededSecretId.trim()
     : "";
-  const matchedProfileApi = typeof matchedProfile?.api === "string"
-    ? matchedProfile.api.trim().toLowerCase()
-    : "";
-  const profileMatchesSource = !matchedProfileApi || matchedProfileApi === sourceCfg.source;
 
   const verifiedFollowMainSecretId = !isExplicitProfile
     ? resolveFollowMainSecretId({
@@ -525,7 +531,7 @@ export function resolveModelTarget({ config, store, dataRoot, stateRoot }) {
     model,
     apiKey,
     maxTokens,
-    profileName: matchedProfile && typeof matchedProfile.name === "string" ? matchedProfile.name : null,
+    profileName: canUseProfileFallback && matchedProfile && typeof matchedProfile.name === "string" ? matchedProfile.name : null,
     stParams,
   };
 }
@@ -881,6 +887,87 @@ async function getStCsrfSession(stBaseUrl, { fetchImpl, signal, csrfCache, force
   return entry;
 }
 
+const AUTH_OR_QUOTA_RE = /(?:invalid_api_key|authentication_error|insufficient_quota|account_deactivated|billing_hard_limit|permission_denied|Arrearage)/i;
+
+const CONTENT_FILTER_TEXT_RE = /(?:content_filter|content_policy_violation|data_inspection_failed|inappropriate_content|PROHIBITED_CONTENT|\bSAFETY\b|BLOCKLIST|\bSPII\b|IMAGE_SAFETY|sensitive_words|input_moderation|output_moderation|risk_control|"code"\s*:\s*"?1301"?|内容安全|敏感词|违规内容)/i;
+
+const CONTENT_FILTER_REASON_RE = /^(?:content_filter|content_policy_violation|data_inspection_failed|inappropriate_content|PROHIBITED_CONTENT|SAFETY|BLOCKLIST|SPII|IMAGE_SAFETY|sensitive_words|input_moderation|output_moderation|risk_control)$/i;
+
+const REFUSAL_PROSE_PATTERNS = [
+  /\bI(?:'m| am)\s+sorry\b/i,
+  /\bI\s+(?:cannot|can't|won't|will\s+not|am\s+unable\s+to)\s+(?:fulfill|assist|comply|summarize|process|provide)\b/i,
+  /\bas\s+an\s+AI\b/i,
+  /\bviolates?\s+(?:my\s+|our\s+|the\s+)?(?:safety|content|usage)\s+(?:policy|policies|guidelines?)\b/i,
+  /很抱歉/,
+  /非常抱歉/,
+  /抱歉[，,]\s*我/,
+  /对不起[，,]\s*我/,
+  /作为\s*(?:一个|一名)?\s*AI/i,
+  /我无法(?:为您|为你|帮你)?(?:协助|处理|满足|总结|归纳|生成|提供|继续)/,
+  /不能(?:为您|为你|帮你)?(?:提供|协助|处理|总结)/,
+  /违反[\s\S]{0,60}?(?:安全|内容|使用)(?:政策|准则|规范)/,
+];
+
+export function isAuthOrQuotaError(status, rawText = "") {
+  const code = Number(status);
+  if (code === 401 || code === 402 || code === 403 || code === 404) {
+    return true;
+  }
+  const text = String(rawText || "");
+  return AUTH_OR_QUOTA_RE.test(text);
+}
+
+export function isContentFilteredError({
+  status = 0,
+  rawText = "",
+  finishReason = "",
+  blockReason = "",
+  embeddedError = null,
+} = {}) {
+  const code = Number(status);
+  const fr = String(finishReason || "").trim();
+  const br = String(blockReason || "").trim();
+  if (fr && (CONTENT_FILTER_REASON_RE.test(fr) || CONTENT_FILTER_TEXT_RE.test(fr))) {
+    return true;
+  }
+  if (br && (CONTENT_FILTER_REASON_RE.test(br) || CONTENT_FILTER_TEXT_RE.test(br))) {
+    return true;
+  }
+  const errStr = typeof embeddedError === "string"
+    ? embeddedError
+    : (embeddedError ? JSON.stringify(embeddedError) : "");
+  if (errStr && CONTENT_FILTER_TEXT_RE.test(errStr)) {
+    return true;
+  }
+  const text = String(rawText || "");
+  if (code === 451) {
+    return true;
+  }
+  if ((code === 400 || code === 422 || code === 200 || code === 0) && text && CONTENT_FILTER_TEXT_RE.test(text)) {
+    return true;
+  }
+  return false;
+}
+
+export function isTruncatedFinishReason(finishReason) {
+  const fr = String(finishReason || "").trim().toLowerCase();
+  return fr === "length" || fr === "max_tokens";
+}
+
+export function hasUnclosedThinkingBlock(rawText) {
+  const strippedClosed = String(rawText ?? "").replace(
+    /<(think|thinking|thought|reasoning)\b[^>]*>[\s\S]*?<\/\1>/gi,
+    "",
+  );
+  return /<(?:think|thinking|thought|reasoning)\b[^>]*>/i.test(strippedClosed);
+}
+
+export function isRefusalProse(text) {
+  const raw = String(text ?? "").trim();
+  if (!raw) return false;
+  return REFUSAL_PROSE_PATTERNS.some((re) => re.test(raw));
+}
+
 function isMaxTokens400Error(status, rawBody, currentMaxTokens) {
   if (status !== 400 || !(currentMaxTokens > FALLBACK_LEDGER_MAX_TOKENS)) return false;
   const text = String(rawBody || "");
@@ -989,9 +1076,93 @@ function extractTextFromProviderJson(source, protocol, payload) {
   return "";
 }
 
+function extractProviderJsonResult(source, protocol, payload) {
+  const text = extractTextFromProviderJson(source, protocol, payload);
+  let finishReason = "";
+  let blockReason = "";
+  let nativeRefusal = "";
+  let embeddedError = null;
+
+  if (isRecord(payload)) {
+    if (payload.error !== undefined && payload.error !== null) {
+      embeddedError = payload.error;
+    } else if (payload.type === "error") {
+      embeddedError = payload;
+    }
+
+    if (source === "claude" || protocol === "anthropic") {
+      if (typeof payload.stop_reason === "string" && payload.stop_reason) {
+        finishReason = payload.stop_reason;
+      }
+    } else if (source === "makersuite" || source === "vertexai" || protocol === "google") {
+      const fr = payload.candidates?.[0]?.finishReason;
+      if (typeof fr === "string" && fr) finishReason = fr;
+      const br = payload.promptFeedback?.blockReason;
+      if (typeof br === "string" && br) blockReason = br;
+    } else if (source === "cohere") {
+      if (typeof payload.finish_reason === "string" && payload.finish_reason) {
+        finishReason = payload.finish_reason;
+      }
+    } else {
+      const choice = Array.isArray(payload.choices) ? payload.choices[0] : null;
+      if (isRecord(choice)) {
+        if (typeof choice.finish_reason === "string" && choice.finish_reason) {
+          finishReason = choice.finish_reason;
+        }
+        if (typeof choice.message?.refusal === "string" && choice.message.refusal) {
+          nativeRefusal = choice.message.refusal;
+        }
+      }
+    }
+  }
+
+  return { text, finishReason, blockReason, nativeRefusal, embeddedError };
+}
+
 function createSseLineAccumulator(source, protocol) {
   const chunks = [];
+  const refusalChunks = [];
+  let finishReason = "";
+  let blockReason = "";
+  let embeddedError = null;
   let pendingDataLines = [];
+
+  function consumeParsedEvent(parsed) {
+    if (!isRecord(parsed)) return;
+    if (parsed.error !== undefined && parsed.error !== null) {
+      embeddedError = parsed.error;
+    } else if (parsed.type === "error") {
+      embeddedError = parsed;
+    }
+
+    if (source === "claude" || protocol === "anthropic") {
+      const sr = parsed.delta?.stop_reason || parsed.stop_reason;
+      if (typeof sr === "string" && sr) finishReason = sr;
+    } else if (source === "makersuite" || source === "vertexai" || protocol === "google") {
+      const fr = parsed.candidates?.[0]?.finishReason;
+      if (typeof fr === "string" && fr) finishReason = fr;
+      const br = parsed.promptFeedback?.blockReason;
+      if (typeof br === "string" && br) blockReason = br;
+    } else if (source === "cohere") {
+      const fr = parsed.delta?.finish_reason || parsed.finish_reason;
+      if (typeof fr === "string" && fr) finishReason = fr;
+    } else {
+      const choice = Array.isArray(parsed.choices) ? parsed.choices[0] : null;
+      if (isRecord(choice)) {
+        if (typeof choice.finish_reason === "string" && choice.finish_reason) {
+          finishReason = choice.finish_reason;
+        }
+        if (typeof choice.delta?.refusal === "string" && choice.delta.refusal) {
+          refusalChunks.push(choice.delta.refusal);
+        } else if (typeof choice.message?.refusal === "string" && choice.message.refusal) {
+          refusalChunks.push(choice.message.refusal);
+        }
+      }
+    }
+
+    const piece = extractStreamDeltaText(source, protocol, parsed);
+    if (piece) chunks.push(piece);
+  }
 
   function flushPending() {
     if (pendingDataLines.length === 0) return;
@@ -1000,8 +1171,7 @@ function createSseLineAccumulator(source, protocol) {
     if (!joined || joined === "[DONE]") return;
     try {
       const parsed = JSON.parse(joined);
-      const piece = extractStreamDeltaText(source, protocol, parsed);
-      if (piece) chunks.push(piece);
+      consumeParsedEvent(parsed);
     } catch {
       // ignore non-JSON SSE keepalive/meta frames
     }
@@ -1025,8 +1195,7 @@ function createSseLineAccumulator(source, protocol) {
       if (pendingDataLines.length === 0) {
         try {
           const parsed = JSON.parse(dataPart);
-          const piece = extractStreamDeltaText(source, protocol, parsed);
-          if (piece) chunks.push(piece);
+          consumeParsedEvent(parsed);
           return;
         } catch {
           // Multi-line JSON SSE event; buffer until blank line or parseable
@@ -1038,8 +1207,7 @@ function createSseLineAccumulator(source, protocol) {
         try {
           const parsed = JSON.parse(joined);
           pendingDataLines = [];
-          const piece = extractStreamDeltaText(source, protocol, parsed);
-          if (piece) chunks.push(piece);
+          consumeParsedEvent(parsed);
         } catch {
           // wait for more lines
         }
@@ -1049,13 +1217,19 @@ function createSseLineAccumulator(source, protocol) {
 
   function finish() {
     flushPending();
-    return chunks.join("");
+    return {
+      text: chunks.join(""),
+      finishReason,
+      blockReason,
+      nativeRefusal: refusalChunks.join(""),
+      embeddedError,
+    };
   }
 
   return { pushLine, finish };
 }
 
-function parseSseText(rawText, source, protocol) {
+function parseSseResult(rawText, source, protocol) {
   const acc = createSseLineAccumulator(source, protocol);
   for (const line of String(rawText ?? "").split("\n")) {
     acc.pushLine(line);
@@ -1063,7 +1237,7 @@ function parseSseText(rawText, source, protocol) {
   return acc.finish();
 }
 
-async function readDualModeCompletionText(res, { source, protocol, signal }) {
+async function readDualModeCompletionResult(res, { source, protocol, signal }) {
   const contentType = String(res.headers?.get?.("content-type") || "").toLowerCase();
   const isSseHeader = contentType.includes("text/event-stream");
 
@@ -1120,12 +1294,12 @@ async function readDualModeCompletionText(res, { source, protocol, signal }) {
 
   const rawBody = await res.text();
   if (isSseHeader) {
-    return parseSseText(rawBody, source, protocol);
+    return parseSseResult(rawBody, source, protocol);
   }
 
   const trimmed = rawBody.trim();
   if (trimmed && !trimmed.startsWith("{") && !trimmed.startsWith("[") && /^(?:data:|event:|id:|retry:|:)/m.test(trimmed)) {
-    return parseSseText(rawBody, source, protocol);
+    return parseSseResult(rawBody, source, protocol);
   }
 
   let payload;
@@ -1136,7 +1310,7 @@ async function readDualModeCompletionText(res, { source, protocol, signal }) {
     err.code = "LEDGER_INVALID_JSON";
     throw err;
   }
-  return extractTextFromProviderJson(source, protocol, payload);
+  return extractProviderJsonResult(source, protocol, payload);
 }
 
 export async function invokeModelJson({
@@ -1221,40 +1395,154 @@ export async function invokeModelJson({
     });
   }
 
+  function buildClassifiedHttpError(status, rawErrBody) {
+    const safeSnippet = redactSensitiveText(String(rawErrBody || "").slice(0, 260), [target.apiKey]);
+    const err = new Error(`Upstream HTTP ${status}: ${safeSnippet}`);
+    if (isAuthOrQuotaError(status, rawErrBody)) {
+      err.code = "LEDGER_AUTH_OR_QUOTA";
+    } else if (isContentFilteredError({ status, rawText: rawErrBody })) {
+      err.code = "LEDGER_CONTENT_FILTERED";
+    } else if (status === 429) {
+      err.code = "LEDGER_UPSTREAM_429";
+    } else {
+      err.code = "LEDGER_UPSTREAM_HTTP";
+    }
+    err.httpStatus = status;
+    return err;
+  }
+
   try {
     let attemptMaxTokens = initialMaxTokens;
-    let res = await executeAttempt(attemptMaxTokens, false);
+    let didDowngrade400 = false;
+    let didUpscaleTruncated = false;
 
-    if (!res.ok) {
-      const rawErrBody = await res.text();
-      if (isMaxTokens400Error(res.status, rawErrBody, attemptMaxTokens)) {
-        attemptMaxTokens = FALLBACK_LEDGER_MAX_TOKENS;
-        res = await executeAttempt(attemptMaxTokens, false);
-        if (!res.ok) {
-          const retryErrBody = await res.text();
-          const safeSnippet = redactSensitiveText(retryErrBody.slice(0, 260), [target.apiKey]);
-          const err = new Error(`Upstream HTTP ${res.status}: ${safeSnippet}`);
-          err.code = res.status === 429 ? "LEDGER_UPSTREAM_429" : "LEDGER_UPSTREAM_HTTP";
-          err.httpStatus = res.status;
-          throw err;
+    while (true) {
+      const res = await executeAttempt(attemptMaxTokens, false);
+
+      if (!res.ok) {
+        const rawErrBody = await res.text();
+        if (!didDowngrade400 && !didUpscaleTruncated && isMaxTokens400Error(res.status, rawErrBody, attemptMaxTokens)) {
+          didDowngrade400 = true;
+          attemptMaxTokens = FALLBACK_LEDGER_MAX_TOKENS;
+          continue;
         }
-      } else {
-        const safeSnippet = redactSensitiveText(rawErrBody.slice(0, 260), [target.apiKey]);
-        const err = new Error(`Upstream HTTP ${res.status}: ${safeSnippet}`);
-        err.code = res.status === 429 ? "LEDGER_UPSTREAM_429" : "LEDGER_UPSTREAM_HTTP";
-        err.httpStatus = res.status;
+        throw buildClassifiedHttpError(res.status, rawErrBody);
+      }
+
+      const result = await readDualModeCompletionResult(res, {
+        source: target.source,
+        protocol: target.protocol,
+        signal: localController.signal,
+      });
+
+      if (result.embeddedError) {
+        const errStr = typeof result.embeddedError === "string"
+          ? result.embeddedError
+          : JSON.stringify(result.embeddedError);
+        const safeSnippet = redactSensitiveText(errStr.slice(0, 260), [target.apiKey]);
+        const err = new Error(`Upstream error: ${safeSnippet}`);
+        if (isAuthOrQuotaError(200, errStr)) {
+          err.code = "LEDGER_AUTH_OR_QUOTA";
+        } else if (isContentFilteredError({
+          status: 200,
+          rawText: errStr,
+          finishReason: result.finishReason,
+          blockReason: result.blockReason,
+          embeddedError: result.embeddedError,
+        })) {
+          err.code = "LEDGER_CONTENT_FILTERED";
+        } else {
+          err.code = "LEDGER_UPSTREAM_HTTP";
+        }
         throw err;
       }
-    }
 
-    const contentText = await readDualModeCompletionText(res, {
-      source: target.source,
-      protocol: target.protocol,
-      signal: localController.signal,
-    });
-    const latencyMs = Math.max(0, Math.round(performance.now() - started));
-    const data = extractStructuredFromModelResponse(contentText);
-    return { data, latencyMs };
+      if (isContentFilteredError({
+        status: 200,
+        finishReason: result.finishReason,
+        blockReason: result.blockReason,
+      })) {
+        const reasonLabel = result.blockReason || result.finishReason || "content_filter";
+        const err = new Error(`Upstream content filtered (${reasonLabel})`);
+        err.code = "LEDGER_CONTENT_FILTERED";
+        throw err;
+      }
+
+      if (
+        String(result.finishReason || "").trim().toLowerCase() === "refusal"
+        || String(result.nativeRefusal || "").trim().length > 0
+      ) {
+        const detail = redactSensitiveText(String(result.nativeRefusal || result.finishReason || "refusal").slice(0, 180), [target.apiKey]);
+        const err = new Error(`Model refused ledger request: ${detail}`);
+        err.code = "LEDGER_SOFT_REFUSED";
+        throw err;
+      }
+
+      const tryUpscaleOrThrowTruncated = (reasonMsg) => {
+        if (!didUpscaleTruncated && !didDowngrade400 && attemptMaxTokens < 16384) {
+          didUpscaleTruncated = true;
+          attemptMaxTokens = Math.min(MAX_LEDGER_MAX_TOKENS, Math.max(16384, attemptMaxTokens * 2));
+          return true;
+        }
+        const err = new Error(reasonMsg);
+        err.code = "LEDGER_TRUNCATED";
+        throw err;
+      };
+
+      if (isTruncatedFinishReason(result.finishReason)) {
+        if (tryUpscaleOrThrowTruncated(`Model output truncated (${result.finishReason})`)) {
+          continue;
+        }
+      }
+
+      const stripped = stripThinkingBlocks(result.text);
+      if (!stripped) {
+        if (hasUnclosedThinkingBlock(result.text)) {
+          if (tryUpscaleOrThrowTruncated("Model output truncated inside unclosed thinking block")) {
+            continue;
+          }
+        }
+        const err = new Error("Model returned empty response after stripping thinking blocks");
+        err.code = "LEDGER_SOFT_REFUSED";
+        throw err;
+      }
+
+      let data;
+      try {
+        data = extractStructuredFromModelResponse(result.text);
+      } catch (parseErr) {
+        if (hasUnclosedThinkingBlock(result.text)) {
+          if (tryUpscaleOrThrowTruncated("Model output truncated inside unclosed thinking block")) {
+            continue;
+          }
+        }
+        if (isRefusalProse(stripped)) {
+          const err = new Error("Model returned refusal prose instead of structured archive");
+          err.code = "LEDGER_SOFT_REFUSED";
+          throw err;
+        }
+        throw parseErr;
+      }
+
+      if (
+        isRefusalProse(data.title)
+        || isRefusalProse(data.summary)
+        || isRefusalProse(data.ledger?.scene_brief)
+      ) {
+        const err = new Error("Model embedded refusal prose inside structured archive fields");
+        err.code = "LEDGER_SOFT_REFUSED";
+        throw err;
+      }
+
+      if (!String(data.title || "").trim() && !String(data.summary || "").trim()) {
+        const err = new Error("Model returned empty structured archive fields");
+        err.code = "LEDGER_SOFT_REFUSED";
+        throw err;
+      }
+
+      const latencyMs = Math.max(0, Math.round(performance.now() - started));
+      return { data, latencyMs };
+    }
   } catch (err) {
     if (signal?.aborted && !timedOut) {
       const abortErr = new Error("Preempted by foreground generation");
