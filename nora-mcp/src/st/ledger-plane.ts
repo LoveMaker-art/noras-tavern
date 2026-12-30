@@ -1,6 +1,8 @@
 import crypto from "node:crypto";
+import { createReadStream } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import readline from "node:readline";
 import type { NoraMcpConfig } from "../config.js";
 import { NoraRequestError } from "../errors.js";
 import { foldBoundedJson } from "./bounded-fold.js";
@@ -160,6 +162,38 @@ function segmentFloorsIntoTurns(floors: LightChatFloor[]): LightChatTurn[] {
   return turns;
 }
 
+async function characterHasAnyChatJsonl(
+  userDataRoot: string | undefined,
+  characterAvatar: string,
+): Promise<boolean> {
+  if (!userDataRoot || !characterAvatar) return false;
+  const chatsRoot = path.join(path.resolve(userDataRoot), "chats");
+  const rootStat = await fs.lstat(chatsRoot).catch(() => null);
+  if (!rootStat || rootStat.isSymbolicLink() || !rootStat.isDirectory()) return false;
+  const realChatsRoot = await fs.realpath(chatsRoot).catch(() => null);
+  if (!realChatsRoot) return false;
+
+  const rawChar = characterAvatar.trim();
+  if (!rawChar || rawChar.includes("..") || /[/\\\0]/.test(rawChar)) return false;
+  const stem = stripImageExt(rawChar);
+  const candidates = stem && stem !== rawChar ? [stem, rawChar] : [rawChar];
+
+  for (const dirName of candidates) {
+    const dirPath = path.resolve(realChatsRoot, dirName);
+    if (!dirPath.startsWith(realChatsRoot + path.sep)) continue;
+    const dirStat = await fs.lstat(dirPath).catch(() => null);
+    if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) continue;
+    const entries = await fs.readdir(dirPath, { withFileTypes: true }).catch(() => []);
+    for (const ent of entries) {
+      if (ent.isSymbolicLink() || !ent.isFile() || !ent.name.endsWith(".jsonl") || ent.name.startsWith(".")) {
+        continue;
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
 async function readChatFloorsForLedger(
   userDataRoot: string | undefined,
   characterAvatar: string,
@@ -189,10 +223,11 @@ async function readChatFloorsForLedger(
     if (!fileStat || fileStat.isSymbolicLink() || !fileStat.isFile() || fileStat.size > MAX_CHAT_JSONL_BYTES) continue;
     const realFile = await fs.realpath(candidate).catch(() => null);
     if (!realFile || !realFile.startsWith(realChatsRoot + path.sep)) continue;
+    const stream = createReadStream(realFile, { encoding: "utf8" });
+    const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
+    const floors: LightChatFloor[] = [];
     try {
-      const raw = await fs.readFile(realFile, "utf8");
-      const floors: LightChatFloor[] = [];
-      for (const line of raw.split(/\r?\n/)) {
+      for await (const line of rl) {
         const trimmed = line.trim();
         if (!trimmed) continue;
         try {
@@ -210,6 +245,9 @@ async function readChatFloorsForLedger(
       return floors;
     } catch {
       continue;
+    } finally {
+      rl.close();
+      stream.destroy();
     }
   }
   return null;
@@ -631,7 +669,11 @@ export async function buildLedgerSummaryForPlaySnapshot(
   const ledgerRoot = getLedgerRoot(config);
   const { config: ledgerCfg } = await readLedgerConfigAndSecretStatus(ledgerRoot);
   const conflict = detectNativeSummarizeConflictFromSettings(settings);
-  const { chatState, resolvedChatId } = await findChatLedgerState(ledgerRoot, characterAvatar, chatFile);
+  const hasAnyChatOnDisk = chatFile !== null
+    || await characterHasAnyChatJsonl(config.userDataRoot, characterAvatar);
+  const { chatState, resolvedChatId } = hasAnyChatOnDisk
+    ? await findChatLedgerState(ledgerRoot, characterAvatar, chatFile)
+    : { chatState: null, resolvedChatId: null };
   const effectiveChatFile = chatFile || (resolvedChatId ? `${resolvedChatId}.jsonl` : null);
   const jsonlFloors = await readChatFloorsForLedger(config.userDataRoot, characterAvatar, effectiveChatFile);
 
@@ -790,11 +832,11 @@ export class StLedgerPlane {
       };
     }
 
-    const { chatState, resolvedChatId } = await findChatLedgerState(
-      ledgerRoot,
-      target.characterAvatar,
-      target.chatFile,
-    );
+    const hasAnyChatOnDisk = target.chatFile !== null
+      || await characterHasAnyChatJsonl(this.config.userDataRoot, target.characterAvatar);
+    const { chatState, resolvedChatId } = hasAnyChatOnDisk
+      ? await findChatLedgerState(ledgerRoot, target.characterAvatar, target.chatFile)
+      : { chatState: null, resolvedChatId: null };
     const effectiveChatFile = target.chatFile || (resolvedChatId ? `${resolvedChatId}.jsonl` : null);
     const jsonlFloors = await readChatFloorsForLedger(this.config.userDataRoot, target.characterAvatar, effectiveChatFile);
     const enabled = isCharacterLedgerEnabled(cfgState.config, target.characterAvatar);
@@ -1129,11 +1171,11 @@ export class StLedgerPlane {
       if (!target.characterAvatar) {
         throw new NoraRequestError("No active or specified character found to catch up story ledger.", "NORA_NOT_FOUND");
       }
-      const { resolvedChatId } = await findChatLedgerState(
-        ledgerRoot,
-        target.characterAvatar,
-        target.chatFile,
-      );
+      const hasAnyChatOnDisk = target.chatFile !== null
+        || await characterHasAnyChatJsonl(this.config.userDataRoot, target.characterAvatar);
+      const { resolvedChatId } = hasAnyChatOnDisk
+        ? await findChatLedgerState(ledgerRoot, target.characterAvatar, target.chatFile)
+        : { resolvedChatId: null };
       const effectiveChatId = resolvedChatId || (target.chatFile ? normalizeLedgerChatKey(target.chatFile) : null);
       if (!effectiveChatId) {
         throw new NoraRequestError("No chat file found for character to catch up story ledger.", "NORA_NOT_FOUND");
@@ -1182,9 +1224,17 @@ export class StLedgerPlane {
       if (!target.characterAvatar) {
         throw new NoraRequestError("No active or specified character found to skip old ledger history.", "NORA_NOT_FOUND");
       }
+      const hasAnyChatOnDisk = target.chatFile !== null
+        || await characterHasAnyChatJsonl(this.config.userDataRoot, target.characterAvatar);
       const [cfgState, found] = await Promise.all([
         readLedgerConfigAndSecretStatus(ledgerRoot),
-        findChatLedgerState(ledgerRoot, target.characterAvatar, target.chatFile),
+        hasAnyChatOnDisk
+          ? findChatLedgerState(ledgerRoot, target.characterAvatar, target.chatFile)
+          : Promise.resolve({
+            chatState: null,
+            resolvedChatId: null,
+            storageCharKey: normalizeLedgerCharacterKey(target.characterAvatar),
+          }),
       ]);
       const { chatState, resolvedChatId, storageCharKey } = found;
       const effectiveChatId = resolvedChatId || (target.chatFile ? normalizeLedgerChatKey(target.chatFile) : null);
@@ -1287,11 +1337,15 @@ export class StLedgerPlane {
     if (!target.characterAvatar) {
       throw new NoraRequestError("No active or specified character found to rebuild story ledger.", "NORA_NOT_FOUND");
     }
-    const { chatState, resolvedChatId, storageCharKey } = await findChatLedgerState(
-      ledgerRoot,
-      target.characterAvatar,
-      target.chatFile,
-    );
+    const hasAnyChatOnDisk = target.chatFile !== null
+      || await characterHasAnyChatJsonl(this.config.userDataRoot, target.characterAvatar);
+    const { chatState, resolvedChatId, storageCharKey } = hasAnyChatOnDisk
+      ? await findChatLedgerState(ledgerRoot, target.characterAvatar, target.chatFile)
+      : {
+        chatState: null,
+        resolvedChatId: null,
+        storageCharKey: normalizeLedgerCharacterKey(target.characterAvatar),
+      };
     const effectiveChatId = resolvedChatId || (target.chatFile ? normalizeLedgerChatKey(target.chatFile) : null);
     if (!effectiveChatId) {
       throw new NoraRequestError("No chat file found for character to rebuild story ledger.", "NORA_NOT_FOUND");

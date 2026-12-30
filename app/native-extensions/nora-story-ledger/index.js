@@ -9,7 +9,11 @@
 
 export const PROMPT_KEY = "nora_story_ledger";
 export const DEFAULT_TIMEOUT_MS = 300;
-export const MAX_DIGEST_FLOORS = 600;
+export const MAX_DIGEST_FLOORS = 5000;
+
+const DEFERRED_TRIM_SYMBOL = Symbol("nora_ledger_trim");
+const floorDigestCache = new WeakMap();
+const worldInfoTrimBridges = new WeakMap();
 
 export const EXTENSION_PROMPT_TYPES = Object.freeze({
   NONE: -1,
@@ -158,19 +162,11 @@ function wouldSplitToolCallPair(coreChat, startRemovableIdx, cutIdx) {
   return false;
 }
 
-/**
- * Trims in-memory `coreChat` in-place along complete `user` turn boundaries while:
- * 1. Keeping floor 0 intact;
- * 2. Keeping at least `keepRecentTurns` complete user turns at the tail;
- * 3. Never dropping any message beyond `coveredEndFloor`;
- * 4. Never splitting `assistant(tool_calls) -> tool` message pairs;
- * 5. Never mutating remaining elements' `send_date/is_user/name` (preserves Advanced Preset `realIndex`).
- */
-export function trimCoreChatGhostWindow(coreChat, rawChat, coveredEndFloor, keepRecentTurns) {
+function computeGhostWindowCutRange(coreChat, rawChat, coveredEndFloor, keepRecentTurns) {
   const safeCovered = Number(coveredEndFloor);
   const safeKeep = Math.max(1, Number(keepRecentTurns) || 10);
   if (!Array.isArray(coreChat) || coreChat.length <= 2 || !Number.isInteger(safeCovered) || safeCovered <= 0) {
-    return { trimmed: false, removedCount: 0, keptTailCoreCount: 0 };
+    return { canTrim: false, startRemovableIdx: 0, cutIdx: 0, removedCount: 0, keptTailCoreCount: 0 };
   }
 
   const origIndices = mapCoreChatToOriginalFloors(coreChat, rawChat);
@@ -185,7 +181,7 @@ export function trimCoreChatGhostWindow(coreChat, rawChat, coveredEndFloor, keep
   }
 
   if (userTurnStarts.length <= safeKeep) {
-    return { trimmed: false, removedCount: 0, keptTailCoreCount: 0 };
+    return { canTrim: false, startRemovableIdx, cutIdx: startRemovableIdx, removedCount: 0, keptTailCoreCount: 0 };
   }
 
   const maxCutStartIdx = userTurnStarts[userTurnStarts.length - safeKeep];
@@ -210,13 +206,36 @@ export function trimCoreChatGhostWindow(coreChat, rawChat, coveredEndFloor, keep
   }
 
   if (chosenCutIdx <= startRemovableIdx) {
-    return { trimmed: false, removedCount: 0, keptTailCoreCount: 0 };
+    return { canTrim: false, startRemovableIdx, cutIdx: startRemovableIdx, removedCount: 0, keptTailCoreCount: 0 };
   }
 
   const removedCount = chosenCutIdx - startRemovableIdx;
-  coreChat.splice(startRemovableIdx, removedCount);
-  const keptTailCoreCount = coreChat.length - startRemovableIdx;
-  return { trimmed: true, removedCount, keptTailCoreCount };
+  const keptTailCoreCount = coreChat.length - chosenCutIdx;
+  return {
+    canTrim: keptTailCoreCount > 0,
+    startRemovableIdx,
+    cutIdx: chosenCutIdx,
+    removedCount,
+    keptTailCoreCount,
+  };
+}
+
+/**
+ * Trims in-memory `coreChat` in-place along complete `user` turn boundaries while:
+ * 1. Keeping floor 0 intact;
+ * 2. Keeping at least `keepRecentTurns` complete user turns at the tail;
+ * 3. Never dropping any message beyond `coveredEndFloor`;
+ * 4. Never splitting `assistant(tool_calls) -> tool` message pairs;
+ * 5. Never mutating remaining elements' `send_date/is_user/name` (preserves Advanced Preset `realIndex`).
+ */
+export function trimCoreChatGhostWindow(coreChat, rawChat, coveredEndFloor, keepRecentTurns) {
+  const cut = computeGhostWindowCutRange(coreChat, rawChat, coveredEndFloor, keepRecentTurns);
+  if (!cut.canTrim || cut.removedCount <= 0) {
+    return { trimmed: false, removedCount: 0, keptTailCoreCount: 0 };
+  }
+  coreChat.splice(cut.startRemovableIdx, cut.removedCount);
+  const keptTailCoreCount = coreChat.length - cut.startRemovableIdx;
+  return { trimmed: true, removedCount: cut.removedCount, keptTailCoreCount };
 }
 
 const SHA256_K = new Uint32Array([
@@ -360,6 +379,20 @@ export function sha256HexFallback(input) {
   );
 }
 
+export function buildBrowserFloorRoles(rawChat) {
+  if (!Array.isArray(rawChat) || rawChat.length === 0 || rawChat.length > MAX_DIGEST_FLOORS) {
+    return null;
+  }
+  let roles = "";
+  for (let i = 0; i < rawChat.length; i += 1) {
+    const floor = rawChat[i];
+    if (floor?.is_system) roles += "S";
+    else if (floor?.is_user) roles += "U";
+    else roles += "A";
+  }
+  return roles;
+}
+
 export async function computeBrowserFloorDigests(rawChat, { allowEmpty = false } = {}) {
   if (!Array.isArray(rawChat) || rawChat.length > MAX_DIGEST_FLOORS) {
     return null;
@@ -373,29 +406,164 @@ export async function computeBrowserFloorDigests(rawChat, { allowEmpty = false }
   const digests = new Array(rawChat.length);
   for (let i = 0; i < rawChat.length; i += 1) {
     const floor = rawChat[i];
+    const isUser = Boolean(floor?.is_user);
+    const isSystem = Boolean(floor?.is_system);
+    const name = typeof floor?.name === "string" ? floor.name : "";
+    const mes = typeof floor?.mes === "string" ? floor.mes : "";
+    const isObj = Boolean(floor && typeof floor === "object");
+
+    if (isObj) {
+      const cached = floorDigestCache.get(floor);
+      if (
+        cached
+        && cached.is_user === isUser
+        && cached.is_system === isSystem
+        && cached.name === name
+        && cached.mes === mes
+      ) {
+        digests[i] = cached.hex;
+        continue;
+      }
+    }
+
     const canonical = JSON.stringify({
-      is_user: Boolean(floor?.is_user),
-      is_system: Boolean(floor?.is_system),
-      name: typeof floor?.name === "string" ? floor.name : "",
-      mes: typeof floor?.mes === "string" ? floor.mes : "",
+      is_user: isUser,
+      is_system: isSystem,
+      name,
+      mes,
     });
+    let hex = null;
     if (canUseSubtle) {
       try {
         const hashBuf = await subtle.digest("SHA-256", encoder.encode(canonical));
         const bytes = new Uint8Array(hashBuf);
-        let hex = "";
+        let h = "";
         for (let b = 0; b < bytes.length; b += 1) {
-          hex += bytes[b].toString(16).padStart(2, "0");
+          h += bytes[b].toString(16).padStart(2, "0");
         }
-        digests[i] = hex;
-        continue;
+        hex = h;
       } catch {
         // Fall through to pure-JS SHA-256 when subtle rejects in insecure context
       }
     }
-    digests[i] = sha256HexFallback(canonical);
+    if (!hex) {
+      hex = sha256HexFallback(canonical);
+    }
+    if (isObj) {
+      floorDigestCache.set(floor, {
+        is_user: isUser,
+        is_system: isSystem,
+        name,
+        mes,
+        hex,
+      });
+    }
+    digests[i] = hex;
   }
   return digests;
+}
+
+function hasActiveWorldInfoForContext(ctx) {
+  if (!ctx || typeof ctx !== "object") return false;
+  const chars = Array.isArray(ctx.characters) ? ctx.characters : [];
+  const charObj = ctx.characterId !== undefined && ctx.characterId !== null ? chars[ctx.characterId] : null;
+  if (typeof charObj?.data?.extensions?.world === "string" && charObj.data.extensions.world.trim()) {
+    return true;
+  }
+  const charBookEntries = charObj?.data?.character_book?.entries;
+  if (
+    (Array.isArray(charBookEntries) && charBookEntries.length > 0)
+    || (charBookEntries && typeof charBookEntries === "object" && Object.keys(charBookEntries).length > 0)
+  ) {
+    return true;
+  }
+
+  const chatMeta = ctx.chatMetadata || ctx.chat_metadata;
+  if (chatMeta && typeof chatMeta === "object") {
+    if (typeof chatMeta.world_info === "string" && chatMeta.world_info.trim()) {
+      return true;
+    }
+    const timed = chatMeta.timedWorldInfo;
+    if (timed && typeof timed === "object" && Object.keys(timed).length > 0) {
+      return true;
+    }
+  }
+
+  const wiSettings = ctx.worldInfo || ctx.world_info || ctx.extensionSettings?.world_info;
+  if (wiSettings && typeof wiSettings === "object") {
+    if (Array.isArray(wiSettings.globalSelect) && wiSettings.globalSelect.length > 0) {
+      return true;
+    }
+    if (Array.isArray(wiSettings.charLore) && charObj) {
+      const charNames = new Set([
+        typeof charObj.avatar === "string" ? charObj.avatar.trim() : "",
+        typeof charObj.name === "string" ? charObj.name.trim() : "",
+      ].filter(Boolean));
+      for (const item of wiSettings.charLore) {
+        if (
+          item
+          && typeof item === "object"
+          && charNames.has(String(item.name || "").trim())
+          && Array.isArray(item.extraBooks)
+          && item.extraBooks.length > 0
+        ) {
+          return true;
+        }
+      }
+    }
+  }
+  if (Array.isArray(ctx.selected_world_info) && ctx.selected_world_info.length > 0) {
+    return true;
+  }
+
+  const defaultPersona = ctx.powerUserSettings?.default_persona;
+  const personaLore = defaultPersona
+    ? ctx.powerUserSettings?.persona_descriptions?.[defaultPersona]?.lorebook
+    : null;
+  if (typeof personaLore === "string" && personaLore.trim()) {
+    return true;
+  }
+
+  if (typeof document !== "undefined" && typeof document.getElementById === "function") {
+    const wiSelect = document.getElementById("world_info");
+    if (wiSelect && wiSelect.selectedOptions && wiSelect.selectedOptions.length > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function applyPendingDeferredTrim(bridge) {
+  const pending = bridge?.pending;
+  if (!pending) return;
+  bridge.pending = null;
+  const { coreChat, promptBlock, inChat, sysRole, getContext } = pending;
+  const liveCtx = typeof getContext === "function" ? getContext() : defaultGetContext();
+  if (!Array.isArray(coreChat) || coreChat.length === 0) {
+    clearLedgerExtensionPrompt(liveCtx);
+    return;
+  }
+  let firstMarkedIdx = -1;
+  let removedCount = 0;
+  for (let i = coreChat.length - 1; i >= 0; i -= 1) {
+    if (coreChat[i] && typeof coreChat[i] === "object" && coreChat[i][DEFERRED_TRIM_SYMBOL] === true) {
+      coreChat.splice(i, 1);
+      removedCount += 1;
+      firstMarkedIdx = i;
+    }
+  }
+  if (removedCount <= 0) {
+    clearLedgerExtensionPrompt(liveCtx);
+    return;
+  }
+  const keptTailCoreCount = coreChat.length - firstMarkedIdx;
+  if (keptTailCoreCount <= 0) {
+    clearLedgerExtensionPrompt(liveCtx);
+    return;
+  }
+  if (typeof liveCtx?.setExtensionPrompt === "function") {
+    liveCtx.setExtensionPrompt(PROMPT_KEY, promptBlock, inChat, keptTailCoreCount, false, sysRole);
+  }
 }
 
 async function fetchJsonWithTimeout(fetchImpl, url, options, timeoutMs) {
@@ -444,21 +612,31 @@ export function createLedgerInterceptor({
       return;
     }
 
-    const isRegenOrSwipe = type === "swipe" || type === "regenerate";
+    const isSwipe = type === "swipe";
+    const isRegenOrSwipe = isSwipe || type === "regenerate";
     let floorDigests = null;
+    let floorRoles = null;
     try {
       floorDigests = await computeBrowserFloorDigests(target.rawChat);
-      if (isRegenOrSwipe && Array.isArray(floorDigests) && floorDigests.length > 0) {
-        floorDigests = floorDigests.slice(0, -1);
+      floorRoles = buildBrowserFloorRoles(target.rawChat);
+      if (isSwipe) {
+        if (Array.isArray(floorDigests) && floorDigests.length > 0) {
+          floorDigests = floorDigests.slice(0, -1);
+        }
+        if (typeof floorRoles === "string" && floorRoles.length > 0) {
+          floorRoles = floorRoles.slice(0, -1);
+        }
       }
     } catch {
       floorDigests = null;
+      floorRoles = null;
     }
 
     const payload = {
       characterId: target.characterId,
       chatId: target.chatId,
       ...(floorDigests ? { floorDigests } : {}),
+      ...(typeof floorRoles === "string" && floorRoles.length > 0 ? { floorRoles } : {}),
       ...(isRegenOrSwipe ? { readOnly: true } : {}),
     };
 
@@ -475,8 +653,44 @@ export function createLedgerInterceptor({
       timeoutMs,
     );
 
+    const wiBridge = ctx?.eventSource ? worldInfoTrimBridges.get(ctx.eventSource) : null;
+    if (wiBridge) {
+      wiBridge.pending = null;
+    }
+
     if (!data || data.ok !== true || data.apply !== true || typeof data.promptBlock !== "string" || !data.promptBlock.trim()) {
       clearLedgerExtensionPrompt(ctx);
+      return;
+    }
+
+    const inChat = ctx?.extension_prompt_types?.IN_CHAT ?? EXTENSION_PROMPT_TYPES.IN_CHAT;
+    const sysRole = ctx?.extension_prompt_roles?.SYSTEM ?? EXTENSION_PROMPT_ROLES.SYSTEM;
+
+    if (wiBridge && wiBridge.bound === true && hasActiveWorldInfoForContext(ctx)) {
+      const cut = computeGhostWindowCutRange(
+        coreChat,
+        target.rawChat,
+        data.coveredEndFloor,
+        data.keepRecentTurns,
+      );
+      if (!cut.canTrim || cut.removedCount <= 0 || cut.keptTailCoreCount <= 0) {
+        clearLedgerExtensionPrompt(ctx);
+        return;
+      }
+      // Mark shallow-copied coreChat entries with private Symbol (never mutating ctx.chat;
+      // survives Advanced Preset loading_order:100 `{ ...e }` spreading) so ST script.js:4828
+      // passes full coreChat.length to WorldInfoTimedEffects before WORLDINFO_ENTRIES_LOADED trims.
+      for (let i = cut.startRemovableIdx; i < cut.cutIdx; i += 1) {
+        coreChat[i] = { ...coreChat[i], [DEFERRED_TRIM_SYMBOL]: true };
+      }
+      clearLedgerExtensionPrompt(ctx);
+      wiBridge.pending = {
+        coreChat,
+        promptBlock: data.promptBlock,
+        inChat,
+        sysRole,
+        getContext,
+      };
       return;
     }
 
@@ -492,8 +706,6 @@ export function createLedgerInterceptor({
       return;
     }
 
-    const inChat = ctx?.extension_prompt_types?.IN_CHAT ?? EXTENSION_PROMPT_TYPES.IN_CHAT;
-    const sysRole = ctx?.extension_prompt_roles?.SYSTEM ?? EXTENSION_PROMPT_ROLES.SYSTEM;
     if (typeof ctx?.setExtensionPrompt === "function") {
       ctx.setExtensionPrompt(PROMPT_KEY, data.promptBlock, inChat, trimRes.keptTailCoreCount, false, sysRole);
     }
@@ -507,10 +719,24 @@ export function registerLedgerEvents({
 } = {}) {
   const ctx = getContext();
   const eventSource = ctx?.eventSource;
-  const eventTypes = ctx?.event_types;
+  const eventTypes = ctx?.event_types || ctx?.eventTypes;
   if (!eventSource || typeof eventSource.on !== "function" || !eventTypes) {
     return false;
   }
+
+  let wiBridge = worldInfoTrimBridges.get(eventSource) || null;
+  if (eventTypes.WORLDINFO_ENTRIES_LOADED && !wiBridge) {
+    wiBridge = { bound: true, pending: null };
+    worldInfoTrimBridges.set(eventSource, wiBridge);
+    eventSource.on(eventTypes.WORLDINFO_ENTRIES_LOADED, () => {
+      applyPendingDeferredTrim(wiBridge);
+    });
+  }
+
+  const clearPendingDeferredTrim = () => {
+    const activeBridge = worldInfoTrimBridges.get(eventSource);
+    if (activeBridge) activeBridge.pending = null;
+  };
 
   const fireNotify = () => {
     const liveCtx = getContext();
@@ -571,6 +797,7 @@ export function registerLedgerEvents({
 
   if (eventTypes.CHAT_CHANGED) {
     eventSource.on(eventTypes.CHAT_CHANGED, () => {
+      clearPendingDeferredTrim();
       clearLedgerExtensionPrompt(getContext());
       if (typeof onRefresh === "function") {
         onRefresh();
@@ -586,13 +813,19 @@ export function registerLedgerEvents({
     const ev = eventTypes[clearKey];
     if (ev) {
       eventSource.on(ev, () => {
+        if (clearKey === "GENERATION_STOPPED") {
+          clearPendingDeferredTrim();
+        }
         clearLedgerExtensionPrompt(getContext());
       });
     }
   }
 
   if (eventTypes.GENERATION_ENDED) {
-    eventSource.on(eventTypes.GENERATION_ENDED, fireNotify);
+    eventSource.on(eventTypes.GENERATION_ENDED, () => {
+      clearPendingDeferredTrim();
+      fireNotify();
+    });
   }
 
   if (eventTypes.MESSAGE_RECEIVED) {

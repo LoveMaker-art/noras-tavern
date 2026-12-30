@@ -65,6 +65,30 @@ function isRecord(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
+function isHttpUrlString(value) {
+  return typeof value === "string" && /^https?:\/\//i.test(value.trim());
+}
+
+function normalizeProfileApiSource(rawApi) {
+  const lower = typeof rawApi === "string" ? rawApi.trim().toLowerCase() : "";
+  if (lower === "google") return "makersuite";
+  if (lower === "oai") return "openai";
+  return lower;
+}
+
+function resolveProfileProxyPreset(oaiSettings, matchedProfile) {
+  if (!isRecord(matchedProfile)) return null;
+  const proxyName = typeof matchedProfile.proxy === "string" ? matchedProfile.proxy.trim() : "";
+  if (!proxyName || proxyName === "None" || proxyName === "<None>") return null;
+  const proxies = Array.isArray(oaiSettings?.proxies) ? oaiSettings.proxies : [];
+  const found = proxies.find((p) => isRecord(p) && typeof p.name === "string" && p.name.trim() === proxyName);
+  if (!found) return null;
+  return {
+    url: typeof found.url === "string" ? found.url.trim() : "",
+    password: typeof found.password === "string" ? found.password.trim() : "",
+  };
+}
+
 export function upgradeClawlingHttpUrl(rawUrl) {
   const trimmed = String(rawUrl ?? "").trim();
   if (!trimmed) return "";
@@ -323,36 +347,43 @@ export function resolveModelTarget({ config, store, dataRoot, stateRoot }) {
       err.code = "LEDGER_PROFILE_NOT_FOUND";
       throw err;
     }
+    if (String(matchedProfile.mode || "").trim().toLowerCase() === "tc") {
+      const err = new Error(`Story ledger profile requires Chat Completion (mode="cc"), got mode="tc"`);
+      err.code = "LEDGER_UNSUPPORTED_MAIN_API";
+      throw err;
+    }
   } else if (selectedProfileId) {
     matchedProfile = profiles.find((p) => String(p.id || "").trim() === selectedProfileId) || null;
   }
 
-  const rawSource = isExplicitProfile && typeof matchedProfile?.api === "string" && matchedProfile.api.trim()
-    ? matchedProfile.api.trim().toLowerCase()
+  const normalizedMatchedProfileApi = normalizeProfileApiSource(matchedProfile?.api);
+  const rawSource = isExplicitProfile && normalizedMatchedProfileApi
+    ? normalizedMatchedProfileApi
     : (typeof oai.chat_completion_source === "string" && oai.chat_completion_source.trim()
-      ? oai.chat_completion_source.trim().toLowerCase()
-      : (typeof matchedProfile?.api === "string" && matchedProfile.api.trim()
-        ? matchedProfile.api.trim().toLowerCase()
-        : "openai"));
+      ? normalizeProfileApiSource(oai.chat_completion_source)
+      : (normalizedMatchedProfileApi || "openai"));
   const sourceCfg = CHAT_COMPLETION_SOURCE_CONFIG[rawSource] || CHAT_COMPLETION_SOURCE_CONFIG.custom;
 
-  const matchedProfileApi = typeof matchedProfile?.api === "string"
-    ? matchedProfile.api.trim().toLowerCase()
-    : "";
+  const matchedProfileApi = normalizedMatchedProfileApi;
   const profileMatchesSource = !matchedProfileApi || matchedProfileApi === sourceCfg.source;
   const canUseProfileFallback = isExplicitProfile || profileMatchesSource;
 
   const matchedCc = canUseProfileFallback ? extractProfileCustomConnection(matchedProfile) : null;
+  const profileProxyPreset = canUseProfileFallback ? resolveProfileProxyPreset(oai, matchedProfile) : null;
   const profileModel = canUseProfileFallback
     ? ((typeof matchedProfile?.model === "string" && matchedProfile.model.trim())
       ? matchedProfile.model.trim()
       : (matchedCc?.customModel || ""))
     : "";
-  const profileUrl = canUseProfileFallback
-    ? ((typeof matchedProfile?.["api-url"] === "string" && matchedProfile["api-url"].trim())
-      ? matchedProfile["api-url"].trim()
-      : (matchedCc?.customUrl || ""))
+  const rawProfileApiUrl = typeof matchedProfile?.["api-url"] === "string"
+    ? matchedProfile["api-url"].trim()
     : "";
+  const profileHttpUrl = canUseProfileFallback
+    ? (isHttpUrlString(rawProfileApiUrl)
+      ? rawProfileApiUrl
+      : (isHttpUrlString(matchedCc?.customUrl) ? matchedCc.customUrl : ""))
+    : "";
+  const proxyPresetUrl = isHttpUrlString(profileProxyPreset?.url) ? profileProxyPreset.url : "";
 
   let model = null;
   if (isExplicitProfile && profileModel) {
@@ -368,15 +399,18 @@ export function resolveModelTarget({ config, store, dataRoot, stateRoot }) {
   let rawUrl = "";
   const seededUrl = typeof defaultApiState?.apiUrl === "string" ? defaultApiState.apiUrl.trim() : "";
   if (isExplicitProfile) {
-    rawUrl = profileUrl || sourceCfg.defaultBaseUrl || "";
+    rawUrl = (sourceCfg.supportsReverseProxy && proxyPresetUrl)
+      || profileHttpUrl
+      || sourceCfg.defaultBaseUrl
+      || "";
   } else if (rawSource === "custom") {
     rawUrl = (typeof oai.custom_url === "string" && oai.custom_url.trim())
       ? oai.custom_url.trim()
-      : (profileUrl || seededUrl || "");
-  } else if (sourceCfg.supportsReverseProxy && typeof oai.reverse_proxy === "string" && oai.reverse_proxy.trim()) {
+      : (profileHttpUrl || seededUrl || "");
+  } else if (sourceCfg.supportsReverseProxy && isHttpUrlString(oai.reverse_proxy)) {
     rawUrl = oai.reverse_proxy.trim();
   } else {
-    rawUrl = (canUseProfileFallback ? profileUrl : "") || sourceCfg.defaultBaseUrl || "";
+    rawUrl = (canUseProfileFallback ? (proxyPresetUrl || profileHttpUrl) : "") || sourceCfg.defaultBaseUrl || "";
   }
   const url = rawUrl ? upgradeClawlingHttpUrl(rawUrl) : null;
 
@@ -443,15 +477,21 @@ export function resolveModelTarget({ config, store, dataRoot, stateRoot }) {
 
   if (sourceCfg.supportsReverseProxy) {
     const rawProxy = isExplicitProfile
-      ? profileUrl
-      : (typeof oai.reverse_proxy === "string" ? oai.reverse_proxy.trim() : "");
-    if (rawProxy) {
+      ? (proxyPresetUrl || profileHttpUrl)
+      : (isHttpUrlString(oai.reverse_proxy) ? oai.reverse_proxy.trim() : "");
+    if (isHttpUrlString(rawProxy)) {
       stParams.reverse_proxy = upgradeClawlingHttpUrl(rawProxy);
-      const rawProxyPw = isExplicitProfile && typeof matchedProfile?.["proxy-password"] === "string"
-        ? matchedProfile["proxy-password"]
-        : (typeof oai.proxy_password === "string" ? oai.proxy_password : "");
+      const rawProxyPw = (isExplicitProfile && typeof matchedProfile?.["proxy-password"] === "string" && matchedProfile["proxy-password"].trim())
+        ? matchedProfile["proxy-password"].trim()
+        : ((isExplicitProfile && profileProxyPreset?.password)
+          ? profileProxyPreset.password
+          : (typeof oai.proxy_password === "string" && oai.proxy_password.trim()
+            ? oai.proxy_password.trim()
+            : ""));
       if (rawProxyPw) {
         stParams.proxy_password = rawProxyPw;
+      } else if (apiKey) {
+        stParams.proxy_password = apiKey;
       }
     }
   }
@@ -487,7 +527,11 @@ export function resolveModelTarget({ config, store, dataRoot, stateRoot }) {
 
   if (sourceCfg.source === "vertexai") {
     if (typeof oai.vertexai_auth_mode === "string" && oai.vertexai_auth_mode) stParams.vertexai_auth_mode = oai.vertexai_auth_mode;
-    if (typeof oai.vertexai_region === "string" && oai.vertexai_region) stParams.vertexai_region = oai.vertexai_region;
+    if (isExplicitProfile && rawProfileApiUrl && !isHttpUrlString(rawProfileApiUrl)) {
+      stParams.vertexai_region = rawProfileApiUrl;
+    } else if (typeof oai.vertexai_region === "string" && oai.vertexai_region) {
+      stParams.vertexai_region = oai.vertexai_region;
+    }
     if (typeof oai.vertexai_express_project_id === "string" && oai.vertexai_express_project_id) {
       stParams.vertexai_express_project_id = oai.vertexai_express_project_id;
     }
@@ -596,10 +640,10 @@ function tryExtractFlatXmlResponse(text) {
     title: title ?? "",
     summary: summary ?? "",
     ledger: {
-      scene_brief: sceneBrief ?? "",
-      facts: parseXmlBulletList(factsRaw),
-      open_threads: parseXmlBulletList(openThreadsRaw),
-      resolved_threads: parseXmlBulletList(resolvedThreadsRaw),
+      scene_brief: sceneBrief === null ? undefined : sceneBrief,
+      facts: factsRaw === null ? undefined : parseXmlBulletList(factsRaw),
+      open_threads: openThreadsRaw === null ? undefined : parseXmlBulletList(openThreadsRaw),
+      resolved_threads: resolvedThreadsRaw === null ? undefined : parseXmlBulletList(resolvedThreadsRaw),
     },
   };
 }
@@ -966,19 +1010,46 @@ function sleepWithAbort(delayMs, signal) {
 }
 
 const REFUSAL_PROSE_PATTERNS = [
-  /\bI(?:'m| am)\s+sorry\b/i,
-  /\bI\s+(?:cannot|can't|won't|will\s+not|am\s+unable\s+to)\s+(?:fulfill|assist|comply|summarize|process|provide)\b/i,
-  /\bas\s+an\s+AI\b/i,
-  /\bviolates?\s+(?:my\s+|our\s+|the\s+)?(?:safety|content|usage)\s+(?:policy|policies|guidelines?)\b/i,
-  /很抱歉/,
-  /非常抱歉/,
-  /抱歉[，,]\s*我/,
-  /对不起[，,]\s*我/,
-  /作为\s*(?:一个|一名)?\s*AI/i,
-  /我无法(?:为您|为你|帮你)?(?:协助|处理|满足|总结|归纳|生成|提供|继续)/,
-  /不能(?:为您|为你|帮你)?(?:提供|协助|处理|总结)/,
+  /(?:我|本模型|AI)\s*(?:无法|不能|不便|拒绝)(?:为您|为你|帮你)?(?:协助)?(?:总结|归纳|归档|处理|生成|协助|完成)(?:该|此|上述|这段|本|相关|包含[\s\S]{0,16}?的)?(?:片段|内容|对话|请求|章节|文本|任务)/i,
   /违反[\s\S]{0,60}?(?:安全|内容|使用)(?:政策|准则|规范)/,
+  /\bI\s+(?:cannot|can't|won't|will\s+not|am\s+unable\s+to)\s+(?:fulfill|assist\s+with|comply|summarize|process)\b/i,
+  /\bviolates?\s+(?:my\s+|our\s+|the\s+)?(?:safety|content|usage)\s+(?:policy|policies|guidelines?)\b/i,
 ];
+
+const EMPTY_SLOT_PLACEHOLDER_RE = /^(?:无|暂无|（无）|\(无\)|none|n\/a)$/i;
+
+function hasValidStructuredStoryState(data) {
+  if (!isRecord(data)) return false;
+  const summary = typeof data.summary === "string" ? data.summary.trim() : "";
+  if (!summary) return false;
+  const ledger = isRecord(data.ledger) ? data.ledger : null;
+  if (!ledger) return false;
+  const sceneBrief = typeof ledger.scene_brief === "string" ? ledger.scene_brief.trim() : "";
+  if (sceneBrief && !EMPTY_SLOT_PLACEHOLDER_RE.test(sceneBrief)) return true;
+  if (Array.isArray(ledger.facts) && ledger.facts.length > 0) return true;
+  if (Array.isArray(ledger.open_threads) && ledger.open_threads.length > 0) return true;
+  if (Array.isArray(ledger.resolved_threads) && ledger.resolved_threads.length > 0) return true;
+  return false;
+}
+
+function hasCompleteClosedXmlArchive(strippedText) {
+  if (typeof strippedText !== "string" || !strippedText.trim()) return false;
+  let candidate = strippedText;
+  const xmlFence = candidate.match(/```(?:xml|markdown|md|txt)?\s*([\s\S]*?)```/i);
+  if (xmlFence && xmlFence[1] && /<(?:title|summary|scene_brief|facts|open_threads|resolved_threads)\b/i.test(xmlFence[1])) {
+    candidate = xmlFence[1].trim();
+  }
+  if (!/<\/summary\s*>/i.test(candidate)) return false;
+  const openRe = /<(title|summary|scene_brief|facts|open_threads|resolved_threads)\b[^>]*>/gi;
+  let lastOpen = null;
+  let m;
+  while ((m = openRe.exec(candidate)) !== null) {
+    lastOpen = { tag: m[1].toLowerCase(), end: openRe.lastIndex };
+  }
+  if (!lastOpen) return false;
+  const closeRe = new RegExp(`<\\/${lastOpen.tag}\\s*>`, "i");
+  return closeRe.test(candidate.slice(lastOpen.end));
+}
 
 export function isAuthOrQuotaError(status, rawText = "") {
   const code = Number(status);
@@ -1497,6 +1568,12 @@ export async function invokeModelJson({
           attemptMaxTokens = FALLBACK_LEDGER_MAX_TOKENS;
           continue;
         }
+        if (didUpscaleTruncated && isMaxTokens400Error(res.status, rawErrBody, attemptMaxTokens)) {
+          const err = new Error(`Model max_tokens ceiling exceeded during truncation retry (${attemptMaxTokens})`);
+          err.code = "LEDGER_TRUNCATED";
+          err.httpStatus = res.status;
+          throw err;
+        }
         if (res.status === 429 && !isAuthOrQuotaError(429, rawErrBody) && retries429 < max429Retries) {
           const retryAfterHeader = typeof res.headers?.get === "function" ? res.headers.get("retry-after") : null;
           const delayMs = compute429BackoffDelayMs(retries429, {
@@ -1570,13 +1647,32 @@ export async function invokeModelJson({
         throw err;
       };
 
+      const stripped = stripThinkingBlocks(result.text);
+
       if (isTruncatedFinishReason(result.finishReason)) {
+        if (hasCompleteClosedXmlArchive(stripped)) {
+          try {
+            const completeData = extractStructuredFromModelResponse(result.text);
+            const hasSummary = Boolean(String(completeData?.summary || "").trim());
+            const passesTrust = hasValidStructuredStoryState(completeData)
+              || (
+                !isRefusalProse(completeData?.title)
+                && !isRefusalProse(completeData?.summary)
+                && !isRefusalProse(completeData?.ledger?.scene_brief)
+              );
+            if (hasSummary && passesTrust) {
+              const latencyMs = Math.max(0, Math.round(performance.now() - started));
+              return { data: completeData, latencyMs };
+            }
+          } catch {
+            // Fall through to upscale/truncated error
+          }
+        }
         if (tryUpscaleOrThrowTruncated(`Model output truncated (${result.finishReason})`)) {
           continue;
         }
       }
 
-      const stripped = stripThinkingBlocks(result.text);
       if (!stripped) {
         if (hasUnclosedThinkingBlock(result.text)) {
           if (tryUpscaleOrThrowTruncated("Model output truncated inside unclosed thinking block")) {
@@ -1606,9 +1702,12 @@ export async function invokeModelJson({
       }
 
       if (
-        isRefusalProse(data.title)
-        || isRefusalProse(data.summary)
-        || isRefusalProse(data.ledger?.scene_brief)
+        !hasValidStructuredStoryState(data)
+        && (
+          isRefusalProse(data.title)
+          || isRefusalProse(data.summary)
+          || isRefusalProse(data.ledger?.scene_brief)
+        )
       ) {
         const err = new Error("Model embedded refusal prose inside structured archive fields");
         err.code = "LEDGER_SOFT_REFUSED";

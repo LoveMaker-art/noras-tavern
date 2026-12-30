@@ -1204,3 +1204,77 @@ test('rework: ledger-plane MAX_CHAT_JSONL_BYTES (256MB) guard skips oversized ch
   assert.equal(result.ok, true);
   assert.equal(result.totalFloors, 0, 'Oversized >256MB chat.jsonl must be skipped by size guard');
 });
+
+test('Hardening 3: st-mcp ledger-plane streams chat.jsonl line-by-line and ignores orphan deletedChat.json when character has zero .jsonl files', async (t) => {
+  const srcText = await fs.readFile(path.join(mcpRoot, 'src', 'st', 'ledger-plane.ts'), 'utf8');
+  assert.match(srcText, /createReadStream/, 'readChatFloorsForLedger must stream chat.jsonl via createReadStream');
+  assert.match(srcText, /readline/, 'readChatFloorsForLedger must parse chat.jsonl line-by-line via node:readline');
+
+  const ledgerPlane = await import(path.join(mcpRoot, 'dist', 'st', 'ledger-plane.js'));
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'st-mcp-ledger-orphan-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+
+  const characters = [
+    {
+      avatar: 'Linlang.png',
+      name: '琳琅',
+      description: '旧宗门剑修',
+      first_mes: '开场白',
+      data: { name: '琳琅', first_mes: '开场白', extensions: {} },
+    },
+  ];
+  const settings = {
+    main_api: 'openai',
+    oai_settings: { chat_completion_source: 'custom', custom_url: 'https://api.example.com/v1', custom_model: 'fast-model' },
+    extension_settings: { disabledExtensions: [] },
+  };
+  // Seed an orphan ledger JSON for a deleted chat, with ZERO .jsonl files in chats/Linlang/
+  const orphanLedger = {
+    schema: 'nora-story-ledger-chat/1',
+    characterId: 'Linlang.png',
+    chatId: 'deleted-old-chat',
+    floorDigests: Array.from({ length: 24 }, (_, i) => `old-${i}`),
+    coveredEndFloor: 16,
+    l2: [],
+    l1: [{ id: 'L1-1', chapterIndex: 1, startFloor: 1, endFloor: 16, title: '旧档剧透章', summary: '已删聊天的剧透内容' }],
+    ledger: { scene_brief: '已删聊天的旧场景', facts: ['已删聊天的秘密事实'], open_threads: ['已删伏笔'], resolved_threads: [] },
+  };
+  const fx = await seedFixture(root, { settings, characters });
+  const charLedgerDir = path.join(fx.ledgerRoot, 'Linlang.png');
+  await fs.mkdir(charLedgerDir, { recursive: true });
+  await fs.writeFile(path.join(charLedgerDir, 'deleted-old-chat.json'), JSON.stringify(orphanLedger, null, 2), { mode: 0o600 });
+
+  const httpStub = {
+    async post(endpoint) {
+      if (endpoint === '/api/characters/all') return characters;
+      return {};
+    },
+  };
+  const cfg = {
+    mode: 'read-only',
+    stateRoot: root,
+    userDataRoot: fx.userDataRoot,
+    baseUrl: 'http://127.0.0.1:8000',
+  };
+
+  // 1. st.ledger.read must NOT pick up orphan deleted-old-chat.json
+  const plane = new ledgerPlane.StLedgerPlane(cfg, httpStub);
+  const readRes = await plane.readLedger({ characterAvatar: 'Linlang.png' });
+  assert.equal(readRes.ok, true);
+  assert.equal(readRes.status, 'empty', 'Zero .jsonl files must report empty ledger status, not orphan chat');
+  assert.equal(readRes.coveredEndFloor, 0);
+  assert.equal(readRes.l1.length, 0);
+  assert.equal(readRes.ledger.scene_brief, '');
+  assert.equal(JSON.stringify(readRes).includes('已删聊天'), false, 'Must NEVER leak orphan deleted chat spoilers');
+
+  // 2. buildLedgerSummaryForPlaySnapshot with chatFile=null and zero .jsonl files must also ignore orphan ledger
+  const snapSummary = await ledgerPlane.buildLedgerSummaryForPlaySnapshot(
+    { stateRoot: root, userDataRoot: fx.userDataRoot },
+    settings,
+    'Linlang.png',
+    null,
+  );
+  assert.equal(snapSummary.coveredEndFloor, 0);
+  assert.equal(snapSummary.l1Count, 0);
+  assert.equal(snapSummary.sceneBrief, '');
+});

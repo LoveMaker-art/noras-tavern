@@ -26,6 +26,7 @@ import {
   countSkippedModerationNodes,
   createEmptyChatLedgerState,
   findBestBranchDonor,
+  longestCommonPrefixLength,
   normalizeAndConvergeLedger,
   reconcileForestWithDigests,
   segmentChatIntoTurns,
@@ -36,7 +37,7 @@ import {
   createLedgerStore,
   normalizeCharacterKey,
   normalizeChatKey,
-  readStChatJsonlReadOnly,
+  readStChatFloorRolesSync,
   readStChatJsonlStreamReadOnly,
   redactSensitiveText,
 } from "./store.mjs";
@@ -88,6 +89,26 @@ export const EMPTY_RESPONSE_RECOVERY_PATCH = [
 
 function isRecord(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function rolesStringToLightChat(roles) {
+  if (typeof roles !== "string" || roles.length === 0) return null;
+  const out = new Array(roles.length);
+  for (let i = 0; i < roles.length; i += 1) {
+    const ch = roles[i];
+    if (ch === "S") out[i] = { is_user: false, is_system: true };
+    else if (ch === "U") out[i] = { is_user: true, is_system: false };
+    else out[i] = { is_user: false, is_system: false };
+  }
+  return out;
+}
+
+function digestsEqual(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
 }
 
 function escapePromptMacros(raw) {
@@ -246,7 +267,6 @@ export function createStoryLedgerEngine({
   let activeWorker = null;
   const pendingQueue = [];
   const keyEpochs = new Map();
-  const pendingCooldownTimers = new Map();
   const lastInlineChatStats = new Map();
   const csrfCache = new Map();
   let queueResumeTimer = null;
@@ -267,27 +287,11 @@ export function createStoryLedgerEngine({
     return next;
   }
 
-  function clearPendingTimer(key) {
-    const t = pendingCooldownTimers.get(key);
-    if (t) {
-      clearTimeout(t);
-      pendingCooldownTimers.delete(key);
-    }
-  }
-
   function clearQueueResumeTimer() {
     if (queueResumeTimer) {
       clearTimeout(queueResumeTimer);
       queueResumeTimer = null;
     }
-  }
-
-  function clearAllPendingTimers() {
-    clearQueueResumeTimer();
-    for (const t of pendingCooldownTimers.values()) {
-      clearTimeout(t);
-    }
-    pendingCooldownTimers.clear();
   }
 
   function recordInlineChatStats(key, messages) {
@@ -348,12 +352,13 @@ export function createStoryLedgerEngine({
     const digestFloors = Array.isArray(chatState?.floorDigests) ? chatState.floorDigests.length : 0;
 
     if (characterId && chatId) {
-      const diskMessages = readStChatJsonlReadOnly(dataRoot, characterId, chatId);
-      if (Array.isArray(diskMessages) && diskMessages.length > 0 && (digestFloors === 0 || diskMessages.length >= coveredEndFloor)) {
-        const turns = segmentChatIntoTurns(diskMessages);
+      const diskRoles = readStChatFloorRolesSync(dataRoot, characterId, chatId);
+      const diskLightChat = rolesStringToLightChat(diskRoles);
+      if (Array.isArray(diskLightChat) && diskLightChat.length > 0 && (digestFloors === 0 || diskLightChat.length >= coveredEndFloor)) {
+        const turns = segmentChatIntoTurns(diskLightChat);
         const turnStartFloors = turns.map((t) => t.startFloor);
         return {
-          totalFloors: Math.max(diskMessages.length, digestFloors),
+          totalFloors: Math.max(diskLightChat.length, digestFloors),
           totalTurns: turns.length,
           minTriggerTurns,
           pendingCatchupChunks: computePendingCatchupFromTurns(turnStartFloors, config.keepRecentTurns, config.chunkTurns, floorCutoff),
@@ -431,16 +436,41 @@ export function createStoryLedgerEngine({
     return { busy: false, reason: null, remainingCooldownMs: 0 };
   }
 
+  function scheduleQueuePump() {
+    if (closed || activeWorker || pendingQueue.length === 0) {
+      clearQueueResumeTimer();
+      return;
+    }
+    const fg = checkForegroundStatus();
+    if (!fg.busy) {
+      clearQueueResumeTimer();
+      pumpQueue();
+      return;
+    }
+    if (fg.reason === "foreground_cooldown") {
+      clearQueueResumeTimer();
+      queueResumeTimer = setTimeout(() => {
+        queueResumeTimer = null;
+        scheduleQueuePump();
+      }, fg.remainingCooldownMs);
+      if (typeof queueResumeTimer.unref === "function") queueResumeTimer.unref();
+    }
+  }
+
   /**
    * Called synchronously by st-edge-proxy the instant a foreground generation enters.
-   * Aborts the active background ledger LLM worker in <1ms, cancels timers, and pauses queue dequeue.
+   * Aborts the active background ledger LLM worker in <1ms, cancels resume timer, and pauses queue dequeue.
    */
   function preemptForForegroundGeneration() {
-    clearAllPendingTimers();
+    clearQueueResumeTimer();
+    if (cooldownMs > 0) {
+      lastForegroundEndMs = now();
+    }
     const err = new Error("Preempted by foreground generation");
     err.name = "AbortError";
     err.code = "LEDGER_PREEMPTED";
     if (activeWorker) {
+      activeWorker.preempted = true;
       try {
         activeWorker.controller.abort(err);
       } catch {
@@ -452,21 +482,7 @@ export function createStoryLedgerEngine({
   function markForegroundGenerationEnd() {
     if (Number(getActiveGenerationCount?.() || 0) === 0) {
       lastForegroundEndMs = now();
-      if (!closed && pendingQueue.length > 0 && !activeWorker) {
-        const fg = checkForegroundStatus();
-        if (!fg.busy) {
-          pumpQueue();
-        } else if (fg.reason === "foreground_cooldown") {
-          clearQueueResumeTimer();
-          queueResumeTimer = setTimeout(() => {
-            queueResumeTimer = null;
-            if (!closed && !checkForegroundStatus().busy) {
-              pumpQueue();
-            }
-          }, fg.remainingCooldownMs);
-          if (typeof queueResumeTimer.unref === "function") queueResumeTimer.unref();
-        }
-      }
+      scheduleQueuePump();
     }
   }
 
@@ -505,7 +521,7 @@ export function createStoryLedgerEngine({
     return readStChatJsonlStreamReadOnly(dataRoot, characterId, chatId);
   }
 
-  function finishGetContext(config, characterId, chatId, resolvedChat, floorDigests, { readOnly = false } = {}) {
+  function finishGetContext(config, characterId, chatId, resolvedChat, floorDigests, { readOnly = false, floorRoles = null } = {}) {
     const digests = Array.isArray(floorDigests) && floorDigests.length > 0
       ? floorDigests
       : (Array.isArray(resolvedChat) ? computeFloorDigests(resolvedChat) : []);
@@ -521,7 +537,20 @@ export function createStoryLedgerEngine({
     }
 
     const { state } = loadOrInheritState(characterId, chatId, digests, { readOnly });
-    const effectiveCutEndFloor = computeEffectiveCutEndFloor(resolvedChat, state, config.keepRecentTurns);
+    let effectiveChatForCut = resolvedChat;
+    if (!Array.isArray(effectiveChatForCut)) {
+      let resolvedRoles = typeof floorRoles === "string" && floorRoles.length > 0 ? floorRoles : null;
+      if (!resolvedRoles && dataRoot) {
+        const diskRoles = readStChatFloorRolesSync(dataRoot, characterId, chatId);
+        if (typeof diskRoles === "string" && diskRoles.length >= digests.length) {
+          resolvedRoles = diskRoles.slice(0, digests.length);
+        }
+      }
+      if (resolvedRoles) {
+        effectiveChatForCut = rolesStringToLightChat(resolvedRoles);
+      }
+    }
+    const effectiveCutEndFloor = computeEffectiveCutEndFloor(effectiveChatForCut, state, config.keepRecentTurns);
     if (effectiveCutEndFloor <= 0) {
       return {
         apply: false,
@@ -596,7 +625,7 @@ export function createStoryLedgerEngine({
     };
   }
 
-  function getContext({ characterId, chatId, chat = null, floorDigests = null, readOnly = false }) {
+  function getContext({ characterId, chatId, chat = null, floorDigests = null, floorRoles = null, readOnly = false }) {
     const config = store.readConfig();
     if (!store.isCharacterEnabled(config, characterId)) {
       return {
@@ -610,11 +639,17 @@ export function createStoryLedgerEngine({
 
     if (Array.isArray(chat) || Array.isArray(floorDigests)) {
       const resolvedChat = Array.isArray(chat) ? chat : null;
-      return finishGetContext(config, characterId, chatId, resolvedChat, floorDigests, { readOnly: readOnly === true });
+      return finishGetContext(config, characterId, chatId, resolvedChat, floorDigests, {
+        readOnly: readOnly === true,
+        floorRoles: typeof floorRoles === "string" ? floorRoles : null,
+      });
     }
 
     return resolveChatMessagesAsync(characterId, chatId, null).then((resolvedChat) =>
-      finishGetContext(config, characterId, chatId, resolvedChat, null, { readOnly: readOnly === true }),
+      finishGetContext(config, characterId, chatId, resolvedChat, null, {
+        readOnly: readOnly === true,
+        floorRoles: typeof floorRoles === "string" ? floorRoles : null,
+      }),
     );
   }
 
@@ -679,10 +714,16 @@ export function createStoryLedgerEngine({
       key,
       characterId,
       chatId,
+      chat,
       controller,
       epoch: myEpoch,
       drainAll: Boolean(job.drainAll),
       maxChunks: job.drainAll ? Infinity : (Number.isFinite(Number(job.maxChunks)) ? Math.max(1, Math.floor(Number(job.maxChunks))) : Infinity),
+      preempted: false,
+      coveredEndFloor: 0,
+      plannedEndFloor: null,
+      digests: null,
+      syncTailReconcile: null,
       promise: null,
       resolvers: Array.isArray(job.resolvers) ? job.resolvers : [],
     };
@@ -719,6 +760,14 @@ export function createStoryLedgerEngine({
         const digests = computeFloorDigests(messages);
         const { state } = loadOrInheritState(characterId, chatId, digests);
         expectedRev = Number.isInteger(state.rev) && state.rev >= 0 ? state.rev : 0;
+        workerEntry.digests = digests;
+        workerEntry.coveredEndFloor = Number(state.coveredEndFloor || 0);
+        workerEntry.syncTailReconcile = (newRev, newDigests) => {
+          expectedRev = newRev;
+          state.rev = newRev;
+          state.floorDigests = newDigests.slice();
+          workerEntry.digests = newDigests.slice();
+        };
 
         const writeStateCas = () => {
           if (isStaleOrAborted()) {
@@ -794,6 +843,15 @@ export function createStoryLedgerEngine({
           (t) => t.turnIndex < protectedTurnStartIndex && t.startFloor > floorCutoff,
         );
 
+        const availableChunks = Math.floor(eligibleTurns.length / config.chunkTurns);
+        const plannedChunkCount = workerEntry.drainAll
+          ? availableChunks
+          : Math.min(availableChunks, effectiveMaxChunks());
+        const plannedLastEnd = plannedChunkCount > 0
+          ? eligibleTurns[plannedChunkCount * config.chunkTurns - 1].endFloor
+          : 0;
+        workerEntry.plannedEndFloor = Math.max(Number(state.coveredEndFloor || 0), plannedLastEnd);
+
         if (eligibleTurns.length < config.chunkTurns && state.l1.length < config.l2MergeChunks) {
           return {
             ok: true,
@@ -849,6 +907,7 @@ export function createStoryLedgerEngine({
           const chunk = eligibleTurns.slice(cursor, cursor + config.chunkTurns);
           const startFloor = chunk[0].startFloor;
           const endFloor = chunk[chunk.length - 1].endFloor;
+          workerEntry.plannedEndFloor = Math.max(Number(workerEntry.plannedEndFloor || 0), endFloor);
           const rawChunkFloors = [];
           for (let f = startFloor; f <= endFloor; f += 1) {
             const msg = messages[f];
@@ -1024,6 +1083,7 @@ export function createStoryLedgerEngine({
           state.l1.push(l1Node);
           state.nextL1Seq = chapterIndex + 1;
           state.coveredEndFloor = endFloor;
+          workerEntry.coveredEndFloor = endFloor;
           state.ledger = nextLedger;
           updateLatencyMeta(state, target, latencyMs);
           writeStateCas();
@@ -1218,7 +1278,33 @@ export function createStoryLedgerEngine({
         }
       }
       workerEntry.resolvers.length = 0;
-      pumpQueue();
+
+      // Re-queue unfinished foreground-preempted worker preserving drainAll / remaining maxChunks
+      if (
+        workerEntry.preempted === true
+        && !closed
+        && getEpoch(key) === myEpoch
+        && res?.aborted === true
+      ) {
+        const doneChunks = Number(res.compressedChunks) || 0;
+        const remainingMax = workerEntry.drainAll
+          ? Infinity
+          : Math.max(0, workerEntry.maxChunks - doneChunks);
+        if (workerEntry.drainAll || remainingMax > 0) {
+          pushOrMergePendingJob({
+            key,
+            characterId,
+            chatId,
+            chat: workerEntry.chat,
+            drainAll: workerEntry.drainAll,
+            maxChunks: workerEntry.drainAll ? Infinity : remainingMax,
+            epoch: myEpoch,
+            resolvers: [],
+          });
+        }
+      }
+
+      scheduleQueuePump();
       return res;
     });
 
@@ -1226,9 +1312,41 @@ export function createStoryLedgerEngine({
     return workerEntry;
   }
 
+  function pushOrMergePendingJob({
+    key,
+    characterId,
+    chatId,
+    chat = null,
+    drainAll = false,
+    maxChunks = 1,
+    epoch,
+    resolvers = [],
+  }) {
+    const existing = removeQueuedKey(key);
+    const mergedDrainAll = Boolean(existing?.drainAll) || Boolean(drainAll);
+    const mergedMaxChunks = mergedDrainAll
+      ? Infinity
+      : Math.max(Number(existing?.maxChunks || 0), Number(maxChunks || 1));
+    const mergedEntry = {
+      key,
+      characterId,
+      chatId,
+      chat: Array.isArray(chat) ? chat : (existing?.chat ?? null),
+      drainAll: mergedDrainAll,
+      maxChunks: mergedMaxChunks,
+      epoch,
+      resolvers: existing ? [...existing.resolvers, ...resolvers] : [...resolvers],
+    };
+    pendingQueue.push(mergedEntry);
+    return mergedEntry;
+  }
+
   function pumpQueue() {
     if (closed || activeWorker || pendingQueue.length === 0) return;
-    if (checkForegroundStatus().busy) return;
+    if (checkForegroundStatus().busy) {
+      scheduleQueuePump();
+      return;
+    }
     while (pendingQueue.length > 0) {
       const nextJob = pendingQueue.pop(); // LIFO: latest active archive first
       if (getEpoch(nextJob.key) !== nextJob.epoch) {
@@ -1269,23 +1387,18 @@ export function createStoryLedgerEngine({
       return { ok: true, action: "in_flight", ...(drainAll ? { upgraded: true } : {}) };
     }
 
-    if (activeWorker) {
-      const existing = removeQueuedKey(key);
-      const mergedDrainAll = Boolean(existing?.drainAll) || Boolean(drainAll);
-      const mergedMaxChunks = mergedDrainAll
-        ? Infinity
-        : Math.max(Number(existing?.maxChunks || 0), Number(maxChunks || 1));
-      const mergedEntry = {
+    const fg = checkForegroundStatus();
+    if (activeWorker || fg.busy) {
+      const mergedEntry = pushOrMergePendingJob({
         key,
         characterId,
         chatId,
-        chat: Array.isArray(chat) ? chat : (existing?.chat ?? null),
-        drainAll: mergedDrainAll,
-        maxChunks: mergedMaxChunks,
+        chat,
+        drainAll: Boolean(drainAll),
+        maxChunks: drainAll ? Infinity : maxChunks,
         epoch: myEpoch,
-        resolvers: existing ? existing.resolvers : [],
-      };
-      pendingQueue.push(mergedEntry);
+      });
+      scheduleQueuePump();
       if (waitResult) {
         return new Promise((resolve) => {
           mergedEntry.resolvers.push(resolve);
@@ -1361,26 +1474,22 @@ export function createStoryLedgerEngine({
 
     const fg = checkForegroundStatus();
     if (fg.busy) {
-      if (fg.reason === "foreground_cooldown" && deferIfCooldown) {
-        clearPendingTimer(key);
-        const timer = setTimeout(() => {
-          pendingCooldownTimers.delete(key);
-          if (!closed && !checkForegroundStatus().busy) {
-            enqueueOrStartJob({
-              characterId,
-              chatId,
-              chat: inlineChat,
-              maxChunks: effectiveMaxChunks,
-              drainAll,
-              waitResult: false,
-            });
-          }
-        }, fg.remainingCooldownMs);
-        if (typeof timer.unref === "function") timer.unref();
-        pendingCooldownTimers.set(key, timer);
-        return { ok: true, action: "scheduled", deferMs: fg.remainingCooldownMs };
+      if (!deferIfCooldown) {
+        return { ok: true, action: "deferred", reason: fg.reason };
       }
-      return { ok: true, action: "deferred", reason: fg.reason };
+      pushOrMergePendingJob({
+        key,
+        characterId,
+        chatId,
+        chat: Array.isArray(inlineChat) ? inlineChat : messages,
+        maxChunks: effectiveMaxChunks,
+        drainAll,
+        epoch: getEpoch(key),
+      });
+      scheduleQueuePump();
+      return fg.reason === "foreground_cooldown"
+        ? { ok: true, action: "queued", deferMs: fg.remainingCooldownMs }
+        : { ok: true, action: "queued", reason: fg.reason };
     }
 
     return enqueueOrStartJob({
@@ -1393,9 +1502,31 @@ export function createStoryLedgerEngine({
     });
   }
 
-  function reconcileOnlyWithDigests(characterId, chatId, digests) {
+  function reconcileOnlyWithDigests(key, characterId, chatId, digests) {
     const existing = store.readChatLedger(characterId, chatId);
+    const sameKeyWorker = activeWorker && activeWorker.key === key ? activeWorker : null;
+
     if (!existing) {
+      if (sameKeyWorker) {
+        const workerTouchEnd = sameKeyWorker.plannedEndFloor !== null && sameKeyWorker.plannedEndFloor !== undefined
+          ? Math.max(Number(sameKeyWorker.coveredEndFloor || 0), Number(sameKeyWorker.plannedEndFloor || 0))
+          : Infinity;
+        const workerMatchLen = Array.isArray(sameKeyWorker.digests) && sameKeyWorker.digests.length > 0
+          ? longestCommonPrefixLength(sameKeyWorker.digests, digests)
+          : 0;
+        if (workerMatchLen <= workerTouchEnd) {
+          bumpEpoch(key);
+          removeQueuedKey(key, { ok: true, aborted: true, compressedChunks: 0, mergedL2Count: 0 });
+          const abortErr = new Error("Aborted by ledger reconcileOnly notify");
+          abortErr.name = "AbortError";
+          abortErr.code = "LEDGER_REBUILD_ABORTED";
+          try {
+            sameKeyWorker.controller.abort(abortErr);
+          } catch {
+            // ignore abort listener errors
+          }
+        }
+      }
       return {
         ok: true,
         action: "reconciled",
@@ -1405,8 +1536,54 @@ export function createStoryLedgerEngine({
         coveredEndFloor: 0,
       };
     }
+
+    const prevDigests = Array.isArray(existing.floorDigests) ? existing.floorDigests : [];
+    const sameDigests = digestsEqual(prevDigests, digests);
     const rb = reconcileForestWithDigests(existing, digests);
+
+    if (sameDigests && !rb.rolledBack) {
+      return {
+        ok: true,
+        action: "reconciled",
+        rolledBack: false,
+        droppedL1Count: 0,
+        droppedL2Count: 0,
+        coveredEndFloor: existing.coveredEndFloor || 0,
+        rev: existing.rev,
+      };
+    }
+
+    let shouldAbortWorker = false;
+    if (sameKeyWorker) {
+      const workerTouchEnd = sameKeyWorker.plannedEndFloor !== null && sameKeyWorker.plannedEndFloor !== undefined
+        ? Math.max(Number(sameKeyWorker.coveredEndFloor || 0), Number(sameKeyWorker.plannedEndFloor || 0))
+        : Infinity;
+      const workerMatchLen = Array.isArray(sameKeyWorker.digests) && sameKeyWorker.digests.length > 0
+        ? longestCommonPrefixLength(sameKeyWorker.digests, digests)
+        : rb.matchLen;
+      shouldAbortWorker = rb.rolledBack || workerMatchLen <= workerTouchEnd;
+    }
+
+    if (shouldAbortWorker) {
+      bumpEpoch(key);
+      removeQueuedKey(key, { ok: true, aborted: true, compressedChunks: 0, mergedL2Count: 0 });
+      const abortErr = new Error("Aborted by ledger reconcileOnly notify");
+      abortErr.name = "AbortError";
+      abortErr.code = "LEDGER_REBUILD_ABORTED";
+      try {
+        sameKeyWorker.controller.abort(abortErr);
+      } catch {
+        // ignore abort listener errors
+      }
+    } else if (rb.rolledBack) {
+      bumpEpoch(key);
+      removeQueuedKey(key, { ok: true, aborted: true, compressedChunks: 0, mergedL2Count: 0 });
+    }
+
     const written = store.writeChatLedger(characterId, chatId, existing);
+    if (sameKeyWorker && !shouldAbortWorker && typeof sameKeyWorker.syncTailReconcile === "function") {
+      sameKeyWorker.syncTailReconcile(written.rev, digests);
+    }
     return {
       ok: true,
       action: "reconciled",
@@ -1429,31 +1606,18 @@ export function createStoryLedgerEngine({
     if (closed) return { ok: false, action: "closed" };
     if (reconcileOnly === true) {
       const key = lockKeyFor(characterId, chatId);
-      bumpEpoch(key);
-      clearPendingTimer(key);
-      removeQueuedKey(key, { ok: true, aborted: true, compressedChunks: 0, mergedL2Count: 0 });
-      if (activeWorker && activeWorker.key === key) {
-        const abortErr = new Error("Aborted by ledger reconcileOnly notify");
-        abortErr.name = "AbortError";
-        abortErr.code = "LEDGER_REBUILD_ABORTED";
-        try {
-          activeWorker.controller.abort(abortErr);
-        } catch {
-          // ignore abort listener errors
-        }
-      }
       if (Array.isArray(floorDigests)) {
         lastInlineChatStats.delete(key);
-        return reconcileOnlyWithDigests(characterId, chatId, floorDigests.map((d) => String(d ?? "")));
+        return reconcileOnlyWithDigests(key, characterId, chatId, floorDigests.map((d) => String(d ?? "")));
       }
       if (Array.isArray(chat)) {
         if (chat.length > 0) recordInlineChatStats(key, chat);
         else lastInlineChatStats.delete(key);
-        return reconcileOnlyWithDigests(characterId, chatId, computeFloorDigests(chat));
+        return reconcileOnlyWithDigests(key, characterId, chatId, computeFloorDigests(chat));
       }
       return resolveChatMessagesAsync(characterId, chatId, null).then((messages) => {
         const digests = Array.isArray(messages) ? computeFloorDigests(messages) : [];
-        return reconcileOnlyWithDigests(characterId, chatId, digests);
+        return reconcileOnlyWithDigests(key, characterId, chatId, digests);
       });
     }
 
@@ -1522,6 +1686,19 @@ export function createStoryLedgerEngine({
     if (isRecord(state.modelMeta)) {
       state.modelMeta = { ...state.modelMeta, lastError: null };
     }
+    // Synchronous second epoch bump + abort right before disk write to close async read races
+    bumpEpoch(key);
+    removeQueuedKey(key, { ok: true, aborted: true, compressedChunks: 0, mergedL2Count: 0 });
+    if (activeWorker && activeWorker.key === key) {
+      const abortErr = new Error("Aborted by ledger skip_history write");
+      abortErr.name = "AbortError";
+      abortErr.code = "LEDGER_REBUILD_ABORTED";
+      try {
+        activeWorker.controller.abort(abortErr);
+      } catch {
+        // ignore abort listener errors
+      }
+    }
     const written = store.writeChatLedger(characterId, chatId, state);
 
     return {
@@ -1540,7 +1717,6 @@ export function createStoryLedgerEngine({
     if (closed) return { ok: false, action: "closed" };
     const key = lockKeyFor(characterId, chatId);
     const myEpoch = bumpEpoch(key);
-    clearPendingTimer(key);
     removeQueuedKey(key, { ok: true, aborted: true, compressedChunks: 0, mergedL2Count: 0 });
 
     if (activeWorker && activeWorker.key === key) {
@@ -1567,6 +1743,21 @@ export function createStoryLedgerEngine({
     if (closed || getEpoch(key) !== myEpoch) {
       return { ok: true, action: "superseded" };
     }
+    // Synchronous second epoch bump + abort right before disk write to close async read races
+    const writeEpoch = bumpEpoch(key);
+    removeQueuedKey(key, { ok: true, aborted: true, compressedChunks: 0, mergedL2Count: 0 });
+    const hasSameKeyWorker = Boolean(activeWorker && activeWorker.key === key);
+    if (hasSameKeyWorker) {
+      const abortErr = new Error("Aborted by ledger rebuild write");
+      abortErr.name = "AbortError";
+      abortErr.code = "LEDGER_REBUILD_ABORTED";
+      try {
+        activeWorker.controller.abort(abortErr);
+      } catch {
+        // ignore abort listener errors
+      }
+    }
+
     const fresh = createEmptyChatLedgerState({ characterId, chatId });
     fresh.historyFloorOffset = 0;
     if (Array.isArray(messages) && messages.length > 0) {
@@ -1575,11 +1766,21 @@ export function createStoryLedgerEngine({
     }
     store.writeChatLedger(characterId, chatId, fresh);
 
+    const nextChat = Array.isArray(inlineChat) ? inlineChat : messages;
     const fg = checkForegroundStatus();
     if (fg.busy) {
-      return { ok: true, action: "reset_deferred", reason: fg.reason };
+      pushOrMergePendingJob({
+        key,
+        characterId,
+        chatId,
+        chat: nextChat,
+        maxChunks: Infinity,
+        drainAll: true,
+        epoch: writeEpoch,
+      });
+      scheduleQueuePump();
+      return { ok: true, action: "reset_deferred", queued: true, reason: fg.reason };
     }
-    const nextChat = Array.isArray(inlineChat) ? inlineChat : messages;
     const queuedResult = enqueueOrStartJob({
       characterId,
       chatId,
@@ -1587,9 +1788,9 @@ export function createStoryLedgerEngine({
       maxChunks: Infinity,
       drainAll: true,
       waitResult: false,
-      forceEpoch: myEpoch,
+      forceEpoch: writeEpoch,
     });
-    if (prevSameKey && queuedResult.action === "queued") {
+    if ((prevSameKey || hasSameKeyWorker) && queuedResult.action === "queued") {
       return { ok: true, action: "started" };
     }
     return queuedResult;
@@ -1599,7 +1800,6 @@ export function createStoryLedgerEngine({
     if (closed) return { ok: false, action: "closed" };
     const key = lockKeyFor(characterId, chatId);
     const myEpoch = bumpEpoch(key);
-    clearPendingTimer(key);
     removeQueuedKey(key, { ok: true, aborted: true, compressedChunks: 0, mergedL2Count: 0 });
 
     const prevSameKey = Boolean(activeWorker && activeWorker.key === key);
@@ -1759,7 +1959,7 @@ export function createStoryLedgerEngine({
 
   function shutdown() {
     closed = true;
-    clearAllPendingTimers();
+    clearQueueResumeTimer();
     const err = new Error("Ledger engine shutdown");
     err.name = "AbortError";
     err.code = "LEDGER_PREEMPTED";
