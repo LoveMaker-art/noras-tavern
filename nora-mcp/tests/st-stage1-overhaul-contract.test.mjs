@@ -196,7 +196,7 @@ test('Stage 1.2 contract: tools/list exposes exactly 55 orthogonal 3.0 tools, 0 
   );
   assert.equal(
     byName.get('st.card.public')?.description,
-    'Search English-primary Chub public cards or stage one with preflight.',
+    'Search curated Chinese Discord cards/presets or English Chub public cards.',
   );
   assert.match(propDesc('st.card.create', 'userPersona'), /setDefault/i);
 

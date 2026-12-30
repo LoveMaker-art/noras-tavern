@@ -14,6 +14,16 @@ const ZIP_EOCD_SIGNATURE = 0x06054b50;
 const ZIP_CENTRAL_SIGNATURE = 0x02014b50;
 const ZIP_LOCAL_SIGNATURE = 0x04034b50;
 
+const LARGE_CARD_MEMORY_RISK_BYTES = 20 * 1024 * 1024;
+const MAG_VAR_UPDATE_REPO_URL = "https://github.com/MagicalAstrogy/MagVarUpdate";
+const PERMANENT_PERSONA_FIELDS = [
+  "description",
+  "personality",
+  "scenario",
+  "system_prompt",
+  "post_history_instructions",
+] as const;
+
 const STANDARD_EXTENSION_KEYS = new Set([
   "talkativeness",
   "fav",
@@ -28,25 +38,58 @@ const STANDARD_EXTENSION_KEYS = new Set([
   "source_character",
   "prompt_template",
   "quick_replies",
+  "MagVarUpdate",
+  "mvu_settings",
 ]);
 
 export interface DetectedDependency {
   id: string;
   canonicalRef: string;
   reason: string;
+  repoUrl?: string;
   builtinSystem?: boolean;
 }
+
+export interface CardContextLoad {
+  constantChars: number;
+  estimatedTokens: number;
+  tier: "light" | "moderate" | "heavy_20k_to_35k" | "extreme_35k_plus";
+}
+
+export type PackageHealthWarning =
+  | {
+    code: "dirty_acu_test_save";
+    severity: "warning";
+    dirtyEntryCount: number;
+    message: string;
+  }
+  | {
+    code: "empty_cloud_shell";
+    severity: "high";
+    message: string;
+  }
+  | {
+    code: "non_standard_client_bundle";
+    severity: "high";
+    message: string;
+  };
 
 export interface ParsedCardSummary {
   spec: string;
   cardName: string;
   format: "png" | "json" | "charx" | "yaml" | "byaf";
+  fileSizeBytes: number;
+  largeCardMemoryRisk: boolean;
   cardProfile: CardProfileKind;
   hasWorldbook: boolean;
   worldbookEntryCount: number;
   regexScriptCount: number;
   heavyFrontendRegexCount: number;
   tavernHelperScriptCount: number;
+  contextLoad: CardContextLoad;
+  packageHealthWarnings: PackageHealthWarning[];
+  hasUpdateVariableTag: boolean;
+  hasCustomStatusHud: boolean;
   dependencies: DetectedDependency[];
 }
 
@@ -477,6 +520,7 @@ function collectTextCorpus(rawCard: Record<string, unknown>, data: Record<string
 
 export async function readCardPayload(resolvedFilePath: string): Promise<{
   ext: string;
+  fileSizeBytes: number;
   rawCard: Record<string, unknown>;
 }> {
   const ext = path.extname(resolvedFilePath).toLowerCase();
@@ -513,11 +557,163 @@ export async function readCardPayload(resolvedFilePath: string): Promise<{
     if (error instanceof NoraRequestError) throw error;
     throw new NoraRequestError("Failed to parse character card metadata.", "NORA_CARD_INVALID");
   }
-  return { ext, rawCard };
+  return { ext, fileSizeBytes: stat.size, rawCard };
+}
+
+function collectRegexAndHelperSignalText(extensions: Record<string, unknown>): string {
+  const parts: string[] = [];
+  if (Array.isArray(extensions.regex_scripts)) {
+    for (const script of extensions.regex_scripts) {
+      if (!isRecord(script)) continue;
+      if (typeof script.scriptName === "string") parts.push(script.scriptName);
+      if (typeof script.findRegex === "string") parts.push(script.findRegex);
+      if (typeof script.replaceString === "string") parts.push(script.replaceString);
+    }
+  }
+  if (extensions.tavern_helper !== undefined) {
+    try {
+      parts.push(JSON.stringify(extensions.tavern_helper));
+    } catch {
+      // ignore unserializable
+    }
+  }
+  return parts.join("\n");
+}
+
+function computePermanentPersonaChars(rawCard: Record<string, unknown>, data: Record<string, unknown>): number {
+  let total = 0;
+  for (const field of PERMANENT_PERSONA_FIELDS) {
+    const val = typeof data[field] === "string"
+      ? data[field]
+      : (typeof rawCard[field] === "string" ? rawCard[field] : "");
+    total += val.length;
+  }
+  return total;
+}
+
+function computeContextLoad(
+  rawCard: Record<string, unknown>,
+  data: Record<string, unknown>,
+  bookEntries: unknown[],
+): { personaChars: number; contextLoad: CardContextLoad } {
+  const personaChars = computePermanentPersonaChars(rawCard, data);
+  let constantBookChars = 0;
+  for (const entry of bookEntries) {
+    if (!isRecord(entry)) continue;
+    if (entry.enabled === false || entry.disable === true) continue;
+    if (entry.constant !== true) continue;
+    if (typeof entry.content === "string") {
+      constantBookChars += entry.content.length;
+    }
+  }
+  const constantChars = personaChars + constantBookChars;
+  const estimatedTokens = Math.round(constantChars * 0.65);
+  const tier: CardContextLoad["tier"] = constantChars < 10000
+    ? "light"
+    : constantChars < 20000
+      ? "moderate"
+      : constantChars < 35000
+        ? "heavy_20k_to_35k"
+        : "extreme_35k_plus";
+  return {
+    personaChars,
+    contextLoad: { constantChars, estimatedTokens, tier },
+  };
+}
+
+function countDirtyAcuEntries(bookEntries: unknown[]): number {
+  let count = 0;
+  for (const entry of bookEntries) {
+    if (!isRecord(entry)) continue;
+    const fields: string[] = [];
+    if (typeof entry.comment === "string") fields.push(entry.comment);
+    if (typeof entry.name === "string") fields.push(entry.name);
+    if (typeof entry.content === "string") fields.push(entry.content);
+    for (const keyField of [entry.keys, entry.key]) {
+      if (Array.isArray(keyField)) {
+        for (const k of keyField) {
+          if (typeof k === "string") fields.push(k);
+        }
+      } else if (typeof keyField === "string") {
+        fields.push(keyField);
+      }
+    }
+    if (fields.some((f) => /TavernDB-ACU-/i.test(f))) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+const EXTERNAL_REMOTE_LOADER_RE =
+  /(?:<script\b[^>]*\bsrc\s*=\s*["']https:\/\/|<iframe\b[^>]*\bsrc\s*=\s*["']https:\/\/|(?:import|fetch)\s*\(\s*["'`]https:\/\/[^"'`]+(?:\.m?js|bundle|jsdelivr|unpkg|esm\.sh|githubusercontent)|\.src\s*=\s*["'`]https:\/\/)/i;
+
+const NON_STANDARD_CLIENT_RE = /\bCicaTavern\b|cica_tavern|window\.CicaTavern|CicaClient/i;
+
+function detectPackageHealthWarnings(
+  rawCard: Record<string, unknown>,
+  data: Record<string, unknown>,
+  extensions: Record<string, unknown>,
+  bookEntries: unknown[],
+  personaChars: number,
+  regexAndHelperText: string,
+): PackageHealthWarning[] {
+  const warnings: PackageHealthWarning[] = [];
+
+  // (a) dirty_acu_test_save
+  const dirtyEntryCount = countDirtyAcuEntries(bookEntries);
+  if (dirtyEntryCount > 0) {
+    warnings.push({
+      code: "dirty_acu_test_save",
+      severity: "warning",
+      dirtyEntryCount,
+      message: `Card worldbook contains ${dirtyEntryCount} residual TavernDB-ACU-* author test-save entry/entries that may pollute fresh playthroughs.`,
+    });
+  }
+
+  // (b) empty_cloud_shell (strict 3-condition gate so 0-worldbook normal 1v1 cards have zero false positives)
+  const effectiveBookEntries = bookEntries.filter(
+    (entry) => isRecord(entry) && entry.enabled !== false && entry.disable !== true && typeof entry.content === "string" && entry.content.trim().length > 0,
+  ).length;
+  const greetingsParts: string[] = [];
+  const firstMes = typeof data.first_mes === "string"
+    ? data.first_mes
+    : (typeof rawCard.first_mes === "string" ? rawCard.first_mes : "");
+  if (firstMes) greetingsParts.push(firstMes);
+  if (Array.isArray(data.alternate_greetings)) {
+    for (const g of data.alternate_greetings) {
+      if (typeof g === "string") greetingsParts.push(g);
+    }
+  }
+  const loaderSurface = `${greetingsParts.join("\n")}\n${regexAndHelperText}`;
+  if (effectiveBookEntries === 0 && personaChars < 300 && EXTERNAL_REMOTE_LOADER_RE.test(loaderSurface)) {
+    warnings.push({
+      code: "empty_cloud_shell",
+      severity: "high",
+      message: "Card has 0 effective worldbook entries, minimal permanent persona (<300 chars), and relies on an external https:// script/iframe/bundle loader that breaks offline or when upstream host changes.",
+    });
+  }
+
+  // (c) non_standard_client_bundle (e.g., CicaTavern hard-bound bundle)
+  let extBundleText = Object.keys(extensions).join(" ");
+  try {
+    extBundleText += `\n${JSON.stringify(extensions)}`;
+  } catch {
+    // ignore unserializable
+  }
+  if (NON_STANDARD_CLIENT_RE.test(extBundleText)) {
+    warnings.push({
+      code: "non_standard_client_bundle",
+      severity: "high",
+      message: "Card extensions or scripts hard-bind a non-standard standalone client API (such as CicaTavern) that conflicts with official Vanilla SillyTavern.",
+    });
+  }
+
+  return warnings;
 }
 
 export async function parseCardForPreflight(resolvedFilePath: string): Promise<ParsedCardSummary> {
-  const { ext, rawCard } = await readCardPayload(resolvedFilePath);
+  const { ext, fileSizeBytes, rawCard } = await readCardPayload(resolvedFilePath);
 
   const data = isRecord(rawCard.data) ? rawCard.data : rawCard;
   const spec = typeof rawCard.spec === "string" ? rawCard.spec : "chara_card_v1";
@@ -529,6 +725,8 @@ export async function parseCardForPreflight(resolvedFilePath: string): Promise<P
     : [];
   const regexScripts = Array.isArray(extensions.regex_scripts) ? extensions.regex_scripts : [];
   const corpus = collectTextCorpus(rawCard, data);
+  const regexAndHelperText = collectRegexAndHelperSignalText(extensions);
+  const fullSignalText = `${corpus}\n${regexAndHelperText}`;
 
   const deps = new Map<string, DetectedDependency>();
   const addDep = (dep: DetectedDependency) => {
@@ -567,6 +765,26 @@ export async function parseCardForPreflight(resolvedFilePath: string): Promise<P
     });
   }
 
+  const hasMvuExtensionKey = Object.entries(extensions).some(([key, value]) => {
+    const lower = key.toLowerCase();
+    return (lower === "magvarupdate" || lower === "mvu_settings")
+      && value !== null
+      && value !== undefined
+      && value !== false;
+  });
+  const hasMvuSignal = hasMvuExtensionKey
+    || /<UpdateVariable\b|registerMvuSchema|\[mvu_update\]|mvu_plot|\[InitVar\]/i.test(fullSignalText)
+    || (/\b_\.set\s*\(/.test(fullSignalText) && /\bstat_data\b/i.test(fullSignalText));
+
+  if (hasMvuSignal) {
+    addDep({
+      id: "MagVarUpdate",
+      canonicalRef: "third-party/MagVarUpdate",
+      repoUrl: MAG_VAR_UPDATE_REPO_URL,
+      reason: "Card uses MagVarUpdate (MVU) variable system (<UpdateVariable>, [InitVar], [mvu_update], mvu_plot, registerMvuSchema, or _.set/stat_data).",
+    });
+  }
+
   if (/\[InitVar\]|\[mvu_update\]|\[mvu_plot\]|stat_data\./i.test(corpus)) {
     addDep({
       id: "JS-Slash-Runner",
@@ -585,7 +803,7 @@ export async function parseCardForPreflight(resolvedFilePath: string): Promise<P
   }
 
   for (const [key, value] of Object.entries(extensions)) {
-    if (STANDARD_EXTENSION_KEYS.has(key)) continue;
+    if (STANDARD_EXTENSION_KEYS.has(key) || key.toLowerCase() === "magvarupdate" || key.toLowerCase() === "mvu_settings") continue;
     if (value === null || value === undefined) continue;
     if (isRecord(value) && Object.keys(value).length === 0) continue;
     if (Array.isArray(value) && value.length === 0) continue;
@@ -607,17 +825,41 @@ export async function parseCardForPreflight(resolvedFilePath: string): Promise<P
           : "json";
 
   const profile = classifyCardProfile(rawCard);
+  const { personaChars, contextLoad } = computeContextLoad(rawCard, data, bookEntries);
+  const packageHealthWarnings = detectPackageHealthWarnings(
+    rawCard,
+    data,
+    extensions,
+    bookEntries,
+    personaChars,
+    regexAndHelperText,
+  );
+  const hasUpdateVariableTag = /<UpdateVariable\b/i.test(fullSignalText);
+  const hasStatusBarRegex = regexScripts.some(
+    (script) => isRecord(script) && /(?:status[-_ ]?bar|状态栏|StatusData|StatusPlaceHolderImpl|\bhud\b)/i.test(
+      `${typeof script.scriptName === "string" ? script.scriptName : ""} ${typeof script.findRegex === "string" ? script.findRegex : ""} ${typeof script.replaceString === "string" ? script.replaceString : ""}`,
+    ),
+  );
+  const hasCustomStatusHud = profile.heavyFrontendRegexCount > 0
+    || /<StatusData\b|<StatusPlaceHolderImpl\b/i.test(fullSignalText)
+    || hasStatusBarRegex;
 
   return {
     spec,
     cardName,
     format,
+    fileSizeBytes,
+    largeCardMemoryRisk: fileSizeBytes >= LARGE_CARD_MEMORY_RISK_BYTES,
     cardProfile: profile.cardProfile,
     hasWorldbook: bookEntries.length > 0,
     worldbookEntryCount: bookEntries.length,
     regexScriptCount: regexScripts.length,
     heavyFrontendRegexCount: profile.heavyFrontendRegexCount,
     tavernHelperScriptCount: profile.tavernHelperScriptCount,
+    contextLoad,
+    packageHealthWarnings,
+    hasUpdateVariableTag,
+    hasCustomStatusHud,
     dependencies: [...deps.values()],
   };
 }

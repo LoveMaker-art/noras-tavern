@@ -370,3 +370,240 @@ test('Regression: st.character.import auto-allows character_allowed_regex for ca
     assert.equal(res.regexAllowed, true);
     assert.deepEqual(settings.extension_settings.character_allowed_regex, ['Existing.png', 'ComplexRPG.png']);
 });
+
+test('US-002 Scenario 1: st.card.preflight detects MagVarUpdate with repoUrl, 4-tier blue-only contextLoad, Petals sync hints (active & already-synced), and dirty ACU test saves', async t => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'nora-preflight-us002-s1-')));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const uploadRoot = path.join(root, 'imports');
+    const userDataRoot = path.join(root, 'vanilla-st', 'default-user');
+    await fs.mkdir(uploadRoot, { recursive: true });
+    await fs.mkdir(path.join(userDataRoot, 'extensions'), { recursive: true });
+
+    const heavyHtml = '<div>' + 'x'.repeat(2100) + '</div>';
+    const card = {
+        spec: 'chara_card_v2',
+        spec_version: '2.0',
+        data: {
+            name: '重前端修仙大卡',
+            description: '主设定'.repeat(100), // 300 chars
+            personality: '',
+            scenario: '',
+            system_prompt: '',
+            post_history_instructions: '<UpdateVariable>_.set(stat_data, "hp", 100)</UpdateVariable>',
+            first_mes: '欢迎踏入山门。<StatusData>hp:100</StatusData>',
+            character_book: {
+                entries: [
+                    // 36,000-char enabled blue-light constant entry
+                    { uid: 0, comment: '常驻世界观', constant: true, enabled: true, content: '仙'.repeat(36000) },
+                    // 15,000-char green-light keyword entry (must NOT count into contextLoad)
+                    { uid: 1, comment: '绿灯支线', constant: false, enabled: true, keys: ['秘境'], content: '秘'.repeat(15000) },
+                    // 20,000-char disabled constant entry (must NOT count into contextLoad)
+                    { uid: 2, comment: '停用蓝灯', constant: true, enabled: false, content: '停'.repeat(20000) },
+                    // 2 dirty ACU author test save entries
+                    { uid: 3, comment: 'TavernDB-ACU-SaveData-1', constant: false, enabled: true, content: 'author test save 1' },
+                    { uid: 4, name: 'TavernDB-ACU-State', constant: false, enabled: true, content: 'author test save 2' },
+                ],
+            },
+            extensions: {
+                regex_scripts: [
+                    { id: 'hud-1', scriptName: '状态栏渲染', findRegex: '/<StatusData>/g', replaceString: heavyHtml },
+                ],
+                tavern_helper: { scripts: [{ name: 'mvu-hook', content: 'registerMvuSchema({})' }] },
+            },
+        },
+    };
+    const cardPath = path.join(uploadRoot, 'heavy-mvu.json');
+    await fs.writeFile(cardPath, JSON.stringify(card));
+
+    let settings = {
+        oai_settings: {
+            preset_settings_openai: 'AP · Petals Preset',
+        },
+        extension_settings: {
+            disabledExtensions: [],
+            advancedPreset: {
+                presets: {
+                    petals: {
+                        active: {
+                            diff: {
+                                connection: { transport: 'structured' },
+                                modules: { 'status-bar': true, 'output-structure': false },
+                            },
+                        },
+                    },
+                },
+            },
+        },
+    };
+    const http = {
+        get: async route => {
+            if (route === '/api/extensions/discover') {
+                return [
+                    { type: 'system', name: 'regex' },
+                    { type: 'local', name: 'third-party/JS-Slash-Runner' },
+                ];
+            }
+            throw new Error(`unexpected GET ${route}`);
+        },
+        post: async route => {
+            if (route === '/api/settings/get') return { settings: JSON.stringify(settings) };
+            throw new Error(`unexpected POST ${route}`);
+        },
+    };
+    const plane = new VanillaStControlPlane({
+        stateRoot: root,
+        stRoot: root,
+        userDataRoot,
+        uploadRoot,
+        gitTimeoutMs: 60000,
+    }, http);
+
+    const report = await plane.preflightCard(cardPath);
+    assert.equal(report.ok, true);
+    const mvuMissing = report.missing.find(dep => dep.id === 'MagVarUpdate');
+    assert.ok(mvuMissing, 'MagVarUpdate must be detected as missing');
+    assert.equal(mvuMissing.canonicalRef, 'third-party/MagVarUpdate');
+    assert.equal(mvuMissing.repoUrl, 'https://github.com/MagicalAstrogy/MagVarUpdate');
+    assert.equal(report.suggestedAction?.repoUrl, 'https://github.com/MagicalAstrogy/MagVarUpdate');
+    assert.equal(report.suggestedAction?.repoUrls?.MagVarUpdate, 'https://github.com/MagicalAstrogy/MagVarUpdate');
+
+    // Blue-light constant chars only: description(300) + post_history_instructions(59) + blue entry(36000) = 36359
+    const expectedChars = card.data.description.length + card.data.post_history_instructions.length + 36000;
+    assert.equal(report.contextLoad.constantChars, expectedChars);
+    assert.equal(report.contextLoad.estimatedTokens, Math.round(expectedChars * 0.65));
+    assert.equal(report.contextLoad.tier, 'extreme_35k_plus');
+
+    assert.equal(report.petalsSyncHints.activePresetIsPetals, true);
+    assert.equal(report.petalsSyncHints.switchToPlaintextAndOutputStructure, true);
+    assert.equal(report.petalsSyncHints.suggestMutePetalsStatusBar, true);
+
+    assert.equal(report.largeCardMemoryRisk, false);
+    assert.ok(report.fileSizeBytes > 0);
+
+    const acuWarn = report.packageHealthWarnings.find(w => w.code === 'dirty_acu_test_save');
+    assert.ok(acuWarn, 'must detect dirty_acu_test_save');
+    assert.equal(acuWarn.severity, 'warning');
+    assert.equal(acuWarn.dirtyEntryCount, 2);
+
+    // When Petals is already synced to plaintext + output-structure + muted status-bar, hints become false
+    settings.extension_settings.advancedPreset.presets.petals.active.diff = {
+        connection: { transport: 'plaintext' },
+        modules: { 'output-structure': true, 'status-bar': false },
+    };
+    const syncedReport = await plane.preflightCard(cardPath);
+    assert.equal(syncedReport.petalsSyncHints.activePresetIsPetals, true);
+    assert.equal(syncedReport.petalsSyncHints.switchToPlaintextAndOutputStructure, false);
+    assert.equal(syncedReport.petalsSyncHints.suggestMutePetalsStatusBar, false);
+});
+
+test('US-002 Scenario 2 & 3: 0-worldbook 1v1 text card has zero false positives, while true empty_cloud_shell, CicaTavern bundle, >=20MiB card, and all 4 contextLoad tiers are detected', async t => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'nora-preflight-us002-s23-')));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const uploadRoot = path.join(root, 'imports');
+    const userDataRoot = path.join(root, 'vanilla-st', 'default-user');
+    await fs.mkdir(uploadRoot, { recursive: true });
+
+    const settings = {
+        oai_settings: { preset_settings_openai: 'Default' },
+        extension_settings: { disabledExtensions: [] },
+    };
+    const http = {
+        get: async () => [{ type: 'system', name: 'regex' }],
+        post: async () => ({ settings: JSON.stringify(settings) }),
+    };
+    const plane = new VanillaStControlPlane({
+        stateRoot: root,
+        stRoot: root,
+        userDataRoot,
+        uploadRoot,
+        gitTimeoutMs: 60000,
+    }, http);
+
+    // Scenario 2: normal 0-worldbook 800-char 1v1 card + Default preset
+    const plainCardPath = path.join(uploadRoot, 'plain-1v1.json');
+    await fs.writeFile(plainCardPath, JSON.stringify({
+        spec: 'chara_card_v2',
+        spec_version: '2.0',
+        data: {
+            name: '雨夜咖啡馆店长',
+            description: '温润细致的常规1v1人设描写。'.repeat(60), // > 800 chars
+            first_mes: '门铃轻轻一响，店长抬头看向你。',
+            extensions: {},
+        },
+    }));
+    const plainReport = await plane.preflightCard(plainCardPath);
+    assert.deepEqual(plainReport.packageHealthWarnings, [], 'normal 0-worldbook 1v1 card must have 0 warnings');
+    assert.equal(plainReport.petalsSyncHints.activePresetIsPetals, false);
+    assert.equal(plainReport.petalsSyncHints.switchToPlaintextAndOutputStructure, false);
+    assert.equal(plainReport.petalsSyncHints.suggestMutePetalsStatusBar, false);
+    assert.equal(plainReport.contextLoad.tier, 'light');
+    assert.equal(plainReport.largeCardMemoryRisk, false);
+
+    // Scenario 3a: true empty_cloud_shell
+    const shellCardPath = path.join(uploadRoot, 'cloud-shell.json');
+    await fs.writeFile(shellCardPath, JSON.stringify({
+        spec: 'chara_card_v2',
+        spec_version: '2.0',
+        data: {
+            name: '空壳卡',
+            description: '仅一句占位简介，核心在远端。',
+            first_mes: '<iframe src="https://app.example.com/game"></iframe>',
+            extensions: {},
+        },
+    }));
+    const shellReport = await plane.preflightCard(shellCardPath);
+    assert.ok(
+        shellReport.packageHealthWarnings.some(w => w.code === 'empty_cloud_shell' && w.severity === 'high'),
+        'must detect empty_cloud_shell',
+    );
+
+    // Scenario 3b: non_standard_client_bundle (CicaTavern) + moderate/heavy tiers
+    const cicaCardPath = path.join(uploadRoot, 'cica-bundle.json');
+    await fs.writeFile(cicaCardPath, JSON.stringify({
+        spec: 'chara_card_v2',
+        spec_version: '2.0',
+        data: {
+            name: '非标整合卡',
+            description: '设'.repeat(12000),
+            first_mes: '开场白',
+            extensions: {
+                CicaTavern: { version: '1.0' },
+            },
+        },
+    }));
+    const cicaReport = await plane.preflightCard(cicaCardPath);
+    assert.ok(
+        cicaReport.packageHealthWarnings.some(w => w.code === 'non_standard_client_bundle' && w.severity === 'high'),
+        'must detect non_standard_client_bundle',
+    );
+    assert.equal(cicaReport.contextLoad.tier, 'moderate');
+
+    // heavy_20k_to_35k tier
+    const heavyTierPath = path.join(uploadRoot, 'heavy-tier.json');
+    await fs.writeFile(heavyTierPath, JSON.stringify({
+        spec: 'chara_card_v2',
+        spec_version: '2.0',
+        data: {
+            name: '中重度设定卡',
+            description: '世'.repeat(25000),
+            first_mes: '开场白',
+            extensions: {},
+        },
+    }));
+    const heavyTierReport = await plane.preflightCard(heavyTierPath);
+    assert.equal(heavyTierReport.contextLoad.tier, 'heavy_20k_to_35k');
+
+    // Scenario 3c: >= 20 MiB PNG card -> largeCardMemoryRisk: true
+    const basePng = buildTestPngCard({
+        spec: 'chara_card_v2',
+        spec_version: '2.0',
+        data: { name: '巨型立绘卡', description: '普通设定', first_mes: '你好', extensions: {} },
+    });
+    // Append a valid ancillary PNG chunk before IEND (or pad after IEND — parsePngCard stops at IEND so trailing bytes keep CRC valid!)
+    const padBytes = Buffer.alloc(21 * 1024 * 1024 - basePng.length, 0);
+    const largePngPath = path.join(uploadRoot, 'giant-21mb.png');
+    await fs.writeFile(largePngPath, Buffer.concat([basePng, padBytes]));
+    const largeReport = await plane.preflightCard(largePngPath);
+    assert.ok(largeReport.fileSizeBytes >= 20 * 1024 * 1024);
+    assert.equal(largeReport.largeCardMemoryRisk, true);
+});

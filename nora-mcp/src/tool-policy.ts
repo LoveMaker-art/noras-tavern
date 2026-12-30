@@ -177,7 +177,7 @@ export function createToolRegistrar(server: McpServer, config: NoraMcpConfig, ht
             return {
               action: "search",
               source: typeof parsed?.source === "string" ? parsed.source : "chub.ai",
-              endpointHost: "api.chub.ai",
+              endpointHost: typeof parsed?.endpointHost === "string" ? parsed.endpointHost : "api.chub.ai",
             };
           }
           const out: Partial<AuditEntry> = { ...(action ? { action } : {}) };
