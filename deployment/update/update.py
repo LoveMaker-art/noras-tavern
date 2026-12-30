@@ -7,6 +7,7 @@ import errno
 import hashlib
 import importlib.util
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -88,6 +89,113 @@ class SwapItem:
 
 def log(message):
     print("[tavern-updater] " + message, file=sys.stderr, flush=True)
+
+
+def advance_mcp_reload_rev(active_state: Path, *, tool: str = "nora.updater") -> int | None:
+    """Atomically advance <stateRoot>/logs/mcp-reload-rev.json (aligned with audit-log.ts & st-edge-proxy.mjs)."""
+    try:
+        state_dir = Path(active_state)
+        if os.path.islink(state_dir):
+            log(f"跳过推进 mcp-reload-rev.json：active_state 为软链接 ({state_dir})")
+            return None
+        try:
+            state_stat = os.lstat(state_dir)
+        except FileNotFoundError:
+            state_stat = None
+        if state_stat is not None and (stat.S_ISLNK(state_stat.st_mode) or not stat.S_ISDIR(state_stat.st_mode)):
+            log(f"跳过推进 mcp-reload-rev.json：active_state 非普通目录 ({state_dir})")
+            return None
+
+        logs_dir = state_dir / "logs"
+        if os.path.islink(logs_dir):
+            log(f"跳过推进 mcp-reload-rev.json：logs 目录为软链接 ({logs_dir})")
+            return None
+        try:
+            logs_stat = os.lstat(logs_dir)
+        except FileNotFoundError:
+            logs_dir.mkdir(parents=True, exist_ok=True)
+            logs_stat = os.lstat(logs_dir)
+        if stat.S_ISLNK(logs_stat.st_mode) or not stat.S_ISDIR(logs_stat.st_mode):
+            log(f"跳过推进 mcp-reload-rev.json：logs 路径非普通目录 ({logs_dir})")
+            return None
+
+        state_stat = os.lstat(state_dir)
+        if stat.S_ISLNK(state_stat.st_mode) or not stat.S_ISDIR(state_stat.st_mode):
+            log(f"跳过推进 mcp-reload-rev.json：active_state 非普通目录 ({state_dir})")
+            return None
+
+        rev_path = logs_dir / "mcp-reload-rev.json"
+        if os.path.islink(rev_path):
+            log(f"跳过推进 mcp-reload-rev.json：目标文件为软链接 ({rev_path})")
+            return None
+        prev_rev = 0
+        try:
+            existing_stat = os.lstat(rev_path)
+        except FileNotFoundError:
+            existing_stat = None
+        if existing_stat is not None:
+            if stat.S_ISLNK(existing_stat.st_mode) or not stat.S_ISREG(existing_stat.st_mode):
+                log(f"跳过推进 mcp-reload-rev.json：目标文件非普通文件 ({rev_path})")
+                return None
+            try:
+                parsed = json.loads(rev_path.read_text(encoding="utf-8"))
+                if isinstance(parsed, dict):
+                    raw_rev = parsed.get("rev")
+                    if (
+                        isinstance(raw_rev, (int, float))
+                        and not isinstance(raw_rev, bool)
+                        and math.isfinite(raw_rev)
+                        and raw_rev > 0
+                    ):
+                        prev_rev = int(raw_rev)
+            except (OSError, ValueError, TypeError):
+                prev_rev = 0
+
+        next_rev = max(prev_rev + 1, int(time.time() * 1000))
+        payload = {
+            "schema": "nora-mcp-reload-rev/1",
+            "rev": next_rev,
+            "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "tool": tool,
+        }
+        data = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
+        tmp_path = logs_dir / f".mcp-reload-rev.json.tmp-{os.getpid()}-{uuid.uuid4().hex}"
+        open_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        if hasattr(os, "O_NOFOLLOW"):
+            open_flags |= os.O_NOFOLLOW
+        fd = os.open(tmp_path, open_flags, 0o600)
+        try:
+            try:
+                with os.fdopen(fd, "wb") as stream:
+                    fd = -1
+                    stream.write(data)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+            finally:
+                if fd >= 0:
+                    os.close(fd)
+            os.chmod(tmp_path, 0o600)
+            if os.path.islink(rev_path):
+                log(f"跳过替换 mcp-reload-rev.json：replace 前检测到软链接 ({rev_path})")
+                return None
+            try:
+                before_replace = os.lstat(rev_path)
+            except FileNotFoundError:
+                before_replace = None
+            if before_replace is not None and (stat.S_ISLNK(before_replace.st_mode) or not stat.S_ISREG(before_replace.st_mode)):
+                log(f"跳过替换 mcp-reload-rev.json：replace 前目标非普通文件 ({rev_path})")
+                return None
+            os.replace(tmp_path, rev_path)
+            return next_rev
+        finally:
+            if tmp_path.exists() or os.path.islink(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+    except OSError as exc:
+        log(f"推进 mcp-reload-rev.json 失败（已忽略，不影响升级结果）：{exc}")
+        return None
 
 
 def safe(path):
@@ -2812,7 +2920,7 @@ def _install_vanilla_st(
             vanilla_st_root = install_root / "apps/sillytavern-vanilla"
             vanilla_data = active_state / "vanilla-st"
             vanilla_cfg = active_state / "vanilla-st-runtime/config.yaml"
-            template_mod.provision_vanilla_st_data(
+            prov_report = template_mod.provision_vanilla_st_data(
                 vanilla_data,
                 source_root=source,
                 st_source_dir=vanilla_st_root,
@@ -2843,6 +2951,13 @@ def _install_vanilla_st(
                 runtime_info = {"pid": pid, "port": int(target_port), "health": True, "mode": "vanilla-st", "version": health.get("version")}
             else:
                 runtime_info = {"pid": None, "port": int(target_port), "health": port_open(target_port), "mode": "vanilla-st"}
+            extensions_changed = isinstance(prov_report, dict) and bool(
+                prov_report.get("installedExtensions")
+                or prov_report.get("upgradedExtensions")
+                or prov_report.get("repairedExtensions")
+            )
+            if runtime_changed or extensions_changed:
+                advance_mcp_reload_rev(active_state)
             liveware_needed = vanilla_st_changed or ops_changed or host_hook is not None
             liveware = (refresh_liveware(hermes_home, install_root, install_root / "apps/tavern-ops", mode="vanilla-st", port=target_port)
                         if liveware_needed else {"status": "unchanged"})
@@ -2895,6 +3010,7 @@ def _install_vanilla_st(
                 err.code = (mig_result or {}).get("code") or "VANILLA_ST_MIGRATION_FAILED"
                 raise err
             migration_switched = True
+            advance_mcp_reload_rev(active_state)
             # Normalize full 2.0 MCP config (preserving 8000, TAVERN_BASE_URL, NORA_MCP_RUNTIME_MODE, NORA_MCP_HERMES_HOME)
             final_mcp = render_mcp(hermes_home, install_root, target_port, runtime_mode="vanilla-st")
             atomic(config_path, final_mcp)

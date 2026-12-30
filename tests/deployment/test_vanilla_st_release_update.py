@@ -818,6 +818,12 @@ class UpdateVanillaStLifecycleTests(unittest.TestCase):
             self.assertEqual((home / "apps/tavern-ops/marker.txt").read_bytes(), b"# ops-v2\n")
             self.assertEqual((home / "apps/nora-mcp/dist/server.js").read_bytes(), b"// mcp-v2\n")
             self.assertEqual(lw_calls, ["unregister_legacy", "register_vanilla"])
+            sunset_rev_path = home / "tavern-state/logs/mcp-reload-rev.json"
+            self.assertTrue(sunset_rev_path.is_file(), "1.x -> 3.0 sunset migration must advance mcp-reload-rev.json")
+            sunset_rev = json.loads(sunset_rev_path.read_text(encoding="utf-8"))
+            self.assertEqual(sunset_rev["schema"], "nora-mcp-reload-rev/1")
+            self.assertEqual(sunset_rev["tool"], "nora.updater")
+            self.assertGreater(sunset_rev["rev"], 0)
 
     def test_legacy_1x_to_20_health_failure_triggers_full_rollback(self):
         with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
@@ -2525,6 +2531,224 @@ class VanillaStStateMachineTests(unittest.TestCase):
             ), UPDATER)
             self.assertEqual(obs2["effectState"], "unknown", obs2)
             self.assertFalse(obs2["canRecover"], obs2)
+
+    def test_advance_mcp_reload_rev_atomic_0o600_monotonic_and_rejects_symlinks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            state_dir = base / "tavern-state"
+            state_dir.mkdir(parents=True)
+
+            # 1. Creates <stateRoot>/logs/mcp-reload-rev.json atomically with 0o600 and expected schema
+            rev1 = UPDATER.advance_mcp_reload_rev(state_dir)
+            self.assertIsInstance(rev1, int)
+            self.assertGreater(rev1, 0)
+            rev_path = state_dir / "logs/mcp-reload-rev.json"
+            self.assertTrue(rev_path.is_file())
+            if os.name != "nt":
+                self.assertEqual(stat.S_IMODE(rev_path.stat().st_mode), 0o600)
+            payload1 = json.loads(rev_path.read_text(encoding="utf-8"))
+            self.assertEqual(payload1["schema"], "nora-mcp-reload-rev/1")
+            self.assertEqual(payload1["rev"], rev1)
+            self.assertEqual(payload1["tool"], "nora.updater")
+            self.assertRegex(payload1["updatedAt"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+            leftovers = [p.name for p in (state_dir / "logs").iterdir() if ".tmp-" in p.name]
+            self.assertEqual(leftovers, [])
+
+            # 2. Strictly monotonic even if system clock is behind existing rev
+            future_rev = rev1 + 10_000_000
+            rev_path.write_text(json.dumps({
+                "schema": "nora-mcp-reload-rev/1",
+                "rev": future_rev,
+                "updatedAt": "2030-01-01T00:00:00Z",
+                "tool": "st.extension.manage",
+            }) + "\n", encoding="utf-8")
+            rev2 = UPDATER.advance_mcp_reload_rev(state_dir, tool="nora.updater.custom")
+            self.assertEqual(rev2, future_rev + 1)
+            payload2 = json.loads(rev_path.read_text(encoding="utf-8"))
+            self.assertEqual(payload2["rev"], future_rev + 1)
+            self.assertEqual(payload2["tool"], "nora.updater.custom")
+            if os.name != "nt":
+                self.assertEqual(stat.S_IMODE(rev_path.stat().st_mode), 0o600)
+
+            # 3. Rejects symlinked rev_path without touching outside target
+            outside_target = base / "outside-secret.json"
+            outside_target.write_text('{"keep":"intact"}\n', encoding="utf-8")
+            rev_path.unlink()
+            os.symlink(outside_target, rev_path)
+            self.assertIsNone(UPDATER.advance_mcp_reload_rev(state_dir))
+            self.assertEqual(outside_target.read_text(encoding="utf-8"), '{"keep":"intact"}\n')
+            self.assertEqual([p.name for p in (state_dir / "logs").iterdir() if ".tmp-" in p.name], [])
+
+            # 4. Rejects symlinked logs/ directory
+            state_sym_logs = base / "state-sym-logs"
+            state_sym_logs.mkdir()
+            outside_dir = base / "outside-logs"
+            outside_dir.mkdir()
+            os.symlink(outside_dir, state_sym_logs / "logs")
+            self.assertIsNone(UPDATER.advance_mcp_reload_rev(state_sym_logs))
+            self.assertFalse((outside_dir / "mcp-reload-rev.json").exists())
+
+            # 5. Rejects symlinked active_state directory
+            real_state = base / "real-state"
+            real_state.mkdir()
+            link_state = base / "link-state"
+            os.symlink(real_state, link_state)
+            self.assertIsNone(UPDATER.advance_mcp_reload_rev(link_state))
+            self.assertFalse((real_state / "logs/mcp-reload-rev.json").exists())
+
+            # 6. OSError during replace is logged and returns None without raising
+            state_err = base / "state-oserror"
+            state_err.mkdir()
+            with (
+                mock.patch.object(os, "replace", side_effect=OSError("injected replace error")),
+                mock.patch.object(UPDATER, "log") as mock_log,
+            ):
+                self.assertIsNone(UPDATER.advance_mcp_reload_rev(state_err))
+            self.assertTrue(mock_log.called)
+            self.assertEqual([p.name for p in (state_err / "logs").iterdir() if ".tmp-" in p.name], [])
+
+    def test_inplace_upgrade_and_baseline_ext_upgrade_advance_mcp_reload_rev(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            rel_v1 = base / "release-v1"
+            manifest_v1, _ = build_release_bundle(
+                rel_v1,
+                version="3.2.0",
+                commit="1" * 40,
+                include_vanilla_st=True,
+                vanilla_st_kwargs={"bundle_node_modules": True},
+                ops_marker=b"# ops-3.2.0\n",
+            )
+            rel_v2_ops = base / "release-v2-ops"
+            _, sha_v2_ops = build_release_bundle(
+                rel_v2_ops,
+                version="3.2.1",
+                commit="2" * 40,
+                include_vanilla_st=True,
+                vanilla_st_kwargs={"bundle_node_modules": True},
+                ops_marker=b"# ops-3.2.1\n",
+            )
+
+            # Case 1: In-place ops upgrade (runtime_changed=True) advances <stateRoot>/logs/mcp-reload-rev.json
+            fx1 = UpdateVanillaStLifecycleTests()._seed_vanilla_20_instance(base / "case-ops", rel_v1, manifest_v1)
+            home1 = fx1["home"]
+            service1 = FakeService(conf_path=base / "case-ops.conf")
+            rev_path1 = home1 / "tavern-state/logs/mcp-reload-rev.json"
+            self.assertFalse(rev_path1.exists())
+            with (
+                mock.patch.dict(os.environ, {}, clear=False),
+                mock.patch.object(UPDATER, "discover_vanilla_st_service", return_value=service1),
+                mock.patch.object(UPDATER, "verify_vanilla_st_health", return_value={"ok": True, "version": "1.20.1", "csrf": True}),
+                mock.patch.object(UPDATER, "refresh_liveware", return_value={"status": "updated", "mode": "vanilla-st"}),
+                mock.patch.object(UPDATER, "install_update_check", return_value={"status": "installed"}),
+                mock.patch.object(UPDATER, "restart_hermes_gateway_if_safe", return_value={"status": "not-required"}),
+                mock.patch.object(UPDATER, "log"),
+                mock.patch("sys.stdout", io.StringIO()),
+            ):
+                UPDATER.install(SimpleNamespace(
+                    home=home1,
+                    install_root=home1,
+                    managed_home=None,
+                    release_dir=rel_v2_ops,
+                    manifest_sha256=sha_v2_ops,
+                    allow_candidate=True,
+                ))
+            self.assertTrue(rev_path1.is_file(), "ops in-place upgrade must create mcp-reload-rev.json")
+            rec1 = json.loads(rev_path1.read_text(encoding="utf-8"))
+            self.assertEqual(rec1["schema"], "nora-mcp-reload-rev/1")
+            self.assertEqual(rec1["tool"], "nora.updater")
+            self.assertGreater(rec1["rev"], 0)
+
+            # Case 2: Baseline extension-only upgrade (runtime_changed=False, upgradedExtensions non-empty)
+            # advances mcp-reload-rev.json without stopping ST!
+            service1.events.clear()
+            rel_v3_ext = base / "release-v3-ext"
+            manifest_v3_ext, _ = build_release_bundle(
+                rel_v3_ext,
+                version="3.2.2",
+                commit="3" * 40,
+                include_vanilla_st=True,
+                vanilla_st_kwargs={"bundle_node_modules": True},
+                ops_marker=b"# ops-3.2.1\n",
+            )
+            # Update nora-story-ledger manifest.json version inside release-v3-ext (app archive + app module)
+            # so ops/vanillaSt/nora-mcp remain 100% unchanged and ONLY baseline extension upgrades.
+            ledger_ext_manifest = json.dumps({
+                "display_name": "诺拉剧情账本",
+                "loading_order": 50,
+                "js": "index.js",
+                "css": "style.css",
+                "version": "1.0.4",
+                "auto_update": False,
+                "generate_interceptor": "noraStoryLedgerInterceptor",
+            }).encode("utf-8")
+            app_files_v3 = {
+                "app/native-runtime.json": b'{"schema":1,"nodeMajor":22}\n',
+                "app/story_profile_runtime/manifest.json": b'{"schema":1}\n',
+                "app/native-extensions/JS-Slash-Runner-vanilla/manifest.json": json.dumps({"display_name": "JS-Slash-Runner", "js": "index.js"}).encode("utf-8"),
+                "app/native-extensions/ST-Prompt-Template/manifest.json": json.dumps({"display_name": "ST-Prompt-Template", "js": "index.js"}).encode("utf-8"),
+                "app/native-extensions/advanced-preset/manifest.json": json.dumps({"display_name": "Advanced Preset", "js": "dist/index.js", "auto_update": False}).encode("utf-8"),
+                "app/native-extensions/nora-story-ledger/manifest.json": ledger_ext_manifest,
+            }
+            arc_sha, arc_size = make_simple_tar(rel_v3_ext / "nora-tavern-app.tar.gz", app_files_v3)
+            mod_sha, mod_size = make_simple_tar(rel_v3_ext / "nora-tavern-module-tavern-app.tar.gz", app_files_v3)
+            manifest_v3_ext["archives"]["app"] = {"name": "nora-tavern-app.tar.gz", "sha256": arc_sha, "size": arc_size}
+            manifest_v3_ext["modules"]["tavern-app"]["sha256"] = mod_sha
+            manifest_v3_ext["modules"]["tavern-app"]["size"] = mod_size
+            manifest_v3_ext["artifacts"]["app/native-extensions/nora-story-ledger/manifest.json"] = sha256_bytes(ledger_ext_manifest)
+            m3_bytes = (json.dumps(manifest_v3_ext, indent=2) + "\n").encode("utf-8")
+            sha_v3_ext = sha256_bytes(m3_bytes)
+            (rel_v3_ext / "release-manifest.json").write_bytes(m3_bytes)
+
+            prev_rev = rec1["rev"]
+            with (
+                mock.patch.dict(os.environ, {}, clear=False),
+                mock.patch.object(UPDATER, "discover_vanilla_st_service", return_value=service1),
+                mock.patch.object(UPDATER, "port_open", return_value=True),
+                mock.patch.object(UPDATER, "refresh_liveware", return_value={"status": "unchanged"}),
+                mock.patch.object(UPDATER, "install_update_check", return_value={"status": "unchanged"}),
+                mock.patch.object(UPDATER, "restart_hermes_gateway_if_safe", return_value={"status": "not-required"}),
+                mock.patch.object(UPDATER, "log"),
+                mock.patch("sys.stdout", io.StringIO()),
+            ):
+                UPDATER.install(SimpleNamespace(
+                    home=home1,
+                    install_root=home1,
+                    managed_home=None,
+                    release_dir=rel_v3_ext,
+                    manifest_sha256=sha_v3_ext,
+                    allow_candidate=True,
+                ))
+            self.assertNotIn("stop", service1.events, "Extension-only upgrade must not stop ST service")
+            rec2 = json.loads(rev_path1.read_text(encoding="utf-8"))
+            self.assertGreater(rec2["rev"], prev_rev, "Extension-only upgrade must advance mcp-reload-rev.json")
+            self.assertEqual(rec2["tool"], "nora.updater")
+            installed_ext_manifest = json.loads(
+                (home1 / "tavern-state/vanilla-st/default-user/extensions/nora-story-ledger/manifest.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(installed_ext_manifest["version"], "1.0.4")
+
+            # Case 3: Failed health check during runtime_changed upgrade must NOT advance mcp-reload-rev.json
+            fx3 = UpdateVanillaStLifecycleTests()._seed_vanilla_20_instance(base / "case-fail-health", rel_v1, manifest_v1)
+            home3 = fx3["home"]
+            service3 = FakeService(conf_path=base / "case-fail.conf")
+            rev_path3 = home3 / "tavern-state/logs/mcp-reload-rev.json"
+            with (
+                mock.patch.dict(os.environ, {}, clear=False),
+                mock.patch.object(UPDATER, "discover_vanilla_st_service", return_value=service3),
+                mock.patch.object(UPDATER, "verify_vanilla_st_health", return_value={"ok": False, "error": "boom"}),
+                mock.patch.object(UPDATER, "log"),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "boom"):
+                    UPDATER.install(SimpleNamespace(
+                        home=home3,
+                        install_root=home3,
+                        managed_home=None,
+                        release_dir=rel_v2_ops,
+                        manifest_sha256=sha_v2_ops,
+                        allow_candidate=True,
+                    ))
+            self.assertFalse(rev_path3.exists(), "Failed health check must not advance mcp-reload-rev.json")
 
 
 if __name__ == "__main__":
