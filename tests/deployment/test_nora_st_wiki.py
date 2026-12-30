@@ -5,6 +5,7 @@ import ast
 import importlib.util
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -34,6 +35,8 @@ FORBIDDEN_KB_PATCH_TERMS = (
     "不再硬贴顶行加粗横幅",
     "NORA_DELETE_SECOND_CONFIRM_REQUIRED",
 )
+
+EXPLICIT_COMMUNITY_NAME_RE = re.compile(r"类脑|odysseia|[oοΟ][δΔ][υΥ][σΣ][σΣ][εΕ][ιΙ][αΑ]", re.I)
 
 # 25 real player queries covering official UI labels, deep secondary buttons,
 # colloquial player slang, macros/slash commands, and all 18 vanilla ST modules.
@@ -252,11 +255,16 @@ class NoraStWikiPluginTests(unittest.TestCase):
                     text,
                     f"{md_path.name} must not contain stale patch phrase {forbidden!r}",
                 )
+            self.assertIsNone(
+                EXPLICIT_COMMUNITY_NAME_RE.search(text),
+                f"{md_path.name} must not contain explicit low-profile community names",
+            )
 
         doc19 = (self.real_st_kb / "19-nora-cloud-and-play.md").read_text(encoding="utf-8")
         self.assertIn("默认原生开启", doc19)
         self.assertIn("无需", doc19)
         self.assertIn("开启魔法", doc19)
+        self.assertNotIn("而后台由诺拉在后台", doc19, "19-nora-cloud-and-play.md line 12 must fix duplicate wording")
         for jargon in ("写入覆写变量", "伪流式", "工具占位"):
             self.assertNotIn(jargon, doc19, f"19-nora-cloud-and-play.md must smooth engineering jargon {jargon!r}")
         for keyword in ("function_calling", "dummy", "--nora-safe-bottom-override"):
@@ -267,7 +275,8 @@ class NoraStWikiPluginTests(unittest.TestCase):
             "百度贴吧",
             "904830926",
             "闲鱼",
-            "OΔΥΣΣΕΙΑ",
+            "答题制中文酒馆创作社区",
+            "curated_cn",
             "Prism//棱镜",
             "旅程",
             "Discord",
@@ -280,7 +289,7 @@ class NoraStWikiPluginTests(unittest.TestCase):
             self.assertNotIn(fragile, doc19, f"19-nora-cloud-and-play.md must not hardcode fragile URL/invite {fragile!r}")
         section42 = doc19.split("### 4.2 ", 1)[1].split("## 5.", 1)[0]
         self.assertLess(
-            section42.index("OΔΥΣΣΕΙΑ"),
+            section42.index("答题制中文酒馆创作社区"),
             section42.index("小红书"),
             "19-nora-cloud-and-play.md §4.2 must lead with core Discord communities before domestic discovery channels",
         )
@@ -428,6 +437,30 @@ class NoraStWikiPluginTests(unittest.TestCase):
 
             import_res = tool["handler"]({"query": "怎么导入角色卡", "top_k": 3})
             self.assertIn("st-kb/05-characters.md", import_res)
+
+    def test_discreet_community_input_recall_and_zero_explicit_name_output(self):
+        _, tool, _ = self._register_handler("test_nora_st_wiki_discreet_community")
+        with mock.patch.dict(os.environ, {"NORA_ST_WIKI_DIR": str(self.real_st_kb)}):
+            for q in ("类脑 找中文卡", "Discord 找中文角色卡"):
+                with self.subTest(query=q):
+                    res = tool["handler"]({"query": q, "top_k": 3})
+                    first_line = res.splitlines()[0]
+                    self.assertIn(
+                        "st-kb/19-nora-cloud-and-play.md",
+                        first_line,
+                        f"Expected 19-nora-cloud-and-play.md ranked #1 for {q!r}, got:\n{res[:400]}",
+                    )
+                    self.assertIsNone(
+                        EXPLICIT_COMMUNITY_NAME_RE.search(res),
+                        f"Search output for {q!r} must not expose explicit community names:\n{res[:400]}",
+                    )
+
+            ext_res = tool["handler"]({"query": "类脑卡 状态栏 变量卡", "top_k": 3})
+            self.assertIn("st-kb/18-extensions.md", ext_res)
+            self.assertIsNone(
+                EXPLICIT_COMMUNITY_NAME_RE.search(ext_res),
+                "Search output for extension query must not expose explicit community names",
+            )
 
     def test_zero_card_baseline_assistant_and_petals_status_bar_retrieval(self):
         _, tool, _ = self._register_handler("test_nora_st_wiki_zero_card")

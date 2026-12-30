@@ -265,6 +265,13 @@ export function parsePublicCardInput(
       );
     }
 
+    if (matchesHostSuffix(host, "discord.com") || matchesHostSuffix(host, "discordapp.com")) {
+      throw new NoraRequestError(
+        "Discord community posts cannot be fetched automatically by Nora. Please open the original post with your own Discord account (already in that Chinese tavern community server), download the original .png/.json/.charx file, and send it back to Nora via ClawChat 'Send File / Original Image' for preflight and import.",
+        "NORA_DISCORD_MANUAL_DOWNLOAD_REQUIRED",
+      );
+    }
+
     if (UNSUPPORTED_SITE_HOSTS.some((domain) => matchesHostSuffix(host, domain))) {
       throw new NoraRequestError(
         "This site requires login or anti-bot verification and is not supported for direct card fetching. Please download the card manually or search public Chub cards instead.",

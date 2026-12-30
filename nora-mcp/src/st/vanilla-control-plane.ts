@@ -217,13 +217,18 @@ export class VanillaStControlPlane {
 
     const installedAndEnabled: string[] = [];
     const installedButDisabled: string[] = [];
-    const missing: Array<{ id: string; canonicalRef: string; reason: string }> = [];
+    const missing: Array<{ id: string; canonicalRef: string; reason: string; repoUrl?: string }> = [];
 
     for (const dep of parsed.dependencies) {
       const matchedFull = discoveredNames.get(dep.canonicalRef.toLowerCase())
         || discoveredNames.get(dep.id.toLowerCase());
       if (!matchedFull) {
-        missing.push({ id: dep.id, canonicalRef: dep.canonicalRef, reason: dep.reason });
+        missing.push({
+          id: dep.id,
+          canonicalRef: dep.canonicalRef,
+          reason: dep.reason,
+          ...(dep.repoUrl ? { repoUrl: dep.repoUrl } : {}),
+        });
         continue;
       }
       const isDisabled = disabledSet.has(matchedFull.toLowerCase())
@@ -238,10 +243,16 @@ export class VanillaStControlPlane {
 
     const suggestedActions: Array<Record<string, unknown>> = [];
     if (missing.length > 0) {
+      const repoEntries = missing
+        .filter((m): m is { id: string; canonicalRef: string; reason: string; repoUrl: string } => typeof m.repoUrl === "string" && m.repoUrl.length > 0);
       suggestedActions.push({
         tool: "st.extension.manage",
         action: "install",
         missing: missing.map((m) => m.id),
+        ...(repoEntries.length === 1 ? { repoUrl: repoEntries[0].repoUrl } : {}),
+        ...(repoEntries.length > 0
+          ? { repoUrls: Object.fromEntries(repoEntries.map((m) => [m.id, m.repoUrl])) }
+          : {}),
       });
     }
     if (installedButDisabled.length > 0) {
@@ -253,6 +264,25 @@ export class VanillaStControlPlane {
       });
     }
 
+    const oaiSettings = isRecord(settings.oai_settings) ? settings.oai_settings : {};
+    const activePresetIsPetals = oaiSettings.preset_settings_openai === "AP · Petals Preset";
+    let switchToPlaintextAndOutputStructure = false;
+    let suggestMutePetalsStatusBar = false;
+    if (activePresetIsPetals) {
+      const advPreset = isRecord(extSettings.advancedPreset) ? extSettings.advancedPreset : null;
+      const petalsPresets = advPreset && isRecord(advPreset.presets) ? advPreset.presets : null;
+      const petalsEntry = petalsPresets && isRecord(petalsPresets.petals) ? petalsPresets.petals : null;
+      const petalsActive = petalsEntry && isRecord(petalsEntry.active) ? petalsEntry.active : null;
+      const petalsDiff = petalsActive && isRecord(petalsActive.diff) ? petalsActive.diff : null;
+      const petalsConn = petalsDiff && isRecord(petalsDiff.connection) ? petalsDiff.connection : null;
+      const petalsModules = petalsDiff && isRecord(petalsDiff.modules) ? petalsDiff.modules : null;
+
+      const alreadyPlaintextAndOutputStructure =
+        petalsConn?.transport === "plaintext" && petalsModules?.["output-structure"] !== false;
+      switchToPlaintextAndOutputStructure = parsed.hasUpdateVariableTag && !alreadyPlaintextAndOutputStructure;
+      suggestMutePetalsStatusBar = parsed.hasCustomStatusHud && petalsModules?.["status-bar"] !== false;
+    }
+
     return {
       ok: true,
       readOnly: true,
@@ -261,12 +291,21 @@ export class VanillaStControlPlane {
       cardName: parsed.cardName,
       spec: parsed.spec,
       format: parsed.format,
+      fileSizeBytes: parsed.fileSizeBytes,
+      largeCardMemoryRisk: parsed.largeCardMemoryRisk,
       cardProfile: parsed.cardProfile,
       hasWorldbook: parsed.hasWorldbook,
       worldbookEntryCount: parsed.worldbookEntryCount,
       regexScriptCount: parsed.regexScriptCount,
       heavyFrontendRegexCount: parsed.heavyFrontendRegexCount,
       tavernHelperScriptCount: parsed.tavernHelperScriptCount,
+      contextLoad: parsed.contextLoad,
+      petalsSyncHints: {
+        activePresetIsPetals,
+        switchToPlaintextAndOutputStructure,
+        suggestMutePetalsStatusBar,
+      },
+      packageHealthWarnings: parsed.packageHealthWarnings,
       dependencies: parsed.dependencies,
       installedAndEnabled,
       installedButDisabled,

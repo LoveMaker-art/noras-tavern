@@ -65,7 +65,8 @@ export function assertSafeReleasePath(relative, { updaterDependencies = false } 
         throw new Error(`Unsafe release path: ${relative}`);
     }
     if (relative.startsWith('outputs/')
-        || parts.some(part => ['.git', 'local-state', 'tavern-state', 'data', 'logs', 'backups', '__pycache__', '_cache'].includes(part))
+        || parts.some(part => ['.git', 'local-state', 'tavern-state', 'logs', 'backups', '__pycache__', '_cache'].includes(part))
+        || (parts.includes('data') && relative !== 'nora-mcp/data/nora-catalog.json')
         || (parts.includes('nora-ledger')
             && !(relative.startsWith('deployment/runtime/nora-ledger/') && relative.endsWith('.mjs'))
             && !(relative.startsWith('ops/scripts/nora-ledger/') && relative.endsWith('.mjs')))
@@ -282,7 +283,7 @@ export function collectRuntimeFiles(stage, sourceFiles) {
         || file.startsWith('ops/plugins/nora-voice-echo/')
         || file.startsWith('ops/plugins/nora-st-wiki/')
         || file.startsWith('ops/st-kb/') || file === 'ops/eslint-owned.cjs'
-        || ['nora-mcp/package.json', 'nora-mcp/npm-shrinkwrap.json', 'nora-mcp/README.md'].includes(file)
+        || ['nora-mcp/package.json', 'nora-mcp/npm-shrinkwrap.json', 'nora-mcp/README.md', 'nora-mcp/data/nora-catalog.json'].includes(file)
         || skillRoots.some(root => file.startsWith(root) && (
             file === `${root}SKILL.md` || file.startsWith(`${root}references/`)
             || (root.includes('nora-cardforge/') && !['tests/', 'agents/'].some(exclude => file.startsWith(root + exclude)))
