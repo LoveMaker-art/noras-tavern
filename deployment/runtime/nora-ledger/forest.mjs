@@ -436,6 +436,15 @@ export function buildMemoryPromptBlock(state, { maxChars = LEDGER_LIMITS.maxProm
   const footer = "\n</nora_story_memory>";
   const budget = Math.max(400, maxChars - header.length - footer.length);
 
+  const latestNodeEndFloor = Math.max(
+    0,
+    ...l2List.map((n) => (Number.isInteger(n?.endFloor) ? n.endFloor : 0)),
+    ...effectiveL1.map((n) => (Number.isInteger(n?.endFloor) ? n.endFloor : 0)),
+  );
+  const sceneEndFloor = latestNodeEndFloor > 0
+    ? latestNodeEndFloor
+    : (Number.isInteger(state?.coveredEndFloor) && state.coveredEndFloor > 0 ? state.coveredEndFloor : 0);
+
   function render({ includeResolved, l2Items, l1Items, maxSummaryLen }) {
     const sections = [];
     if (historyFloorOffset > 0) {
@@ -461,7 +470,10 @@ export function buildMemoryPromptBlock(state, { maxChars = LEDGER_LIMITS.maxProm
       sections.push(`[分章回顾]\n${lines.join("\n")}`);
     }
     if (ledger.scene_brief) {
-      sections.push(`[当前场景]\n${ledger.scene_brief}`);
+      const sceneHeading = sceneEndFloor > 0
+        ? `[前情收束场景（至第 ${sceneEndFloor} 楼，后续进展以近期对话为准）]`
+        : "[前情收束场景（后续进展以近期对话为准）]";
+      sections.push(`${sceneHeading}\n${ledger.scene_brief}`);
     }
     if (ledger.facts.length > 0) {
       sections.push(`[既定事实]\n${ledger.facts.map((f) => `- ${f}`).join("\n")}`);

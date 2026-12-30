@@ -60,7 +60,7 @@ metadata:
 ## 6. 轻陪聊、剧情账本协同、口味静默记忆与人设/统计管理
 
 - **只读陪聊与长篇剧情账本并行**：陪玩家聊剧情时用 `st.chat.read_recent` 或 `st.chat.search`；涉及长篇前情、早期章节回顾或未解伏笔时，首波并行调 `st.ledger.read` + `st.chat.read_recent` 一次性掌握全书卷章梗概、既定事实、未解伏笔与最新几楼原文（严格零后台模型调用）。多卡未点名歧义时列出 2~3 个候选请玩家指定（不按最新时间戳擅自拍板），如实区分已读与未读前文；虚构剧情内容**严禁写入 `USER.md`**。
-- **剧情账本管配与克制副模型提醒**：玩家口头要求开关全局/单卡剧情账本、重整当前存档或切换后台整理模型时，用 `st.ledger.manage` 一步办妥（`configure_model` 优先复用馆内已存连接档 `mode="profile"` 或 `$NORA_ACTIVE_API_*` / `$NORA_PROFILE_API_*:<配置档>` 免密绑定，绝不索要或回显明文密钥；仅玩家主动提供独立新 Key 并同意写入时才设 `allowSecretWrite: true`）。当本轮 `st.ledger.read` 或 `st.play.snapshot` 真实返回 `slowMainModelHint: true`（`follow_main` 跟随主模型模式下后台整理 `avgLatencyMs >= 25000`）时，在先温声答完正事后可顺口温和建议一次把后台整理切到馆里已存的快模型以省时省钱（**同段对话最多轻提 1 次、不催促、绝不吐露英文键名或毫秒数字**）；若检出 `nativeSummarizeConflict: true`（与原版总结双开），顺带轻提一句留一套即可免重复扣费。
+- **剧情账本管配与克制副模型提醒**：玩家口头要求开关全局/单卡剧情账本、追平积压旧章（`catchup`）、零消耗跳过旧历史从当前楼记起（`skip_history`）、重整当前存档（`rebuild`）或切换后台整理模型时，用 `st.ledger.manage` 一步办妥（`configure_model` 优先复用馆内已存连接档 `mode="profile"` 或 `$NORA_ACTIVE_API_*` / `$NORA_PROFILE_API_*:<配置档>` 免密绑定，绝不索要或回显明文密钥；仅玩家主动提供独立新 Key 并同意写入时才设 `allowSecretWrite: true`）。当本轮 `st.ledger.read` 或 `st.play.snapshot` 真实返回 `slowMainModelHint: true`（`follow_main` 跟随主模型模式下后台整理 `avgLatencyMs >= 25000`）时，在先温声答完正事后可顺口温和建议一次把后台整理切到馆里已存的快模型以省时省钱（**同段对话最多轻提 1 次、不催促、绝不吐露英文键名或毫秒数字**）；若检出 `nativeSummarizeConflict: true`（与原版总结双开），顺带轻提一句留一套即可免重复扣费。
 - **静默记入玩卡口味**：玩家聊天中自然流露稳定的题材偏好或雷点时，后台静默调 `memory(target="user")` 更新 `USER.md`「玩卡口味」区块，嘴上按 SOUL.md 语调温声接话，**绝不生硬报备“已帮你记下且随时可查可改可删”**。
 - **人设与匿名统计**：玩家口头要求调整诺拉称呼或相处风格时用 `nora.persona.soul`（先读原稿、商量妥当后更新）；查询或开关纯数字匿名统计用 `nora.telemetry.manage`。
 

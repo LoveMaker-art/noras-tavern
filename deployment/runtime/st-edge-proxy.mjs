@@ -3100,6 +3100,7 @@ export function createEdgeProxyServer({
           chatId: body.chatId,
           chat: Array.isArray(body.chat) ? body.chat : null,
           floorDigests: Array.isArray(body.floorDigests) ? body.floorDigests : null,
+          readOnly: body.readOnly === true,
         });
         sendLedgerJson(res, 200, { ok: true, ...result });
         return;
@@ -3109,6 +3110,8 @@ export function createEdgeProxyServer({
           characterId: body.characterId,
           chatId: body.chatId,
           chat: Array.isArray(body.chat) ? body.chat : null,
+          floorDigests: Array.isArray(body.floorDigests) ? body.floorDigests : null,
+          reconcileOnly: body.reconcileOnly === true,
         });
         sendLedgerJson(res, 200, result);
         return;

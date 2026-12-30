@@ -57,7 +57,7 @@ export const L1_SYSTEM_PROMPT = [
   "请严格只按以下扁平 XML 分节标签输出（标签内无需转义双引号，列表项每行以 `- ` 开头，无内容时标签内留空）：",
   "<title><=20字章节标题</title>",
   "<summary><=350字章节梗概</summary>",
-  "<scene_brief><=120字当前场景简述</scene_brief>",
+  "<scene_brief><=120字本章收束场景简述</scene_brief>",
   "<facts>",
   "- <=120字关键既定事实（最多16条）",
   "</facts>",
@@ -470,7 +470,7 @@ export function createStoryLedgerEngine({
     }
   }
 
-  function loadOrInheritState(characterId, chatId, digests) {
+  function loadOrInheritState(characterId, chatId, digests, { readOnly = false } = {}) {
     let state = store.readChatLedger(characterId, chatId);
     let dirty = false;
 
@@ -494,7 +494,7 @@ export function createStoryLedgerEngine({
       }
     }
 
-    if (dirty) {
+    if (dirty && !readOnly) {
       state = store.writeChatLedger(characterId, chatId, state);
     }
     return { state, dirty };
@@ -505,7 +505,7 @@ export function createStoryLedgerEngine({
     return readStChatJsonlStreamReadOnly(dataRoot, characterId, chatId);
   }
 
-  function finishGetContext(config, characterId, chatId, resolvedChat, floorDigests) {
+  function finishGetContext(config, characterId, chatId, resolvedChat, floorDigests, { readOnly = false } = {}) {
     const digests = Array.isArray(floorDigests) && floorDigests.length > 0
       ? floorDigests
       : (Array.isArray(resolvedChat) ? computeFloorDigests(resolvedChat) : []);
@@ -520,7 +520,7 @@ export function createStoryLedgerEngine({
       };
     }
 
-    const { state } = loadOrInheritState(characterId, chatId, digests);
+    const { state } = loadOrInheritState(characterId, chatId, digests, { readOnly });
     const effectiveCutEndFloor = computeEffectiveCutEndFloor(resolvedChat, state, config.keepRecentTurns);
     if (effectiveCutEndFloor <= 0) {
       return {
@@ -554,6 +554,7 @@ export function createStoryLedgerEngine({
       }
       promptState = {
         ...state,
+        coveredEndFloor: latestFit.endFloor,
         l2: l2Fit,
         l1: l1Candidates,
         archivedL1: state.archivedL1.filter((n) => n.endFloor <= effectiveCutEndFloor),
@@ -595,7 +596,7 @@ export function createStoryLedgerEngine({
     };
   }
 
-  function getContext({ characterId, chatId, chat = null, floorDigests = null }) {
+  function getContext({ characterId, chatId, chat = null, floorDigests = null, readOnly = false }) {
     const config = store.readConfig();
     if (!store.isCharacterEnabled(config, characterId)) {
       return {
@@ -609,11 +610,11 @@ export function createStoryLedgerEngine({
 
     if (Array.isArray(chat) || Array.isArray(floorDigests)) {
       const resolvedChat = Array.isArray(chat) ? chat : null;
-      return finishGetContext(config, characterId, chatId, resolvedChat, floorDigests);
+      return finishGetContext(config, characterId, chatId, resolvedChat, floorDigests, { readOnly: readOnly === true });
     }
 
     return resolveChatMessagesAsync(characterId, chatId, null).then((resolvedChat) =>
-      finishGetContext(config, characterId, chatId, resolvedChat, null),
+      finishGetContext(config, characterId, chatId, resolvedChat, null, { readOnly: readOnly === true }),
     );
   }
 
@@ -1392,8 +1393,70 @@ export function createStoryLedgerEngine({
     });
   }
 
-  function notify({ characterId, chatId, chat = null, deferIfCooldown = true }) {
+  function reconcileOnlyWithDigests(characterId, chatId, digests) {
+    const existing = store.readChatLedger(characterId, chatId);
+    if (!existing) {
+      return {
+        ok: true,
+        action: "reconciled",
+        rolledBack: false,
+        droppedL1Count: 0,
+        droppedL2Count: 0,
+        coveredEndFloor: 0,
+      };
+    }
+    const rb = reconcileForestWithDigests(existing, digests);
+    const written = store.writeChatLedger(characterId, chatId, existing);
+    return {
+      ok: true,
+      action: "reconciled",
+      rolledBack: rb.rolledBack,
+      droppedL1Count: rb.droppedL1Count,
+      droppedL2Count: rb.droppedL2Count,
+      coveredEndFloor: written.coveredEndFloor || 0,
+      rev: written.rev,
+    };
+  }
+
+  function notify({
+    characterId,
+    chatId,
+    chat = null,
+    floorDigests = null,
+    reconcileOnly = false,
+    deferIfCooldown = true,
+  }) {
     if (closed) return { ok: false, action: "closed" };
+    if (reconcileOnly === true) {
+      const key = lockKeyFor(characterId, chatId);
+      bumpEpoch(key);
+      clearPendingTimer(key);
+      removeQueuedKey(key, { ok: true, aborted: true, compressedChunks: 0, mergedL2Count: 0 });
+      if (activeWorker && activeWorker.key === key) {
+        const abortErr = new Error("Aborted by ledger reconcileOnly notify");
+        abortErr.name = "AbortError";
+        abortErr.code = "LEDGER_REBUILD_ABORTED";
+        try {
+          activeWorker.controller.abort(abortErr);
+        } catch {
+          // ignore abort listener errors
+        }
+      }
+      if (Array.isArray(floorDigests)) {
+        lastInlineChatStats.delete(key);
+        return reconcileOnlyWithDigests(characterId, chatId, floorDigests.map((d) => String(d ?? "")));
+      }
+      if (Array.isArray(chat)) {
+        if (chat.length > 0) recordInlineChatStats(key, chat);
+        else lastInlineChatStats.delete(key);
+        return reconcileOnlyWithDigests(characterId, chatId, computeFloorDigests(chat));
+      }
+      return resolveChatMessagesAsync(characterId, chatId, null).then((messages) => {
+        const digests = Array.isArray(messages) ? computeFloorDigests(messages) : [];
+        return reconcileOnlyWithDigests(characterId, chatId, digests);
+      });
+    }
+
     const config = store.readConfig();
     if (!store.isCharacterEnabled(config, characterId)) {
       return { ok: true, action: "disabled" };

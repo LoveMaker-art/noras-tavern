@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import nodeCrypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -27,6 +28,8 @@ import {
 import {
   DEFAULT_LEDGER_CONFIG,
   createLedgerStore,
+  normalizeCharacterKey,
+  normalizeChatKey,
   readStChatJsonlReadOnly,
   redactSensitiveText,
   sanitizeSafeSegment,
@@ -2096,9 +2099,9 @@ test("store.mjs readStChatJsonlStreamReadOnly streams >20MB chat.jsonl discardin
   }
 });
 
-test("nora-story-ledger/index.js clears extension prompt on type==='quiet', CHAT_COMPLETION_SETTINGS_READY, TEXT_COMPLETION_SETTINGS_READY, GENERATION_STOPPED, and bumps manifest to 1.0.1", async () => {
+test("nora-story-ledger/index.js clears extension prompt on type==='quiet', CHAT_COMPLETION_SETTINGS_READY, TEXT_COMPLETION_SETTINGS_READY, GENERATION_STOPPED, and bumps manifest to 1.0.2", async () => {
   const manifest = JSON.parse(fs.readFileSync(path.resolve("app/native-extensions/nora-story-ledger/manifest.json"), "utf8"));
-  assert.equal(manifest.version, "1.0.1");
+  assert.equal(manifest.version, "1.0.2");
 
   const mod = await import("../../app/native-extensions/nora-story-ledger/index.js");
   const promptCalls = [];
@@ -4178,4 +4181,452 @@ test("US-002 core.mjs integrates static promptOnly regexes, chapter-level denois
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+// ---------------------------------------------------------------------------
+// Phase 3 (US-003): Pure-JS SHA-256 LAN fallback, instant edit/delete/swipe
+// rollback (reconcileOnly), swipe/regenerate read-only projection, 8-state
+// panel view + catchup/skip-history controls, and 前情收束场景 renaming
+// ---------------------------------------------------------------------------
+test("US-003 pure-JS UTF-8 SHA-256 fallback matches Node SHA-256 byte-for-byte across ASCII, CJK, Emoji, and multi-block inputs when crypto.subtle is unavailable", async () => {
+  const mod = await import("../../app/native-extensions/nora-story-ledger/index.js");
+  assert.equal(typeof mod.sha256HexFallback, "function", "index.js must export sha256HexFallback");
+  assert.equal(typeof mod.computeBrowserFloorDigests, "function", "index.js must export computeBrowserFloorDigests");
+
+  const vectors = [
+    "",
+    "abc",
+    "a".repeat(55),
+    "a".repeat(56),
+    "a".repeat(64),
+    "a".repeat(130),
+    "玄牝学院·藏书阁第32楼：前情收束场景测试",
+    "🔥🦊✨剧情回档与多字节代理对测试📜🎭",
+    JSON.stringify({ is_user: false, is_system: false, name: "琳琅🌸", mes: "第一行\n第二行\t\"引号\"\\反斜杠" + "长文".repeat(80) }),
+  ];
+
+  for (const input of vectors) {
+    const expected = nodeCrypto.createHash("sha256").update(input, "utf8").digest("hex");
+    const actual = mod.sha256HexFallback(input);
+    assert.equal(actual, expected, `sha256HexFallback mismatch for input length ${input.length}`);
+  }
+
+  // Simulate LAN non-HTTPS browser where globalThis.crypto.subtle === undefined
+  const lanChat = [
+    { is_user: false, is_system: false, name: "琳琅🌸", mes: "序章：烟雨江南。" },
+    { is_user: true, is_system: false, name: "主角", mes: "推开竹门✨查看暗格" },
+    { is_user: false, is_system: false, name: "琳琅🌸", mes: "暗格中静静躺着一枚玉佩🔮" },
+  ];
+  const expectedDigests = computeFloorDigests(lanChat);
+
+  const origDesc = Object.getOwnPropertyDescriptor(globalThis, "crypto");
+  try {
+    Object.defineProperty(globalThis, "crypto", {
+      value: {},
+      configurable: true,
+      writable: true,
+    });
+    assert.equal(globalThis.crypto?.subtle, undefined);
+    const lanDigests = await mod.computeBrowserFloorDigests(lanChat);
+    assert.deepEqual(lanDigests, expectedDigests, "LAN fallback digests must match Node computeFloorDigests byte-for-byte");
+  } finally {
+    if (origDesc) {
+      Object.defineProperty(globalThis, "crypto", origDesc);
+    }
+  }
+});
+
+test("US-003 MESSAGE_EDITED/DELETED/SWIPED clear prompt immediately, send in-memory floorDigests + reconcileOnly:true, roll back disk checkpoints with 0 LLM calls, abort conflicting in-flight job, and refresh panel", async () => {
+  const tmp = makeTempDir("nora-ledger-us003-reconcile-");
+  try {
+    const mod = await import("../../app/native-extensions/nora-story-ledger/index.js");
+    const { dataRoot, userRoot } = createFakeStTree(tmp);
+    const store = createLedgerStore({ stateRoot: tmp });
+    store.writeConfig({
+      enabled: true,
+      keepRecentTurns: 10,
+      chunkTurns: 8,
+      l2MergeChunks: 6,
+      model: { mode: "custom", customSource: "custom", customUrl: "http://127.0.0.1:19999/v1", customModel: "fast-model" },
+    });
+    store.writeSecrets({ customApiKey: "sk-us003-test" });
+
+    // Seed disk chat.jsonl with 26 turns (53 floors)
+    const liveChat = makeConversation(26);
+    const charDir = path.join(userRoot, "chats", "Linlang");
+    fs.mkdirSync(charDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(charDir, "reconcile-chat.jsonl"),
+      `${JSON.stringify({ user_name: "主角", character_name: "Linlang" })}\n${liveChat.map((m) => JSON.stringify(m)).join("\n")}\n`,
+    );
+
+    let llmCalls = 0;
+    let holdDeferred = null;
+    const engine = createStoryLedgerEngine({
+      stateRoot: tmp,
+      dataRoot,
+      cooldownMs: 0,
+      fetchImpl: async (_url, init) => {
+        llmCalls += 1;
+        if (holdDeferred) {
+          return await new Promise((resolve, reject) => {
+            holdDeferred.started();
+            init.signal?.addEventListener("abort", () => {
+              const e = new Error("aborted");
+              e.name = "AbortError";
+              reject(e);
+            });
+            holdDeferred.resolve = resolve;
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            choices: [{
+              message: {
+                content: `<title>第${llmCalls}章</title><summary>第${llmCalls}章摘要</summary><scene_brief>第${llmCalls}章收束场景</scene_brief><facts>- 第${llmCalls}章事实</facts>`,
+              },
+              finish_reason: "stop",
+            }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      },
+    });
+
+    // Compress 26 turns -> 2 chapters (coveredEndFloor = 32)
+    const initRes = await engine.compressChatNow({ characterId: "Linlang.png", chatId: "reconcile-chat", chat: liveChat });
+    assert.equal(initRes.compressedChunks, 2);
+    assert.equal(engine.getState({ characterId: "Linlang.png", chatId: "reconcile-chat" }).chatState.coveredEndFloor, 32);
+    const callsAfterInit = llmCalls;
+
+    // Wire registerLedgerEvents to engine.notify() while disk chat.jsonl STILL holds old unedited 53 floors!
+    let currentBrowserChat = liveChat.map((m) => ({ ...m }));
+    const listeners = new Map();
+    const promptCalls = [];
+    const notifyPayloads = [];
+    let refreshCount = 0;
+    let refreshResolve = null;
+
+    const fakeContext = {
+      characterId: 0,
+      characters: [{ avatar: "Linlang.png", name: "琳琅" }],
+      groupId: null,
+      get chat() { return currentBrowserChat; },
+      getCurrentChatId: () => "reconcile-chat",
+      event_types: {
+        CHAT_CHANGED: "chat_id_changed",
+        GENERATION_ENDED: "generation_ended",
+        MESSAGE_RECEIVED: "message_received",
+        MESSAGE_EDITED: "message_edited",
+        MESSAGE_DELETED: "message_deleted",
+        MESSAGE_SWIPED: "message_swiped",
+      },
+      eventSource: {
+        on: (ev, fn) => {
+          const arr = listeners.get(ev) || [];
+          arr.push(fn);
+          listeners.set(ev, arr);
+        },
+      },
+      setExtensionPrompt: (key, value) => promptCalls.push({ key, value }),
+    };
+
+    mod.registerLedgerEvents({
+      getContext: () => fakeContext,
+      fetchImpl: async (url, init) => {
+        assert.equal(url, "/__nora_edge/ledger/notify");
+        const parsed = JSON.parse(init.body);
+        notifyPayloads.push(parsed);
+        const res = await engine.notify(parsed);
+        return { ok: true, status: 200, json: async () => res };
+      },
+      onRefresh: () => {
+        refreshCount += 1;
+        if (refreshResolve) {
+          const fn = refreshResolve;
+          refreshResolve = null;
+          fn();
+        }
+      },
+    });
+
+    // 1. Edit floor 20 in browser memory ONLY (disk chat.jsonl unchanged!) -> MESSAGE_EDITED rolls back 32 -> 16 immediately with 0 LLM calls
+    currentBrowserChat = currentBrowserChat.map((m, idx) => (idx === 20 ? { ...m, mes: "浏览器改写第20楼（未写盘）" } : m));
+    const waitEdit = new Promise((r) => { refreshResolve = r; });
+    for (const fn of listeners.get("message_edited")) fn();
+    // Prompt cleared synchronously right on event!
+    assert.deepEqual(promptCalls.at(-1), { key: "nora_story_ledger", value: "" });
+    await waitEdit;
+
+    assert.equal(notifyPayloads.at(-1).reconcileOnly, true);
+    assert.equal(Array.isArray(notifyPayloads.at(-1).floorDigests), true);
+    assert.equal(notifyPayloads.at(-1).floorDigests.length, currentBrowserChat.length);
+    assert.equal(llmCalls, callsAfterInit, "reconcileOnly on MESSAGE_EDITED must trigger 0 LLM calls");
+    const stAfterEdit = engine.getState({ characterId: "Linlang.png", chatId: "reconcile-chat" });
+    assert.equal(stAfterEdit.chatState.coveredEndFloor, 16, "Must roll back to Ch1 checkpoint (floor 16) immediately");
+    assert.equal(stAfterEdit.chatState.ledger.scene_brief, "第1章收束场景");
+
+    // 2. Start a conflicting in-flight background job for the same chat, then fire MESSAGE_SWIPED on floor 10
+    let jobStarted;
+    const jobStartedP = new Promise((r) => { jobStarted = r; });
+    holdDeferred = { started: jobStarted, resolve: null };
+    const inFlightJob = engine.compressChatNow({ characterId: "Linlang.png", chatId: "reconcile-chat", chat: makeConversation(34) });
+    await jobStartedP;
+
+    currentBrowserChat = currentBrowserChat.map((m, idx) => (idx === 10 ? { ...m, mes: "切换第10楼Swipe新变体" } : m));
+    const waitSwipe = new Promise((r) => { refreshResolve = r; });
+    for (const fn of listeners.get("message_swiped")) fn();
+    await waitSwipe;
+    const inFlightRes = await inFlightJob;
+    holdDeferred = null;
+
+    assert.equal(inFlightRes.aborted, true, "Conflicting in-flight job must be aborted by reconcileOnly");
+    const stAfterSwipe = engine.getState({ characterId: "Linlang.png", chatId: "reconcile-chat" });
+    assert.equal(stAfterSwipe.chatState.coveredEndFloor, 0, "Swiping floor 10 must roll back to floor 0");
+    assert.equal(stAfterSwipe.chatState.l1.length, 0);
+
+    // 3. MESSAGE_DELETED truncates chat in memory -> also sends reconcileOnly:true & refreshes
+    currentBrowserChat = currentBrowserChat.slice(0, 5);
+    const waitDel = new Promise((r) => { refreshResolve = r; });
+    const prevRefresh = refreshCount;
+    for (const fn of listeners.get("message_deleted")) fn();
+    await waitDel;
+    assert.equal(notifyPayloads.at(-1).reconcileOnly, true);
+    assert.equal(notifyPayloads.at(-1).floorDigests.length, 5);
+    assert.equal(refreshCount, prevRefresh + 1);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("US-003 createLedgerInterceptor excludes last floor with readOnly:true on swipe/regenerate for zero-disk-write spoiler-free projection", async () => {
+  const tmp = makeTempDir("nora-ledger-us003-readonly-");
+  try {
+    const mod = await import("../../app/native-extensions/nora-story-ledger/index.js");
+    const store = createLedgerStore({ stateRoot: tmp });
+    store.writeConfig({ enabled: true, keepRecentTurns: 2, chunkTurns: 2, l2MergeChunks: 6 });
+
+    // Create a 10-turn chat (21 floors: 0..20) and seed persisted ledger state with:
+    // L1-1 covering floors 1..10 and L1-2 covering floors 11..20 (the very last floor!)
+    const rawChat = makeConversation(10);
+    const fullDigests = computeFloorDigests(rawChat);
+    const seededState = {
+      schema: "nora-story-ledger-chat/1",
+      characterId: "linlang.png",
+      chatId: "swipe-chat",
+      floorDigests: fullDigests.slice(),
+      coveredEndFloor: 20,
+      nextL1Seq: 3,
+      nextL2Seq: 1,
+      l2: [],
+      l1: [
+        {
+          id: "L1-1",
+          chapterIndex: 1,
+          startFloor: 1,
+          endFloor: 10,
+          title: "第一章",
+          summary: "前十楼安全记忆",
+          prefixSignature: computePrefixSignature(fullDigests, 10),
+          ledgerSnapshot: { scene_brief: "第十楼场景", facts: ["前十楼事实"], open_threads: [], resolved_threads: [] },
+        },
+        {
+          id: "L1-2",
+          chapterIndex: 2,
+          startFloor: 11,
+          endFloor: 20,
+          title: "第二章含末楼剧透",
+          summary: "末楼废弃变体剧透内容",
+          prefixSignature: computePrefixSignature(fullDigests, 20),
+          ledgerSnapshot: { scene_brief: "末楼剧透场景", facts: ["末楼剧透事实"], open_threads: [], resolved_threads: [] },
+        },
+      ],
+      archivedL1: [],
+      ledger: { scene_brief: "末楼剧透场景", facts: ["末楼剧透事实"], open_threads: [], resolved_threads: [] },
+      modelMeta: { mode: "follow_main", totalCalls: 2 },
+    };
+    const writtenBefore = store.writeChatLedger("linlang.png", "swipe-chat", seededState);
+    const diskPath = path.join(store.ledgerRoot, normalizeCharacterKey("linlang.png"), `${normalizeChatKey("swipe-chat")}.json`);
+    const rawDiskBefore = fs.readFileSync(diskPath, "utf8");
+
+    const engine = createStoryLedgerEngine({ stateRoot: tmp, cooldownMs: 0 });
+
+    for (const genType of ["swipe", "regenerate"]) {
+      const promptCalls = [];
+      const capturedBodies = [];
+      const coreChat = rawChat.slice(0, -1).map((m) => ({ ...m }));
+      const interceptor = mod.createLedgerInterceptor({
+        getContext: () => ({
+          characterId: 0,
+          characters: [{ avatar: "linlang.png", name: "琳琅" }],
+          groupId: null,
+          chat: rawChat,
+          getCurrentChatId: () => "swipe-chat",
+          setExtensionPrompt: (key, value, position, depth) => promptCalls.push({ key, value, position, depth }),
+        }),
+        fetchImpl: async (_url, init) => {
+          const parsed = JSON.parse(init.body);
+          capturedBodies.push(parsed);
+          const ctxRes = await engine.getContext(parsed);
+          return { ok: true, status: 200, json: async () => ({ ok: true, ...ctxRes }) };
+        },
+      });
+
+      await interceptor(coreChat, 32000, () => {}, genType, false);
+      assert.equal(capturedBodies.length, 1);
+      assert.equal(capturedBodies[0].readOnly, true, `${genType} must request readOnly:true`);
+      assert.equal(capturedBodies[0].floorDigests.length, rawChat.length - 1, `${genType} must exclude last floor from floorDigests`);
+
+      const injected = promptCalls.at(-1)?.value || "";
+      assert.ok(injected.includes("前十楼安全记忆"), `${genType} must retain safe earlier chapter`);
+      assert.equal(injected.includes("末楼废弃变体剧透内容"), false, `${genType} must NOT leak discarded last-floor chapter`);
+      assert.equal(injected.includes("末楼剧透场景"), false, `${genType} must NOT leak discarded last-floor scene`);
+
+      // Disk file must remain 100% unchanged (0 writes, same rev)
+      const rawDiskAfter = fs.readFileSync(diskPath, "utf8");
+      assert.equal(rawDiskAfter, rawDiskBefore, `${genType} read-only view must perform 0 disk writes`);
+      assert.equal(store.readChatLedger("linlang.png", "swipe-chat").rev, writtenBefore.rev);
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("US-003 panel renders accurate 8-state status copy, catchup/skip-history buttons, manifest 1.0.2, and 前情收束场景 renaming in promptBlock & UI", async () => {
+  const manifest = JSON.parse(fs.readFileSync(path.resolve("app/native-extensions/nora-story-ledger/manifest.json"), "utf8"));
+  assert.equal(manifest.version, "1.0.2", "manifest.json version must be bumped to 1.0.2");
+
+  const mod = await import("../../app/native-extensions/nora-story-ledger/index.js");
+  assert.equal(typeof mod.buildLedgerStatusView, "function", "index.js must export buildLedgerStatusView");
+  assert.equal(typeof mod.formatLedgerSceneTitle, "function", "index.js must export formatLedgerSceneTitle");
+
+  const target = { characterId: "linlang.png", characterName: "琳琅", chatId: "old-65" };
+  const baseConfig = { enabled: true, keepRecentTurns: 10, chunkTurns: 8, autoMaxChunksPerRun: 2 };
+
+  // 1. 65-floor unorganized old archive -> pending_catchup (NEVER 短篇阶段!), shows BOTH catchup & skip-history buttons
+  const vPendingNew = mod.buildLedgerStatusView({
+    ok: true,
+    config: baseConfig,
+    phase: "pending_catchup",
+    totalFloors: 65,
+    totalTurns: 32,
+    minTriggerTurns: 18,
+    pendingCatchupChunks: 2,
+    historyFloorOffset: 0,
+    chatState: null,
+  }, target);
+  assert.equal(vPendingNew.statusText.includes("短篇阶段"), false, "65-floor old archive must NEVER display 短篇阶段");
+  assert.ok(vPendingNew.statusText.includes("2") && vPendingNew.statusText.includes("65"));
+  assert.equal(vPendingNew.showCatchupButton, true);
+  assert.equal(vPendingNew.catchupButtonText, "立即追平前文（剩余 2 章）");
+  assert.equal(vPendingNew.showSkipHistoryButton, true);
+  assert.equal(vPendingNew.skipHistoryButtonText, "跳过旧历史从当前楼记起");
+
+  // 2. Partially organized archive with pending catchup -> shows catchup button, hides skip-history button
+  const vPendingPartial = mod.buildLedgerStatusView({
+    ok: true,
+    config: baseConfig,
+    phase: "pending_catchup",
+    totalFloors: 121,
+    totalTurns: 60,
+    minTriggerTurns: 18,
+    pendingCatchupChunks: 4,
+    historyFloorOffset: 0,
+    chatState: { coveredEndFloor: 32, l1: [{}, {}], l2: [] },
+  }, target);
+  assert.ok(vPendingPartial.statusText.includes("32") && vPendingPartial.statusText.includes("4"));
+  assert.equal(vPendingPartial.showCatchupButton, true);
+  assert.equal(vPendingPartial.catchupButtonText, "立即追平前文（剩余 4 章）");
+  assert.equal(vPendingPartial.showSkipHistoryButton, false);
+
+  // 3. Remaining 6 phases: disabled, in_flight, queued, paused (moderation & auth_or_quota), error, short_chat, ready
+  const vDisabled = mod.buildLedgerStatusView({ ok: true, config: baseConfig, phase: "disabled", chatState: null }, target);
+  assert.ok(vDisabled.statusText.includes("暂停"));
+  assert.equal(vDisabled.showCatchupButton, false);
+
+  const vInFlight = mod.buildLedgerStatusView({ ok: true, config: baseConfig, phase: "in_flight", inFlight: true, pendingCatchupChunks: 3, chatState: null }, target);
+  assert.ok(vInFlight.statusText.includes("整理"));
+  assert.equal(vInFlight.showCatchupButton, false);
+
+  const vQueued = mod.buildLedgerStatusView({ ok: true, config: baseConfig, phase: "queued", queued: true, pendingCatchupChunks: 3, chatState: null }, target);
+  assert.ok(vQueued.statusText.includes("队列"));
+  assert.equal(vQueued.showCatchupButton, false);
+
+  const vPausedMod = mod.buildLedgerStatusView({
+    ok: true,
+    config: baseConfig,
+    phase: "paused",
+    pendingCatchupChunks: 2,
+    chatState: { coveredEndFloor: 16, moderationPaused: true, pauseReason: "moderation" },
+  }, target);
+  assert.ok(vPausedMod.statusText.includes("暂停") && vPausedMod.statusText.includes("安全"));
+
+  const vPausedAuth = mod.buildLedgerStatusView({
+    ok: true,
+    config: baseConfig,
+    phase: "paused",
+    pendingCatchupChunks: 2,
+    chatState: { coveredEndFloor: 16, moderationPaused: true, pauseReason: "auth_or_quota" },
+  }, target);
+  assert.ok(vPausedAuth.statusText.includes("暂停") && (vPausedAuth.statusText.includes("密钥") || vPausedAuth.statusText.includes("额度")));
+
+  const vError = mod.buildLedgerStatusView({
+    ok: true,
+    config: baseConfig,
+    phase: "error",
+    pendingCatchupChunks: 1,
+    chatState: { coveredEndFloor: 16, modelMeta: { lastError: "HTTP 502 Bad Gateway" } },
+  }, target);
+  assert.ok(vError.statusText.includes("失败") && vError.statusText.includes("502"));
+
+  const vShort = mod.buildLedgerStatusView({
+    ok: true,
+    config: baseConfig,
+    phase: "short_chat",
+    totalFloors: 11,
+    totalTurns: 5,
+    minTriggerTurns: 18,
+    pendingCatchupChunks: 0,
+    historyFloorOffset: 0,
+    chatState: null,
+  }, target);
+  assert.ok(vShort.statusText.includes("短篇阶段") && vShort.statusText.includes("18"));
+  assert.equal(vShort.showCatchupButton, false);
+  assert.equal(vShort.showSkipHistoryButton, false);
+
+  const vReady = mod.buildLedgerStatusView({
+    ok: true,
+    config: baseConfig,
+    phase: "ready",
+    totalFloors: 53,
+    totalTurns: 26,
+    minTriggerTurns: 18,
+    pendingCatchupChunks: 0,
+    historyFloorOffset: 0,
+    chatState: { coveredEndFloor: 32, l1: [{}, {}], l2: [] },
+  }, target);
+  assert.ok(vReady.statusText.includes("32") && vReady.statusText.includes("53"));
+  assert.equal(vReady.showCatchupButton, false);
+
+  // 4. Scene title renaming: UI panel & <nora_story_memory> prompt block
+  assert.equal(mod.formatLedgerSceneTitle(32), "前情收束场景（至第 32 楼）");
+  assert.equal(mod.formatLedgerSceneTitle(0), "前情收束场景");
+
+  const promptBlock = buildMemoryPromptBlock({
+    coveredEndFloor: 32,
+    l2: [],
+    l1: [{ id: "L1-2", chapterIndex: 2, startFloor: 17, endFloor: 32, title: "藏书阁夜谈", summary: "两人约定子时探查。" }],
+    archivedL1: [],
+    ledger: {
+      scene_brief: "二人立于藏书阁回廊，静待子时钟响。",
+      facts: ["约定子时探查密室"],
+      open_threads: ["密室钥匙下落"],
+      resolved_threads: [],
+    },
+  });
+  assert.ok(
+    promptBlock.includes("[前情收束场景（至第 32 楼，后续进展以近期对话为准）]"),
+    `Expected renamed scene heading in promptBlock, got:\n${promptBlock}`,
+  );
+  assert.equal(promptBlock.includes("[当前场景]"), false, "<nora_story_memory> must no longer use bare [当前场景]");
 });

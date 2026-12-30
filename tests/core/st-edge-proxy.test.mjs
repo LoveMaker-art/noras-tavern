@@ -4032,3 +4032,118 @@ test("P0 dynamic <script type=\"module\"> normalizer aligns src/type setters, se
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("US-003 st-edge-proxy forwards floorDigests + reconcileOnly on /__nora_edge/ledger/notify and readOnly on /__nora_edge/ledger/context", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "nora-edge-ledger-us003-"));
+  let upstream = null;
+  let edgeServer = null;
+  try {
+    createFakeStTree(tmp);
+
+    const recordedNotifyArgs = [];
+    const recordedContextArgs = [];
+    const mockLedgerEngine = {
+      getConfig: () => ({ ok: true, config: { enabled: true } }),
+      getState: () => ({ ok: true, phase: "ready" }),
+      updateConfig: (patch) => ({ ok: true, config: patch }),
+      getContext: (args) => {
+        recordedContextArgs.push(args);
+        return {
+          apply: true,
+          coveredEndFloor: 16,
+          keepRecentTurns: 10,
+          promptBlock: "<nora_story_memory>\n[前情收束场景（至第 16 楼，后续进展以近期对话为准）]\n测试场景\n</nora_story_memory>",
+        };
+      },
+      notify: (args) => {
+        recordedNotifyArgs.push(args);
+        return {
+          ok: true,
+          action: args.reconcileOnly ? "reconciled" : "started",
+          rolledBack: Boolean(args.reconcileOnly),
+          coveredEndFloor: 16,
+        };
+      },
+      catchup: () => ({ ok: true, action: "started" }),
+      skipHistory: () => ({ ok: true, action: "skipped_history" }),
+      rebuild: () => ({ ok: true, action: "started" }),
+      preemptForForegroundGeneration: () => {},
+      markForegroundGenerationEnd: () => {},
+    };
+
+    upstream = http.createServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "text/plain" });
+      res.end("ok");
+    });
+    await new Promise((r) => upstream.listen(0, "127.0.0.1", r));
+    const upstreamPort = upstream.address().port;
+
+    const edge = createEdgeProxyServer({
+      stRoot: tmp,
+      upstreamPort,
+      ledgerEngine: mockLedgerEngine,
+    });
+    edgeServer = edge.server;
+    await new Promise((r) => edgeServer.listen(0, "127.0.0.1", r));
+    const edgePort = edgeServer.address().port;
+
+    const postLedger = (reqPath, payload) => new Promise((resolve, reject) => {
+      const bodyStr = JSON.stringify(payload);
+      const req = http.request({
+        host: "127.0.0.1",
+        port: edgePort,
+        method: "POST",
+        path: reqPath,
+        headers: {
+          Host: `127.0.0.1:${edgePort}`,
+          Origin: `http://127.0.0.1:${edgePort}`,
+          "Content-Type": "application/json",
+          "Content-Length": Buffer.byteLength(bodyStr),
+          "X-Nora-Ledger": "1",
+        },
+      }, (res) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => resolve({
+          status: res.statusCode,
+          headers: res.headers,
+          json: JSON.parse(Buffer.concat(chunks).toString("utf8")),
+        }));
+      });
+      req.on("error", reject);
+      req.end(bodyStr);
+    });
+
+    // 1. POST /__nora_edge/ledger/notify forwards floorDigests & reconcileOnly: true
+    const notifyRes = await postLedger("/__nora_edge/ledger/notify", {
+      characterId: "linlang.png",
+      chatId: "chat-1",
+      floorDigests: ["aaa", "bbb", "ccc"],
+      reconcileOnly: true,
+    });
+    assert.equal(notifyRes.status, 200);
+    assert.equal(notifyRes.headers["cache-control"], "no-store");
+    assert.equal(notifyRes.json.action, "reconciled");
+    assert.equal(recordedNotifyArgs.length, 1);
+    assert.equal(recordedNotifyArgs[0].reconcileOnly, true);
+    assert.deepEqual(recordedNotifyArgs[0].floorDigests, ["aaa", "bbb", "ccc"]);
+
+    // 2. POST /__nora_edge/ledger/context forwards floorDigests & readOnly: true
+    const ctxRes = await postLedger("/__nora_edge/ledger/context", {
+      characterId: "linlang.png",
+      chatId: "chat-1",
+      floorDigests: ["aaa", "bbb"],
+      readOnly: true,
+    });
+    assert.equal(ctxRes.status, 200);
+    assert.equal(ctxRes.headers["cache-control"], "no-store");
+    assert.equal(ctxRes.json.apply, true);
+    assert.equal(recordedContextArgs.length, 1);
+    assert.equal(recordedContextArgs[0].readOnly, true);
+    assert.deepEqual(recordedContextArgs[0].floorDigests, ["aaa", "bbb"]);
+  } finally {
+    if (edgeServer) await new Promise((r) => edgeServer.close(r));
+    if (upstream) await new Promise((r) => upstream.close(r));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
