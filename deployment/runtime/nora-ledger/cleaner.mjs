@@ -42,15 +42,6 @@ export const THINKING_XML_TAG_NAMES = Object.freeze([
 const THINKING_TOKEN_RE =
   /(<(\/?)(think|thinking|thought|reasoning|analysis|analyze|reflect|reflection|inner_monologue)\b[^>]*>|<\|channel>\s*thought\b|<channel\|>)/gi;
 
-const EXEMPT_NARRATIVE_TAGS = new Set([
-  "content",
-  "story",
-  "main",
-  "body_text",
-  "正文",
-  "剧情",
-]);
-
 const STANDARD_HTML_TAGS = new Set([
   "div", "table", "details", "section", "article", "header", "footer", "nav", "aside", "form", "button",
   "style", "script", "svg", "iframe", "head", "template", "noscript", "canvas",
@@ -60,7 +51,16 @@ const STANDARD_HTML_TAGS = new Set([
 ]);
 
 const CUSTOM_CLOSED_TAG_RE = /<([\p{L}\p{N}_][\p{L}\p{N}_-]{0,48})(?:\s[^>]*)?>([\s\S]*?)<\/\1\s*>/giu;
-const EXEMPT_WRAPPER_TAG_RE = /<\/?(?:content|story|main|body_text|正文|剧情)(?:\s[^>]*)?>/giu;
+const MAX_CUSTOM_TAG_RECURSION = 16;
+
+const DIALOGUE_QUOTE_RE = /[“”"「」『』]/;
+const NARRATIVE_SENTENCE_PUNCT_RE = /[。！？!?…]/;
+const NARRATIVE_CONTAINER_PUNCT_RE = /[。！？!?…“”"「」『』]|[^\d\s]\.(?:\s|$)/;
+
+const STATUS_DELTA_START = "\u2062";
+const STATUS_DELTA_END = "\u2063";
+const STATUS_DELTA_BLOCK_RE = /\u2062[\s\S]*?\u2063/g;
+const STATUS_DELTA_SENTINEL_RE = /[\u2062\u2063]/g;
 
 const OPTION_LINE_RE =
   /^(?:>\s*)?(?:\*{0,2})(?:\[\s*(?:\d+|[A-Fa-f])\s*\]|[(（]\s*(?:\d+|[A-Fa-f])\s*[)）]|(?:\d+|[A-Fa-f])[.)、]|[①②③④⑤⑥]|[-*•·]\s*(?:\*\*[^*]+\*\*\s*[:：]|\[[^\]]+\]))\s*\S+/;
@@ -70,8 +70,6 @@ const OPTION_HEADER_RE =
 
 const DIVIDER_LINE_RE = /^(?:---+|___+|\*\*\*+|===+|━━━+|───+)\s*$/;
 const PURE_DECOR_LINE_RE = /^[-=_━─—*~·•✦◆■□★☆\s]+$/;
-
-const SPEECH_VERB_SUFFIX_RE = /(?:说道|问道|笑道|答道|冷笑道|低声道|轻声道|叹道|喊道|叫道|喃喃道|回应道|提醒道|警告道|解释道)$/;
 
 function isRecord(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -951,6 +949,7 @@ function stripTrailingMarkdownOptions(text) {
 
 function finalizeCleanedText(text, maxChars) {
   let out = text
+    .replace(STATUS_DELTA_SENTINEL_RE, "")
     .replace(/[ \t]+\n/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
@@ -983,9 +982,8 @@ function parseSingleKv(rawSegment) {
     const key = normalizeKvKey(colonMatch[1]);
     const value = colonMatch[2].trim();
     if (!key || !value) return null;
-    if (SPEECH_VERB_SUFFIX_RE.test(key)) return null;
-    if (/^[“"「『]/.test(value)) return null;
-    if (value.length > 90 && (value.match(/[。！？!?]/g) || []).length >= 2) return null;
+    if (DIALOGUE_QUOTE_RE.test(key) || DIALOGUE_QUOTE_RE.test(value)) return null;
+    if (NARRATIVE_SENTENCE_PUNCT_RE.test(value)) return null;
     return { key, value, sep: cleaned.includes("：") ? "：" : ": " };
   }
 
@@ -995,8 +993,8 @@ function parseSingleKv(rawSegment) {
     const key = normalizeKvKey(bracketMatch[1]);
     const value = bracketMatch[2].trim();
     if (!key || !value) return null;
-    if (SPEECH_VERB_SUFFIX_RE.test(key)) return null;
-    if (value.length > 90 && (value.match(/[。！？!?]/g) || []).length >= 2) return null;
+    if (DIALOGUE_QUOTE_RE.test(key) || DIALOGUE_QUOTE_RE.test(value)) return null;
+    if (value.length > 40 && NARRATIVE_SENTENCE_PUNCT_RE.test(value)) return null;
     return { key, value, sep: "：" };
   }
 
@@ -1005,7 +1003,9 @@ function parseSingleKv(rawSegment) {
   if (metricMatch) {
     const key = normalizeKvKey(metricMatch[1]);
     const value = metricMatch[2].trim();
-    if (key && value) return { key, value, sep: "：" };
+    if (!key || !value) return null;
+    if (DIALOGUE_QUOTE_RE.test(key) || DIALOGUE_QUOTE_RE.test(value)) return null;
+    return { key, value, sep: "：" };
   }
 
   return null;
@@ -1066,37 +1066,52 @@ function classifyStatusBlockLines(innerText) {
 function computeStatusBlockDensity(innerText) {
   const items = classifyStatusBlockLines(innerText);
   if (items.length === 0) return 0;
+  let kvLike = 0;
   let statusLike = 0;
   for (const item of items) {
-    if (
-      item.kind === "kv"
-      || item.kind === "multi_kv"
-      || item.kind === "option_header"
+    if (item.kind === "kv" || item.kind === "multi_kv") {
+      kvLike += 1;
+      statusLike += 1;
+    } else if (
+      item.kind === "option_header"
       || item.kind === "option_line"
       || item.kind === "section_header"
     ) {
       statusLike += 1;
     }
   }
+  if (kvLike === 0) return 0;
   return statusLike / items.length;
 }
 
-function collectCustomTagBlocksRecursive(text, out) {
+function stripNestedCustomClosedTags(text) {
+  const tagRe = new RegExp(CUSTOM_CLOSED_TAG_RE.source, CUSTOM_CLOSED_TAG_RE.flags);
+  return String(text ?? "")
+    .replace(STATUS_DELTA_BLOCK_RE, "\n")
+    .replace(tagRe, (fullMatch, rawTag) => {
+      const tagKey = String(rawTag).toLowerCase();
+      if (STANDARD_HTML_TAGS.has(tagKey)) return fullMatch;
+      return "\n";
+    });
+}
+
+function collectCustomTagBlocksRecursive(text, out, depth = 0) {
+  if (depth > MAX_CUSTOM_TAG_RECURSION) return;
   const tagRe = new RegExp(CUSTOM_CLOSED_TAG_RE.source, CUSTOM_CLOSED_TAG_RE.flags);
   let match;
   while ((match = tagRe.exec(text)) !== null) {
     const rawTag = match[1];
     const tagKey = rawTag.toLowerCase();
     const inner = match[2];
-    if (EXEMPT_NARRATIVE_TAGS.has(tagKey)) {
-      // Recurse into exempt narrative wrappers so nested custom status panels are still detected
-      collectCustomTagBlocksRecursive(inner, out);
-      continue;
-    }
     if (STANDARD_HTML_TAGS.has(tagKey)) {
+      collectCustomTagBlocksRecursive(inner, out, depth + 1);
       continue;
     }
-    out.push({ tagKey, rawTag, inner });
+    collectCustomTagBlocksRecursive(inner, out, depth + 1);
+    const directText = stripNestedCustomClosedTags(inner);
+    if (directText.trim()) {
+      out.push({ tagKey, rawTag, inner: directText });
+    }
   }
 }
 
@@ -1167,28 +1182,81 @@ function deduplicateStatusBlockContent(innerText, tracker) {
   return keptLines.join("\n");
 }
 
-function replaceConfirmedStatusBlocksRecursive(text, confirmedTags, trackers) {
+function replaceConfirmedStatusBlocksRecursive(text, confirmedTags, trackers, depth = 0) {
+  if (depth > MAX_CUSTOM_TAG_RECURSION) return text;
   const tagRe = new RegExp(CUSTOM_CLOSED_TAG_RE.source, CUSTOM_CLOSED_TAG_RE.flags);
   return text.replace(tagRe, (fullMatch, rawTag, inner) => {
     const tagKey = String(rawTag).toLowerCase();
-    if (EXEMPT_NARRATIVE_TAGS.has(tagKey)) {
-      const cleanedInner = replaceConfirmedStatusBlocksRecursive(inner, confirmedTags, trackers);
-      return `<${rawTag}>${cleanedInner}</${rawTag}>`;
-    }
-    if (!confirmedTags.has(tagKey)) {
-      return fullMatch;
+    const nextInner = replaceConfirmedStatusBlocksRecursive(inner, confirmedTags, trackers, depth + 1);
+    if (STANDARD_HTML_TAGS.has(tagKey) || !confirmedTags.has(tagKey)) {
+      return nextInner === inner ? fullMatch : `<${rawTag}>${nextInner}</${rawTag}>`;
     }
     // Guard against an unexpected prose-heavy occurrence of the same tag
-    if (computeStatusBlockDensity(inner) < 0.4) {
-      return fullMatch;
+    if (computeStatusBlockDensity(nextInner) < 0.4) {
+      return nextInner === inner ? fullMatch : `<${rawTag}>${nextInner}</${rawTag}>`;
     }
     let tracker = trackers.get(tagKey);
     if (!tracker) {
       tracker = { kv: new Map(), headers: new Set(), otherLines: new Set() };
       trackers.set(tagKey, tracker);
     }
-    const delta = deduplicateStatusBlockContent(inner, tracker);
-    return delta ? `\n${delta}\n` : "\n";
+    const delta = deduplicateStatusBlockContent(nextInner, tracker);
+    return delta ? `\n${STATUS_DELTA_START}${delta}${STATUS_DELTA_END}\n` : "\n";
+  });
+}
+
+function stripTrailingOptionsPreservingStatusDeltas(text) {
+  const raw = String(text ?? "");
+  const trailingDeltaMatch = raw.match(/((?:\s*\u2062[\s\S]*?\u2063\s*)+)$/);
+  if (!trailingDeltaMatch) {
+    return stripTrailingMarkdownOptions(raw);
+  }
+  const suffix = trailingDeltaMatch[1];
+  const head = raw.slice(0, raw.length - suffix.length);
+  const cleanedHead = stripTrailingMarkdownOptions(head);
+  return cleanedHead === head ? raw : `${cleanedHead}${suffix}`;
+}
+
+function unwrapNarrativeCustomContainers(text, { isUser = false } = {}, meta = null) {
+  const src = String(text ?? "");
+  if (!src) return "";
+  const totalNonWs = meta?.totalNonWs ?? src.replace(/[\u2062\u2063\s]+/g, "").length;
+  const allowStart = meta?.allowStart ?? true;
+  const depth = meta?.depth ?? 0;
+  if (depth > MAX_CUSTOM_TAG_RECURSION || totalNonWs === 0) return src;
+
+  const tagRe = new RegExp(CUSTOM_CLOSED_TAG_RE.source, CUSTOM_CLOSED_TAG_RE.flags);
+  return src.replace(tagRe, (fullMatch, rawTag, inner, offset) => {
+    const tagKey = String(rawTag).toLowerCase();
+    if (STANDARD_HTML_TAGS.has(tagKey)) {
+      return fullMatch;
+    }
+
+    let processedInner = inner;
+    if (!isUser) {
+      processedInner = stripTrailingOptionsPreservingStatusDeltas(processedInner);
+    }
+
+    const directText = stripNestedCustomClosedTags(processedInner);
+    const isZeroStatusDensity = computeStatusBlockDensity(directText) === 0;
+    const hasNarrativePunct = NARRATIVE_CONTAINER_PUNCT_RE.test(directText);
+    const fullMatchNonWs = fullMatch.replace(/[\u2062\u2063\s]+/g, "").length;
+    const atMessageStart = allowStart && src.slice(0, offset).trim().length === 0;
+    const coversHalf = fullMatchNonWs >= totalNonWs * 0.5;
+
+    if (isZeroStatusDensity && hasNarrativePunct && (coversHalf || atMessageStart)) {
+      const nextInner = unwrapNarrativeCustomContainers(
+        processedInner,
+        { isUser },
+        { totalNonWs, allowStart: false, depth: depth + 1 },
+      );
+      return `\n${nextInner}\n`;
+    }
+
+    if (processedInner !== inner) {
+      return `<${rawTag}>${processedInner}</${rawTag}>`;
+    }
+    return fullMatch;
   });
 }
 
@@ -1219,8 +1287,8 @@ export function cleanMessageText(
 ) {
   if (typeof rawText !== "string" || !rawText.trim()) return "";
   let text = preCleanFloorBeforeChapterStage(rawText, { promptOnlyRegexScripts, isUser });
-  // Unwrap exempt narrative container tags while keeping 100% of inner prose
-  text = text.replace(EXEMPT_WRAPPER_TAG_RE, "\n");
+  // Pure-structure narrative container unwrapping while keeping 100% of inner prose
+  text = unwrapNarrativeCustomContainers(text, { isUser });
   if (!isUser) {
     text = stripTrailingMarkdownOptions(text);
   }
@@ -1308,7 +1376,7 @@ export function cleanChapterFloorsForSummary(
     }
   }
 
-  // Pass 3: Apply Stage 3 incremental KV dedup, unwrap exempt tags, run Stage 4 (AI only), and finalize
+  // Pass 3: Apply Stage 3 incremental KV dedup, pure-structure narrative unwrapping, Stage 4 (AI only), and finalize
   const trackers = new Map();
   const results = [];
   for (const item of prepared) {
@@ -1316,10 +1384,11 @@ export function cleanChapterFloorsForSummary(
     if (!item.isUser && confirmedStatusTags.size > 0) {
       text = replaceConfirmedStatusBlocksRecursive(text, confirmedStatusTags, trackers);
     }
-    text = text.replace(EXEMPT_WRAPPER_TAG_RE, "\n");
+    text = unwrapNarrativeCustomContainers(text, { isUser: item.isUser });
     if (!item.isUser) {
-      text = stripTrailingMarkdownOptions(text);
+      text = stripTrailingOptionsPreservingStatusDeltas(text);
     }
+    text = text.replace(STATUS_DELTA_SENTINEL_RE, "");
     const finalText = finalizeCleanedText(text, maxChars);
     if (!finalText) continue;
     results.push({

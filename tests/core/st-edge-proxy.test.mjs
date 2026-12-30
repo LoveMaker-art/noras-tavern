@@ -3380,8 +3380,8 @@ test("Stage 2 US-001: declarative importmap precedes module/modulepreload, finge
     assert.equal(r1.status, 200);
     const html1 = r1.body.toString("utf8");
 
-    // No runtime DOM monkey-patching of appendChild / HTMLLinkElement.prototype
-    assert.doesNotMatch(html1, /HTMLLinkElement\.prototype|head\.appendChild\s*=/);
+    // No runtime direct monkey-patching of head.appendChild=
+    assert.doesNotMatch(html1, /head\.appendChild\s*=/);
 
     const headCloseIdx = html1.indexOf("</head>");
     const importMapIdx = html1.indexOf('<script type="importmap" id="nora-edge-importmap">');
@@ -3821,8 +3821,8 @@ test("P0 dynamic <script type=\"module\"> normalizer aligns src/type setters, se
     assert.equal(rootRes.status, 200);
     const html = rootRes.body.toString("utf8");
 
-    // Preserve Stage 2 invariant: no HTMLLinkElement.prototype or head.appendChild= hijacking
-    assert.doesNotMatch(html, /HTMLLinkElement\.prototype|head\.appendChild\s*=/);
+    // Preserve invariant: no direct head.appendChild= hijacking
+    assert.doesNotMatch(html, /head\.appendChild\s*=/);
 
     const mapJsonRaw = html.match(/<script type="importmap" id="nora-edge-importmap">([\s\S]*?)<\/script>/)?.[1];
     const telJs = html.match(/<script id="nora-edge-telemetry">([\s\S]*?)<\/script>/)?.[1];
@@ -4177,6 +4177,332 @@ test("US-003 st-edge-proxy forwards floorDigests + reconcileOnly on /__nora_edge
   } finally {
     if (edgeServer) await new Promise((r) => edgeServer.close(r));
     if (upstream) await new Promise((r) => upstream.close(r));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("v3.2.1 anti-patch: #nora-edge-ext-cssmap fingerprints all third-party/baseline extension .css, normalizes dynamic <link> DOM insertions, hot-rotates on disk edit, and enforces 3-tier cache", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "st-edge-ext-cssmap-"));
+  const upstream = http.createServer((req, res) => {
+    res.writeHead(200, { "Content-Type": "text/plain" });
+    res.end(`upstream:${req.url}`);
+  });
+  await new Promise((r) => upstream.listen(0, "127.0.0.1", r));
+  const upstreamPort = upstream.address().port;
+
+  let edgeServer;
+  try {
+    const { stRoot, publicRoot } = createFakeStTree(tmp, { version: "1.20.1" });
+    const dataRoot = path.join(tmp, "data");
+    const ledgerDir = path.join(dataRoot, "default-user", "extensions", "nora-story-ledger");
+    const fooDir = path.join(dataRoot, "default-user", "extensions", "Foo");
+    fs.mkdirSync(ledgerDir, { recursive: true });
+    fs.mkdirSync(fooDir, { recursive: true });
+    fs.mkdirSync(path.join(fooDir, ".git", "hooks"), { recursive: true });
+
+    const ledgerCssPath = path.join(ledgerDir, "style.css");
+    const fooCssPath = path.join(fooDir, "style.css");
+    const demoCssPath = path.join(publicRoot, "scripts", "extensions", "third-party", "demo-ext", "theme.css");
+    fs.writeFileSync(ledgerCssPath, "#nora-story-ledger-settings .menu_button { width: fit-content; }\n");
+    fs.writeFileSync(path.join(ledgerDir, "index.js"), "export const v = 1;\n");
+    fs.writeFileSync(fooCssPath, ".foo-ext { color: #111; }\n");
+    fs.writeFileSync(path.join(fooDir, ".git", "hooks", "ignored.css"), ".ignored{}\n");
+    fs.writeFileSync(demoCssPath, ".demo-ext { color: #222; }\n");
+
+    const outsideCss = path.join(tmp, "escape.css");
+    fs.writeFileSync(outsideCss, ".escape{}\n");
+    fs.symlinkSync(outsideCss, path.join(fooDir, "escape.css"));
+
+    const edge = createEdgeProxyServer({ stRoot, upstreamPort, dataRoot, telemetry: false });
+    edgeServer = edge.server;
+    await new Promise((r) => edgeServer.listen(0, "127.0.0.1", r));
+    const port = edgeServer.address().port;
+
+    // 1. Root HTML injects #nora-edge-ext-cssmap right after #nora-edge-importmap; importmap MUST contain ZERO .css
+    const r1 = await httpRequest({ port, reqPath: "/", headers: { "Accept-Encoding": "identity" } });
+    assert.equal(r1.status, 200);
+    const html1 = r1.body.toString("utf8");
+
+    const importMapIdx = html1.indexOf('<script type="importmap" id="nora-edge-importmap">');
+    const cssMapIdx = html1.indexOf('<script type="application/json" id="nora-edge-ext-cssmap">');
+    assert.ok(importMapIdx >= 0, "root HTML must include #nora-edge-importmap");
+    assert.ok(cssMapIdx > importMapIdx, "#nora-edge-ext-cssmap must immediately follow #nora-edge-importmap");
+
+    const importMapJsonRaw = html1.match(/<script type="importmap" id="nora-edge-importmap">([\s\S]*?)<\/script>/)?.[1];
+    const cssMapJsonRaw1 = html1.match(/<script type="application\/json" id="nora-edge-ext-cssmap">([\s\S]*?)<\/script>/)?.[1];
+    const telJs = html1.match(/<script id="nora-edge-telemetry">([\s\S]*?)<\/script>/)?.[1];
+    assert.ok(importMapJsonRaw && cssMapJsonRaw1 && telJs);
+
+    const importMap1 = JSON.parse(importMapJsonRaw);
+    for (const k of Object.keys(importMap1.imports)) {
+      assert.equal(k.toLowerCase().endsWith(".css"), false, `#nora-edge-importmap must NEVER contain .css entry: ${k}`);
+    }
+
+    const cssMap1 = JSON.parse(cssMapJsonRaw1);
+    const ledgerCssBare = "/scripts/extensions/third-party/nora-story-ledger/style.css";
+    const fooCssBare = "/scripts/extensions/third-party/Foo/style.css";
+    const demoCssBare = "/scripts/extensions/third-party/demo-ext/theme.css";
+    const ledgerCssV1 = cssMap1.styles[ledgerCssBare];
+    const fooCssV1 = cssMap1.styles[fooCssBare];
+    const demoCssV1 = cssMap1.styles[demoCssBare];
+    assert.match(ledgerCssV1, /^\/scripts\/extensions\/third-party\/nora-story-ledger\/style\.css\?v=[0-9a-f]{10}$/);
+    assert.match(fooCssV1, /^\/scripts\/extensions\/third-party\/Foo\/style\.css\?v=[0-9a-f]{10}$/);
+    assert.match(demoCssV1, /^\/scripts\/extensions\/third-party\/demo-ext\/theme\.css\?v=[0-9a-f]{10}$/);
+    assert.equal(cssMap1.styles["/scripts/extensions/third-party/Foo/escape.css"], undefined, "escaping symlink .css must be excluded");
+    assert.equal(cssMap1.styles["/scripts/extensions/third-party/Foo/.git/hooks/ignored.css"], undefined, ".git .css must be excluded");
+
+    // 2. VM DOM sandbox: verify HTMLLinkElement.prototype.{href,rel,as,setAttribute}, Node.prototype.{appendChild,insertBefore}, and addHeadLink
+    class MockNode {
+      constructor(tagName = "#fragment") {
+        this.nodeType = tagName.startsWith("#") ? 11 : 1;
+        this.tagName = tagName.startsWith("#") ? undefined : tagName.toUpperCase();
+        this.children = [];
+        this._attrs = new Map();
+      }
+      appendChild(child) {
+        this.children.push(child);
+        return child;
+      }
+      insertBefore(newNode, refNode) {
+        const idx = refNode ? this.children.indexOf(refNode) : -1;
+        if (idx >= 0) this.children.splice(idx, 0, newNode);
+        else this.children.push(newNode);
+        return newNode;
+      }
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = (n) => {
+          for (const c of n.children || []) {
+            if (sel === "link[rel][href]" && c.tagName === "LINK" && c._attrs.has("rel") && c._attrs.has("href")) {
+              out.push(c);
+            } else if (sel === "script[type][src]" && c.tagName === "SCRIPT" && c._attrs.has("type") && c._attrs.has("src")) {
+              out.push(c);
+            }
+            walk(c);
+          }
+        };
+        walk(this);
+        return out;
+      }
+    }
+
+    class MockElement extends MockNode {
+      getAttribute(name) {
+        const k = String(name).toLowerCase();
+        return this._attrs.has(k) ? this._attrs.get(k) : null;
+      }
+      setAttribute(name, value) {
+        this._attrs.set(String(name).toLowerCase(), String(value));
+      }
+    }
+
+    class MockHTMLLinkElement extends MockElement {
+      constructor() { super("link"); }
+      get href() { return this._attrs.get("href") || ""; }
+      set href(v) { this._attrs.set("href", String(v)); }
+      get rel() { return this._attrs.get("rel") || ""; }
+      set rel(v) { this._attrs.set("rel", String(v)); }
+      get as() { return this._attrs.get("as") || ""; }
+      set as(v) { this._attrs.set("as", String(v)); }
+    }
+
+    class MockHTMLScriptElement extends MockElement {
+      constructor() { super("script"); }
+      get src() { return this._attrs.get("src") || ""; }
+      set src(v) { this._attrs.set("src", String(v)); }
+      get type() { return this._attrs.get("type") || ""; }
+      set type(v) { this._attrs.set("type", String(v)); }
+    }
+
+    const head = new MockElement("head");
+    const body = new MockElement("body");
+    const importMapNode = { id: "nora-edge-importmap", textContent: importMapJsonRaw };
+    const cssMapNode = { id: "nora-edge-ext-cssmap", textContent: cssMapJsonRaw1 };
+    const sandbox = {
+      URL,
+      URLSearchParams,
+      Math,
+      Number,
+      String,
+      Boolean,
+      Object,
+      Array,
+      RegExp,
+      Promise,
+      JSON,
+      Date,
+      parseFloat,
+      isFinite,
+      encodeURIComponent,
+      TextEncoder,
+      Node: MockNode,
+      Element: MockElement,
+      HTMLScriptElement: MockHTMLScriptElement,
+      HTMLLinkElement: MockHTMLLinkElement,
+      Blob: class { constructor(p) { this.p = p; } },
+      Response: class { constructor(b, o) { this.b = b; this.status = o?.status || 200; this.ok = true; } },
+      Event: class { constructor(t) { this.type = t; } },
+      XMLHttpRequest: class { open() {} send() {} addEventListener() {} },
+      performance: { now: () => 1, setResourceTimingBufferSize() {}, getEntriesByType: () => [] },
+      setTimeout: () => 0,
+      clearTimeout: () => {},
+      setInterval: () => 0,
+      clearInterval: () => {},
+      navigator: { language: "zh-CN", sendBeacon: () => true },
+      location: { origin: "https://demo.apps.clawling.io", hostname: "demo.apps.clawling.io", pathname: "/", search: "", href: "https://demo.apps.clawling.io/" },
+      localStorage: { getItem: () => null, setItem: () => {} },
+      document: {
+        readyState: "complete",
+        head,
+        body,
+        documentElement: { style: { setProperty() {} } },
+        getElementById: (id) => (id === "nora-edge-importmap" ? importMapNode : (id === "nora-edge-ext-cssmap" ? cssMapNode : null)),
+        createElement: (tag) => {
+          const low = String(tag).toLowerCase();
+          if (low === "link") return new MockHTMLLinkElement();
+          if (low === "script") return new MockHTMLScriptElement();
+          return new MockElement(tag);
+        },
+        addEventListener: () => {},
+      },
+      fetch: async (url) => {
+        const u = String(url);
+        if (u === "/api/extensions/discover") {
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => "application/json" },
+            text: async () => JSON.stringify([{ name: "third-party/Foo" }]),
+          };
+        }
+        if (u.startsWith("/scripts/extensions/third-party/Foo/manifest.json")) {
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => "application/json" },
+            text: async () => JSON.stringify({ css: "style.css" }),
+          };
+        }
+        return { ok: false, status: 404, headers: { get: () => "" }, text: async () => "", json: async () => ({}) };
+      },
+      addEventListener: () => {},
+    };
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+    vm.runInNewContext(telJs, sandbox, { timeout: 2000 });
+    for (let i = 0; i < 12; i += 1) await Promise.resolve();
+
+    // Case A: prewarmThirdPartyExtensions -> addHeadLink("preload", fooCssBare, "style") resolves to ?v=<10hex>
+    assert.ok(
+      head.children.some((c) => c.tagName === "LINK" && c.rel === "preload" && c.as === "style" && c.href === fooCssV1),
+      "addHeadLink preload+style must resolve third-party extension CSS to ?v=<10hex>",
+    );
+
+    // Case B: rel="stylesheet" THEN href setter (nora-story-ledger)
+    const l1 = sandbox.document.createElement("link");
+    l1.rel = "stylesheet";
+    l1.href = ledgerCssBare;
+    assert.equal(l1.href, ledgerCssV1, "rel then href must normalize to ?v=<10hex>");
+
+    // Case C: href setter THEN rel="stylesheet" (Foo)
+    const l2 = sandbox.document.createElement("link");
+    l2.href = fooCssBare;
+    assert.equal(l2.href, fooCssBare, "before rel=stylesheet, href stays bare");
+    l2.rel = " STYLESHEET ";
+    assert.equal(l2.href, fooCssV1, "href then rel=stylesheet must normalize in-place");
+
+    // Case D: preload + as="style" (href -> rel -> as order)
+    const l3 = sandbox.document.createElement("link");
+    l3.href = demoCssBare;
+    l3.rel = "preload";
+    assert.equal(l3.href, demoCssBare, "preload without as=style stays bare");
+    l3.as = "style";
+    assert.equal(l3.href, demoCssV1, "setting as=style after rel=preload must normalize href");
+
+    // Case E: setAttribute both orders + same-origin full URL
+    const l4 = sandbox.document.createElement("link");
+    l4.setAttribute("href", `https://demo.apps.clawling.io${ledgerCssBare}`);
+    l4.setAttribute("rel", "stylesheet");
+    assert.equal(l4.getAttribute("href"), ledgerCssV1, "setAttribute same-origin full URL must normalize");
+
+    // Case F: DocumentFragment / jQuery appendChild & direct insertBefore with raw pre-populated <link>
+    const frag = new MockNode("#fragment");
+    const rawNestedLink = new MockHTMLLinkElement();
+    rawNestedLink._attrs.set("rel", "stylesheet");
+    rawNestedLink._attrs.set("href", fooCssBare);
+    frag.children.push(rawNestedLink);
+    head.appendChild(frag);
+    assert.equal(rawNestedLink.getAttribute("href"), fooCssV1, "DocumentFragment appendChild must normalize nested <link>");
+
+    const rawDirectLink = new MockHTMLLinkElement();
+    rawDirectLink._attrs.set("rel", "stylesheet");
+    rawDirectLink._attrs.set("href", ledgerCssBare);
+    head.insertBefore(rawDirectLink, null);
+    assert.equal(rawDirectLink.getAttribute("href"), ledgerCssV1, "insertBefore must normalize direct <link>");
+
+    // Case G: Existing query string, hash, cross-origin URL, and non-stylesheet rel MUST stay untouched
+    const lQuery = sandbox.document.createElement("link");
+    lQuery.rel = "stylesheet";
+    lQuery.href = `${ledgerCssBare}?custom=1`;
+    head.appendChild(lQuery);
+    assert.equal(lQuery.href, `${ledgerCssBare}?custom=1`, "existing query string must remain untouched");
+
+    const lCross = sandbox.document.createElement("link");
+    lCross.rel = "stylesheet";
+    lCross.href = `https://cdn.example.com${ledgerCssBare}`;
+    head.appendChild(lCross);
+    assert.equal(lCross.href, `https://cdn.example.com${ledgerCssBare}`, "cross-origin stylesheet must remain untouched");
+
+    const lIcon = sandbox.document.createElement("link");
+    lIcon.rel = "icon";
+    lIcon.href = ledgerCssBare;
+    head.appendChild(lIcon);
+    assert.equal(lIcon.href, ledgerCssBare, "non-stylesheet rel=icon must remain untouched");
+
+    // 3. Disk edit to nora-story-ledger/style.css rotates ONLY its ?v=<10hex> on next GET / without proxy restart
+    fs.writeFileSync(ledgerCssPath, "#nora-story-ledger-settings .menu_button { width: fit-content; padding: 4px 10px; }\n");
+    const futureSec = Math.floor(Date.now() / 1000) + 20;
+    fs.utimesSync(ledgerCssPath, futureSec, futureSec);
+
+    const r2 = await httpRequest({ port, reqPath: "/", headers: { "Accept-Encoding": "identity" } });
+    assert.equal(r2.status, 200);
+    const html2 = r2.body.toString("utf8");
+    const cssMap2 = JSON.parse(html2.match(/<script type="application\/json" id="nora-edge-ext-cssmap">([\s\S]*?)<\/script>/)?.[1]);
+    const ledgerCssV2 = cssMap2.styles[ledgerCssBare];
+    assert.match(ledgerCssV2, /^\/scripts\/extensions\/third-party\/nora-story-ledger\/style\.css\?v=[0-9a-f]{10}$/);
+    assert.notEqual(ledgerCssV2, ledgerCssV1, "modified extension style.css must auto-rotate ?v=<10hex> without proxy restart");
+    assert.equal(cssMap2.styles[fooCssBare], fooCssV1, "unchanged sibling extension style.css must keep identical hash");
+
+    // 4. 3-tier cache verification for extension .css: bare -> 60s+SWR, matching ?v= -> 1y immutable (+304), stale ?v= -> no-store
+    const bareCssRes = await httpRequest({ port, reqPath: ledgerCssBare });
+    assert.equal(bareCssRes.status, 200);
+    assert.equal(bareCssRes.headers["x-nora-edge"], "ext-cache");
+    assert.equal(bareCssRes.headers["cache-control"], "public, max-age=60, stale-while-revalidate=600");
+
+    const freshCssRes = await httpRequest({ port, reqPath: ledgerCssV2 });
+    assert.equal(freshCssRes.status, 200);
+    assert.equal(freshCssRes.headers["x-nora-edge"], "ext-cache");
+    assert.equal(freshCssRes.headers["cache-control"], "public, max-age=31536000, immutable");
+    assert.ok(freshCssRes.headers.etag);
+
+    const freshCss304 = await httpRequest({
+      port,
+      reqPath: ledgerCssV2,
+      headers: { "If-None-Match": freshCssRes.headers.etag },
+    });
+    assert.equal(freshCss304.status, 304);
+    assert.equal(freshCss304.headers["cache-control"], "public, max-age=31536000, immutable");
+
+    const staleCssRes = await httpRequest({
+      port,
+      reqPath: ledgerCssV1,
+      headers: { "If-None-Match": freshCssRes.headers.etag },
+    });
+    assert.equal(staleCssRes.status, 200, "mismatched 10-hex must return 200 no-store, never 304");
+    assert.equal(staleCssRes.headers["cache-control"], "no-store");
+  } finally {
+    if (edgeServer) await new Promise((r) => edgeServer.close(r));
+    await new Promise((r) => upstream.close(r));
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

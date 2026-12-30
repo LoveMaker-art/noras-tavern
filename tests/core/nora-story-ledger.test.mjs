@@ -2099,9 +2099,9 @@ test("store.mjs readStChatJsonlStreamReadOnly streams >20MB chat.jsonl discardin
   }
 });
 
-test("nora-story-ledger/index.js clears extension prompt on type==='quiet', CHAT_COMPLETION_SETTINGS_READY, TEXT_COMPLETION_SETTINGS_READY, GENERATION_STOPPED, and bumps manifest to 1.0.4", async () => {
+test("nora-story-ledger/index.js clears extension prompt on type==='quiet', CHAT_COMPLETION_SETTINGS_READY, TEXT_COMPLETION_SETTINGS_READY, GENERATION_STOPPED, and bumps manifest to 1.0.5", async () => {
   const manifest = JSON.parse(fs.readFileSync(path.resolve("app/native-extensions/nora-story-ledger/manifest.json"), "utf8"));
-  assert.equal(manifest.version, "1.0.4");
+  assert.equal(manifest.version, "1.0.5");
 
   const mod = await import("../../app/native-extensions/nora-story-ledger/index.js");
   const promptCalls = [];
@@ -4494,9 +4494,9 @@ test("US-003 createLedgerInterceptor excludes last floor with readOnly:true on s
   }
 });
 
-test("US-003 panel renders accurate 8-state status copy, catchup/skip-history buttons, manifest 1.0.4, and 前情收束场景 renaming in promptBlock & UI", async () => {
+test("US-003 panel renders accurate 8-state status copy, catchup/skip-history buttons, manifest 1.0.5, and 前情收束场景 renaming in promptBlock & UI", async () => {
   const manifest = JSON.parse(fs.readFileSync(path.resolve("app/native-extensions/nora-story-ledger/manifest.json"), "utf8"));
-  assert.equal(manifest.version, "1.0.4", "manifest.json version must be bumped to 1.0.4");
+  assert.equal(manifest.version, "1.0.5", "manifest.json version must be bumped to 1.0.5");
 
   const mod = await import("../../app/native-extensions/nora-story-ledger/index.js");
   assert.equal(typeof mod.buildLedgerStatusView, "function", "index.js must export buildLedgerStatusView");
@@ -5337,13 +5337,13 @@ test("Hardening 4: unified single queue scheduler keeps queued state during cool
   }
 });
 
-test("Hardening 5: extension style.css button rules, manifest 1.0.4, WeakMap digest cache + MAX_DIGEST_FLOORS=5000 + floorRoles, regenerate non-slicing, and WORLDINFO_ENTRIES_LOADED deferred trim", async () => {
+test("Hardening 5: extension style.css button rules, manifest 1.0.5, WeakMap digest cache + MAX_DIGEST_FLOORS=5000 + floorRoles, regenerate non-slicing, and WORLDINFO_ENTRIES_LOADED deferred trim", async () => {
   const css = fs.readFileSync(path.resolve("app/native-extensions/nora-story-ledger/style.css"), "utf8");
   assert.match(css, /#nora-story-ledger-settings\s+\.menu_button\s*\{[^}]*width:\s*fit-content;[^}]*white-space:\s*nowrap;[^}]*padding:\s*4px 10px;/s);
   assert.match(css, /#nora-story-ledger-settings\s+\.nora-ledger-hidden\s*\{[^}]*display:\s*none\s*!important;/s);
 
   const manifest = JSON.parse(fs.readFileSync(path.resolve("app/native-extensions/nora-story-ledger/manifest.json"), "utf8"));
-  assert.equal(manifest.version, "1.0.4");
+  assert.equal(manifest.version, "1.0.5");
 
   const mod = await import("../../app/native-extensions/nora-story-ledger/index.js");
   assert.equal(mod.MAX_DIGEST_FLOORS, 5000);
@@ -5506,32 +5506,27 @@ test("Hardening 5: extension style.css button rules, manifest 1.0.4, WeakMap dig
   assert.equal(lastPrompt.depth, 10, "setExtensionPrompt depth must equal kept tail length (10)");
 });
 
-test("v3.2.1 handoff: ensureLedgerCriticalStyles and mountBrowserUi idempotently inject #nora-story-ledger-critical-style, cache-bust style.css to ?v=1.0.4, and bump manifest to 1.0.4", async () => {
+test("v3.2.1 anti-patch: nora-story-ledger bumps manifest to 1.0.5 and removes per-plugin CSS band-aid (style.css & manifest.json as SSOT)", async () => {
   const manifest = JSON.parse(fs.readFileSync(path.resolve("app/native-extensions/nora-story-ledger/manifest.json"), "utf8"));
-  assert.equal(manifest.version, "1.0.4");
+  assert.equal(manifest.version, "1.0.5");
+
+  const indexSource = fs.readFileSync(path.resolve("app/native-extensions/nora-story-ledger/index.js"), "utf8");
+  for (const removedSymbol of [
+    "LEDGER_EXTENSION_VERSION",
+    "CRITICAL_STYLE_ID",
+    "CRITICAL_STYLE_CSS",
+    "ensureLedgerCriticalStyles",
+    "nora-story-ledger-critical-style",
+  ]) {
+    assert.equal(indexSource.includes(removedSymbol), false, `index.js must completely remove ${removedSymbol}`);
+  }
 
   const mod = await import("../../app/native-extensions/nora-story-ledger/index.js");
-  assert.equal(mod.LEDGER_EXTENSION_VERSION, "1.0.4");
-  assert.equal(typeof mod.ensureLedgerCriticalStyles, "function");
+  assert.equal(mod.LEDGER_EXTENSION_VERSION, undefined);
+  assert.equal(mod.ensureLedgerCriticalStyles, undefined);
   assert.equal(typeof mod.mountBrowserUi, "function");
 
-  const makeMockLink = (initialHref) => {
-    const link = {
-      href: initialHref,
-      setCount: 0,
-      getAttribute(name) {
-        return name === "href" ? this.href : null;
-      },
-      setAttribute(name, value) {
-        if (name === "href") {
-          this.href = String(value);
-          this.setCount += 1;
-        }
-      },
-    };
-    return link;
-  };
-
+  // mountBrowserUi() mounts cleanly without injecting duplicate <style> into document.head or mutating <link> tags
   const makeMockNode = (tagName) => {
     const classes = new Set();
     const node = {
@@ -5594,70 +5589,29 @@ test("v3.2.1 handoff: ensureLedgerCriticalStyles and mountBrowserUi idempotently
     return null;
   };
 
-  // Part 1: Direct ensureLedgerCriticalStyles(doc) verification + idempotency
-  const head1 = makeMockNode("head");
-  const ledgerLinkBare = makeMockLink("/scripts/extensions/third-party/nora-story-ledger/style.css");
-  const ledgerLinkOldV = makeMockLink("/scripts/extensions/third-party/nora-story-ledger/style.css?v=1.0.3");
-  const otherExtLink = makeMockLink("/scripts/extensions/third-party/other-ext/style.css");
-  const crossOriginLink = makeMockLink("https://evil.example/scripts/extensions/third-party/nora-story-ledger/style.css");
-  const doc1 = {
-    location: { origin: "http://127.0.0.1:8000" },
-    head: head1,
-    createElement: (tag) => makeMockNode(tag),
-    getElementById: (id) => findById([head1], id),
-    querySelectorAll: (sel) => (sel === 'link[rel="stylesheet"]'
-      ? [ledgerLinkBare, ledgerLinkOldV, otherExtLink, crossOriginLink]
-      : []),
-  };
-
-  mod.ensureLedgerCriticalStyles(doc1);
-  assert.equal(head1.children.length, 1, "Must inject exactly one critical <style> into document.head");
-  const injectedStyle = head1.children[0];
-  assert.equal(injectedStyle.tagName, "STYLE");
-  assert.equal(injectedStyle.id, "nora-story-ledger-critical-style");
-  assert.match(injectedStyle.textContent, /#nora-story-ledger-settings\s+\.menu_button\s*\{[^}]*width:\s*fit-content;[^}]*white-space:\s*nowrap;[^}]*padding:\s*4px 10px;/s);
-  assert.match(injectedStyle.textContent, /#nora-story-ledger-settings\s+\.nora-ledger-hidden\s*\{[^}]*display:\s*none\s*!important;/s);
-  assert.equal(ledgerLinkBare.href, "/scripts/extensions/third-party/nora-story-ledger/style.css?v=1.0.4");
-  assert.equal(ledgerLinkOldV.href, "/scripts/extensions/third-party/nora-story-ledger/style.css?v=1.0.4");
-  assert.equal(otherExtLink.href, "/scripts/extensions/third-party/other-ext/style.css");
-  assert.equal(crossOriginLink.href, "https://evil.example/scripts/extensions/third-party/nora-story-ledger/style.css");
-
-  // Second call must be a complete no-op
-  mod.ensureLedgerCriticalStyles(doc1);
-  assert.equal(head1.children.length, 1, "Second ensureLedgerCriticalStyles call must not duplicate <style>");
-  assert.equal(ledgerLinkBare.setCount, 1, "Already-versioned stylesheet link must not be rewritten again");
-  assert.equal(ledgerLinkOldV.setCount, 1);
-
-  // Part 2: mountBrowserUi() invokes ensureLedgerCriticalStyles before mounting #nora-story-ledger-settings
-  const head2 = makeMockNode("head");
+  const head = makeMockNode("head");
   const extContainer = makeMockNode("div");
   extContainer.id = "extensions_settings2";
-  const mountOrder = [];
-  const origHeadAppend = head2.appendChild.bind(head2);
-  head2.appendChild = (item) => {
-    mountOrder.push(`head:${item.id || item.tagName}`);
-    return origHeadAppend(item);
+  let linkMutated = false;
+  const mockLink = {
+    href: "/scripts/extensions/third-party/nora-story-ledger/style.css",
+    getAttribute: (name) => (name === "href" ? mockLink.href : null),
+    setAttribute: () => { linkMutated = true; },
   };
-  const origContainerAppend = extContainer.append.bind(extContainer);
-  extContainer.append = (...items) => {
-    for (const item of items) mountOrder.push(`container:${item.id || item.tagName}`);
-    return origContainerAppend(...items);
-  };
-  const mountLink = makeMockLink("/scripts/extensions/third-party/nora-story-ledger/style.css");
-  const doc2 = {
+  const doc = {
     location: { origin: "http://127.0.0.1:8000" },
-    head: head2,
+    head,
     createElement: (tag) => makeMockNode(tag),
     createTextNode: (text) => ({ nodeType: 3, textContent: String(text) }),
-    getElementById: (id) => findById([head2, extContainer], id),
-    querySelectorAll: (sel) => (sel === 'link[rel="stylesheet"]' ? [mountLink] : []),
+    getElementById: (id) => findById([head, extContainer], id),
+    querySelectorAll: () => [mockLink],
   };
 
   const origDoc = Object.getOwnPropertyDescriptor(globalThis, "document");
   const origWin = Object.getOwnPropertyDescriptor(globalThis, "window");
   const origFetch = Object.getOwnPropertyDescriptor(globalThis, "fetch");
   try {
-    Object.defineProperty(globalThis, "document", { configurable: true, writable: true, value: doc2 });
+    Object.defineProperty(globalThis, "document", { configurable: true, writable: true, value: doc });
     Object.defineProperty(globalThis, "window", { configurable: true, writable: true, value: {} });
     Object.defineProperty(globalThis, "fetch", {
       configurable: true,
@@ -5666,19 +5620,11 @@ test("v3.2.1 handoff: ensureLedgerCriticalStyles and mountBrowserUi idempotently
     });
 
     mod.mountBrowserUi();
-    assert.deepEqual(mountOrder, [
-      "head:nora-story-ledger-critical-style",
-      "container:nora-story-ledger-settings",
-    ], "Critical <style> must be injected into head before mounting #nora-story-ledger-settings");
-    assert.equal(mountLink.href, "/scripts/extensions/third-party/nora-story-ledger/style.css?v=1.0.4");
-
-    // Idempotent second mountBrowserUi() call
-    mod.mountBrowserUi();
-    assert.equal(head2.children.length, 1);
+    assert.equal(head.children.length, 0, "mountBrowserUi must not inject any per-plugin <style> band-aid into head");
+    assert.equal(linkMutated, false, "mountBrowserUi must not mutate stylesheet <link> tags directly");
     assert.equal(extContainer.children.length, 1);
-    assert.equal(mountLink.setCount, 1);
+    assert.equal(extContainer.children[0].id, "nora-story-ledger-settings");
 
-    // Let mountBrowserUi()'s initial async refreshPanel() settle before restoring global document
     await new Promise((resolve) => setImmediate(resolve));
   } finally {
     if (origDoc) Object.defineProperty(globalThis, "document", origDoc);
@@ -5687,5 +5633,142 @@ test("v3.2.1 handoff: ensureLedgerCriticalStyles and mountBrowserUi idempotently
     else delete globalThis.window;
     if (origFetch) Object.defineProperty(globalThis, "fetch", origFetch);
     else delete globalThis.fetch;
+  }
+});
+
+test("v3.2.1 anti-patch: cleaner.mjs removes all speech-verb & narrative-tag enumerations and uses pure syntactic/structural recursion", async () => {
+  const cleanerSrc = fs.readFileSync(path.resolve("deployment/runtime/nora-ledger/cleaner.mjs"), "utf8");
+  for (const forbiddenEnum of [
+    "SPEECH_VERB_SUFFIX_RE",
+    "EXEMPT_NARRATIVE_TAGS",
+    "EXEMPT_WRAPPER_TAG_RE",
+  ]) {
+    assert.equal(cleanerSrc.includes(forbiddenEnum), false, `cleaner.mjs must completely remove ${forbiddenEnum}`);
+  }
+
+  const cleanerMod = await import("../../deployment/runtime/nora-ledger/cleaner.mjs");
+
+  // Unknown outer narrative container <水镜绘卷> wrapping:
+  // - colon-without-quotes narrative & dialogue (various verbs not in any old verb list)
+  // - nested repeated <玄牝状态栏> with static KV + changing KV + decimal % + candidate options
+  // - single-occurrence <书信> and <宗门战果榜>
+  // - trailing no-divider action menu (both inside container and when status delta sits after container)
+  const floors = [];
+  for (let t = 1; t <= 6; t += 1) {
+    floors.push({
+      floor: t * 2 - 1,
+      is_user: true,
+      is_system: false,
+      name: "主角",
+      mes: `第${t}轮玩家行动：推开石门探查。`,
+    });
+
+    const loc = t >= 4 ? "藏书阁" : "演武场";
+    const hp = t >= 5 ? "88.5%" : "100.0%";
+    const nestedStatus = [
+      "<玄牝状态栏>",
+      "境界：金丹中期",
+      `地点：${loc}`,
+      `生命值: ${hp}`,
+      "灵力：85/100",
+      "可选行动：",
+      "1. 原地打坐恢复",
+      "2. 翻找案几抽屉",
+      "</玄牝状态栏>",
+    ].join("\n");
+
+    const singleBlocks = t === 2
+      ? "\n<书信>\n师妹亲启：\n山门生变，速归。\n</书信>"
+      : (t === 3 ? "\n<宗门战果榜>\n第一名：林尘\n第二名：苏瑶\n</宗门战果榜>" : "");
+
+    const trailingMenu = t === 5
+      ? `\n\n${"她沿着长廊缓步前行，窗外秋雨渐急，灯影在青砖地上拉得很长，隐约传来远处钟声与脚步回响。".repeat(3)}\n接下来你打算：\n1. 暗中跟踪黑衣长老\n2. 返回宿舍继续参悟\n3. 立即向掌门禀报`
+      : "";
+
+    const mes = t === 6
+      // Test case where status panel follows </水镜绘卷> AND trailing menu sits inside </水镜绘卷>
+      ? `<水镜绘卷>\n第6轮剧情推进：她与你交换线索。\n沈清河缓步走近：明晚子时北门见。\n${"风雪扑打着高檐铜铃，石阶上的脚印很快被新雪掩去，二人屏息听着回廊尽头的动静。".repeat(3)}\n接下来你打算：\n1. 翻越西墙避开巡哨\n2. 正面叩门试探虚实\n</水镜绘卷>\n${nestedStatus}`
+      : `<水镜绘卷>\n第${t}轮剧情推进：她与你交换线索。\n沈清河缓步走近：明晚子时北门见。\n苏青蹙眉开口：切勿惊动巡夜长老！${singleBlocks}\n${nestedStatus}${trailingMenu}\n</水镜绘卷>`;
+
+    floors.push({
+      floor: t * 2,
+      is_user: false,
+      is_system: false,
+      name: "琳琅",
+      mes,
+    });
+  }
+
+  const cleaned = cleanerMod.cleanChapterFloorsForSummary(floors);
+  assert.equal(cleaned.length, 12);
+  const aiEntries = cleaned.filter((e) => !e.isUser);
+
+  // 1. Unknown <水镜绘卷> wrapper unwrapped cleanly on all AI floors, and unquoted colon dialogue/prose 100% preserved
+  for (let t = 1; t <= 6; t += 1) {
+    const entry = aiEntries.find((e) => e.floor === t * 2);
+    assert.equal(entry.text.includes("<水镜绘卷>"), false, `floor ${entry.floor} must unwrap <水镜绘卷>`);
+    assert.equal(entry.text.includes("</水镜绘卷>"), false, `floor ${entry.floor} must unwrap </水镜绘卷>`);
+    assert.ok(entry.text.includes(`第${t}轮剧情推进：她与你交换线索。`), `floor ${entry.floor} prose preserved`);
+    assert.ok(entry.text.includes("沈清河缓步走近：明晚子时北门见。"), `floor ${entry.floor} unquoted colon dialogue preserved`);
+    if (t <= 5) {
+      assert.ok(entry.text.includes("苏青蹙眉开口：切勿惊动巡夜长老！"), `floor ${entry.floor} exclamatory colon dialogue preserved`);
+    }
+    assert.equal(entry.text.includes("原地打坐恢复"), false, `floor ${entry.floor} status panel options stripped`);
+    assert.equal(entry.text.includes("翻找案几抽屉"), false, `floor ${entry.floor} status panel options stripped`);
+  }
+
+  // 2. Nested <玄牝状态栏> deduplicated incrementally (static KV once on floor 2, deltas on floor 8 & 10)
+  const realmHits = aiEntries.filter((e) => e.text.includes("境界：金丹中期"));
+  assert.equal(realmHits.length, 1, "static KV inside nested status bar must appear only once");
+  assert.equal(realmHits[0].floor, 2);
+
+  const mpHits = aiEntries.filter((e) => e.text.includes("灵力：85/100"));
+  assert.equal(mpHits.length, 1, "static slash KV inside nested status bar must appear only once");
+  assert.equal(mpHits[0].floor, 2);
+
+  const ai4 = aiEntries.find((e) => e.floor === 8);
+  assert.ok(ai4.text.includes("地点：藏书阁"), "changed location delta preserved on turn 4");
+  assert.equal(ai4.text.includes("境界：金丹中期"), false);
+
+  const ai5 = aiEntries.find((e) => e.floor === 10);
+  assert.ok(ai5.text.includes("生命值: 88.5%"), "decimal percentage KV delta preserved on turn 5");
+  assert.equal(ai5.text.includes("暗中跟踪黑衣长老"), false, "trailing no-divider menu inside <水镜绘卷> trimmed on turn 5");
+  assert.equal(ai5.text.includes("接下来你打算"), false);
+
+  const ai6 = aiEntries.find((e) => e.floor === 12);
+  assert.equal(ai6.text.includes("翻越西墙避开巡哨"), false, "trailing menu before </水镜绘卷> trimmed even when status panel follows");
+  assert.equal(ai6.text.includes("正面叩门试探虚实"), false);
+
+  // 3. Single-occurrence local blocks (<书信>, <宗门战果榜>) preserved 100%
+  const ai2 = aiEntries.find((e) => e.floor === 4);
+  assert.ok(ai2.text.includes("师妹亲启：") && ai2.text.includes("山门生变，速归。"), "<书信> must be 100% preserved");
+  const ai3 = aiEntries.find((e) => e.floor === 6);
+  assert.ok(ai3.text.includes("第一名：林尘") && ai3.text.includes("第二名：苏瑶"), "<宗门战果榜> must be 100% preserved");
+
+  // 4. Container with ONLY prose + trailing options (kvLike === 0) is NEVER misclassified as a status block
+  const prosePlusOptionsFloors = [
+    {
+      floor: 1,
+      is_user: false,
+      name: "琳琅",
+      mes: "<墨匣>\n窗外细雨未歇。\n接下来你打算：\n1. 推窗观雨\n2. 伏案写信\n3. 熄灯安寝\n</墨匣>",
+    },
+    {
+      floor: 2,
+      is_user: false,
+      name: "琳琅",
+      mes: "<墨匣>\n窗外细雨未歇。\n接下来你打算：\n1. 推窗观雨\n2. 伏案写信\n3. 熄灯安寝\n</墨匣>",
+    },
+    {
+      floor: 3,
+      is_user: false,
+      name: "琳琅",
+      mes: "<墨匣>\n窗外细雨未歇。\n接下来你打算：\n1. 推窗观雨\n2. 伏案写信\n3. 熄灯安寝\n</墨匣>",
+    },
+  ];
+  const cleanedProseOpts = cleanerMod.cleanChapterFloorsForSummary(prosePlusOptionsFloors);
+  assert.equal(cleanedProseOpts.length, 3, "Prose+options-only container (kvLike===0) must not be deduplicated away");
+  for (const e of cleanedProseOpts) {
+    assert.ok(e.text.includes("窗外细雨未歇。"), "Prose inside kvLike===0 container must be preserved on every floor");
   }
 });
