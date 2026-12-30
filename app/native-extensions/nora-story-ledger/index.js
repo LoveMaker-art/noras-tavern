@@ -8,8 +8,15 @@
  */
 
 export const PROMPT_KEY = "nora_story_ledger";
+export const LEDGER_EXTENSION_VERSION = "1.0.4";
 export const DEFAULT_TIMEOUT_MS = 300;
 export const MAX_DIGEST_FLOORS = 5000;
+
+const CRITICAL_STYLE_ID = "nora-story-ledger-critical-style";
+const CRITICAL_STYLE_CSS = [
+  "#nora-story-ledger-settings .menu_button { width: fit-content; white-space: nowrap; padding: 4px 10px; }",
+  "#nora-story-ledger-settings .nora-ledger-hidden { display: none !important; }",
+].join("\n");
 
 const DEFERRED_TRIM_SYMBOL = Symbol("nora_ledger_trim");
 const floorDigestCache = new WeakMap();
@@ -1031,12 +1038,60 @@ function clearNode(node) {
   while (node && node.firstChild) node.removeChild(node.firstChild);
 }
 
-function mountBrowserUi() {
+export function ensureLedgerCriticalStyles(doc = typeof document !== "undefined" ? document : null) {
+  if (!doc || typeof doc !== "object") return;
+  if (doc.head && !doc.getElementById?.(CRITICAL_STYLE_ID) && typeof doc.createElement === "function") {
+    const style = doc.createElement("style");
+    style.id = CRITICAL_STYLE_ID;
+    style.textContent = CRITICAL_STYLE_CSS;
+    if (typeof doc.head.appendChild === "function") {
+      doc.head.appendChild(style);
+    } else if (typeof doc.head.append === "function") {
+      doc.head.append(style);
+    }
+  }
+  if (typeof doc.querySelectorAll === "function") {
+    const expectedSearch = `?v=${LEDGER_EXTENSION_VERSION}`;
+    const rawOrigin = doc.location?.origin || globalThis.location?.origin || "http://nora.local";
+    let baseOrigin = "http://nora.local";
+    try {
+      baseOrigin = new URL(rawOrigin).origin;
+    } catch {
+      baseOrigin = "http://nora.local";
+    }
+    const links = doc.querySelectorAll('link[rel="stylesheet"]');
+    for (const link of links || []) {
+      if (!link || typeof link !== "object") continue;
+      const rawHref = (typeof link.getAttribute === "function" ? link.getAttribute("href") : null)
+        ?? (typeof link.href === "string" ? link.href : "");
+      if (!rawHref) continue;
+      let parsed;
+      try {
+        parsed = new URL(rawHref, baseOrigin);
+      } catch {
+        continue;
+      }
+      if (parsed.origin !== baseOrigin) continue;
+      if (!parsed.pathname.endsWith("/nora-story-ledger/style.css")) continue;
+      if (parsed.search === expectedSearch) continue;
+      const nextHref = `${parsed.pathname}${expectedSearch}${parsed.hash}`;
+      if (typeof link.setAttribute === "function") {
+        link.setAttribute("href", nextHref);
+      } else {
+        link.href = nextHref;
+      }
+    }
+  }
+}
+
+export function mountBrowserUi() {
   if (typeof document === "undefined" || typeof window === "undefined") return;
   if (document.getElementById("nora-story-ledger-settings")) return;
 
   const container = document.getElementById("extensions_settings2") || document.getElementById("extensions_settings");
   if (!container) return;
+
+  ensureLedgerCriticalStyles(document);
 
   const root = el("div", "inline-drawer");
   root.id = "nora-story-ledger-settings";

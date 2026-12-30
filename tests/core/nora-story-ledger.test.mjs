@@ -2099,9 +2099,9 @@ test("store.mjs readStChatJsonlStreamReadOnly streams >20MB chat.jsonl discardin
   }
 });
 
-test("nora-story-ledger/index.js clears extension prompt on type==='quiet', CHAT_COMPLETION_SETTINGS_READY, TEXT_COMPLETION_SETTINGS_READY, GENERATION_STOPPED, and bumps manifest to 1.0.3", async () => {
+test("nora-story-ledger/index.js clears extension prompt on type==='quiet', CHAT_COMPLETION_SETTINGS_READY, TEXT_COMPLETION_SETTINGS_READY, GENERATION_STOPPED, and bumps manifest to 1.0.4", async () => {
   const manifest = JSON.parse(fs.readFileSync(path.resolve("app/native-extensions/nora-story-ledger/manifest.json"), "utf8"));
-  assert.equal(manifest.version, "1.0.3");
+  assert.equal(manifest.version, "1.0.4");
 
   const mod = await import("../../app/native-extensions/nora-story-ledger/index.js");
   const promptCalls = [];
@@ -4494,9 +4494,9 @@ test("US-003 createLedgerInterceptor excludes last floor with readOnly:true on s
   }
 });
 
-test("US-003 panel renders accurate 8-state status copy, catchup/skip-history buttons, manifest 1.0.3, and 前情收束场景 renaming in promptBlock & UI", async () => {
+test("US-003 panel renders accurate 8-state status copy, catchup/skip-history buttons, manifest 1.0.4, and 前情收束场景 renaming in promptBlock & UI", async () => {
   const manifest = JSON.parse(fs.readFileSync(path.resolve("app/native-extensions/nora-story-ledger/manifest.json"), "utf8"));
-  assert.equal(manifest.version, "1.0.3", "manifest.json version must be bumped to 1.0.3");
+  assert.equal(manifest.version, "1.0.4", "manifest.json version must be bumped to 1.0.4");
 
   const mod = await import("../../app/native-extensions/nora-story-ledger/index.js");
   assert.equal(typeof mod.buildLedgerStatusView, "function", "index.js must export buildLedgerStatusView");
@@ -5337,13 +5337,13 @@ test("Hardening 4: unified single queue scheduler keeps queued state during cool
   }
 });
 
-test("Hardening 5: extension style.css button rules, manifest 1.0.3, WeakMap digest cache + MAX_DIGEST_FLOORS=5000 + floorRoles, regenerate non-slicing, and WORLDINFO_ENTRIES_LOADED deferred trim", async () => {
+test("Hardening 5: extension style.css button rules, manifest 1.0.4, WeakMap digest cache + MAX_DIGEST_FLOORS=5000 + floorRoles, regenerate non-slicing, and WORLDINFO_ENTRIES_LOADED deferred trim", async () => {
   const css = fs.readFileSync(path.resolve("app/native-extensions/nora-story-ledger/style.css"), "utf8");
   assert.match(css, /#nora-story-ledger-settings\s+\.menu_button\s*\{[^}]*width:\s*fit-content;[^}]*white-space:\s*nowrap;[^}]*padding:\s*4px 10px;/s);
   assert.match(css, /#nora-story-ledger-settings\s+\.nora-ledger-hidden\s*\{[^}]*display:\s*none\s*!important;/s);
 
   const manifest = JSON.parse(fs.readFileSync(path.resolve("app/native-extensions/nora-story-ledger/manifest.json"), "utf8"));
-  assert.equal(manifest.version, "1.0.3");
+  assert.equal(manifest.version, "1.0.4");
 
   const mod = await import("../../app/native-extensions/nora-story-ledger/index.js");
   assert.equal(mod.MAX_DIGEST_FLOORS, 5000);
@@ -5504,4 +5504,188 @@ test("Hardening 5: extension style.css button rules, manifest 1.0.3, WeakMap dig
   assert.equal(lastPrompt.key, "nora_story_ledger");
   assert.equal(lastPrompt.value, "<nora_story_memory>前文摘要</nora_story_memory>");
   assert.equal(lastPrompt.depth, 10, "setExtensionPrompt depth must equal kept tail length (10)");
+});
+
+test("v3.2.1 handoff: ensureLedgerCriticalStyles and mountBrowserUi idempotently inject #nora-story-ledger-critical-style, cache-bust style.css to ?v=1.0.4, and bump manifest to 1.0.4", async () => {
+  const manifest = JSON.parse(fs.readFileSync(path.resolve("app/native-extensions/nora-story-ledger/manifest.json"), "utf8"));
+  assert.equal(manifest.version, "1.0.4");
+
+  const mod = await import("../../app/native-extensions/nora-story-ledger/index.js");
+  assert.equal(mod.LEDGER_EXTENSION_VERSION, "1.0.4");
+  assert.equal(typeof mod.ensureLedgerCriticalStyles, "function");
+  assert.equal(typeof mod.mountBrowserUi, "function");
+
+  const makeMockLink = (initialHref) => {
+    const link = {
+      href: initialHref,
+      setCount: 0,
+      getAttribute(name) {
+        return name === "href" ? this.href : null;
+      },
+      setAttribute(name, value) {
+        if (name === "href") {
+          this.href = String(value);
+          this.setCount += 1;
+        }
+      },
+    };
+    return link;
+  };
+
+  const makeMockNode = (tagName) => {
+    const classes = new Set();
+    const node = {
+      tagName: String(tagName).toUpperCase(),
+      id: "",
+      _className: "",
+      textContent: "",
+      children: [],
+      options: [],
+      selectedIndex: 0,
+      dataset: {},
+      style: {},
+      get className() {
+        return this._className;
+      },
+      set className(val) {
+        this._className = String(val || "");
+        classes.clear();
+        for (const c of this._className.split(/\s+/).filter(Boolean)) classes.add(c);
+      },
+      get firstChild() {
+        return this.children[0] || null;
+      },
+      classList: {
+        add: (c) => classes.add(c),
+        remove: (c) => classes.delete(c),
+        contains: (c) => classes.has(c),
+        toggle: (c, force) => (force === undefined ? (classes.has(c) ? classes.delete(c) : classes.add(c)) : (force ? classes.add(c) : classes.delete(c))),
+      },
+      append(...items) {
+        for (const item of items) {
+          this.children.push(item);
+          if (this.tagName === "SELECT" && item?.tagName === "OPTION") {
+            this.options.push(item);
+          }
+        }
+      },
+      appendChild(item) {
+        this.children.push(item);
+        return item;
+      },
+      removeChild(item) {
+        const idx = this.children.indexOf(item);
+        if (idx >= 0) this.children.splice(idx, 1);
+        return item;
+      },
+      addEventListener() {},
+    };
+    return node;
+  };
+
+  const findById = (roots, id) => {
+    const stack = [...roots];
+    while (stack.length > 0) {
+      const cur = stack.shift();
+      if (!cur || typeof cur !== "object") continue;
+      if (cur.id === id) return cur;
+      if (Array.isArray(cur.children)) stack.push(...cur.children);
+    }
+    return null;
+  };
+
+  // Part 1: Direct ensureLedgerCriticalStyles(doc) verification + idempotency
+  const head1 = makeMockNode("head");
+  const ledgerLinkBare = makeMockLink("/scripts/extensions/third-party/nora-story-ledger/style.css");
+  const ledgerLinkOldV = makeMockLink("/scripts/extensions/third-party/nora-story-ledger/style.css?v=1.0.3");
+  const otherExtLink = makeMockLink("/scripts/extensions/third-party/other-ext/style.css");
+  const crossOriginLink = makeMockLink("https://evil.example/scripts/extensions/third-party/nora-story-ledger/style.css");
+  const doc1 = {
+    location: { origin: "http://127.0.0.1:8000" },
+    head: head1,
+    createElement: (tag) => makeMockNode(tag),
+    getElementById: (id) => findById([head1], id),
+    querySelectorAll: (sel) => (sel === 'link[rel="stylesheet"]'
+      ? [ledgerLinkBare, ledgerLinkOldV, otherExtLink, crossOriginLink]
+      : []),
+  };
+
+  mod.ensureLedgerCriticalStyles(doc1);
+  assert.equal(head1.children.length, 1, "Must inject exactly one critical <style> into document.head");
+  const injectedStyle = head1.children[0];
+  assert.equal(injectedStyle.tagName, "STYLE");
+  assert.equal(injectedStyle.id, "nora-story-ledger-critical-style");
+  assert.match(injectedStyle.textContent, /#nora-story-ledger-settings\s+\.menu_button\s*\{[^}]*width:\s*fit-content;[^}]*white-space:\s*nowrap;[^}]*padding:\s*4px 10px;/s);
+  assert.match(injectedStyle.textContent, /#nora-story-ledger-settings\s+\.nora-ledger-hidden\s*\{[^}]*display:\s*none\s*!important;/s);
+  assert.equal(ledgerLinkBare.href, "/scripts/extensions/third-party/nora-story-ledger/style.css?v=1.0.4");
+  assert.equal(ledgerLinkOldV.href, "/scripts/extensions/third-party/nora-story-ledger/style.css?v=1.0.4");
+  assert.equal(otherExtLink.href, "/scripts/extensions/third-party/other-ext/style.css");
+  assert.equal(crossOriginLink.href, "https://evil.example/scripts/extensions/third-party/nora-story-ledger/style.css");
+
+  // Second call must be a complete no-op
+  mod.ensureLedgerCriticalStyles(doc1);
+  assert.equal(head1.children.length, 1, "Second ensureLedgerCriticalStyles call must not duplicate <style>");
+  assert.equal(ledgerLinkBare.setCount, 1, "Already-versioned stylesheet link must not be rewritten again");
+  assert.equal(ledgerLinkOldV.setCount, 1);
+
+  // Part 2: mountBrowserUi() invokes ensureLedgerCriticalStyles before mounting #nora-story-ledger-settings
+  const head2 = makeMockNode("head");
+  const extContainer = makeMockNode("div");
+  extContainer.id = "extensions_settings2";
+  const mountOrder = [];
+  const origHeadAppend = head2.appendChild.bind(head2);
+  head2.appendChild = (item) => {
+    mountOrder.push(`head:${item.id || item.tagName}`);
+    return origHeadAppend(item);
+  };
+  const origContainerAppend = extContainer.append.bind(extContainer);
+  extContainer.append = (...items) => {
+    for (const item of items) mountOrder.push(`container:${item.id || item.tagName}`);
+    return origContainerAppend(...items);
+  };
+  const mountLink = makeMockLink("/scripts/extensions/third-party/nora-story-ledger/style.css");
+  const doc2 = {
+    location: { origin: "http://127.0.0.1:8000" },
+    head: head2,
+    createElement: (tag) => makeMockNode(tag),
+    createTextNode: (text) => ({ nodeType: 3, textContent: String(text) }),
+    getElementById: (id) => findById([head2, extContainer], id),
+    querySelectorAll: (sel) => (sel === 'link[rel="stylesheet"]' ? [mountLink] : []),
+  };
+
+  const origDoc = Object.getOwnPropertyDescriptor(globalThis, "document");
+  const origWin = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const origFetch = Object.getOwnPropertyDescriptor(globalThis, "fetch");
+  try {
+    Object.defineProperty(globalThis, "document", { configurable: true, writable: true, value: doc2 });
+    Object.defineProperty(globalThis, "window", { configurable: true, writable: true, value: {} });
+    Object.defineProperty(globalThis, "fetch", {
+      configurable: true,
+      writable: true,
+      value: async () => ({ ok: true, json: async () => ({ ok: true, config: { enabled: true }, chatState: null }) }),
+    });
+
+    mod.mountBrowserUi();
+    assert.deepEqual(mountOrder, [
+      "head:nora-story-ledger-critical-style",
+      "container:nora-story-ledger-settings",
+    ], "Critical <style> must be injected into head before mounting #nora-story-ledger-settings");
+    assert.equal(mountLink.href, "/scripts/extensions/third-party/nora-story-ledger/style.css?v=1.0.4");
+
+    // Idempotent second mountBrowserUi() call
+    mod.mountBrowserUi();
+    assert.equal(head2.children.length, 1);
+    assert.equal(extContainer.children.length, 1);
+    assert.equal(mountLink.setCount, 1);
+
+    // Let mountBrowserUi()'s initial async refreshPanel() settle before restoring global document
+    await new Promise((resolve) => setImmediate(resolve));
+  } finally {
+    if (origDoc) Object.defineProperty(globalThis, "document", origDoc);
+    else delete globalThis.document;
+    if (origWin) Object.defineProperty(globalThis, "window", origWin);
+    else delete globalThis.window;
+    if (origFetch) Object.defineProperty(globalThis, "fetch", origFetch);
+    else delete globalThis.fetch;
+  }
 });
