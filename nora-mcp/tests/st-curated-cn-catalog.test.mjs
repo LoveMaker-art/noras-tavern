@@ -386,3 +386,69 @@ test('US-001 Scenario 4: Discord fetch guard rejects zero-network with NORA_DISC
     assert.ok(curatedAudit, 'audit log must record curated_cn search');
     assert.equal(curatedAudit.endpointHost, 'local-catalog');
 });
+
+test('US-001 Round 4 IR coverage gate: unlisted titles/IPs return zero false positives with no_match, same-IP derivatives return related_only, and genuine genre/IP combos recall 100%', async () => {
+    const { searchCuratedCnCatalog } = await loadCuratedModule();
+
+    // 1. Unlisted proper names & unlisted IP + generic words -> 0 false positives + no_match + notInCatalogHint
+    const unlistedQueries = [
+        '雾港白噪音',
+        '有人玩过雾港白噪音这张卡吗',
+        '看到一张叫深渊夜行录的卡怎么样',
+        '赛博重庆2099',
+        '原神提瓦特日常卡',
+        '极乐迪斯科同人',
+        '星铁列车团宠卡',
+    ];
+    for (const q of unlistedQueries) {
+        const res = await searchCuratedCnCatalog({ query: q, kind: 'all' });
+        assert.equal(res.items.length, 0, `Unlisted query ${q} must return 0 items, got: ${JSON.stringify(res.items.map(i => i.name))}`);
+        assert.equal(res.cautionMatches.length, 0, `Unlisted query ${q} must return 0 cautionMatches`);
+        assert.equal(res.exactTitleOrAliasMatch, false, `Unlisted query ${q} must have exactTitleOrAliasMatch=false`);
+        assert.equal(res.catalogMatchStatus, 'no_match', `Unlisted query ${q} must have catalogMatchStatus='no_match'`);
+        assert.ok(
+            typeof res.notInCatalogHint === 'string' && res.notInCatalogHint.includes('st.card.preflight'),
+            `Unlisted query ${q} must emit notInCatalogHint guiding to st.card.preflight`,
+        );
+    }
+
+    // 2. Same-IP unlisted derivative subtitle -> related_only + exactTitleOrAliasMatch=false
+    for (const q of ['霍格沃茨黑魔法学院', '霍格沃茨魔法觉醒']) {
+        const res = await searchCuratedCnCatalog({ query: q, kind: 'card' });
+        assert.ok(res.items.length > 0, `Same-IP derivative query ${q} should surface related IP card`);
+        assert.ok(res.items.some(i => i.name.includes('霍格沃茨')), `Expected Hogwarts card for ${q}`);
+        assert.equal(res.exactTitleOrAliasMatch, false, `Unlisted derivative ${q} must have exactTitleOrAliasMatch=false`);
+        assert.equal(res.catalogMatchStatus, 'related_only', `Unlisted derivative ${q} must have catalogMatchStatus='related_only'`);
+    }
+
+    // 3. Explicit status on exact_match & caution_match
+    const exactCard = await searchCuratedCnCatalog({ query: '大周日暮录' });
+    assert.equal(exactCard.exactTitleOrAliasMatch, true);
+    assert.equal(exactCard.catalogMatchStatus, 'exact_match');
+
+    const exactAlias = await searchCuratedCnCatalog({ query: 'pjsk' });
+    assert.equal(exactAlias.exactTitleOrAliasMatch, true);
+    assert.equal(exactAlias.catalogMatchStatus, 'exact_match');
+
+    const cautionCard = await searchCuratedCnCatalog({ query: '听说红尘客栈这张卡很火怎么样', kind: 'all' });
+    assert.equal(cautionCard.exactTitleOrAliasMatch, true);
+    assert.equal(cautionCard.catalogMatchStatus, 'caution_match');
+    assert.ok(cautionCard.cautionMatches.some(i => i.name === '红尘客栈'));
+
+    // 4. Genuine Chinese genre / listed-IP queries retain 100% recall
+    const positiveCases = [
+        ['古风仙侠', item => (item.domains || []).includes('东方古风与仙侠')],
+        ['现代都市多女主经营', item => (item.domains || []).includes('现代都市')],
+        ['想玩克苏鲁跑团', item => JSON.stringify(item).includes('克苏鲁') || JSON.stringify(item).includes('跑团')],
+        ['火影同人卡', item => item.name.includes('火影')],
+        ['修仙养成', item => (item.domains || []).includes('东方古风与仙侠')],
+        ['校园纯爱', item => (item.domains || []).includes('校园与青春')],
+        ['末世丧尸求生', item => (item.domains || []).includes('末世科幻与生存')],
+        ['直播管人', item => JSON.stringify(item).includes('直播') || JSON.stringify(item).includes('管人')],
+    ];
+    for (const [q, predicate] of positiveCases) {
+        const res = await searchCuratedCnCatalog({ query: q, limit: 6 });
+        assert.ok(res.items.length > 0, `Genuine query ${q} must recall >=1 item`);
+        assert.ok(res.items.some(predicate), `Genuine query ${q} must recall a relevant item, got: ${res.items.map(i => i.name).join(', ')}`);
+    }
+});

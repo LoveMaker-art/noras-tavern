@@ -142,6 +142,12 @@ const PRESENTATION_HINT =
   "以下严选评注仅供诺拉转述为自然游玩体感人话：严禁报出任何小数点评分、档位代号或制卡黑话，严禁剧透核心反转，严禁直白点破低调社区全名；"
   + "给出社区原帖直链时仅允许原样输出本轮工具返回的已核验 discordUrl，并提醒玩家用自己已在对应社区服内的 Discord 账号打开下载原图/原文件后经「发送文件/原图」发回体检入馆。";
 
+const NOT_IN_CATALOG_HINT =
+  "该作品未收录在本地已实测拆解的严选清单内。严禁凭模型印象编造卡评，也严禁转去英文 Chub 空转盲搜中文社区私域卡；"
+  + "请坦诚告知玩家目前没摸过这张卡的原文件，欢迎把 .png/.json/.charx 原文件经「发送文件 / 原图」发来用 st.card.preflight 当场体检依赖、常驻负荷与卡包健康度（或按需推荐试过的同风味好卡 / 现场陪写）。";
+
+const ORIGIN_MODIFIER_FEATURES = new Set(["同人", "原创"]);
+
 const SYNONYM_GROUPS: ReadonlyArray<ReadonlyArray<string>> = [
   ["修仙", "修真", "仙侠", "东方古风", "古风", "武侠", "江湖", "宗门"],
   ["克苏鲁", "跑团", "coc", "trpg", "地牢", "肉鸽"],
@@ -154,6 +160,7 @@ const SYNONYM_GROUPS: ReadonlyArray<ReadonlyArray<string>> = [
   ["无限流", "诸天", "穿越", "快穿", "综漫"],
   ["竞技", "体育", "电竞", "养成"],
   ["经营", "模拟经营", "种田", "领主"],
+  ["纯爱", "恋爱", "暗恋", "情感", "甜宠", "恋综", "单女主"],
   ["破限", "预设", "文风", "gemini", "claude", "deepseek"],
 ];
 
@@ -161,6 +168,7 @@ const CONVERSATIONAL_NOISE_PHRASES = [
   "有没有什么",
   "有什么好玩的",
   "有没有好玩的",
+  "看到一张叫",
   "求推荐几张",
   "求推荐几个",
   "推荐几张",
@@ -171,6 +179,12 @@ const CONVERSATIONAL_NOISE_PHRASES = [
   "好不好玩",
   "值得玩吗",
   "能不能玩",
+  "有人玩过",
+  "这套预设",
+  "这个预设",
+  "这张卡",
+  "那张卡",
+  "这个卡",
   "怎么样",
   "怎么玩",
   "好玩吗",
@@ -186,6 +200,8 @@ const CONVERSATIONAL_NOISE_PHRASES = [
   "帮我找",
   "帮我",
   "请问",
+  "玩过",
+  "听说",
   "discord",
   "社区",
   "论坛",
@@ -211,13 +227,6 @@ const CONVERSATIONAL_NOISE_PHRASES = [
   "一下",
   "一些",
 ];
-
-const TRAILING_GENRE_CARD_PREFIXES = new Set([
-  "修仙", "修真", "仙侠", "古风", "武侠", "西幻", "奇幻", "魔法", "校园", "青春",
-  "都市", "现代", "末世", "末日", "科幻", "生存", "悬疑", "怪谈", "恐怖", "历史",
-  "权谋", "战争", "经营", "种田", "竞技", "电竞", "无限流", "穿越", "同人", "原创",
-  "克苏鲁", "跑团", "肉鸽", "地牢", "群像", "纯爱", "后宫", "日常", "暗黑", "异世界",
-]);
 
 let catalogCache: CachedCatalog | null = null;
 
@@ -266,7 +275,28 @@ function stripCommunityNamesFromQuery(raw: string): string {
   return raw.replace(BANNED_COMMUNITY_RE, " ").replace(/\s+/g, " ").trim();
 }
 
-function normalizeQueryCore(raw: string): string {
+function collectCatalogNamesEndingWithKa(catalog: RawCuratedCatalog): Set<string> {
+  const out = new Set<string>();
+  const register = (raw?: string) => {
+    if (typeof raw !== "string") return;
+    const trimmed = raw.trim();
+    if (trimmed.endsWith("卡")) {
+      const key = normalizeTitleKey(trimmed);
+      if (key) out.add(key);
+    }
+  };
+  for (const card of catalog.cards) {
+    register(card.name);
+    for (const alias of card.aliases || []) register(alias);
+  }
+  for (const preset of catalog.presets) {
+    register(preset.name);
+    for (const alias of preset.aliases || []) register(alias);
+  }
+  return out;
+}
+
+function normalizeQueryCore(raw: string, catalogNamesEndingWithKa?: Set<string>): string {
   let text = stripCommunityNamesFromQuery(raw);
   // Strip outer quotes/brackets/punctuation
   text = text.replace(/[《》「」『』【】"'“”‘’()（）?？!！,，。、~～·•:：;；]/g, " ");
@@ -278,11 +308,11 @@ function normalizeQueryCore(raw: string): string {
   // Remove standalone trailing modal particles
   text = text.replace(/[吗呢呀啊吧的]+(?=\s|$)/g, " ");
   text = text.replace(/\s+/g, " ").trim();
-  // Strip trailing "卡" only when attached to a genre prefix (e.g. "修仙卡" -> "修仙")
-  if (text.endsWith("卡") && text.length >= 3) {
-    const stem = text.slice(0, -1).trim();
-    if (TRAILING_GENRE_CARD_PREFIXES.has(stem) || [...TRAILING_GENRE_CARD_PREFIXES].some((p) => stem.endsWith(p))) {
-      text = stem;
+  // Strip trailing "卡" for any CJK query of length >= 3 unless it matches a real catalog title/alias ending with "卡"
+  if (CJK_RE.test(text) && text.endsWith("卡") && text.length >= 3) {
+    const normKey = normalizeTitleKey(text);
+    if (!catalogNamesEndingWithKa || !catalogNamesEndingWithKa.has(normKey)) {
+      text = text.slice(0, -1).replace(/[吗呢呀啊吧的]+(?=\s|$)/g, " ").replace(/\s+/g, " ").trim();
     }
   }
   return text.trim();
@@ -449,6 +479,27 @@ function matchesExcludeTags(haystackLower: string, excludeTags: string[]): boole
   });
 }
 
+function computeCharCoverage(coreQuery: string, matchedFeatures: string[]): number {
+  const lowered = coreQuery.toLowerCase().replace(/\s+/g, "");
+  const stripped = lowered.replace(/(?:同人|原创)/g, "");
+  const target = stripped.length > 0 ? stripped : lowered;
+  if (!target || matchedFeatures.length === 0) return 0;
+  const covered = new Uint8Array(target.length);
+  for (const feat of matchedFeatures) {
+    if (!feat) continue;
+    let idx = target.indexOf(feat);
+    while (idx >= 0) {
+      for (let i = idx; i < idx + feat.length && i < target.length; i += 1) {
+        covered[i] = 1;
+      }
+      idx = target.indexOf(feat, idx + 1);
+    }
+  }
+  let count = 0;
+  for (const bit of covered) count += bit;
+  return count / target.length;
+}
+
 function computeRelevanceScore(
   coreQuery: string,
   tags: string[],
@@ -459,17 +510,19 @@ function computeRelevanceScore(
     metaText: string;
     bodyText: string;
   },
-): { titleMatchTier: number; domainMatchTier: number; relevance: number } {
+): { titleMatchTier: number; domainMatchTier: number; coverage: number; relevance: number } {
   const nameLower = fields.name.toLowerCase();
   const aliasesLower = fields.aliases.map((a) => a.toLowerCase());
   const primaryDomainLower = (fields.primaryDomain || "").toLowerCase();
   const metaLower = fields.metaText.toLowerCase();
   const bodyLower = fields.bodyText.toLowerCase();
+  const structHayLower = `${nameLower} ${aliasesLower.join(" ")} ${metaLower}`;
   const normName = normalizeTitleKey(fields.name);
   const normAliases = fields.aliases.map((a) => normalizeTitleKey(a)).filter(Boolean);
 
   let titleMatchTier = 0;
   let score = 0;
+  let coverage = 0;
   let primaryDomainHit = false;
   let directMetaHits = 0;
   let synMetaHits = 0;
@@ -480,14 +533,55 @@ function computeRelevanceScore(
 
     if (nameLower === qLower || normName === normQ || aliasesLower.includes(qLower) || (normQ && normAliases.includes(normQ))) {
       titleMatchTier = 2;
+      coverage = 1;
       score += 140;
     } else if (
       nameLower.includes(qLower)
       || (normQ.length >= 2 && normName.includes(normQ))
-      || aliasesLower.some((a) => a.includes(qLower) || (a.length >= 2 && qLower.includes(a)))
+      || aliasesLower.some((a) => a.includes(qLower))
+      || (normName.length >= 3 && normQ.includes(normName))
     ) {
       titleMatchTier = 1;
+      coverage = 1;
       score += 80;
+    }
+
+    const bigrams = extractCjkBigrams(coreQuery);
+    const asciiTokens = extractAsciiTokens(coreQuery);
+    const baseFeatures = [...bigrams, ...asciiTokens];
+
+    // General IR feature-coverage gate for non-title-matched free-text queries (prevents single-bigram body-text false positives)
+    if (titleMatchTier === 0 && tags.length === 0 && baseFeatures.length > 0) {
+      const nonOrigin = baseFeatures.filter((f) => !ORIGIN_MODIFIER_FEATURES.has(f));
+      const evalFeatures = nonOrigin.length > 0 ? nonOrigin : baseFeatures;
+      let structMatchedCount = 0;
+      let matchedFeatureCount = 0;
+      const matchedFeatures: string[] = [];
+
+      for (const feat of evalFeatures) {
+        const featSyns = expandSynonyms([feat]);
+        const hitsStruct = structHayLower.includes(feat) || featSyns.some((syn) => structHayLower.includes(syn));
+        const hitsBody = !hitsStruct && (bodyLower.includes(feat) || featSyns.some((syn) => bodyLower.includes(syn)));
+        if (hitsStruct) {
+          structMatchedCount += 1;
+          matchedFeatureCount += 1;
+          matchedFeatures.push(feat);
+        } else if (hitsBody) {
+          matchedFeatureCount += 1;
+          matchedFeatures.push(feat);
+        }
+      }
+
+      const featureCoverage = evalFeatures.length > 0 ? matchedFeatureCount / evalFeatures.length : 0;
+      if (baseFeatures.length >= 3) {
+        if (structMatchedCount < 1) {
+          return { titleMatchTier: 0, domainMatchTier: 0, coverage: 0, relevance: 0 };
+        }
+        if (evalFeatures.length >= 3 && (matchedFeatureCount < 2 || featureCoverage < 0.45)) {
+          return { titleMatchTier: 0, domainMatchTier: 0, coverage: 0, relevance: 0 };
+        }
+      }
+      coverage = computeCharCoverage(coreQuery, matchedFeatures);
     }
 
     if (metaLower.includes(qLower)) {
@@ -499,10 +593,6 @@ function computeRelevanceScore(
     } else if (bodyLower.includes(qLower)) {
       score += 24;
     }
-
-    const bigrams = extractCjkBigrams(coreQuery);
-    const asciiTokens = extractAsciiTokens(coreQuery);
-    const baseFeatures = [...bigrams, ...asciiTokens];
 
     for (const feat of baseFeatures) {
       if (nameLower.includes(feat) || aliasesLower.some((a) => a.includes(feat))) {
@@ -560,7 +650,7 @@ function computeRelevanceScore(
       ? 1
       : 0;
 
-  return { titleMatchTier, domainMatchTier, relevance: score };
+  return { titleMatchTier, domainMatchTier, coverage, relevance: score };
 }
 
 function matchesPointedCaution(coreQuery: string, name: string, aliases: string[]): boolean {
@@ -742,7 +832,8 @@ export async function searchCuratedCnCatalog(
 
   const rawQuery = typeof request.query === "string" ? request.query.trim().slice(0, 200) : "";
   const sanitizedQuery = stripCommunityNamesFromQuery(rawQuery);
-  const coreQuery = normalizeQueryCore(rawQuery);
+  const catalogNamesEndingWithKa = collectCatalogNamesEndingWithKa(catalog);
+  const coreQuery = normalizeQueryCore(rawQuery, catalogNamesEndingWithKa);
   const tags = asStringArray(request.tags).map((t) => t.trim()).filter(Boolean);
   const excludeTags = asStringArray(request.excludeTags).map((t) => t.trim()).filter(Boolean);
   const domainFilter = typeof request.domain === "string" ? request.domain.trim() : "";
@@ -754,6 +845,7 @@ export async function searchCuratedCnCatalog(
   type ScoredCandidate = {
     titleMatchTier: number;
     domainMatchTier: number;
+    coverage: number;
     relevance: number;
     quality: number;
     projected: Record<string, unknown>;
@@ -799,6 +891,7 @@ export async function searchCuratedCnCatalog(
       candidates.push({
         titleMatchTier: matchScore.titleMatchTier,
         domainMatchTier: matchScore.domainMatchTier,
+        coverage: matchScore.coverage,
         relevance: matchScore.relevance,
         quality: computeInternalQuality(card, catalog.cards.length),
         projected: projectCardItem(card, instanceMvuStatus, false),
@@ -838,6 +931,7 @@ export async function searchCuratedCnCatalog(
         candidates.push({
           titleMatchTier: matchScore.titleMatchTier,
           domainMatchTier: matchScore.domainMatchTier,
+          coverage: matchScore.coverage,
           relevance: matchScore.relevance,
           quality: computeInternalQuality(preset, catalog.presets.length),
           projected: projectPresetItem(preset, false),
@@ -850,6 +944,9 @@ export async function searchCuratedCnCatalog(
     if (coreQuery || tags.length > 0) {
       if (a.titleMatchTier !== b.titleMatchTier) return b.titleMatchTier - a.titleMatchTier;
       if (a.domainMatchTier !== b.domainMatchTier) return b.domainMatchTier - a.domainMatchTier;
+      const covBucketA = Math.round(a.coverage * 10);
+      const covBucketB = Math.round(b.coverage * 10);
+      if (covBucketA !== covBucketB) return covBucketB - covBucketA;
       if (Math.abs(b.quality - a.quality) > 0.001) return b.quality - a.quality;
       return b.relevance - a.relevance;
     }
@@ -879,6 +976,17 @@ export async function searchCuratedCnCatalog(
     }
   }
 
+  const hasExactItemMatch = candidates.some((c) => c.titleMatchTier >= 1);
+  const exactTitleOrAliasMatch = cautionMatches.length > 0 || hasExactItemMatch;
+  const catalogMatchStatus: "exact_match" | "caution_match" | "related_only" | "no_match" =
+    cautionMatches.length > 0
+      ? "caution_match"
+      : hasExactItemMatch
+        ? "exact_match"
+        : items.length > 0
+          ? "related_only"
+          : "no_match";
+
   return {
     ok: true,
     readOnly: true,
@@ -891,6 +999,9 @@ export async function searchCuratedCnCatalog(
     kind,
     query: sanitizedQuery,
     normalizedQuery: coreQuery,
+    exactTitleOrAliasMatch,
+    catalogMatchStatus,
+    ...(catalogMatchStatus === "no_match" ? { notInCatalogHint: NOT_IN_CATALOG_HINT } : {}),
     filters: {
       ...(domainFilter ? { domain: domainFilter } : {}),
       ...(request.origin ? { origin: request.origin } : {}),

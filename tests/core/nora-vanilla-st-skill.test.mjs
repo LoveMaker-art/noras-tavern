@@ -607,6 +607,9 @@ test('Gate 5: zero explicit low-profile community names in customer-facing KB/sk
     'empty_cloud_shell',
     'non_standard_client_bundle',
     '绝不镜像复读社区名',
+    'no_match',
+    'exactTitleOrAliasMatch',
+    'related_only',
   ]) {
     assert.ok(tavernSkill.includes(token), `nora/skills/creative/tavern/SKILL.md must document ADR 0029 contract token: ${token}`);
   }
