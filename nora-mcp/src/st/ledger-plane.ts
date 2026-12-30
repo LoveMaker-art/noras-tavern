@@ -51,6 +51,8 @@ export interface LedgerConfig {
   updatedAt: string | null;
 }
 
+export type LedgerPauseReason = "moderation" | "auth_or_quota" | null;
+
 export interface LedgerSummary {
   enabled: boolean;
   coveredEndFloor: number;
@@ -63,6 +65,9 @@ export interface LedgerSummary {
   avgLatencyMs: number | null;
   slowMainModelHint: boolean;
   nativeSummarizeConflict: boolean;
+  skippedModerationCount: number;
+  moderationPaused: boolean;
+  pauseReason: LedgerPauseReason;
 }
 
 export interface LedgerReadRequest {
@@ -368,9 +373,28 @@ async function findChatLedgerState(
   return { chatState: null, resolvedChatId: null, storageCharKey: primaryCharKey };
 }
 
+function countSkippedModerationNodes(chatState: Record<string, unknown> | null): number {
+  if (!chatState) return 0;
+  let count = 0;
+  for (const list of [chatState.l1, chatState.archivedL1]) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (isRecord(item) && item.status === "skipped_moderation") {
+        count += 1;
+      }
+    }
+  }
+  return count;
+}
+
+function normalizePauseReason(value: unknown): LedgerPauseReason {
+  return value === "moderation" || value === "auth_or_quota" ? value : null;
+}
+
 function buildSanitizedModelMeta(
   rawMeta: unknown,
   effectiveMode: "follow_main" | "profile" | "custom",
+  chatState: Record<string, unknown> | null = null,
 ): Record<string, unknown> {
   const src = isRecord(rawMeta) ? rawMeta : {};
   const avgLatencyMs = typeof src.avgLatencyMs === "number" && Number.isFinite(src.avgLatencyMs) ? Math.round(src.avgLatencyMs) : null;
@@ -382,6 +406,13 @@ function buildSanitizedModelMeta(
   const slowMainModelHint = effectiveMode === "follow_main"
     && avgLatencyMs !== null
     && avgLatencyMs >= SLOW_MAIN_MODEL_THRESHOLD_MS;
+  const countedSkips = countSkippedModerationNodes(chatState);
+  const metaSkips = typeof src.skippedModerationCount === "number" && Number.isFinite(src.skippedModerationCount)
+    ? Math.max(0, Math.floor(src.skippedModerationCount))
+    : 0;
+  const skippedModerationCount = countedSkips > 0 ? countedSkips : metaSkips;
+  const moderationPaused = src.moderationPaused === true;
+  const pauseReason = normalizePauseReason(src.pauseReason);
 
   return {
     mode: typeof src.mode === "string" ? src.mode : effectiveMode,
@@ -393,6 +424,9 @@ function buildSanitizedModelMeta(
     lastError,
     lastCompressedAt: typeof src.lastCompressedAt === "string" ? src.lastCompressedAt : null,
     slowMainModelHint,
+    skippedModerationCount,
+    moderationPaused,
+    pauseReason,
   };
 }
 
@@ -411,7 +445,7 @@ export async function buildLedgerSummaryForPlaySnapshot(
   const { chatState } = await findChatLedgerState(ledgerRoot, characterAvatar, chatFile);
 
   const rawLedger = chatState && isRecord(chatState.ledger) ? chatState.ledger : {};
-  const meta = buildSanitizedModelMeta(chatState?.modelMeta, ledgerCfg.model.mode);
+  const meta = buildSanitizedModelMeta(chatState?.modelMeta, ledgerCfg.model.mode, chatState);
   const rawScene = typeof rawLedger.scene_brief === "string" ? redactSecrets(rawLedger.scene_brief).trim() : "";
 
   return {
@@ -428,6 +462,9 @@ export async function buildLedgerSummaryForPlaySnapshot(
     avgLatencyMs: typeof meta.avgLatencyMs === "number" ? meta.avgLatencyMs : null,
     slowMainModelHint: meta.slowMainModelHint === true,
     nativeSummarizeConflict: conflict.conflict,
+    skippedModerationCount: typeof meta.skippedModerationCount === "number" ? meta.skippedModerationCount : 0,
+    moderationPaused: meta.moderationPaused === true,
+    pauseReason: normalizePauseReason(meta.pauseReason),
   };
 }
 
@@ -534,6 +571,9 @@ export class StLedgerPlane {
         nativeSummarizeConflictDetail: conflict.detail,
         coveredEndFloor: 0,
         totalFloors: 0,
+        skippedModerationCount: 0,
+        moderationPaused: false,
+        pauseReason: null,
         l2: [],
         l1: [],
         ledger: { scene_brief: "", facts: [], open_threads: [], resolved_threads: [] },
@@ -548,9 +588,11 @@ export class StLedgerPlane {
     );
 
     const rawLedger = chatState && isRecord(chatState.ledger) ? chatState.ledger : {};
+    const sanitizedMeta = buildSanitizedModelMeta(chatState?.modelMeta, cfgState.config.model.mode, chatState);
     const l2 = Array.isArray(chatState?.l2)
       ? chatState.l2.filter(isRecord).map((v) => ({
         id: v.id ?? null,
+        ...(typeof v.status === "string" ? { status: v.status } : {}),
         volumeIndex: v.volumeIndex ?? null,
         startFloor: v.startFloor ?? 0,
         endFloor: v.endFloor ?? 0,
@@ -561,6 +603,7 @@ export class StLedgerPlane {
     const l1 = Array.isArray(chatState?.l1)
       ? chatState.l1.filter(isRecord).map((c) => ({
         id: c.id ?? null,
+        status: typeof c.status === "string" ? c.status : "ok",
         chapterIndex: c.chapterIndex ?? null,
         startFloor: c.startFloor ?? 0,
         endFloor: c.endFloor ?? 0,
@@ -584,6 +627,9 @@ export class StLedgerPlane {
       coveredEndFloor: typeof chatState?.coveredEndFloor === "number" ? chatState.coveredEndFloor : 0,
       totalFloors: Array.isArray(chatState?.floorDigests) ? chatState.floorDigests.length : 0,
       inheritedFromChatId: typeof chatState?.inheritedFromChatId === "string" ? chatState.inheritedFromChatId : null,
+      skippedModerationCount: sanitizedMeta.skippedModerationCount,
+      moderationPaused: sanitizedMeta.moderationPaused,
+      pauseReason: sanitizedMeta.pauseReason,
       l2,
       l1,
       ledger: {
@@ -592,7 +638,7 @@ export class StLedgerPlane {
         open_threads: Array.isArray(rawLedger.open_threads) ? rawLedger.open_threads.filter((x): x is string => typeof x === "string") : [],
         resolved_threads: Array.isArray(rawLedger.resolved_threads) ? rawLedger.resolved_threads.filter((x): x is string => typeof x === "string") : [],
       },
-      modelMeta: buildSanitizedModelMeta(chatState?.modelMeta, cfgState.config.model.mode),
+      modelMeta: sanitizedMeta,
       updatedAt: typeof chatState?.updatedAt === "string" ? chatState.updatedAt : null,
     });
 
@@ -895,6 +941,11 @@ export class StLedgerPlane {
         totalCalls: 0,
         lastError: null,
         lastCompressedAt: null,
+        consecutiveModerationSkips: 0,
+        skippedModerationCount: 0,
+        moderationPaused: false,
+        pauseReason: null,
+        moderationPausedModelSig: null,
       },
       updatedAt: new Date().toISOString(),
     };

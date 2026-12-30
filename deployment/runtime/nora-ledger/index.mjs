@@ -2,7 +2,17 @@
  * Public entrypoint for Nora Story Ledger v3 server runtime (`deployment/runtime/nora-ledger/`).
  */
 export { cleanFloorForSummary, cleanMessageText } from "./cleaner.mjs";
-export { createStoryLedgerEngine, detectNativeSummarizeConflict } from "./core.mjs";
+export {
+  EMPTY_RESPONSE_RECOVERY_PATCH,
+  L1_SYSTEM_PROMPT,
+  L2_SYSTEM_PROMPT,
+  buildL1UserPrompt,
+  buildL2UserPrompt,
+  computeModelSignature,
+  createStoryLedgerEngine,
+  desensitizeFloorEntriesForRetry,
+  detectNativeSummarizeConflict,
+} from "./core.mjs";
 export {
   LEDGER_LIMITS,
   buildMemoryPromptBlock,
@@ -10,6 +20,7 @@ export {
   computeFloorDigest,
   computeFloorDigests,
   computePrefixSignature,
+  countSkippedModerationNodes,
   createEmptyChatLedgerState,
   createEmptyLedger,
   findBestBranchDonor,
@@ -21,7 +32,14 @@ export {
 export {
   CHAT_COMPLETION_SOURCE_CONFIG,
   extractJsonFromModelResponse,
+  extractStreamDeltaText,
+  extractStructuredFromModelResponse,
+  hasUnclosedThinkingBlock,
   invokeModelJson,
+  isAuthOrQuotaError,
+  isContentFilteredError,
+  isRefusalProse,
+  isTruncatedFinishReason,
   resolveModelTarget,
   upgradeClawlingHttpUrl,
 } from "./model-router.mjs";
@@ -37,6 +55,7 @@ export {
   normalizeChatKey,
   normalizeLedgerConfig,
   readStChatJsonlReadOnly,
+  readStChatJsonlStreamReadOnly,
   redactSensitiveText,
   sanitizeSafeSegment,
 } from "./store.mjs";

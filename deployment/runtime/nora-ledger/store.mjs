@@ -11,6 +11,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import readline from "node:readline";
 
 export const LEDGER_DIR_NAME = "nora-ledger";
 export const LEDGER_CONFIG_SCHEMA = "nora-story-ledger-config/1";
@@ -18,7 +19,9 @@ export const LEDGER_CHAT_SCHEMA = "nora-story-ledger-chat/1";
 export const LEDGER_SECRETS_SCHEMA = "nora-story-ledger-secrets/1";
 
 const MAX_CHAT_CACHE_ENTRIES = 64;
-const MAX_CHAT_JSONL_BYTES = 16 * 1024 * 1024;
+const MAX_CHAT_JSONL_CACHE_ENTRIES = 16;
+const MAX_CHAT_JSONL_BYTES = 256 * 1024 * 1024;
+const chatJsonlStreamCache = new Map();
 
 export const DEFAULT_LEDGER_CONFIG = Object.freeze({
   schema: LEDGER_CONFIG_SCHEMA,
@@ -250,7 +253,33 @@ export function inferStateRoot({ stateRoot = null, configPath = null, dataRoot =
   return null;
 }
 
-export function readStChatJsonlReadOnly(dataRoot, characterId, chatId) {
+function getCachedStChatJsonl(realFile, stat) {
+  const cached = chatJsonlStreamCache.get(realFile);
+  if (!cached || cached.mtimeNs !== stat.mtimeNs || cached.size !== stat.size) {
+    return null;
+  }
+  chatJsonlStreamCache.delete(realFile);
+  chatJsonlStreamCache.set(realFile, cached);
+  return cached.messages.slice();
+}
+
+function setCachedStChatJsonl(realFile, stat, messages) {
+  if (chatJsonlStreamCache.has(realFile)) {
+    chatJsonlStreamCache.delete(realFile);
+  }
+  chatJsonlStreamCache.set(realFile, {
+    mtimeNs: stat.mtimeNs,
+    size: stat.size,
+    messages: Array.isArray(messages) ? messages.slice() : [],
+  });
+  while (chatJsonlStreamCache.size > MAX_CHAT_JSONL_CACHE_ENTRIES) {
+    const oldest = chatJsonlStreamCache.keys().next().value;
+    if (oldest === undefined) break;
+    chatJsonlStreamCache.delete(oldest);
+  }
+}
+
+function resolveSafeStChatJsonlFile(dataRoot, characterId, chatId) {
   if (!dataRoot || !characterId || !chatId) return null;
   const chatsRoot = path.join(path.resolve(dataRoot), "default-user", "chats");
   let realChatsRoot;
@@ -281,31 +310,91 @@ export function readStChatJsonlReadOnly(dataRoot, characterId, chatId) {
     try {
       const dirStat = fs.lstatSync(path.dirname(candidate));
       if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) continue;
-      const fileStat = fs.lstatSync(candidate);
-      if (fileStat.isSymbolicLink() || !fileStat.isFile() || fileStat.size > MAX_CHAT_JSONL_BYTES) continue;
+      const fileStat = fs.lstatSync(candidate, { bigint: true });
+      if (fileStat.isSymbolicLink() || !fileStat.isFile() || fileStat.size > BigInt(MAX_CHAT_JSONL_BYTES)) continue;
       const realFile = fs.realpathSync(candidate);
       if (!realFile.startsWith(realChatsRoot + path.sep)) continue;
-      const raw = fs.readFileSync(realFile, "utf8");
-      const lines = raw.split(/\r?\n/);
-      const messages = [];
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        try {
-          const parsed = JSON.parse(trimmed);
-          if (isRecord(parsed) && typeof parsed.mes === "string") {
-            messages.push(parsed);
-          }
-        } catch {
-          // ignore malformed line
-        }
-      }
-      return messages;
+      return { realFile, stat: fileStat };
     } catch {
       continue;
     }
   }
   return null;
+}
+
+function projectChatFloor(parsed) {
+  return {
+    is_user: Boolean(parsed.is_user),
+    is_system: Boolean(parsed.is_system),
+    name: typeof parsed.name === "string" ? parsed.name : "",
+    mes: parsed.mes,
+  };
+}
+
+export async function readStChatJsonlStreamReadOnly(dataRoot, characterId, chatId) {
+  const resolved = resolveSafeStChatJsonlFile(dataRoot, characterId, chatId);
+  if (!resolved) return null;
+  const { realFile, stat } = resolved;
+
+  const cached = getCachedStChatJsonl(realFile, stat);
+  if (cached) return cached;
+
+  const stream = fs.createReadStream(realFile, { encoding: "utf8" });
+  const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
+  const messages = [];
+  try {
+    for await (const line of rl) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (isRecord(parsed) && typeof parsed.mes === "string") {
+          messages.push(projectChatFloor(parsed));
+        }
+      } catch {
+        // ignore malformed line
+      }
+    }
+  } catch {
+    return null;
+  } finally {
+    rl.close();
+    stream.destroy();
+  }
+
+  setCachedStChatJsonl(realFile, stat, messages);
+  return messages;
+}
+
+export function readStChatJsonlReadOnly(dataRoot, characterId, chatId) {
+  const resolved = resolveSafeStChatJsonlFile(dataRoot, characterId, chatId);
+  if (!resolved) return null;
+  const { realFile, stat } = resolved;
+
+  const cached = getCachedStChatJsonl(realFile, stat);
+  if (cached) return cached;
+
+  try {
+    const raw = fs.readFileSync(realFile, "utf8");
+    const lines = raw.split(/\r?\n/);
+    const messages = [];
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (isRecord(parsed) && typeof parsed.mes === "string") {
+          messages.push(projectChatFloor(parsed));
+        }
+      } catch {
+        // ignore malformed line
+      }
+    }
+    setCachedStChatJsonl(realFile, stat, messages);
+    return messages;
+  } catch {
+    return null;
+  }
 }
 
 export function createLedgerStore({ stateRoot }) {

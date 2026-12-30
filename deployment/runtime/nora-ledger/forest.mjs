@@ -173,6 +173,19 @@ export function segmentChatIntoTurns(chat) {
   return turns;
 }
 
+export function countSkippedModerationNodes(state) {
+  let count = 0;
+  for (const list of [state?.l1, state?.archivedL1]) {
+    if (!Array.isArray(list)) continue;
+    for (const node of list) {
+      if (isRecord(node) && node.status === "skipped_moderation") {
+        count += 1;
+      }
+    }
+  }
+  return count;
+}
+
 export function createEmptyChatLedgerState({ characterId, chatId }) {
   return {
     schema: LEDGER_CHAT_SCHEMA,
@@ -196,6 +209,11 @@ export function createEmptyChatLedgerState({ characterId, chatId }) {
       totalCalls: 0,
       lastError: null,
       lastCompressedAt: null,
+      consecutiveModerationSkips: 0,
+      skippedModerationCount: 0,
+      moderationPaused: false,
+      pauseReason: null,
+      moderationPausedModelSig: null,
     },
     updatedAt: null,
   };
@@ -287,6 +305,9 @@ export function reconcileForestWithDigests(state, currentDigests) {
     state.ledger = latestNode && isRecord(latestNode.ledgerSnapshot)
       ? normalizeAndConvergeLedger(latestNode.ledgerSnapshot)
       : createEmptyLedger();
+    if (isRecord(state.modelMeta)) {
+      state.modelMeta.skippedModerationCount = countSkippedModerationNodes(state);
+    }
   }
 
   return {
@@ -398,6 +419,9 @@ export function buildMemoryPromptBlock(state, { maxChars = LEDGER_LIMITS.maxProm
     }
     if (l1Items.length > 0) {
       const lines = l1Items.map((c, idx) => {
+        if (c.status === "skipped_moderation") {
+          return `- [章${c.chapterIndex || idx + 1}·${c.startFloor}-${c.endFloor}楼] （该段略过详细摘要，以既定事实与近轮原文为准）`;
+        }
         const title = truncateBounded(c.title || `第${c.chapterIndex || idx + 1}章`, LEDGER_LIMITS.l1TitleMaxChars);
         const sum = truncateBounded(c.summary || "", maxSummaryLen);
         return `- [章${c.chapterIndex || idx + 1}·${c.startFloor}-${c.endFloor}楼] ${title}：${sum}`;

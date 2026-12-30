@@ -276,7 +276,11 @@ export function createLedgerInterceptor({
 } = {}) {
   return async function noraStoryLedgerInterceptor(coreChat, _contextSize, _abort, type, dryRun = false) {
     const ctx = getContext();
-    if (dryRun === true || type === "quiet") {
+    if (dryRun === true) {
+      return;
+    }
+    if (type === "quiet") {
+      clearLedgerExtensionPrompt(ctx);
       return;
     }
     if (!Array.isArray(coreChat) || coreChat.length === 0) {
@@ -380,6 +384,19 @@ export function registerLedgerEvents({
     });
   }
 
+  for (const clearKey of [
+    "CHAT_COMPLETION_SETTINGS_READY",
+    "TEXT_COMPLETION_SETTINGS_READY",
+    "GENERATION_STOPPED",
+  ]) {
+    const ev = eventTypes[clearKey];
+    if (ev) {
+      eventSource.on(ev, () => {
+        clearLedgerExtensionPrompt(getContext());
+      });
+    }
+  }
+
   for (const key of ["GENERATION_ENDED", "MESSAGE_RECEIVED", "MESSAGE_EDITED", "MESSAGE_DELETED", "MESSAGE_SWIPED"]) {
     const ev = eventTypes[key];
     if (ev) {
@@ -387,6 +404,29 @@ export function registerLedgerEvents({
     }
   }
   return true;
+}
+
+export function buildLedgerWarningMessages(data) {
+  const warnings = [];
+  if (data?.nativeSummarizeConflict) {
+    warnings.push(
+      data.nativeSummarizeConflictDetail || "检测到内置「总结」同时开启，建议只保留一套以免重复消耗。",
+    );
+  }
+  const cs = data?.chatState && typeof data.chatState === "object" ? data.chatState : null;
+  const meta = cs?.modelMeta && typeof cs.modelMeta === "object" ? cs.modelMeta : null;
+  const moderationPaused = Boolean(cs?.moderationPaused ?? meta?.moderationPaused);
+  const pauseReason = cs?.pauseReason ?? meta?.pauseReason ?? null;
+  const skippedModerationCount = Number(cs?.skippedModerationCount ?? meta?.skippedModerationCount ?? 0) || 0;
+
+  if (moderationPaused && pauseReason === "auth_or_quota") {
+    warnings.push("后台整理模型的 API 密钥或额度异常，已自动暂停整理。请检查密钥与额度，或在下方切换可用模型后点击「重新整理当前聊天」。");
+  } else if (moderationPaused) {
+    warnings.push("连续多章触发当前模型的题材安全限制，后台整理已自动暂停。建议在下方切换更宽松的独立副模型后，点击「重新整理当前聊天」补全。");
+  } else if (skippedModerationCount > 0) {
+    warnings.push(`有 ${skippedModerationCount} 章因当前整理模型的安全限制略过详细摘要（不影响后续正常整理），可在下方切换副模型后点击「重新整理当前聊天」补全。`);
+  }
+  return warnings;
 }
 
 export const noraStoryLedgerInterceptor = createLedgerInterceptor();
@@ -586,10 +626,12 @@ function mountBrowserUi() {
       cardCheck.checked = true;
     }
 
-    if (data.nativeSummarizeConflict) {
-      warnBox.textContent = data.nativeSummarizeConflictDetail || "检测到内置「总结」同时开启，建议只保留一套以免重复消耗。";
+    const warnings = buildLedgerWarningMessages(data);
+    if (warnings.length > 0) {
+      warnBox.textContent = warnings.join("\n");
       warnBox.classList.remove("nora-ledger-hidden");
     } else {
+      warnBox.textContent = "";
       warnBox.classList.add("nora-ledger-hidden");
     }
 

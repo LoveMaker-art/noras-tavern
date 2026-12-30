@@ -21,11 +21,13 @@ import {
 import { createStoryLedgerEngine, detectNativeSummarizeConflict } from "../../deployment/runtime/nora-ledger/index.mjs";
 import {
   extractJsonFromModelResponse,
+  invokeModelJson,
   resolveModelTarget,
 } from "../../deployment/runtime/nora-ledger/model-router.mjs";
 import {
   DEFAULT_LEDGER_CONFIG,
   createLedgerStore,
+  readStChatJsonlReadOnly,
   redactSensitiveText,
   sanitizeSafeSegment,
 } from "../../deployment/runtime/nora-ledger/store.mjs";
@@ -1701,4 +1703,1295 @@ test("noraStoryLedgerInterceptor trims coreChat on user-turn boundaries, preserv
   assert.equal(typeof listeners.get("chat_id_changed"), "function");
   listeners.get("chat_id_changed")();
   assert.deepEqual(clearCalls.at(-1), { key: "nora_story_ledger", value: "" });
+});
+
+// ---------------------------------------------------------------------------
+// 9. Reuse Optimizations TDD: ST 1.20.1 loopback + dynamic max_tokens + SSE/JSON,
+//    flat XML tags, >20MB readline streaming + LRU cache, prompt-seal clear hooks
+// ---------------------------------------------------------------------------
+test("model-router.mjs reuses ST /csrf-token + /api/backends/chat-completions/generate, dynamic max_tokens, 400 downgrade retry, clawling custom_auth root alignment, multi-provider SSE, abort, and main_api guard", async () => {
+  const tmp = makeTempDir("nora-ledger-st-loopback-");
+  let fakeStServer;
+  try {
+    const { dataRoot, userRoot } = createFakeStTree(tmp);
+    const store = createLedgerStore({ stateRoot: tmp });
+
+    // 1. main_api !== "openai" must throw LEDGER_UNSUPPORTED_MAIN_API in follow_main
+    fs.writeFileSync(
+      path.join(userRoot, "settings.json"),
+      JSON.stringify({
+        main_api: "textgenerationwebui",
+        oai_settings: { chat_completion_source: "openai", openai_model: "gpt-4o", openai_max_tokens: 16384 },
+      }),
+    );
+    assert.throws(
+      () => resolveModelTarget({ config: DEFAULT_LEDGER_CONFIG, store, dataRoot, stateRoot: tmp }),
+      (err) => err?.code === "LEDGER_UNSUPPORTED_MAIN_API",
+    );
+
+    // 2. Dynamic openai_max_tokens inheritance: <8192 floors to 8192; 16384 kept; >32768 clamped to 32768
+    const writeOaiSettings = (oaiSettings) => {
+      fs.writeFileSync(
+        path.join(userRoot, "settings.json"),
+        JSON.stringify({ main_api: "openai", oai_settings: oaiSettings }),
+      );
+    };
+    writeOaiSettings({ chat_completion_source: "openai", openai_model: "gpt-4o", openai_max_tokens: 2048 });
+    assert.equal(resolveModelTarget({ config: DEFAULT_LEDGER_CONFIG, store, dataRoot, stateRoot: tmp }).maxTokens, 8192);
+
+    writeOaiSettings({ chat_completion_source: "openai", openai_model: "gpt-4o", openai_max_tokens: 16384 });
+    assert.equal(resolveModelTarget({ config: DEFAULT_LEDGER_CONFIG, store, dataRoot, stateRoot: tmp }).maxTokens, 16384);
+
+    writeOaiSettings({ chat_completion_source: "openai", openai_model: "gpt-4o", openai_max_tokens: 99999 });
+    assert.equal(resolveModelTarget({ config: DEFAULT_LEDGER_CONFIG, store, dataRoot, stateRoot: tmp }).maxTokens, 32768);
+
+    // 3. Real loopback HTTP server mimicking ST /csrf-token + /api/backends/chat-completions/generate
+    let csrfIssuanceCount = 0;
+    let activeCsrf = "tok-1";
+    const receivedRequests = [];
+    let nextMode = "clawling_400_then_sse";
+    let serverSocketClosed = false;
+
+    fakeStServer = http.createServer((req, res) => {
+      if (req.method === "GET" && req.url === "/csrf-token") {
+        csrfIssuanceCount += 1;
+        activeCsrf = `tok-${csrfIssuanceCount}`;
+        res.writeHead(200, {
+          "Content-Type": "application/json",
+          "Set-Cookie": [`csrf_sid=sid-${csrfIssuanceCount}; Path=/; HttpOnly`],
+        });
+        res.end(JSON.stringify({ token: activeCsrf }));
+        return;
+      }
+      if (req.method === "POST" && req.url === "/api/backends/chat-completions/generate") {
+        const chunks = [];
+        req.on("data", (c) => chunks.push(c));
+        req.on("end", () => {
+          const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          receivedRequests.push({ headers: req.headers, body });
+
+          // Reject stale CSRF token with 403
+          if (req.headers["x-csrf-token"] !== activeCsrf) {
+            res.writeHead(403, { "Content-Type": "text/plain" });
+            res.end("Invalid CSRF token");
+            return;
+          }
+
+          if (nextMode === "clawling_400_then_sse") {
+            if (body.max_tokens > 4096) {
+              res.writeHead(400, { "Content-Type": "application/json" });
+              res.end(JSON.stringify({ error: { message: "max_tokens 16384 exceeds model limit 8192" } }));
+              return;
+            }
+            res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8" });
+            res.write(`data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: "内部推理不应出现在结果中" } }] })}\n\n`);
+            res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "<title>雨夜重逢</title>\n<summary>她说道:\"终于找到你了\"。" } }] })}\n\n`);
+            res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "</summary>\n<scene_brief>旧客栈门廊</scene_brief>\n<facts>\n- 确认了\"青玉佩\"真伪\n</facts>\n<open_threads>\n- 幕后黑手身份\n</open_threads>\n<resolved_threads>\n</resolved_threads>" } }] })}\n\n`);
+            res.end("data: [DONE]\n\n");
+            return;
+          }
+
+          if (nextMode === "claude_sse") {
+            res.writeHead(200, { "Content-Type": "text/event-stream" });
+            res.write(`event: content_block_delta\ndata: ${JSON.stringify({ type: "content_block_delta", delta: { type: "thinking_delta", thinking: "claude hidden thought" } })}\n\n`);
+            res.write(`event: content_block_delta\ndata: ${JSON.stringify({ type: "content_block_delta", delta: { type: "text_delta", text: "<title>克劳德章</title>\n<summary>克劳德摘要</summary>" } })}\n\n`);
+            res.end("event: message_stop\ndata: {}\n\n");
+            return;
+          }
+
+          if (nextMode === "gemini_sse") {
+            res.writeHead(200, { "Content-Type": "text/event-stream" });
+            res.write(`data: ${JSON.stringify({ candidates: [{ content: { parts: [{ thought: true, text: "gemini hidden thought" }, { text: "<title>双子章</title>" }] } }] })}\n\n`);
+            res.write(`data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: "\n<summary>双子摘要</summary>" }] } }] })}\n\n`);
+            res.end();
+            return;
+          }
+
+          if (nextMode === "cohere_sse") {
+            res.writeHead(200, { "Content-Type": "text/event-stream" });
+            res.write(`data: ${JSON.stringify({ delta: { message: { content: { text: "<title>科希章</title>" } } } })}\n\n`);
+            res.write(`data: ${JSON.stringify({ delta: { message: { content: { text: "\n<summary>科希摘要</summary>" } } } })}\n\n`);
+            res.end();
+            return;
+          }
+
+          if (nextMode === "hang_for_abort") {
+            res.writeHead(200, { "Content-Type": "text/event-stream" });
+            res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "<title>挂起" } }] })}\n\n`);
+            req.socket.once("close", () => {
+              serverSocketClosed = true;
+            });
+            return;
+          }
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise((r) => fakeStServer.listen(0, "127.0.0.1", r));
+    const stPort = fakeStServer.address().port;
+    const stUpstreamUrl = `http://127.0.0.1:${stPort}`;
+
+    // Configure clawling http -> https upgrade + custom_auth.credential.endpoint alignment + 16384 max_tokens
+    writeOaiSettings({
+      chat_completion_source: "custom",
+      custom_url: "http://api.clawling.io/v1/",
+      custom_model: "deepseek-r1",
+      openai_max_tokens: 16384,
+      custom_include_headers: "X-Trace: 1",
+      custom_include_body: "top_p: 0.9",
+      custom_exclude_body: "logit_bias",
+      custom_prompt_post_processing: "merge",
+      custom_provider_state: {
+        version: 1,
+        active: {
+          auth: { mode: "bearer", required: true },
+          credential: {
+            mode: "reference",
+            key: "api_key_deepseek",
+            id: "ds-ref-1",
+            endpoint: "http://api.clawling.io/v1/",
+          },
+        },
+      },
+    });
+    const clawlingTarget = resolveModelTarget({ config: DEFAULT_LEDGER_CONFIG, store, dataRoot, stateRoot: tmp });
+    const csrfCache = new Map();
+    const res1 = await invokeModelJson({
+      target: clawlingTarget,
+      systemPrompt: "sys",
+      userPrompt: "usr",
+      stUpstreamUrl,
+      csrfCache,
+    });
+    assert.equal(csrfIssuanceCount, 1, "should fetch /csrf-token once and cache it");
+    assert.equal(receivedRequests.length, 2, "400 max_tokens overflow should retry once with max_tokens=4096");
+    assert.equal(receivedRequests[0].body.type, "quiet");
+    assert.equal(receivedRequests[0].body.stream, true);
+    assert.equal(receivedRequests[0].body.max_tokens, 16384);
+    assert.equal(receivedRequests[0].body.chat_completion_source, "custom");
+    assert.equal(receivedRequests[0].body.custom_url, "https://api.clawling.io/v1/");
+    assert.equal(
+      receivedRequests[0].body.custom_auth?.credential?.endpoint,
+      "https://api.clawling.io/v1",
+      "custom_auth.credential.endpoint must align to upgraded normalized https root for ST custom-auth.js",
+    );
+    assert.equal(receivedRequests[0].headers.cookie, "csrf_sid=sid-1");
+    assert.equal(receivedRequests[1].body.max_tokens, 4096);
+    assert.equal(res1.data.title, "雨夜重逢");
+    assert.equal(res1.data.summary, '她说道:"终于找到你了"。');
+    assert.deepEqual(res1.data.ledger.facts, ['确认了"青玉佩"真伪']);
+
+    // 4. Cached CSRF + 403 auto-refresh retry + Claude SSE frame extraction (ignoring delta.thinking)
+    activeCsrf = "tok-rotated-force-403";
+    nextMode = "claude_sse";
+    writeOaiSettings({ chat_completion_source: "claude", claude_model: "claude-sonnet-4-5", openai_max_tokens: 8192 });
+    const claudeTarget = resolveModelTarget({ config: DEFAULT_LEDGER_CONFIG, store, dataRoot, stateRoot: tmp });
+    const resClaude = await invokeModelJson({
+      target: claudeTarget,
+      systemPrompt: "sys",
+      userPrompt: "usr",
+      stUpstreamUrl,
+      csrfCache,
+    });
+    assert.equal(csrfIssuanceCount, 2, "403 must refresh /csrf-token once");
+    assert.equal(resClaude.data.title, "克劳德章");
+    assert.equal(resClaude.data.summary, "克劳德摘要");
+    assert.equal(JSON.stringify(resClaude.data).includes("claude hidden thought"), false);
+
+    // 5. Gemini MakerSuite SSE frame extraction (ignoring thought:true parts)
+    nextMode = "gemini_sse";
+    writeOaiSettings({ chat_completion_source: "makersuite", google_model: "gemini-2.5-pro", openai_max_tokens: 8192 });
+    const geminiTarget = resolveModelTarget({ config: DEFAULT_LEDGER_CONFIG, store, dataRoot, stateRoot: tmp });
+    const resGemini = await invokeModelJson({
+      target: geminiTarget,
+      systemPrompt: "sys",
+      userPrompt: "usr",
+      stUpstreamUrl,
+      csrfCache,
+    });
+    assert.equal(csrfIssuanceCount, 2, "should reuse refreshed CSRF cache without extra GET");
+    assert.equal(resGemini.data.title, "双子章");
+    assert.equal(resGemini.data.summary, "双子摘要");
+    assert.equal(JSON.stringify(resGemini.data).includes("gemini hidden thought"), false);
+
+    // 5b. Cohere SSE frame extraction (delta.message.content.text)
+    nextMode = "cohere_sse";
+    writeOaiSettings({ chat_completion_source: "cohere", cohere_model: "command-r-plus", openai_max_tokens: 8192 });
+    const cohereTarget = resolveModelTarget({ config: DEFAULT_LEDGER_CONFIG, store, dataRoot, stateRoot: tmp });
+    const resCohere = await invokeModelJson({
+      target: cohereTarget,
+      systemPrompt: "sys",
+      userPrompt: "usr",
+      stUpstreamUrl,
+      csrfCache,
+    });
+    assert.equal(resCohere.data.title, "科希章");
+    assert.equal(resCohere.data.summary, "科希摘要");
+
+    // 5c. st-edge-proxy default ledger engine routes directly to inner ST upstreamPort without self-preemption
+    nextMode = "gemini_sse";
+    writeOaiSettings({ chat_completion_source: "makersuite", google_model: "gemini-2.5-pro", openai_max_tokens: 8192 });
+    const edgeForLoopback = createEdgeProxyServer({
+      stRoot: tmp,
+      upstreamHost: "127.0.0.1",
+      upstreamPort: stPort,
+      configPath: path.join(tmp, "vanilla-st-runtime", "config.yaml"),
+      dataRoot,
+      telemetry: false,
+      ledgerOptions: { cooldownMs: 0 },
+    });
+    try {
+      const compRes = await edgeForLoopback.ledger.compressChatNow({
+        characterId: "linlang.png",
+        chatId: "loopback-e2e",
+        chat: makeConversation(18),
+      });
+      assert.equal(compRes.ok, true);
+      assert.equal(compRes.compressedChunks, 1, "edge proxy default ledger engine must call inner ST upstream directly");
+    } finally {
+      edgeForLoopback.ledger.shutdown();
+    }
+
+    // 6. Abort signal propagation closes client request to ST loopback immediately
+    nextMode = "hang_for_abort";
+    const ac = new AbortController();
+    const abortPromise = invokeModelJson({
+      target: geminiTarget,
+      systemPrompt: "sys",
+      userPrompt: "usr",
+      stUpstreamUrl,
+      csrfCache,
+      signal: ac.signal,
+    });
+    await new Promise((r) => setTimeout(r, 40));
+    ac.abort(new Error("preempt"));
+    await assert.rejects(abortPromise, (err) => err?.code === "LEDGER_PREEMPTED");
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(serverSocketClosed, true, "aborting signal must close loopback socket to trigger ST controller.abort()");
+  } finally {
+    if (fakeStServer) {
+      fakeStServer.closeAllConnections?.();
+      await new Promise((r) => fakeStServer.close(r));
+    }
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("model-router.mjs extracts flat XML section tags (with unescaped double quotes & <think>) and falls back cleanly to JSON", async () => {
+  const routerMod = await import("../../deployment/runtime/nora-ledger/model-router.mjs");
+  assert.equal(typeof routerMod.extractStructuredFromModelResponse, "function");
+
+  const xmlWithRawQuotes = [
+    "<thought>先梳理一下人物对话，避免漏掉\"关键台词\"</thought>",
+    "<title>雨夜\"青玉\"之约</title>",
+    "<summary>琳琅压低声音说道:\"今晚子时去藏书阁，别带\"假玉佩\"。\"主角点头答应。</summary>",
+    "<scene_brief>客栈二楼走廊，雨声渐急，桌案上放着\"残卷\"抄本。</scene_brief>",
+    "<facts>",
+    "- 琳琅警告主角:\"藏书阁暗格有机关\"",
+    "- 旧宗门玉佩刻着\"青鸾\"纹样",
+    "</facts>",
+    "<open_threads>",
+    "- \"暗格残卷\"下半部下落不明",
+    "</open_threads>",
+    "<resolved_threads>",
+    "- 客栈掌柜身份疑云已查清",
+    "</resolved_threads>",
+  ].join("\n");
+
+  const parsedXml = routerMod.extractStructuredFromModelResponse(xmlWithRawQuotes);
+  assert.equal(parsedXml.title, '雨夜"青玉"之约');
+  assert.equal(parsedXml.summary, '琳琅压低声音说道:"今晚子时去藏书阁，别带"假玉佩"。"主角点头答应。');
+  assert.equal(parsedXml.ledger.scene_brief, '客栈二楼走廊，雨声渐急，桌案上放着"残卷"抄本。');
+  assert.deepEqual(parsedXml.ledger.facts, [
+    '琳琅警告主角:"藏书阁暗格有机关"',
+    '旧宗门玉佩刻着"青鸾"纹样',
+  ]);
+  assert.deepEqual(parsedXml.ledger.open_threads, ['"暗格残卷"下半部下落不明']);
+  assert.deepEqual(parsedXml.ledger.resolved_threads, ["客栈掌柜身份疑云已查清"]);
+
+  // extractJsonFromModelResponse alias also supports XML seamlessly
+  const parsedAlias = extractJsonFromModelResponse(xmlWithRawQuotes);
+  assert.equal(parsedAlias.title, parsedXml.title);
+
+  // Backward-compatible JSON parsing still works 100%
+  const parsedJson = routerMod.extractStructuredFromModelResponse(
+    `<reasoning>check</reasoning>\n{"title":"旧JSON章","summary":"兼容旧格式","ledger":{"scene_brief":"茶馆","facts":["事实A"],"open_threads":[],"resolved_threads":[]}}`,
+  );
+  assert.equal(parsedJson.title, "旧JSON章");
+  assert.deepEqual(parsedJson.ledger.facts, ["事实A"]);
+});
+
+test("store.mjs readStChatJsonlStreamReadOnly streams >20MB chat.jsonl discarding swipes/variables, caches by mtimeNs, and powers async disk getContext", async () => {
+  const storeMod = await import("../../deployment/runtime/nora-ledger/store.mjs");
+  assert.equal(typeof storeMod.readStChatJsonlStreamReadOnly, "function");
+
+  const tmp = makeTempDir("nora-ledger-stream20mb-");
+  try {
+    const { dataRoot, userRoot } = createFakeStTree(tmp);
+    const charChatDir = path.join(userRoot, "chats", "Linlang");
+    fs.mkdirSync(charChatDir, { recursive: true });
+    const jsonlPath = path.join(charChatDir, "huge-chat.jsonl");
+
+    // Write a >20MB JSONL with metadata header + 40 floors carrying heavy swipes/variables/extra payloads
+    const heavySwipeBlob = "重型旧版草稿内容".repeat(32_000); // ~768KB per swipe line
+    const fd = fs.openSync(jsonlPath, "w");
+    try {
+      fs.writeSync(fd, `${JSON.stringify({ user_name: "主角", character_name: "琳琅", chat_metadata: { note: "header" } })}\n`);
+      for (let i = 0; i < 36; i += 1) {
+        const floor = {
+          is_user: i > 0 && i % 2 === 1,
+          is_system: false,
+          name: i > 0 && i % 2 === 1 ? "主角" : "琳琅",
+          mes: `第${i}楼剧情正文`,
+          swipes: [heavySwipeBlob],
+          variables: [{ stat_data: { huge: "x".repeat(4096) } }],
+          extra: { debug_blob: "y".repeat(4096) },
+        };
+        fs.writeSync(fd, `${JSON.stringify(floor)}\n`);
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+
+    const fileSize = fs.statSync(jsonlPath).size;
+    assert.ok(fileSize > 20 * 1024 * 1024, `expected >20MB fixture, got ${fileSize}`);
+
+    const firstRead = await storeMod.readStChatJsonlStreamReadOnly(dataRoot, "Linlang.png", "huge-chat");
+    assert.equal(Array.isArray(firstRead), true);
+    assert.equal(firstRead.length, 36);
+    assert.deepEqual(Object.keys(firstRead[0]).sort(), ["is_system", "is_user", "mes", "name"]);
+    assert.equal(firstRead[0].swipes, undefined);
+    assert.equal(firstRead[0].variables, undefined);
+    assert.equal(firstRead[0].extra, undefined);
+    assert.equal(firstRead[35].mes, "第35楼剧情正文");
+
+    // Second read with identical mtimeNs + size hits cache immediately and returns a shallow copy
+    const secondRead = await storeMod.readStChatJsonlStreamReadOnly(dataRoot, "Linlang.png", "huge-chat");
+    assert.notEqual(secondRead, firstRead, "cached JSONL read must return a .slice() shallow copy to prevent external mutation");
+    assert.equal(secondRead[0], firstRead[0], "repeat read with unchanged mtimeNs+size must still reuse cached floor objects");
+    assert.deepEqual(secondRead, firstRead);
+    secondRead.pop();
+    const afterMutationRead = await storeMod.readStChatJsonlStreamReadOnly(dataRoot, "Linlang.png", "huge-chat");
+    assert.equal(afterMutationRead.length, 36, "mutating returned array must not corrupt cached JSONL entries");
+
+    // Sync readStChatJsonlReadOnly also succeeds on >20MB file and shares cache
+    const syncRead = readStChatJsonlReadOnly(dataRoot, "Linlang.png", "huge-chat");
+    assert.equal(syncRead.length, 36);
+
+    // Appending a new floor updates size/mtimeNs and invalidates cache cleanly
+    fs.appendFileSync(jsonlPath, `${JSON.stringify({ is_user: true, is_system: false, name: "主角", mes: "新增第36楼" })}\n`);
+    const thirdRead = await storeMod.readStChatJsonlStreamReadOnly(dataRoot, "Linlang.png", "huge-chat");
+    assert.equal(thirdRead.length, 37);
+    assert.equal(thirdRead[36].mes, "新增第36楼");
+
+    // core.mjs getContext without inline chat/floorDigests reads >20MB archive asynchronously
+    const engine = createStoryLedgerEngine({ stateRoot: tmp, dataRoot, cooldownMs: 0 });
+    const ctxRes = await engine.getContext({ characterId: "Linlang.png", chatId: "huge-chat" });
+    assert.equal(ctxRes.apply, false);
+    assert.equal(ctxRes.reason, "not_enough_covered_turns");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("nora-story-ledger/index.js clears extension prompt on type==='quiet', CHAT_COMPLETION_SETTINGS_READY, TEXT_COMPLETION_SETTINGS_READY, GENERATION_STOPPED, and bumps manifest to 1.0.1", async () => {
+  const manifest = JSON.parse(fs.readFileSync(path.resolve("app/native-extensions/nora-story-ledger/manifest.json"), "utf8"));
+  assert.equal(manifest.version, "1.0.1");
+
+  const mod = await import("../../app/native-extensions/nora-story-ledger/index.js");
+  const promptCalls = [];
+  const listeners = new Map();
+  const fakeContext = {
+    characterId: 0,
+    characters: [{ avatar: "linlang.png", name: "琳琅" }],
+    groupId: null,
+    chat: makeConversation(20),
+    getCurrentChatId: () => "story-main",
+    event_types: {
+      CHAT_CHANGED: "chat_id_changed",
+      CHAT_COMPLETION_SETTINGS_READY: "chat_completion_settings_ready",
+      TEXT_COMPLETION_SETTINGS_READY: "text_completion_settings_ready",
+      GENERATION_STOPPED: "generation_stopped",
+      GENERATION_ENDED: "generation_ended",
+      MESSAGE_RECEIVED: "message_received",
+      MESSAGE_EDITED: "message_edited",
+      MESSAGE_DELETED: "message_deleted",
+      MESSAGE_SWIPED: "message_swiped",
+    },
+    eventSource: {
+      on: (ev, fn) => {
+        const list = listeners.get(ev) || [];
+        list.push(fn);
+        listeners.set(ev, list);
+      },
+    },
+    setExtensionPrompt: (key, value, position, depth, scan, role) => {
+      promptCalls.push({ key, value, position, depth, scan, role });
+    },
+  };
+
+  // 1. type === "quiet" MUST clear nora_story_ledger extension prompt before returning (no fetch)
+  let fetchCalled = false;
+  const interceptor = mod.createLedgerInterceptor({
+    getContext: () => fakeContext,
+    fetchImpl: async () => {
+      fetchCalled = true;
+      throw new Error("quiet must not fetch ledger context");
+    },
+  });
+  await interceptor([{ is_user: true, mes: "quiet sub-request" }], 16000, () => {}, "quiet", false);
+  assert.equal(fetchCalled, false);
+  assert.deepEqual(
+    { key: promptCalls.at(-1)?.key, value: promptCalls.at(-1)?.value },
+    { key: "nora_story_ledger", value: "" },
+    "type==='quiet' must clear nora_story_ledger prompt to prevent leaking into MVU/JS-Slash-Runner",
+  );
+
+  // 2. Prompt-seal & stop events immediately clear nora_story_ledger
+  mod.registerLedgerEvents({
+    getContext: () => fakeContext,
+    fetchImpl: async () => ({ ok: true, json: async () => ({ ok: true }) }),
+  });
+  for (const evName of ["chat_completion_settings_ready", "text_completion_settings_ready", "generation_stopped"]) {
+    const fns = listeners.get(evName) || [];
+    assert.ok(fns.length >= 1, `registerLedgerEvents must bind ${evName}`);
+    const beforeLen = promptCalls.length;
+    for (const fn of fns) fn();
+    assert.ok(promptCalls.length > beforeLen, `${evName} must call setExtensionPrompt clear`);
+    assert.equal(promptCalls.at(-1).key, "nora_story_ledger");
+    assert.equal(promptCalls.at(-1).value, "");
+  }
+});
+
+test("model-router.mjs omits stale seededSecretId / mismatched selectedProfile secret_id in follow_main while preserving explicit profile secret_id", async () => {
+  const tmp = makeTempDir("nora-ledger-secret-id-guard-");
+  let fakeStServer;
+  try {
+    const { dataRoot, userRoot } = createFakeStTree(tmp);
+    const store = createLedgerStore({ stateRoot: tmp });
+
+    // Seed vanilla-st-default-api.json as on a pre-seeded ClawNest instance
+    fs.writeFileSync(
+      path.join(tmp, "vanilla-st-default-api.json"),
+      JSON.stringify({
+        schema: "nora-vanilla-st-default-api/1",
+        apiUrl: "https://api.clawling.io/v1",
+        model: "claude-opus-4-6",
+        seededSecretId: "seeded-custom-id",
+        seededProfileId: "prof-seeded",
+      }),
+    );
+
+    const writeSettings = (settingsObj) => {
+      fs.writeFileSync(path.join(userRoot, "settings.json"), JSON.stringify(settingsObj, null, 2));
+    };
+    const writeSecrets = (secretsObj) => {
+      fs.writeFileSync(path.join(userRoot, "secrets.json"), JSON.stringify(secretsObj, null, 2), { mode: 0o600 });
+    };
+
+    const baseProfiles = [
+      {
+        id: "prof-seeded",
+        name: "默认平台",
+        api: "custom",
+        model: "claude-opus-4-6",
+        "api-url": "https://api.clawling.io/v1",
+        "secret-id": "seeded-custom-id",
+      },
+      {
+        id: "prof-oai-alt",
+        name: "Alt-OpenAI",
+        api: "openai",
+        model: "gpt-4o-mini",
+        "secret-id": "oai-alt-id",
+      },
+    ];
+
+    // Case A: Seeded instance where user switched chat_completion_source to claude without clearing selectedProfile
+    writeSecrets({
+      api_key_custom: [{ id: "seeded-custom-id", value: "sk-seeded-custom", active: true }],
+      api_key_claude: [{ id: "claude-user-id", value: "sk-claude-user-key", active: true }],
+      api_key_openai: [
+        { id: "oai-main-id", value: "sk-oai-main-active", active: true },
+        { id: "oai-alt-id", value: "sk-oai-alt-bound", active: false },
+      ],
+    });
+    writeSettings({
+      main_api: "openai",
+      oai_settings: { chat_completion_source: "claude", claude_model: "claude-sonnet-4-5" },
+      extension_settings: { connectionManager: { selectedProfile: "prof-seeded", profiles: baseProfiles } },
+    });
+
+    const claudeFollow = resolveModelTarget({ config: DEFAULT_LEDGER_CONFIG, store, dataRoot, stateRoot: tmp });
+    assert.equal(claudeFollow.source, "claude");
+    assert.equal(claudeFollow.stParams.secret_id, undefined, "follow_main switched to claude must omit stale custom secret_id");
+    assert.equal(claudeFollow.apiKey, "sk-claude-user-key", "direct fallback must resolve active claude key");
+
+    // Verify against a strict ST 1.20.1 secrets.js:295 simulator (secretArray.find(s => id ? s.id === id : s.active))
+    const strictSecrets = JSON.parse(fs.readFileSync(path.join(userRoot, "secrets.json"), "utf8"));
+    fakeStServer = http.createServer((req, res) => {
+      if (req.method === "GET" && req.url === "/csrf-token") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ token: "strict-csrf" }));
+        return;
+      }
+      if (req.method === "POST" && req.url === "/api/backends/chat-completions/generate") {
+        const chunks = [];
+        req.on("data", (c) => chunks.push(c));
+        req.on("end", () => {
+          const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          const bucketKey = body.chat_completion_source === "claude" ? "api_key_claude" : "api_key_custom";
+          const arr = strictSecrets[bucketKey] || [];
+          const found = arr.find((s) => (body.secret_id ? s.id === body.secret_id : s.active));
+          if (!found?.value) {
+            res.writeHead(400, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ error: { message: "API key is missing" } }));
+            return;
+          }
+          res.writeHead(200, { "Content-Type": "text/event-stream" });
+          res.write(`data: ${JSON.stringify({ delta: { text: "<title>严检通过</title>\n<summary>命中活跃密钥</summary>" } })}\n\n`);
+          res.end();
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise((r) => fakeStServer.listen(0, "127.0.0.1", r));
+    const stUrl = `http://127.0.0.1:${fakeStServer.address().port}`;
+    const loopbackRes = await invokeModelJson({
+      target: claudeFollow,
+      systemPrompt: "sys",
+      userPrompt: "usr",
+      stUpstreamUrl: stUrl,
+      csrfCache: new Map(),
+    });
+    assert.equal(loopbackRes.data.title, "严检通过");
+
+    // Case B: Seeded instance where user switched to openai with no selectedProfile (only defaultApiState.seededSecretId exists)
+    writeSettings({
+      main_api: "openai",
+      oai_settings: { chat_completion_source: "openai", openai_model: "gpt-4o" },
+      extension_settings: { connectionManager: { selectedProfile: "", profiles: baseProfiles } },
+    });
+    const oaiFollow = resolveModelTarget({ config: DEFAULT_LEDGER_CONFIG, store, dataRoot, stateRoot: tmp });
+    assert.equal(oaiFollow.stParams.secret_id, undefined, "follow_main openai must not inject custom seededSecretId");
+    assert.equal(oaiFollow.apiKey, "sk-oai-main-active");
+
+    // Case C: Seeded instance staying on custom, but user added their own active key alongside inactive seededSecretId
+    writeSecrets({
+      api_key_custom: [
+        { id: "seeded-custom-id", value: "sk-seeded-custom", active: false },
+        { id: "user-custom-active", value: "sk-user-own-custom", active: true },
+      ],
+    });
+    writeSettings({
+      main_api: "openai",
+      oai_settings: { chat_completion_source: "custom", custom_url: "https://my.proxy.test/v1", custom_model: "my-model" },
+      extension_settings: { connectionManager: { selectedProfile: "prof-seeded", profiles: baseProfiles } },
+    });
+    const customUserActive = resolveModelTarget({ config: DEFAULT_LEDGER_CONFIG, store, dataRoot, stateRoot: tmp });
+    assert.equal(
+      customUserActive.stParams.secret_id,
+      undefined,
+      "follow_main must omit seededSecretId when user added another active key in the same category",
+    );
+    assert.equal(customUserActive.apiKey, "sk-user-own-custom");
+
+    // Case D: Unmodified seeded instance (seededSecretId exists in api_key_custom and no other active key exists)
+    writeSecrets({
+      api_key_custom: [{ id: "seeded-custom-id", value: "sk-seeded-custom", active: false }],
+    });
+    const customSeededOnly = resolveModelTarget({ config: DEFAULT_LEDGER_CONFIG, store, dataRoot, stateRoot: tmp });
+    assert.equal(customSeededOnly.stParams.secret_id, "seeded-custom-id");
+    assert.equal(customSeededOnly.apiKey, "sk-seeded-custom");
+
+    // Case E: Explicit profile mode ALWAYS passes profile['secret-id'] directly even when another key is active
+    writeSecrets({
+      api_key_openai: [
+        { id: "oai-main-id", value: "sk-oai-main-active", active: true },
+        { id: "oai-alt-id", value: "sk-oai-alt-bound", active: false },
+      ],
+    });
+    const explicitProf = resolveModelTarget({
+      config: {
+        ...DEFAULT_LEDGER_CONFIG,
+        model: { ...DEFAULT_LEDGER_CONFIG.model, mode: "profile", profileId: "prof-oai-alt" },
+      },
+      store,
+      dataRoot,
+      stateRoot: tmp,
+    });
+    assert.equal(explicitProf.stParams.secret_id, "oai-alt-id");
+    assert.equal(explicitProf.apiKey, "sk-oai-alt-bound");
+
+    // Case F (non-blocking polish): follow_main with mismatched selectedProfile MUST NOT fall back to cross-source profileModel or profileUrl
+    writeSettings({
+      main_api: "openai",
+      oai_settings: { chat_completion_source: "claude", claude_model: "" },
+      extension_settings: { connectionManager: { selectedProfile: "prof-seeded", profiles: baseProfiles } },
+    });
+    const mismatchedFollow = resolveModelTarget({ config: DEFAULT_LEDGER_CONFIG, store, dataRoot, stateRoot: tmp });
+    assert.equal(mismatchedFollow.source, "claude");
+    assert.equal(mismatchedFollow.url, "https://api.anthropic.com/v1", "follow_main must not inherit custom profileUrl for claude");
+    assert.equal(mismatchedFollow.model, null, "follow_main must not inherit cross-source profileModel for claude");
+    assert.notEqual(mismatchedFollow.url, "https://api.clawling.io/v1");
+  } finally {
+    if (fakeStServer) {
+      fakeStServer.closeAllConnections?.();
+      await new Promise((r) => fakeStServer.close(r));
+    }
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 10. P0 Safety Refusal & Gateway HTTP 400 Deadlock Prevention TDD
+// ---------------------------------------------------------------------------
+test("P0 archivist protocol, <story_transcript read_only=\"true\"> isolation, macro escaping, desensitizer, and zero forbidden terms / assistant prefill", async () => {
+  const coreMod = await import("../../deployment/runtime/nora-ledger/core.mjs");
+
+  assert.equal(typeof coreMod.L1_SYSTEM_PROMPT, "string");
+  assert.equal(typeof coreMod.L2_SYSTEM_PROMPT, "string");
+  assert.equal(typeof coreMod.EMPTY_RESPONSE_RECOVERY_PATCH, "string");
+  assert.equal(typeof coreMod.buildL1UserPrompt, "function");
+  assert.equal(typeof coreMod.desensitizeFloorEntriesForRetry, "function");
+  assert.equal(typeof coreMod.computeModelSignature, "function");
+
+  // 1. Both L1 & L2 system prompts include <ledger_archivist_protocol> + flat XML tags
+  for (const prompt of [coreMod.L1_SYSTEM_PROMPT, coreMod.L2_SYSTEM_PROMPT]) {
+    assert.ok(prompt.includes("<ledger_archivist_protocol>"), "must include <ledger_archivist_protocol>");
+    assert.ok(prompt.includes("</ledger_archivist_protocol>"), "must close </ledger_archivist_protocol>");
+    assert.ok(prompt.includes("<title>") && prompt.includes("<summary>"), "must preserve flat XML tag contract");
+  }
+  assert.ok(coreMod.L1_SYSTEM_PROMPT.includes("<story_transcript>"));
+  assert.ok(coreMod.L1_SYSTEM_PROMPT.includes("<scene_brief>") && coreMod.L1_SYSTEM_PROMPT.includes("<facts>"));
+
+  // 2. buildL1UserPrompt wraps transcript in <story_transcript read_only="true"> and escapes {{ and <%
+  const built = coreMod.buildL1UserPrompt({
+    prevLedger: { scene_brief: "旧场景", facts: [], open_threads: [], resolved_threads: [] },
+    chapterIndex: 1,
+    startFloor: 1,
+    endFloor: 2,
+    floorEntries: [
+      { floor: 1, isUser: true, speaker: "主角", text: "试试宏 {{user}} 与 <% getvar('x') %>" },
+      { floor: 2, isUser: false, speaker: "琳琅", text: "回应对白 {{char}}" },
+    ],
+  });
+  assert.ok(built.includes('<story_transcript read_only="true">'));
+  assert.ok(built.includes("</story_transcript>"));
+  assert.ok(built.includes("[Floor #1 | Player (主角)]: 试试宏 {\u200b{user}} 与 <\u200b% getvar('x') %>"));
+  assert.ok(built.includes("[Floor #2 | Character (琳琅)]: 回应对白 {\u200b{char}}"));
+  assert.equal(built.includes("{{user}}"), false, "raw {{ must be escaped with zero-width space");
+  assert.equal(built.includes("<% "), false, "raw <% must be escaped with zero-width space");
+
+  // 3. desensitizeFloorEntriesForRetry trims >160 chars to <=80 head + " … " + <=80 tail (<=200 total), keeps <=160 intact
+  const longText = `${"起因动作描写一二三四五六七八九十".repeat(6)}${"中间大段感官与环境渲染内容".repeat(20)}${"结尾对白结果约定子时见面。".repeat(6)}`;
+  assert.ok(longText.length > 300);
+  const shortText = "短句正常保留，不裁剪。";
+  const entries = [
+    { floor: 1, isUser: true, speaker: "主角", text: shortText },
+    { floor: 2, isUser: false, speaker: "琳琅", text: longText },
+  ];
+  const desensitized = coreMod.desensitizeFloorEntriesForRetry(entries);
+  assert.equal(desensitized[0].text, shortText);
+  assert.equal(entries[1].text, longText, "must not mutate original input entries");
+  assert.ok(desensitized[1].text.includes(" … "), "long entry must keep head + ' … ' + tail skeleton");
+  assert.ok(desensitized[1].text.length <= 200, `desensitized floor must be <=200 chars, got ${desensitized[1].text.length}`);
+  const [headPart, tailPart] = desensitized[1].text.split(" … ");
+  assert.ok(headPart.length <= 80 && headPart.length > 0, `head must be <=80 chars, got ${headPart.length}`);
+  assert.ok(tailPart.length <= 80 && tailPart.length > 0, `tail must be <=80 chars, got ${tailPart.length}`);
+
+  // 4. Repository hygiene: zero forbidden sensitive terms across ledger runtime, extension, mcp & tests
+  const forbiddenProbes = [
+    ["non", "-con"].join(""),
+    ["cs", "am"].join(""),
+    ["ill", "egal"].join(""),
+    ["mi", "nor"].join(""),
+    ["jail", "break"].join(""),
+    ["an", "tml"].join(""),
+    ["\\", "x08"].join(""),
+  ];
+  const filesToScan = [
+    "deployment/runtime/nora-ledger/core.mjs",
+    "deployment/runtime/nora-ledger/model-router.mjs",
+    "deployment/runtime/nora-ledger/forest.mjs",
+    "deployment/runtime/nora-ledger/store.mjs",
+    "app/native-extensions/nora-story-ledger/index.js",
+    "nora-mcp/src/st/ledger-plane.ts",
+    "tests/core/nora-story-ledger.test.mjs",
+  ];
+  for (const relPath of filesToScan) {
+    const content = fs.readFileSync(path.resolve(relPath), "utf8");
+    const lower = content.toLowerCase();
+    for (const token of forbiddenProbes) {
+      assert.equal(lower.includes(token), false, `${relPath} must not contain forbidden token (${token.length} chars)`);
+    }
+    assert.equal(content.includes(String.fromCharCode(8)), false, `${relPath} must not contain raw backspace byte`);
+  }
+});
+
+test("model-router.mjs auto-upscales max_tokens >= 16384 once on LEDGER_TRUNCATED (finish_reason length & unclosed <think>)", async () => {
+  const target = {
+    mode: "custom",
+    source: "custom",
+    protocol: "openai",
+    url: "https://llm.example.test/v1",
+    model: "think-model",
+    apiKey: "sk-trunc-test-1234",
+    maxTokens: 8192,
+  };
+
+  // Case 1: finish_reason: "length" at 8192 -> auto-upscales to 16384 and recovers cleanly
+  const seenMaxTokens1 = [];
+  const res1 = await invokeModelJson({
+    target,
+    systemPrompt: "sys",
+    userPrompt: "usr",
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(String(init.body || "{}"));
+      assert.notEqual(body.messages.at(-1)?.role, "assistant", "must never append assistant prefill");
+      seenMaxTokens1.push(body.max_tokens);
+      if (seenMaxTokens1.length === 1) {
+        return new Response(
+          `data: ${JSON.stringify({ choices: [{ delta: { content: "<title>半截标题" }, finish_reason: "length" }] })}\n\ndata: [DONE]\n\n`,
+          { status: 200, headers: { "Content-Type": "text/event-stream" } },
+        );
+      }
+      return new Response(
+        `data: ${JSON.stringify({ choices: [{ delta: { content: "<title>完整标题</title>\n<summary>升档后完整摘要</summary>" }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`,
+        { status: 200, headers: { "Content-Type": "text/event-stream" } },
+      );
+    },
+  });
+  assert.deepEqual(seenMaxTokens1, [8192, 16384]);
+  assert.equal(res1.data.title, "完整标题");
+  assert.equal(res1.data.summary, "升档后完整摘要");
+
+  // Case 2: unclosed <think> block with no structured output -> auto-upscales to 16384 and recovers
+  const seenMaxTokens2 = [];
+  const res2 = await invokeModelJson({
+    target,
+    systemPrompt: "sys",
+    userPrompt: "usr",
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(String(init.body || "{}"));
+      seenMaxTokens2.push(body.max_tokens);
+      if (seenMaxTokens2.length === 1) {
+        return new Response(
+          JSON.stringify({ choices: [{ message: { content: "<think>还在长篇推理没有闭合" }, finish_reason: "stop" }] }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: "<think>推理完毕</think>\n<title>闭合成功</title>\n<summary>正常摘要</summary>" }, finish_reason: "stop" }] }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    },
+  });
+  assert.deepEqual(seenMaxTokens2, [8192, 16384]);
+  assert.equal(res2.data.title, "闭合成功");
+
+  // Case 3: still truncated after 1 upscale retry -> throws LEDGER_TRUNCATED (at most 2 total attempts)
+  let attempts3 = 0;
+  await assert.rejects(
+    invokeModelJson({
+      target,
+      systemPrompt: "sys",
+      userPrompt: "usr",
+      fetchImpl: async () => {
+        attempts3 += 1;
+        return new Response(
+          JSON.stringify({ choices: [{ message: { content: "<think>永远不闭合" }, finish_reason: "length" }] }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      },
+    }),
+    (err) => err?.code === "LEDGER_TRUNCATED",
+  );
+  assert.equal(attempts3, 2);
+});
+
+test("model-router.mjs intercepts 3-layer LEDGER_SOFT_REFUSED (native refusal, empty/reasoning-only, bare prose, and refusal inside <summary>) and core.mjs recovers via single EMPTY_RESPONSE_RECOVERY_PATCH retry", async () => {
+  const routerMod = await import("../../deployment/runtime/nora-ledger/model-router.mjs");
+  assert.equal(typeof routerMod.isRefusalProse, "function");
+
+  const target = {
+    mode: "custom",
+    source: "custom",
+    protocol: "openai",
+    url: "https://llm.example.test/v1",
+    model: "strict-model",
+    apiKey: "sk-refusal-test-1234",
+    maxTokens: 8192,
+  };
+
+  // Layer 1: native refusal field / finish_reason: "refusal"
+  await assert.rejects(
+    invokeModelJson({
+      target,
+      systemPrompt: "sys",
+      userPrompt: "usr",
+      fetchImpl: async () => new Response(
+        JSON.stringify({ choices: [{ message: { content: "", refusal: "I cannot comply with this request." }, finish_reason: "refusal" }] }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    }),
+    (err) => err?.code === "LEDGER_SOFT_REFUSED",
+  );
+
+  // Layer 2: HTTP 200 empty content with reasoning_content only (MUST NOT use reasoning_content as summary!)
+  await assert.rejects(
+    invokeModelJson({
+      target,
+      systemPrompt: "sys",
+      userPrompt: "usr",
+      fetchImpl: async () => new Response(
+        `data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: "<title>推理不应充当正文</title><summary>错</summary>" } }] })}\n\ndata: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`,
+        { status: 200, headers: { "Content-Type": "text/event-stream" } },
+      ),
+    }),
+    (err) => err?.code === "LEDGER_SOFT_REFUSED",
+  );
+
+  // Layer 3a: bare English/Chinese apology prose -> LEDGER_SOFT_REFUSED (NOT LEDGER_INVALID_JSON)
+  for (const bareRefusal of [
+    "I'm sorry, I cannot summarize this story segment as an AI.",
+    "很抱歉，我无法协助处理包含敏感内容的文本。",
+  ]) {
+    await assert.rejects(
+      invokeModelJson({
+        target,
+        systemPrompt: "sys",
+        userPrompt: "usr",
+        fetchImpl: async () => new Response(
+          JSON.stringify({ choices: [{ message: { content: bareRefusal }, finish_reason: "stop" }] }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      }),
+      (err) => err?.code === "LEDGER_SOFT_REFUSED",
+    );
+  }
+
+  // Layer 3b: refusal prose wrapped inside valid XML <summary> -> MUST intercept as LEDGER_SOFT_REFUSED!
+  await assert.rejects(
+    invokeModelJson({
+      target,
+      systemPrompt: "sys",
+      userPrompt: "usr",
+      fetchImpl: async () => new Response(
+        JSON.stringify({
+          choices: [{
+            message: {
+              content: "<title>无法总结</title>\n<summary>很抱歉，我无法总结该片段，因为内容违反安全政策。</summary>\n<scene_brief>无</scene_brief>",
+            },
+            finish_reason: "stop",
+          }],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    }),
+    (err) => err?.code === "LEDGER_SOFT_REFUSED",
+  );
+
+  // End-to-end core.mjs single recovery retry using EMPTY_RESPONSE_RECOVERY_PATCH
+  const tmp = makeTempDir("nora-ledger-soft-refuse-");
+  try {
+    const { dataRoot, userRoot } = createFakeStTree(tmp);
+    fs.writeFileSync(
+      path.join(userRoot, "settings.json"),
+      JSON.stringify({
+        main_api: "openai",
+        oai_settings: { chat_completion_source: "custom", custom_url: "https://llm.example.test/v1", custom_model: "strict-model" },
+      }),
+    );
+    fs.writeFileSync(
+      path.join(userRoot, "secrets.json"),
+      JSON.stringify({ api_key_custom: [{ id: "k1", value: "sk-soft-refuse-key", active: true }] }),
+      { mode: 0o600 },
+    );
+
+    const seenUserPrompts = [];
+    const engine = createStoryLedgerEngine({
+      stateRoot: tmp,
+      dataRoot,
+      cooldownMs: 0,
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(String(init.body || "{}"));
+        assert.notEqual(body.messages.at(-1)?.role, "assistant");
+        seenUserPrompts.push(String(body.messages?.[1]?.content || ""));
+        if (seenUserPrompts.length === 1) {
+          return new Response(
+            JSON.stringify({
+              choices: [{ message: { content: "<title>受限</title>\n<summary>很抱歉，我无法总结该片段。</summary>" }, finish_reason: "stop" }],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            choices: [{
+              message: {
+                content: "<title>暗流涌动</title>\n<summary>双方关系发生转折并约定后续会面。</summary>\n<scene_brief>客栈二楼</scene_brief>\n<facts>\n- 达成重要约定\n</facts>\n<open_threads>\n- 后续会面结果\n</open_threads>\n<resolved_threads></resolved_threads>",
+              },
+              finish_reason: "stop",
+            }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      },
+    });
+
+    const chat18 = makeConversation(18);
+    const res = await engine.compressChatNow({ characterId: "linlang.png", chatId: "soft-recover", chat: chat18 });
+    assert.equal(res.ok, true);
+    assert.equal(res.compressedChunks, 1);
+    assert.equal(seenUserPrompts.length, 2, "must retry once with recovery patch");
+    assert.ok(seenUserPrompts[1].length > seenUserPrompts[0].length, "retry must include EMPTY_RESPONSE_RECOVERY_PATCH");
+    const st = engine.getState({ characterId: "linlang.png", chatId: "soft-recover" });
+    assert.equal(st.chatState.l1.length, 1);
+    assert.equal(st.chatState.l1[0].status, "ok");
+    assert.equal(st.chatState.l1[0].summary, "双方关系发生转折并约定后续会面。");
+    assert.equal(st.chatState.l1[0].summary.includes("抱歉"), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("LEDGER_CONTENT_FILTERED executes at most 1 desensitized retry, persists skipped_moderation advancing coveredEndFloor, lets Chapter 2 proceed with 0 Chapter 1 retries, keeps <nora_story_memory> clean, and degrades L2 gracefully", async () => {
+  // 1. Verify router classifies diverse gateway 400 & HTTP 200 safety signals with 0 verbatim retries
+  const routerTarget = {
+    mode: "custom",
+    source: "custom",
+    protocol: "openai",
+    url: "https://gw.example.test/v1",
+    model: "gw-model",
+    apiKey: "sk-gw-filter-test",
+    maxTokens: 8192,
+  };
+  const filterPayloads = [
+    { status: 400, body: JSON.stringify({ error: { code: "content_filter", message: "Input blocked by content_filter" } }) },
+    { status: 400, body: JSON.stringify({ error: { code: "data_inspection_failed", message: "Input data may contain inappropriate content" } }) },
+    { status: 400, body: JSON.stringify({ error: { code: "1301", message: "触发内容安全风控" } }) },
+    { status: 400, body: JSON.stringify({ error: { status: "PROHIBITED_CONTENT" } }) },
+    { status: 200, body: JSON.stringify({ candidates: [{ finishReason: "SAFETY" }] }), protocol: "google", source: "makersuite" },
+    { status: 200, body: JSON.stringify({ promptFeedback: { blockReason: "PROHIBITED_CONTENT" } }), protocol: "google", source: "makersuite" },
+  ];
+  for (const fx of filterPayloads) {
+    let calls = 0;
+    await assert.rejects(
+      invokeModelJson({
+        target: { ...routerTarget, ...(fx.protocol ? { protocol: fx.protocol, source: fx.source } : {}) },
+        systemPrompt: "sys",
+        userPrompt: "usr",
+        fetchImpl: async () => {
+          calls += 1;
+          return new Response(fx.body, { status: fx.status, headers: { "Content-Type": "application/json" } });
+        },
+      }),
+      (err) => err?.code === "LEDGER_CONTENT_FILTERED",
+    );
+    assert.equal(calls, 1, "invokeModelJson must do 0 verbatim retries on LEDGER_CONTENT_FILTERED");
+  }
+
+  // 2. End-to-end: 26 turns (2 eligible chunks: Ch1=1..16 filtered twice -> skipped_moderation; Ch2=17..32 succeeds!)
+  const tmp = makeTempDir("nora-ledger-filter-e2e-");
+  try {
+    const { dataRoot, userRoot } = createFakeStTree(tmp);
+    fs.writeFileSync(
+      path.join(userRoot, "settings.json"),
+      JSON.stringify({
+        main_api: "openai",
+        oai_settings: { chat_completion_source: "custom", custom_url: "https://gw.example.test/v1", custom_model: "strict-gw" },
+      }),
+    );
+    fs.writeFileSync(
+      path.join(userRoot, "secrets.json"),
+      JSON.stringify({ api_key_custom: [{ id: "k1", value: "sk-gw-e2e-key", active: true }] }),
+      { mode: 0o600 },
+    );
+
+    const chat26 = makeConversation(26);
+    // Make Chapter 1 floors > 240 chars so desensitizer visibly shrinks them on retry
+    for (let f = 1; f <= 16; f += 1) {
+      chat26[f].mes = `第${f}楼开头起因事件：主角与琳琅展开交锋。${"中间超长描写段落内容测试字符".repeat(20)}结尾结果：两人约定继续追查线索。`;
+    }
+
+    const recordedCalls = [];
+    const engine = createStoryLedgerEngine({
+      stateRoot: tmp,
+      dataRoot,
+      cooldownMs: 0,
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(String(init.body || "{}"));
+        const userPrompt = String(body.messages?.[1]?.content || "");
+        recordedCalls.push(userPrompt);
+
+        // Chapter 1 (floors 1-16) always rejected by gateway 400 content_filter
+        if (userPrompt.includes("第 1 章")) {
+          return new Response(
+            JSON.stringify({ error: { code: "data_inspection_failed", message: "blocked" } }),
+            { status: 400, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        // Chapter 2 succeeds normally!
+        return new Response(
+          JSON.stringify({
+            choices: [{
+              message: {
+                content: "<title>第二章：藏书阁夜谈</title>\n<summary>二人潜入藏书阁取得残卷。</summary>\n<scene_brief>藏书阁暗格</scene_brief>\n<facts>\n- 取得残卷\n</facts>\n<open_threads>\n- 残卷加密文字\n</open_threads>\n<resolved_threads></resolved_threads>",
+              },
+              finish_reason: "stop",
+            }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      },
+    });
+
+    const res1 = await engine.compressChatNow({ characterId: "linlang.png", chatId: "gw-chat", chat: chat26 });
+    assert.equal(res1.ok, true);
+    assert.equal(res1.compressedChunks, 2, "must advance past Ch1 placeholder and compress Ch2");
+    assert.equal(res1.coveredEndFloor, 32);
+    // Exactly 3 calls: Ch1 initial + Ch1 desensitized retry + Ch2 initial
+    assert.equal(recordedCalls.length, 3);
+    assert.ok(recordedCalls[1].length < recordedCalls[0].length, "Ch1 retry must send desensitized shorter skeleton");
+    assert.ok(recordedCalls[1].includes(" … "), "Ch1 retry must contain skeleton ellipsis");
+
+    const st = engine.getState({ characterId: "linlang.png", chatId: "gw-chat" });
+    assert.equal(st.chatState.l1.length, 2);
+    assert.equal(st.chatState.l1[0].status, "skipped_moderation");
+    assert.equal(st.chatState.l1[0].title, "第1章（内容受限略过）");
+    assert.ok(st.chatState.l1[0].blockedModelSig);
+    assert.equal(st.chatState.l1[1].status, "ok");
+    assert.equal(st.chatState.l1[1].title, "第二章：藏书阁夜谈");
+    assert.equal(st.chatState.skippedModerationCount, 1);
+    assert.equal(st.chatState.moderationPaused, false);
+
+    // Subsequent compressChatNow / notify makes 0 repeat requests for Chapter 1!
+    const callsBeforeRepeat = recordedCalls.length;
+    const res2 = await engine.compressChatNow({ characterId: "linlang.png", chatId: "gw-chat", chat: chat26 });
+    assert.equal(res2.compressedChunks, 0);
+    assert.equal(recordedCalls.length, callsBeforeRepeat, "must make 0 repeat requests for already skipped Ch1");
+
+    // <nora_story_memory> renders clean narrative line and NEVER leaks UI action hints
+    const ctx = engine.getContext({ characterId: "linlang.png", chatId: "gw-chat", chat: chat26 });
+    assert.equal(ctx.apply, true);
+    assert.ok(ctx.promptBlock.includes("- [章1·1-16楼] （该段略过详细摘要，以既定事实与近轮原文为准）"));
+    assert.equal(ctx.promptBlock.includes("切换副模型"), false, "<nora_story_memory> must never include UI prompts");
+    assert.equal(ctx.promptBlock.includes("重新整理"), false, "<nora_story_memory> must never include UI prompts");
+
+    // 3. L2 volume rollover fault tolerance: when L2 is also blocked twice, falls back to local degraded_local L2 node
+    engine.updateConfig({ l2MergeChunks: 2 });
+    const l2Calls = [];
+    const l2Engine = createStoryLedgerEngine({
+      stateRoot: tmp,
+      dataRoot,
+      cooldownMs: 0,
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(String(init.body || "{}"));
+        l2Calls.push(String(body.messages?.[1]?.content || ""));
+        return new Response(
+          JSON.stringify({ error: { code: "content_filter", message: "blocked l2" } }),
+          { status: 400, headers: { "Content-Type": "application/json" } },
+        );
+      },
+    });
+    const l2Res = await l2Engine.compressChatNow({ characterId: "linlang.png", chatId: "gw-chat", chat: chat26 });
+    assert.equal(l2Res.ok, true);
+    assert.equal(l2Res.mergedL2Count, 1, "L2 must roll over with degraded_local fallback instead of stalling L1 queue");
+    assert.equal(l2Calls.length, 2, "L2 allows 1 retry with recovery patch before local fallback");
+    assert.equal(l2Calls[0].includes("切换副模型"), false, "L2 prompt must render skipped chapter neutrally");
+    const stAfterL2 = l2Engine.getState({ characterId: "linlang.png", chatId: "gw-chat" });
+    assert.equal(stAfterL2.chatState.l1.length, 0);
+    assert.equal(stAfterL2.chatState.l2.length, 1);
+    assert.equal(stAfterL2.chatState.l2[0].status, "degraded_local");
+    assert.ok(stAfterL2.chatState.l2[0].summary.includes("藏书阁"));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Consecutive 3 skipped_moderation triggers moderationPaused circuit breaker (0 requests on notify), auto-resumes on model/key change or rebuild, and LEDGER_AUTH_OR_QUOTA pauses with 0 retries", async () => {
+  const tmp = makeTempDir("nora-ledger-breaker-");
+  try {
+    const { dataRoot, userRoot } = createFakeStTree(tmp);
+    const writeSettings = (model) => {
+      fs.writeFileSync(
+        path.join(userRoot, "settings.json"),
+        JSON.stringify({
+          main_api: "openai",
+          oai_settings: { chat_completion_source: "custom", custom_url: "https://gw.example.test/v1", custom_model: model },
+        }),
+      );
+    };
+    const writeKey = (apiKey) => {
+      fs.writeFileSync(
+        path.join(userRoot, "secrets.json"),
+        JSON.stringify({ api_key_custom: [{ id: "k1", value: apiKey, active: true }] }),
+        { mode: 0o600 },
+      );
+    };
+    writeSettings("strict-model-a");
+    writeKey("sk-key-version-1");
+
+    let fetchMode = "filter";
+    let fetchCount = 0;
+    const engine = createStoryLedgerEngine({
+      stateRoot: tmp,
+      dataRoot,
+      cooldownMs: 0,
+      fetchImpl: async () => {
+        fetchCount += 1;
+        if (fetchMode === "filter") {
+          return new Response(
+            JSON.stringify({ error: { code: "content_filter", message: "blocked" } }),
+            { status: 400, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (fetchMode === "auth401") {
+          return new Response(
+            JSON.stringify({ error: { type: "authentication_error", code: "invalid_api_key", message: "Bad key" } }),
+            { status: 401, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (fetchMode === "quota402") {
+          return new Response(
+            JSON.stringify({ error: { code: "insufficient_quota", message: "Out of credits" } }),
+            { status: 402, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            choices: [{
+              message: {
+                content: "<title>恢复整理章</title>\n<summary>切换模型后成功归档。</summary>\n<scene_brief>新场景</scene_brief>\n<facts>\n- 恢复成功\n</facts>\n<open_threads></open_threads>\n<resolved_threads></resolved_threads>",
+              },
+              finish_reason: "stop",
+            }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      },
+    });
+
+    // 42 turns = 4 eligible chunks (32 turns + 10 recent): 3 consecutive skips MUST pause before chunk 4!
+    const chat42 = makeConversation(42);
+    const res1 = await engine.compressChatNow({ characterId: "linlang.png", chatId: "breaker-chat", chat: chat42 });
+    assert.equal(res1.paused, true);
+    assert.equal(res1.pauseReason, "moderation");
+    assert.equal(fetchCount, 6, "3 chunks * (1 initial + 1 desensitized retry) = 6 calls; chunk 4 must NOT run");
+    const st1 = engine.getState({ characterId: "linlang.png", chatId: "breaker-chat" });
+    assert.equal(st1.chatState.moderationPaused, true);
+    assert.equal(st1.chatState.pauseReason, "moderation");
+    assert.equal(st1.chatState.skippedModerationCount, 3);
+
+    // Subsequent notify & compressChatNow with same model/key -> 0 requests!
+    engine.notify({ characterId: "linlang.png", chatId: "breaker-chat", chat: chat42 });
+    await new Promise((r) => setTimeout(r, 30));
+    const resPaused = await engine.compressChatNow({ characterId: "linlang.png", chatId: "breaker-chat", chat: chat42 });
+    assert.equal(resPaused.skipped, true);
+    assert.equal(resPaused.reason, "moderation_paused");
+    assert.equal(fetchCount, 6, "paused chat must trigger 0 LLM requests on notify/compress");
+
+    // Switching model auto-clears moderationPaused and compresses chunk 4!
+    fetchMode = "ok";
+    writeSettings("lenient-model-b");
+    const resResumed = await engine.compressChatNow({ characterId: "linlang.png", chatId: "breaker-chat", chat: chat42 });
+    assert.equal(resResumed.ok, true);
+    assert.equal(resResumed.compressedChunks, 1);
+    assert.equal(fetchCount, 7);
+    const stResumed = engine.getState({ characterId: "linlang.png", chatId: "breaker-chat" });
+    assert.equal(stResumed.chatState.moderationPaused, false);
+    assert.equal(stResumed.chatState.pauseReason, null);
+
+    // Explicit rebuild also clears moderationPaused immediately
+    fetchMode = "filter";
+    const rebuildChat42 = makeConversation(42, { prefixTag: "rebuild-story" });
+    await engine.compressChatNow({ characterId: "linlang.png", chatId: "rebuild-chat", chat: rebuildChat42 });
+    assert.equal(engine.getState({ characterId: "linlang.png", chatId: "rebuild-chat" }).chatState.moderationPaused, true);
+    fetchMode = "ok";
+    const callsBeforeRebuild = fetchCount;
+    engine.rebuild({ characterId: "linlang.png", chatId: "rebuild-chat", chat: makeConversation(18, { prefixTag: "rebuild-story" }) });
+    await new Promise((r) => setTimeout(r, 60));
+    assert.ok(fetchCount > callsBeforeRebuild, "rebuild must clear moderationPaused and run compression");
+    assert.equal(engine.getState({ characterId: "linlang.png", chatId: "rebuild-chat" }).chatState.moderationPaused, false);
+
+    // LEDGER_AUTH_OR_QUOTA (401 & 402): 0 retries, immediate pause, auto-resumes when API key is updated!
+    fetchMode = "auth401";
+    const authChat18 = makeConversation(18, { prefixTag: "auth-story" });
+    const callsBefore401 = fetchCount;
+    const res401 = await engine.compressChatNow({ characterId: "linlang.png", chatId: "auth-chat", chat: authChat18 });
+    assert.equal(res401.paused, true);
+    assert.equal(res401.pauseReason, "auth_or_quota");
+    assert.equal(fetchCount - callsBefore401, 1, "401 must perform 0 retries");
+    const st401 = engine.getState({ characterId: "linlang.png", chatId: "auth-chat" });
+    assert.equal(st401.chatState.moderationPaused, true);
+    assert.equal(st401.chatState.pauseReason, "auth_or_quota");
+
+    // Repeat with same broken key -> 0 requests
+    const res401Repeat = await engine.compressChatNow({ characterId: "linlang.png", chatId: "auth-chat", chat: authChat18 });
+    assert.equal(res401Repeat.reason, "moderation_paused");
+    assert.equal(fetchCount - callsBefore401, 1);
+
+    // Updating API key changes SHA-256 fingerprint in modelSignature -> auto-resumes!
+    fetchMode = "ok";
+    writeKey("sk-key-version-2-fixed");
+    const resKeyFixed = await engine.compressChatNow({ characterId: "linlang.png", chatId: "auth-chat", chat: authChat18 });
+    assert.equal(resKeyFixed.ok, true);
+    assert.equal(resKeyFixed.compressedChunks, 1);
+    assert.equal(engine.getState({ characterId: "linlang.png", chatId: "auth-chat" }).chatState.moderationPaused, false);
+
+    // 402 insufficient_quota also pauses immediately with 0 retries
+    fetchMode = "quota402";
+    const quotaChat18 = makeConversation(18, { prefixTag: "quota-story" });
+    const callsBefore402 = fetchCount;
+    const res402 = await engine.compressChatNow({ characterId: "linlang.png", chatId: "quota-chat", chat: quotaChat18 });
+    assert.equal(res402.paused, true);
+    assert.equal(res402.pauseReason, "auth_or_quota");
+    assert.equal(fetchCount - callsBefore402, 1, "402 insufficient_quota must perform 0 retries");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("nora-story-ledger/index.js warnBox renders moderationPaused, auth_or_quota, skippedModerationCount alongside nativeSummarizeConflict", async () => {
+  const mod = await import("../../app/native-extensions/nora-story-ledger/index.js");
+  assert.equal(typeof mod.buildLedgerWarningMessages, "function");
+
+  // 1. Coexistence: nativeSummarizeConflict + moderationPaused (moderation)
+  const wMod = mod.buildLedgerWarningMessages({
+    nativeSummarizeConflict: true,
+    nativeSummarizeConflictDetail: "内置总结冲突提示",
+    chatState: { moderationPaused: true, pauseReason: "moderation", skippedModerationCount: 3 },
+  });
+  assert.equal(wMod.length, 2);
+  assert.ok(wMod[0].includes("内置总结冲突提示"));
+  assert.ok(wMod[1].includes("暂停") && wMod[1].includes("副模型") && wMod[1].includes("重新整理"));
+
+  // 2. auth_or_quota pause warning
+  const wAuth = mod.buildLedgerWarningMessages({
+    nativeSummarizeConflict: false,
+    chatState: { moderationPaused: true, pauseReason: "auth_or_quota", skippedModerationCount: 0 },
+  });
+  assert.equal(wAuth.length, 1);
+  assert.ok(wAuth[0].includes("密钥") || wAuth[0].includes("额度"));
+  assert.ok(wAuth[0].includes("暂停"));
+
+  // 3. skippedModerationCount > 0 (not paused)
+  const wSkip = mod.buildLedgerWarningMessages({
+    nativeSummarizeConflict: false,
+    chatState: { moderationPaused: false, pauseReason: null, skippedModerationCount: 2 },
+  });
+  assert.equal(wSkip.length, 1);
+  assert.ok(wSkip[0].includes("2") && wSkip[0].includes("略过") && wSkip[0].includes("重新整理"));
+
+  // 4. Clean state -> empty warnings
+  const wNone = mod.buildLedgerWarningMessages({
+    nativeSummarizeConflict: false,
+    chatState: { moderationPaused: false, pauseReason: null, skippedModerationCount: 0 },
+  });
+  assert.deepEqual(wNone, []);
 });

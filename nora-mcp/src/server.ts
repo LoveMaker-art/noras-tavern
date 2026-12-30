@@ -1677,7 +1677,7 @@ server.tool(
   {
     action: z.enum(["list_st", "list_pre_edit", "make_st", "restore_st"]).describe("Operation: 'list_st'/'list_pre_edit' (read-only) or 'make_st'/'restore_st'."),
     name: z.string().min(1).max(260).optional().describe("Native ST snapshot filename for action='restore_st'."),
-    domain: z.enum(["preset", "worldbook", "regex", "quick-reply", "character", "appearance", "tag", "theme", "persona", "variables", "snapshot", "advanced"]).optional().describe("Optional domain filter for action='list_pre_edit'."),
+    domain: z.enum(["preset", "worldbook", "regex", "quick-reply", "character", "appearance", "tag", "theme", "persona", "variables", "snapshot", "ledger", "advanced"]).optional().describe("Optional domain filter for action='list_pre_edit'."),
     limit: z.number().int().min(1).max(200).optional().describe("Maximum snapshot entries returned."),
     confirm: z.boolean().optional(),
   },

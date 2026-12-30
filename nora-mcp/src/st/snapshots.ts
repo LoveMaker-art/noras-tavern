@@ -194,6 +194,7 @@ const VALID_PRE_EDIT_DOMAINS = new Set<string>([
   "persona",
   "variables",
   "snapshot",
+  "ledger",
   "advanced",
 ]);
 

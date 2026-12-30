@@ -1,24 +1,34 @@
 /**
  * Three-tier model router (`follow_main | profile | custom`) for Nora Story Ledger v3.
  *
- * - `follow_main` & `profile` read SillyTavern `settings.json` + `secrets.json`
- *   strictly read-only in server memory (zero key copying).
- * - Full ST 1.20.1 compatibility: all Chat Completion sources, `custom-connection`,
- *   `custom_provider_state.active.credential`, cross-category `mode: "reference"`
- *   secrets, and `http://api.clawling.io` -> `https://api.clawling.io` upgrade.
- * - Never force-disables model thinking/reasoning; strips `<think>`/`<thinking>`
- *   from responses before JSON extraction.
+ * - `follow_main` & `profile` reuse official SillyTavern 1.20.1 loopback
+ *   `/api/backends/chat-completions/generate` when `stUpstreamUrl` is provided,
+ *   inheriting 25+ provider protocols, cross-category vault secrets, Gemini
+ *   BLOCK_NONE safety, dynamic `openai_max_tokens` (>=8192 floor), and socket-close
+ *   abort propagation.
+ * - Unified dual-mode SSE + JSON response reader supports OpenAI/DeepSeek/Custom/
+ *   xAI/OpenRouter, Claude, MakerSuite/VertexAI, Cohere, and MistralAI streams.
+ * - Extracts flat XML section tags (`<title>`, `<summary>`, `<scene_brief>`,
+ *   `<facts>`, `<open_threads>`, `<resolved_threads>`) with backward-compatible
+ *   JSON fallback after stripping `<think>/<thinking>/<thought>/<reasoning>`.
  */
 import fs from "node:fs";
 import path from "node:path";
 import { redactSensitiveText } from "./store.mjs";
 
 export const DEFAULT_LLM_TIMEOUT_MS = 120_000;
+export const MIN_LEDGER_MAX_TOKENS = 8192;
+export const MAX_LEDGER_MAX_TOKENS = 32768;
+export const FALLBACK_LEDGER_MAX_TOKENS = 4096;
+
+const DEFAULT_CSRF_CACHE = new Map();
+const MAX_CSRF_CACHE_ENTRIES = 16;
 
 export const CHAT_COMPLETION_SOURCE_CONFIG = Object.freeze({
   openai: { source: "openai", secretKey: "api_key_openai", modelKey: "openai_model", defaultBaseUrl: "https://api.openai.com/v1", protocol: "openai", supportsReverseProxy: true },
   claude: { source: "claude", secretKey: "api_key_claude", modelKey: "claude_model", defaultBaseUrl: "https://api.anthropic.com/v1", protocol: "anthropic", supportsReverseProxy: true },
   makersuite: { source: "makersuite", secretKey: "api_key_makersuite", modelKey: "google_model", defaultBaseUrl: "https://generativelanguage.googleapis.com", protocol: "google", supportsReverseProxy: true },
+  vertexai: { source: "vertexai", secretKey: "api_key_vertexai", modelKey: "vertexai_model", defaultBaseUrl: null, protocol: "google", supportsReverseProxy: true },
   openrouter: { source: "openrouter", secretKey: "api_key_openrouter", modelKey: "openrouter_model", defaultBaseUrl: "https://openrouter.ai/api/v1", protocol: "openai", supportsReverseProxy: false },
   ai21: { source: "ai21", secretKey: "api_key_ai21", modelKey: "ai21_model", defaultBaseUrl: "https://api.ai21.com/studio/v1", protocol: "openai", supportsReverseProxy: false },
   mistralai: { source: "mistralai", secretKey: "api_key_mistralai", modelKey: "mistralai_model", defaultBaseUrl: "https://api.mistral.ai/v1", protocol: "openai", supportsReverseProxy: true },
@@ -36,17 +46,16 @@ export const CHAT_COMPLETION_SOURCE_CONFIG = Object.freeze({
   aimlapi: { source: "aimlapi", secretKey: "api_key_aimlapi", modelKey: "aimlapi_model", defaultBaseUrl: "https://api.aimlapi.com/v1", protocol: "openai", supportsReverseProxy: false },
   pollinations: { source: "pollinations", secretKey: "api_key_pollinations", modelKey: "pollinations_model", defaultBaseUrl: "https://gen.pollinations.ai/v1", protocol: "openai", supportsReverseProxy: false },
   fireworks: { source: "fireworks", secretKey: "api_key_fireworks", modelKey: "fireworks_model", defaultBaseUrl: "https://api.fireworks.ai/inference/v1", protocol: "openai", supportsReverseProxy: false },
+  azure_openai: { source: "azure_openai", secretKey: "api_key_azure_openai", modelKey: "azure_openai_model", defaultBaseUrl: null, protocol: "openai", supportsReverseProxy: false },
   zai: { source: "zai", secretKey: "api_key_zai", modelKey: "zai_model", defaultBaseUrl: "https://api.z.ai/api/paas/v4", protocol: "openai", supportsReverseProxy: false },
+  workers_ai: { source: "workers_ai", secretKey: "api_key_workers_ai", modelKey: "workers_ai_model", defaultBaseUrl: null, protocol: "openai", supportsReverseProxy: false },
   cometapi: { source: "cometapi", secretKey: "api_key_cometapi", modelKey: "cometapi_model", defaultBaseUrl: "https://api.cometapi.com/v1", protocol: "openai", supportsReverseProxy: false },
   custom: { source: "custom", secretKey: "api_key_custom", modelKey: "custom_model", defaultBaseUrl: null, protocol: "openai", supportsReverseProxy: false },
 });
 
-const ALLOWED_CREDENTIAL_KEYS = new Set([
-  ...Object.values(CHAT_COMPLETION_SOURCE_CONFIG).map((c) => c.secretKey),
-  "api_key_vertexai",
-  "api_key_azure_openai",
-  "api_key_workers_ai",
-]);
+const ALLOWED_CREDENTIAL_KEYS = new Set(
+  Object.values(CHAT_COMPLETION_SOURCE_CONFIG).map((c) => c.secretKey),
+);
 
 function isRecord(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -64,6 +73,11 @@ export function upgradeClawlingHttpUrl(rawUrl) {
     // keep raw trimmed string
   }
   return trimmed;
+}
+
+function normalizeCustomEndpointRoot(rawUrl) {
+  const parsed = new URL(String(rawUrl ?? "").trim());
+  return parsed.toString().replace(/\/+$/, "");
 }
 
 function readJsonReadOnly(filePath) {
@@ -115,8 +129,82 @@ function extractProfileCustomConnection(profile) {
   return {
     customUrl: typeof rawSettings.custom_url === "string" ? rawSettings.custom_url.trim() : "",
     customModel: typeof rawSettings.custom_model === "string" ? rawSettings.custom_model.trim() : "",
+    settings: rawSettings,
+    auth: isRecord(cc.auth) ? cc.auth : null,
+    rawCredential: isRecord(cc.credential) ? cc.credential : null,
     credential: parseCustomCredentialBinding(cc.credential),
   };
+}
+
+function buildStCustomAuthEnvelope(rawAuth, rawCredential, { rawCustomUrl, upgradedCustomUrl }) {
+  if (!isRecord(rawCredential) || typeof rawCredential.mode !== "string") return undefined;
+  const credential = structuredClone(rawCredential);
+  const auth = isRecord(rawAuth)
+    ? structuredClone(rawAuth)
+    : { mode: "bearer", required: credential.mode === "reference" };
+
+  if (
+    credential.mode === "reference"
+    && typeof credential.endpoint === "string"
+    && credential.endpoint.trim()
+    && upgradedCustomUrl
+  ) {
+    const upgradedEndpoint = upgradeClawlingHttpUrl(credential.endpoint);
+    if (
+      upgradedEndpoint !== credential.endpoint.trim()
+      || (rawCustomUrl && rawCustomUrl.trim() !== upgradedCustomUrl)
+    ) {
+      try {
+        const normEndpoint = normalizeCustomEndpointRoot(upgradedEndpoint);
+        const normCustomRoot = normalizeCustomEndpointRoot(upgradedCustomUrl);
+        if (normEndpoint === normCustomRoot) {
+          credential.endpoint = normCustomRoot;
+        }
+      } catch {
+        // keep existing credential.endpoint if malformed
+      }
+    }
+  }
+
+  return { version: 1, auth, credential };
+}
+
+function hasSecretEntryWithId(rawEntry, id) {
+  if (!id || !Array.isArray(rawEntry)) return false;
+  return rawEntry.some(
+    (item) => isRecord(item) && item.id === id && typeof item.value === "string" && item.value.trim().length > 0,
+  );
+}
+
+function hasOtherActiveSecret(rawEntry, excludedId = "") {
+  if (!Array.isArray(rawEntry)) return false;
+  return rawEntry.some(
+    (item) =>
+      isRecord(item)
+      && item.active === true
+      && item.id !== excludedId
+      && typeof item.value === "string"
+      && item.value.trim().length > 0,
+  );
+}
+
+function resolveFollowMainSecretId({ topBoundSecretId, seededSecretId, categorySecrets, profileMatchesSource }) {
+  if (
+    topBoundSecretId
+    && profileMatchesSource
+    && hasSecretEntryWithId(categorySecrets, topBoundSecretId)
+    && !hasOtherActiveSecret(categorySecrets, topBoundSecretId)
+  ) {
+    return topBoundSecretId;
+  }
+  if (
+    seededSecretId
+    && hasSecretEntryWithId(categorySecrets, seededSecretId)
+    && !hasOtherActiveSecret(categorySecrets, seededSecretId)
+  ) {
+    return seededSecretId;
+  }
+  return "";
 }
 
 function pickSecretValue(rawEntry, preferredIds = [], { strictPreferredOnly = false } = {}) {
@@ -151,6 +239,12 @@ function pickSecretValue(rawEntry, preferredIds = [], { strictPreferredOnly = fa
   return null;
 }
 
+function computeDynamicMaxTokens(oaiSettings) {
+  const raw = Number(oaiSettings?.openai_max_tokens);
+  const clamped = Math.min(Math.max(Number.isFinite(raw) ? raw : 0, MIN_LEDGER_MAX_TOKENS), MAX_LEDGER_MAX_TOKENS);
+  return Math.floor(clamped);
+}
+
 /**
  * Resolves the target LLM connection strictly in server memory.
  */
@@ -178,7 +272,9 @@ export function resolveModelTarget({ config, store, dataRoot, stateRoot }) {
       url,
       model,
       apiKey,
+      maxTokens: MIN_LEDGER_MAX_TOKENS,
       profileName: null,
+      stParams: null,
     };
   }
 
@@ -188,7 +284,19 @@ export function resolveModelTarget({ config, store, dataRoot, stateRoot }) {
   const secrets = userDataRoot ? readJsonReadOnly(path.join(userDataRoot, "secrets.json")) : null;
   const defaultApiState = stateRoot ? readJsonReadOnly(path.join(path.resolve(stateRoot), "vanilla-st-default-api.json")) : null;
 
+  if (
+    mode === "follow_main"
+    && typeof settings?.main_api === "string"
+    && settings.main_api.trim() !== ""
+    && settings.main_api.trim() !== "openai"
+  ) {
+    const err = new Error(`Story ledger follow_main requires Chat Completion (main_api="openai"), got "${settings.main_api.trim()}"`);
+    err.code = "LEDGER_UNSUPPORTED_MAIN_API";
+    throw err;
+  }
+
   const oai = isRecord(settings?.oai_settings) ? settings.oai_settings : {};
+  const maxTokens = computeDynamicMaxTokens(oai);
   const ext = isRecord(settings?.extension_settings) ? settings.extension_settings : {};
   const connMgr = isRecord(ext.connectionManager) ? ext.connectionManager : {};
   const profiles = Array.isArray(connMgr.profiles) ? connMgr.profiles.filter(isRecord) : [];
@@ -224,27 +332,37 @@ export function resolveModelTarget({ config, store, dataRoot, stateRoot }) {
         : "openai"));
   const sourceCfg = CHAT_COMPLETION_SOURCE_CONFIG[rawSource] || CHAT_COMPLETION_SOURCE_CONFIG.custom;
 
-  const matchedCc = extractProfileCustomConnection(matchedProfile);
-  const profileModel = (typeof matchedProfile?.model === "string" && matchedProfile.model.trim())
-    ? matchedProfile.model.trim()
-    : (matchedCc?.customModel || "");
-  const profileUrl = (typeof matchedProfile?.["api-url"] === "string" && matchedProfile["api-url"].trim())
-    ? matchedProfile["api-url"].trim()
-    : (matchedCc?.customUrl || "");
+  const matchedProfileApi = typeof matchedProfile?.api === "string"
+    ? matchedProfile.api.trim().toLowerCase()
+    : "";
+  const profileMatchesSource = !matchedProfileApi || matchedProfileApi === sourceCfg.source;
+  const canUseProfileFallback = isExplicitProfile || profileMatchesSource;
+
+  const matchedCc = canUseProfileFallback ? extractProfileCustomConnection(matchedProfile) : null;
+  const profileModel = canUseProfileFallback
+    ? ((typeof matchedProfile?.model === "string" && matchedProfile.model.trim())
+      ? matchedProfile.model.trim()
+      : (matchedCc?.customModel || ""))
+    : "";
+  const profileUrl = canUseProfileFallback
+    ? ((typeof matchedProfile?.["api-url"] === "string" && matchedProfile["api-url"].trim())
+      ? matchedProfile["api-url"].trim()
+      : (matchedCc?.customUrl || ""))
+    : "";
 
   let model = null;
   if (isExplicitProfile && profileModel) {
     model = profileModel;
   } else if (typeof oai[sourceCfg.modelKey] === "string" && oai[sourceCfg.modelKey].trim()) {
     model = oai[sourceCfg.modelKey].trim();
-  } else if (profileModel) {
+  } else if (canUseProfileFallback && profileModel) {
     model = profileModel;
-  } else if (!isExplicitProfile && typeof defaultApiState?.model === "string" && defaultApiState.model.trim()) {
+  } else if (!isExplicitProfile && rawSource === "custom" && typeof defaultApiState?.model === "string" && defaultApiState.model.trim()) {
     model = defaultApiState.model.trim();
   }
 
   let rawUrl = "";
-  const seededUrl = typeof defaultApiState?.apiUrl === "string" ? upgradeClawlingHttpUrl(defaultApiState.apiUrl) : "";
+  const seededUrl = typeof defaultApiState?.apiUrl === "string" ? defaultApiState.apiUrl.trim() : "";
   if (isExplicitProfile) {
     rawUrl = profileUrl || sourceCfg.defaultBaseUrl || "";
   } else if (rawSource === "custom") {
@@ -254,22 +372,46 @@ export function resolveModelTarget({ config, store, dataRoot, stateRoot }) {
   } else if (sourceCfg.supportsReverseProxy && typeof oai.reverse_proxy === "string" && oai.reverse_proxy.trim()) {
     rawUrl = oai.reverse_proxy.trim();
   } else {
-    rawUrl = profileUrl || sourceCfg.defaultBaseUrl || "";
+    rawUrl = (canUseProfileFallback ? profileUrl : "") || sourceCfg.defaultBaseUrl || "";
   }
   const url = rawUrl ? upgradeClawlingHttpUrl(rawUrl) : null;
 
   // Secret lookup supporting ST 1.20.1 custom-connection & custom_provider_state cross-category references
   const topBoundSecretId = typeof matchedProfile?.["secret-id"] === "string" ? matchedProfile["secret-id"].trim() : "";
-  const activeCustomCred = !isExplicitProfile
+  const activeCustomState = !isExplicitProfile
     && rawSource === "custom"
     && isRecord(oai.custom_provider_state)
     && isRecord(oai.custom_provider_state.active)
-    ? parseCustomCredentialBinding(oai.custom_provider_state.active.credential)
+    ? oai.custom_provider_state.active
     : null;
-  const ccCred = matchedCc?.credential || activeCustomCred;
+  const activeCustomCred = activeCustomState ? parseCustomCredentialBinding(activeCustomState.credential) : null;
+  const ccCred = (isExplicitProfile || rawSource === "custom")
+    ? (matchedCc?.credential || activeCustomCred)
+    : null;
+
+  const categorySecrets = secrets?.[sourceCfg.secretKey];
+  const seededSecretId = typeof defaultApiState?.seededSecretId === "string"
+    ? defaultApiState.seededSecretId.trim()
+    : "";
+
+  const verifiedFollowMainSecretId = !isExplicitProfile
+    ? resolveFollowMainSecretId({
+      topBoundSecretId,
+      seededSecretId,
+      categorySecrets,
+      profileMatchesSource,
+    })
+    : "";
 
   let secretKeyName = sourceCfg.secretKey;
-  let boundSecretId = topBoundSecretId;
+  let boundSecretId = isExplicitProfile
+    ? topBoundSecretId
+    : resolveFollowMainSecretId({
+      topBoundSecretId,
+      seededSecretId: "",
+      categorySecrets,
+      profileMatchesSource,
+    });
   if (!boundSecretId && ccCred) {
     secretKeyName = ccCred.secretKey;
     boundSecretId = ccCred.secretId;
@@ -277,13 +419,109 @@ export function resolveModelTarget({ config, store, dataRoot, stateRoot }) {
 
   const preferredIds = boundSecretId
     ? [boundSecretId]
-    : (!isExplicitProfile && typeof defaultApiState?.seededSecretId === "string" && defaultApiState.seededSecretId.trim()
-      ? [defaultApiState.seededSecretId.trim()]
-      : []);
+    : (verifiedFollowMainSecretId ? [verifiedFollowMainSecretId] : []);
 
   const apiKey = secrets
     ? pickSecretValue(secrets[secretKeyName], preferredIds, { strictPreferredOnly: Boolean(boundSecretId) })
     : null;
+
+  // Assemble ST 1.20.1 `/api/backends/chat-completions/generate` fields
+  const stParams = {};
+  const profilePromptPost = typeof matchedCc?.settings?.custom_prompt_post_processing === "string"
+    ? matchedCc.settings.custom_prompt_post_processing
+    : (typeof matchedProfile?.["prompt-post-processing"] === "string"
+      ? (matchedProfile["prompt-post-processing"] === "none" ? "" : matchedProfile["prompt-post-processing"])
+      : undefined);
+  const promptPostProcessing = isExplicitProfile && profilePromptPost !== undefined
+    ? profilePromptPost
+    : (typeof oai.custom_prompt_post_processing === "string" ? oai.custom_prompt_post_processing : "");
+  stParams.custom_prompt_post_processing = promptPostProcessing;
+
+  if (sourceCfg.supportsReverseProxy) {
+    const rawProxy = isExplicitProfile
+      ? profileUrl
+      : (typeof oai.reverse_proxy === "string" ? oai.reverse_proxy.trim() : "");
+    if (rawProxy) {
+      stParams.reverse_proxy = upgradeClawlingHttpUrl(rawProxy);
+      const rawProxyPw = isExplicitProfile && typeof matchedProfile?.["proxy-password"] === "string"
+        ? matchedProfile["proxy-password"]
+        : (typeof oai.proxy_password === "string" ? oai.proxy_password : "");
+      if (rawProxyPw) {
+        stParams.proxy_password = rawProxyPw;
+      }
+    }
+  }
+
+  let customAuthEnvelope;
+  if (sourceCfg.source === "custom") {
+    if (url) {
+      stParams.custom_url = url;
+    }
+    const ccSettings = isExplicitProfile && matchedCc ? matchedCc.settings : oai;
+    for (const field of ["custom_include_headers", "custom_include_body", "custom_exclude_body"]) {
+      if (typeof ccSettings?.[field] === "string" && ccSettings[field].trim()) {
+        stParams[field] = ccSettings[field];
+      }
+    }
+    const rawAuth = isExplicitProfile ? matchedCc?.auth : activeCustomState?.auth;
+    const rawCred = isExplicitProfile ? matchedCc?.rawCredential : activeCustomState?.credential;
+    customAuthEnvelope = buildStCustomAuthEnvelope(rawAuth, rawCred, {
+      rawCustomUrl: rawUrl,
+      upgradedCustomUrl: url,
+    });
+    if (customAuthEnvelope) {
+      stParams.custom_auth = customAuthEnvelope;
+    }
+  }
+
+  if (!customAuthEnvelope) {
+    const stSecretId = isExplicitProfile ? topBoundSecretId : verifiedFollowMainSecretId;
+    if (stSecretId) {
+      stParams.secret_id = stSecretId;
+    }
+  }
+
+  if (sourceCfg.source === "vertexai") {
+    if (typeof oai.vertexai_auth_mode === "string" && oai.vertexai_auth_mode) stParams.vertexai_auth_mode = oai.vertexai_auth_mode;
+    if (typeof oai.vertexai_region === "string" && oai.vertexai_region) stParams.vertexai_region = oai.vertexai_region;
+    if (typeof oai.vertexai_express_project_id === "string" && oai.vertexai_express_project_id) {
+      stParams.vertexai_express_project_id = oai.vertexai_express_project_id;
+    }
+  }
+
+  if (sourceCfg.source === "azure_openai") {
+    if (typeof oai.azure_base_url === "string" && oai.azure_base_url) stParams.azure_base_url = oai.azure_base_url;
+    if (typeof oai.azure_deployment_name === "string" && oai.azure_deployment_name) stParams.azure_deployment_name = oai.azure_deployment_name;
+    if (typeof oai.azure_api_version === "string" && oai.azure_api_version) stParams.azure_api_version = oai.azure_api_version;
+  }
+
+  if (sourceCfg.source === "openrouter") {
+    if (oai.openrouter_use_fallback !== undefined) stParams.use_fallback = oai.openrouter_use_fallback;
+    if (oai.openrouter_providers !== undefined) stParams.provider = oai.openrouter_providers;
+    if (oai.openrouter_quantizations !== undefined) stParams.quantizations = oai.openrouter_quantizations;
+    if (oai.openrouter_allow_fallbacks !== undefined) stParams.allow_fallbacks = oai.openrouter_allow_fallbacks;
+    if (oai.openrouter_middleout !== undefined) stParams.middleout = oai.openrouter_middleout;
+  }
+
+  if (sourceCfg.source === "zai" && typeof oai.zai_endpoint === "string" && oai.zai_endpoint) {
+    stParams.zai_endpoint = oai.zai_endpoint;
+  }
+  if (sourceCfg.source === "pollinations" && typeof oai.pollinations_endpoint === "string" && oai.pollinations_endpoint) {
+    stParams.pollinations_endpoint = oai.pollinations_endpoint;
+  }
+  if (sourceCfg.source === "siliconflow" && typeof oai.siliconflow_endpoint === "string" && oai.siliconflow_endpoint) {
+    stParams.siliconflow_endpoint = oai.siliconflow_endpoint;
+  }
+  if (sourceCfg.source === "minimax" && typeof oai.minimax_endpoint === "string" && oai.minimax_endpoint) {
+    stParams.minimax_endpoint = oai.minimax_endpoint;
+  }
+  if (sourceCfg.source === "workers_ai" && typeof oai.workers_ai_account_id === "string" && oai.workers_ai_account_id) {
+    stParams.workers_ai_account_id = oai.workers_ai_account_id;
+  }
+  if (sourceCfg.source === "nanogpt") {
+    if (oai.nanogpt_provider !== undefined) stParams.nanogpt_provider = oai.nanogpt_provider;
+    if (oai.nanogpt_payg_override !== undefined) stParams.nanogpt_payg_override = oai.nanogpt_payg_override;
+  }
 
   return {
     mode,
@@ -292,27 +530,99 @@ export function resolveModelTarget({ config, store, dataRoot, stateRoot }) {
     url,
     model,
     apiKey,
-    profileName: matchedProfile && typeof matchedProfile.name === "string" ? matchedProfile.name : null,
+    maxTokens,
+    profileName: canUseProfileFallback && matchedProfile && typeof matchedProfile.name === "string" ? matchedProfile.name : null,
+    stParams,
+  };
+}
+
+function stripThinkingBlocks(rawText) {
+  let text = String(rawText ?? "");
+  text = text.replace(/<(?:think|thinking|thought|reasoning)\b[^>]*>[\s\S]*?<\/(?:think|thinking|thought|reasoning)>/gi, "");
+  text = text.replace(/<(?:think|thinking|thought|reasoning)\b[^>]*>[\s\S]*$/gi, "");
+  return text.trim();
+}
+
+function extractXmlTagContent(text, tagName) {
+  const re = new RegExp(`<${tagName}\\b[^>]*>([\\s\\S]*?)<\\/${tagName}>`, "i");
+  const match = text.match(re);
+  if (!match) return null;
+  return match[1].trim();
+}
+
+function parseXmlBulletList(rawBlock) {
+  if (typeof rawBlock !== "string" || !rawBlock.trim()) return [];
+  const items = [];
+  for (const rawLine of rawBlock.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    const cleaned = trimmed.replace(/^(?:[-*•·]|\d+[.)、])\s*/, "").trim();
+    if (!cleaned) continue;
+    if (/^(?:无|暂无|（无）|\(无\)|none|n\/a)$/i.test(cleaned)) continue;
+    items.push(cleaned);
+  }
+  return items;
+}
+
+function tryExtractFlatXmlResponse(text) {
+  let candidate = text;
+  const xmlFence = candidate.match(/```(?:xml|markdown|md|txt)?\s*([\s\S]*?)```/i);
+  if (xmlFence && xmlFence[1] && /<(?:title|summary|scene_brief|facts|open_threads|resolved_threads)\b/i.test(xmlFence[1])) {
+    candidate = xmlFence[1].trim();
+  }
+  // If the text is clearly a top-level JSON object, let JSON parser handle it first
+  if (candidate.startsWith("{")) return null;
+
+  const title = extractXmlTagContent(candidate, "title");
+  const summary = extractXmlTagContent(candidate, "summary");
+  const sceneBrief = extractXmlTagContent(candidate, "scene_brief");
+  const factsRaw = extractXmlTagContent(candidate, "facts");
+  const openThreadsRaw = extractXmlTagContent(candidate, "open_threads");
+  const resolvedThreadsRaw = extractXmlTagContent(candidate, "resolved_threads");
+
+  if (
+    title === null
+    && summary === null
+    && sceneBrief === null
+    && factsRaw === null
+    && openThreadsRaw === null
+    && resolvedThreadsRaw === null
+  ) {
+    return null;
+  }
+
+  return {
+    title: title ?? "",
+    summary: summary ?? "",
+    ledger: {
+      scene_brief: sceneBrief ?? "",
+      facts: parseXmlBulletList(factsRaw),
+      open_threads: parseXmlBulletList(openThreadsRaw),
+      resolved_threads: parseXmlBulletList(resolvedThreadsRaw),
+    },
   };
 }
 
 /**
- * Strips `<think>` / `<thinking>` traces and markdown fences, then extracts the
- * first balanced top-level JSON object.
+ * Strips `<think>/<thinking>/<thought>/<reasoning>` traces, parses flat XML section
+ * tags (`<title>`, `<summary>`, `<scene_brief>`, `<facts>`, `<open_threads>`,
+ * `<resolved_threads>`) losslessly without JSON quote escaping issues, and falls
+ * back to balanced JSON extraction for 100% backward compatibility.
  */
-export function extractJsonFromModelResponse(rawText) {
-  let text = String(rawText ?? "");
-  text = text.replace(/<(?:think|thinking|thought|reasoning)\b[^>]*>[\s\S]*?<\/(?:think|thinking|thought|reasoning)>/gi, "");
-  text = text.replace(/<(?:think|thinking)\b[^>]*>[\s\S]*$/gi, "");
-  text = text.trim();
+export function extractStructuredFromModelResponse(rawText) {
+  const stripped = stripThinkingBlocks(rawText);
 
-  // Strip ```json ... ``` wrapper if present
+  const xmlParsed = tryExtractFlatXmlResponse(stripped);
+  if (xmlParsed) {
+    return xmlParsed;
+  }
+
+  let text = stripped;
   const fenceMatch = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
   if (fenceMatch && fenceMatch[1]) {
     text = fenceMatch[1].trim();
   }
 
-  // Try direct parse first
   try {
     const direct = JSON.parse(text);
     if (isRecord(direct)) return direct;
@@ -322,7 +632,7 @@ export function extractJsonFromModelResponse(rawText) {
 
   const startIdx = text.indexOf("{");
   if (startIdx < 0) {
-    const err = new Error("Model response did not contain a JSON object");
+    const err = new Error("Model response did not contain structured XML tags or a JSON object");
     err.code = "LEDGER_INVALID_JSON";
     throw err;
   }
@@ -362,6 +672,13 @@ export function extractJsonFromModelResponse(rawText) {
   throw err;
 }
 
+/**
+ * Backward-compatible alias that parses both flat XML section tags and JSON objects.
+ */
+export function extractJsonFromModelResponse(rawText) {
+  return extractStructuredFromModelResponse(rawText);
+}
+
 export function validateHttpEndpointUrl(rawUrl) {
   const trimmed = String(rawUrl ?? "").trim();
   if (!trimmed) {
@@ -390,7 +707,7 @@ export function validateHttpEndpointUrl(rawUrl) {
   return upgradeClawlingHttpUrl(trimmed);
 }
 
-function buildCompletionRequest(target, { systemPrompt, userPrompt }) {
+function buildCompletionRequest(target, { systemPrompt, userPrompt, maxTokens }) {
   const rawBase = String(target.url || "").trim();
   if (!rawBase) {
     const err = new Error("No LLM endpoint URL configured for story ledger");
@@ -417,7 +734,7 @@ function buildCompletionRequest(target, { systemPrompt, userPrompt }) {
       url,
       headers: {
         "Content-Type": "application/json",
-        Accept: "application/json",
+        Accept: "text/event-stream, application/json",
         "x-api-key": target.apiKey,
         "anthropic-version": "2023-06-01",
       },
@@ -425,8 +742,9 @@ function buildCompletionRequest(target, { systemPrompt, userPrompt }) {
         model: target.model,
         system: systemPrompt,
         messages: [{ role: "user", content: userPrompt }],
-        max_tokens: 2048,
+        max_tokens: maxTokens,
         temperature: 0.2,
+        stream: true,
       }),
     };
   }
@@ -440,10 +758,10 @@ function buildCompletionRequest(target, { systemPrompt, userPrompt }) {
       root = `${root}/v1beta`;
     }
     return {
-      url: `${root}/models/${encodeURIComponent(cleanModel)}:generateContent`,
+      url: `${root}/models/${encodeURIComponent(cleanModel)}:streamGenerateContent?alt=sse`,
       headers: {
         "Content-Type": "application/json",
-        Accept: "application/json",
+        Accept: "text/event-stream, application/json",
         "x-goog-api-key": target.apiKey,
       },
       body: JSON.stringify({
@@ -451,7 +769,7 @@ function buildCompletionRequest(target, { systemPrompt, userPrompt }) {
         contents: [{ role: "user", parts: [{ text: userPrompt }] }],
         generationConfig: {
           temperature: 0.2,
-          maxOutputTokens: 2048,
+          maxOutputTokens: maxTokens,
         },
       }),
     };
@@ -467,7 +785,7 @@ function buildCompletionRequest(target, { systemPrompt, userPrompt }) {
     url,
     headers: {
       "Content-Type": "application/json",
-      Accept: "application/json",
+      Accept: "text/event-stream, application/json",
       Authorization: `Bearer ${target.apiKey}`,
     },
     body: JSON.stringify({
@@ -477,38 +795,522 @@ function buildCompletionRequest(target, { systemPrompt, userPrompt }) {
         { role: "user", content: userPrompt },
       ],
       temperature: 0.2,
-      max_tokens: 2048,
-      stream: false,
+      max_tokens: maxTokens,
+      stream: true,
     }),
   };
 }
 
-function extractTextFromProviderJson(protocol, payload) {
+function buildStLoopbackGenerateData(target, { systemPrompt, userPrompt, maxTokens }) {
+  if (!target.model && target.source !== "azure_openai") {
+    const err = new Error("No LLM model configured for story ledger");
+    err.code = "LEDGER_MODEL_NOT_CONFIGURED";
+    throw err;
+  }
+  return {
+    type: "quiet",
+    messages: [
+      { role: "system", content: systemPrompt },
+      { role: "user", content: userPrompt },
+    ],
+    model: target.model || "",
+    temperature: 0.2,
+    max_tokens: maxTokens,
+    stream: true,
+    chat_completion_source: target.source,
+    use_sysprompt: true,
+    ...(isRecord(target.stParams) ? target.stParams : {}),
+  };
+}
+
+function extractSetCookieHeader(headers) {
+  if (!headers) return "";
+  let rawCookies = [];
+  if (typeof headers.getSetCookie === "function") {
+    rawCookies = headers.getSetCookie();
+  } else {
+    const single = typeof headers.get === "function" ? headers.get("set-cookie") : null;
+    if (single) {
+      rawCookies = single.split(/,(?=\s*[^;=,\s]+=)/);
+    }
+  }
+  const pairs = [];
+  for (const raw of rawCookies) {
+    const pair = String(raw || "").split(";")[0].trim();
+    if (pair && pair.includes("=")) {
+      pairs.push(pair);
+    }
+  }
+  return pairs.join("; ");
+}
+
+async function getStCsrfSession(stBaseUrl, { fetchImpl, signal, csrfCache, forceRefresh = false }) {
+  const cache = csrfCache || DEFAULT_CSRF_CACHE;
+  if (!forceRefresh && cache.has(stBaseUrl)) {
+    return cache.get(stBaseUrl);
+  }
+  const res = await fetchImpl(`${stBaseUrl}/csrf-token`, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    signal,
+  });
+  const rawBody = await res.text();
+  if (!res.ok) {
+    const err = new Error(`ST /csrf-token HTTP ${res.status}: ${rawBody.slice(0, 180)}`);
+    err.code = "LEDGER_CSRF_ERROR";
+    err.httpStatus = res.status;
+    throw err;
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(rawBody);
+  } catch {
+    const err = new Error("ST /csrf-token returned invalid JSON");
+    err.code = "LEDGER_CSRF_ERROR";
+    throw err;
+  }
+  const token = typeof parsed?.token === "string" ? parsed.token.trim() : "";
+  if (!token) {
+    const err = new Error("ST /csrf-token did not return a token");
+    err.code = "LEDGER_CSRF_ERROR";
+    throw err;
+  }
+  const cookie = extractSetCookieHeader(res.headers);
+  const entry = { token, cookie };
+  if (cache.has(stBaseUrl)) cache.delete(stBaseUrl);
+  cache.set(stBaseUrl, entry);
+  while (cache.size > MAX_CSRF_CACHE_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+  return entry;
+}
+
+const AUTH_OR_QUOTA_RE = /(?:invalid_api_key|authentication_error|insufficient_quota|account_deactivated|billing_hard_limit|permission_denied|Arrearage)/i;
+
+const CONTENT_FILTER_TEXT_RE = /(?:content_filter|content_policy_violation|data_inspection_failed|inappropriate_content|PROHIBITED_CONTENT|\bSAFETY\b|BLOCKLIST|\bSPII\b|IMAGE_SAFETY|sensitive_words|input_moderation|output_moderation|risk_control|"code"\s*:\s*"?1301"?|内容安全|敏感词|违规内容)/i;
+
+const CONTENT_FILTER_REASON_RE = /^(?:content_filter|content_policy_violation|data_inspection_failed|inappropriate_content|PROHIBITED_CONTENT|SAFETY|BLOCKLIST|SPII|IMAGE_SAFETY|sensitive_words|input_moderation|output_moderation|risk_control)$/i;
+
+const REFUSAL_PROSE_PATTERNS = [
+  /\bI(?:'m| am)\s+sorry\b/i,
+  /\bI\s+(?:cannot|can't|won't|will\s+not|am\s+unable\s+to)\s+(?:fulfill|assist|comply|summarize|process|provide)\b/i,
+  /\bas\s+an\s+AI\b/i,
+  /\bviolates?\s+(?:my\s+|our\s+|the\s+)?(?:safety|content|usage)\s+(?:policy|policies|guidelines?)\b/i,
+  /很抱歉/,
+  /非常抱歉/,
+  /抱歉[，,]\s*我/,
+  /对不起[，,]\s*我/,
+  /作为\s*(?:一个|一名)?\s*AI/i,
+  /我无法(?:为您|为你|帮你)?(?:协助|处理|满足|总结|归纳|生成|提供|继续)/,
+  /不能(?:为您|为你|帮你)?(?:提供|协助|处理|总结)/,
+  /违反[\s\S]{0,60}?(?:安全|内容|使用)(?:政策|准则|规范)/,
+];
+
+export function isAuthOrQuotaError(status, rawText = "") {
+  const code = Number(status);
+  if (code === 401 || code === 402 || code === 403 || code === 404) {
+    return true;
+  }
+  const text = String(rawText || "");
+  return AUTH_OR_QUOTA_RE.test(text);
+}
+
+export function isContentFilteredError({
+  status = 0,
+  rawText = "",
+  finishReason = "",
+  blockReason = "",
+  embeddedError = null,
+} = {}) {
+  const code = Number(status);
+  const fr = String(finishReason || "").trim();
+  const br = String(blockReason || "").trim();
+  if (fr && (CONTENT_FILTER_REASON_RE.test(fr) || CONTENT_FILTER_TEXT_RE.test(fr))) {
+    return true;
+  }
+  if (br && (CONTENT_FILTER_REASON_RE.test(br) || CONTENT_FILTER_TEXT_RE.test(br))) {
+    return true;
+  }
+  const errStr = typeof embeddedError === "string"
+    ? embeddedError
+    : (embeddedError ? JSON.stringify(embeddedError) : "");
+  if (errStr && CONTENT_FILTER_TEXT_RE.test(errStr)) {
+    return true;
+  }
+  const text = String(rawText || "");
+  if (code === 451) {
+    return true;
+  }
+  if ((code === 400 || code === 422 || code === 200 || code === 0) && text && CONTENT_FILTER_TEXT_RE.test(text)) {
+    return true;
+  }
+  return false;
+}
+
+export function isTruncatedFinishReason(finishReason) {
+  const fr = String(finishReason || "").trim().toLowerCase();
+  return fr === "length" || fr === "max_tokens";
+}
+
+export function hasUnclosedThinkingBlock(rawText) {
+  const strippedClosed = String(rawText ?? "").replace(
+    /<(think|thinking|thought|reasoning)\b[^>]*>[\s\S]*?<\/\1>/gi,
+    "",
+  );
+  return /<(?:think|thinking|thought|reasoning)\b[^>]*>/i.test(strippedClosed);
+}
+
+export function isRefusalProse(text) {
+  const raw = String(text ?? "").trim();
+  if (!raw) return false;
+  return REFUSAL_PROSE_PATTERNS.some((re) => re.test(raw));
+}
+
+function isMaxTokens400Error(status, rawBody, currentMaxTokens) {
+  if (status !== 400 || !(currentMaxTokens > FALLBACK_LEDGER_MAX_TOKENS)) return false;
+  const text = String(rawBody || "");
+  if (/(?:max_tokens|max_output_tokens|max_completion_tokens|maxOutputTokens)/i.test(text)) {
+    return true;
+  }
+  return /token/i.test(text) && /(?:exceed|limit|maximum|too large|must be|at most|range|invalid)/i.test(text);
+}
+
+/**
+ * Extracts text delta from a single parsed SSE JSON event, mirroring ST 1.20.1
+ * `public/scripts/openai.js` `getStreamingReply` while ignoring reasoning/thinking deltas.
+ */
+export function extractStreamDeltaText(source, protocol, data) {
+  if (!isRecord(data)) return "";
+
+  if (source === "claude" || protocol === "anthropic") {
+    if (typeof data.delta?.text === "string") return data.delta.text;
+    if (data.type === "content_block_start" && data.content_block?.type === "text" && typeof data.content_block.text === "string") {
+      return data.content_block.text;
+    }
+    return "";
+  }
+
+  if (source === "makersuite" || source === "vertexai" || protocol === "google") {
+    const parts = data.candidates?.[0]?.content?.parts;
+    if (!Array.isArray(parts)) return "";
+    return parts
+      .filter((p) => isRecord(p) && !p.thought && typeof p.text === "string")
+      .map((p) => p.text)
+      .join("");
+  }
+
+  if (source === "cohere") {
+    return typeof data.delta?.message?.content?.text === "string"
+      ? data.delta.message.content.text
+      : "";
+  }
+
+  if (source === "mistralai") {
+    const content = data.choices?.[0]?.delta?.content ?? data.choices?.[0]?.message?.content ?? data.choices?.[0]?.text ?? "";
+    if (Array.isArray(content)) {
+      return content
+        .filter((x) => isRecord(x) && !x.thinking && typeof x.text === "string")
+        .map((x) => x.text)
+        .join("");
+    }
+    return typeof content === "string" ? content : "";
+  }
+
+  const choice = Array.isArray(data.choices) ? data.choices[0] : null;
+  if (isRecord(choice)) {
+    if (typeof choice.delta?.content === "string") return choice.delta.content;
+    if (Array.isArray(choice.delta?.content)) {
+      return choice.delta.content
+        .filter((x) => isRecord(x) && x.type !== "thinking" && typeof x.text === "string")
+        .map((x) => x.text)
+        .join("");
+    }
+    if (typeof choice.message?.content === "string") return choice.message.content;
+    if (typeof choice.text === "string") return choice.text;
+  }
+  return "";
+}
+
+function extractTextFromProviderJson(source, protocol, payload) {
   if (!isRecord(payload)) return "";
-  if (protocol === "anthropic") {
+  if (source === "claude" || protocol === "anthropic") {
     const blocks = Array.isArray(payload.content) ? payload.content : [];
     return blocks
       .filter((b) => isRecord(b) && b.type === "text" && typeof b.text === "string")
       .map((b) => b.text)
       .join("\n");
   }
-  if (protocol === "google") {
+  if (source === "makersuite" || source === "vertexai" || protocol === "google") {
     const parts = payload.candidates?.[0]?.content?.parts;
     if (!Array.isArray(parts)) return "";
     return parts
-      .filter((p) => isRecord(p) && typeof p.text === "string")
+      .filter((p) => isRecord(p) && !p.thought && typeof p.text === "string")
       .map((p) => p.text)
       .join("\n");
   }
-  // OpenAI-compatible
+  if (source === "cohere") {
+    const blocks = payload.message?.content;
+    if (Array.isArray(blocks)) {
+      return blocks
+        .filter((b) => isRecord(b) && b.type === "text" && typeof b.text === "string")
+        .map((b) => b.text)
+        .join("\n");
+    }
+    if (typeof payload.text === "string") return payload.text;
+  }
   const msg = payload.choices?.[0]?.message;
   if (isRecord(msg) && typeof msg.content === "string") {
     return msg.content;
+  }
+  if (isRecord(msg) && Array.isArray(msg.content)) {
+    return msg.content
+      .filter((b) => isRecord(b) && b.type !== "thinking" && typeof b.text === "string")
+      .map((b) => b.text)
+      .join("\n");
   }
   if (typeof payload.choices?.[0]?.text === "string") {
     return payload.choices[0].text;
   }
   return "";
+}
+
+function extractProviderJsonResult(source, protocol, payload) {
+  const text = extractTextFromProviderJson(source, protocol, payload);
+  let finishReason = "";
+  let blockReason = "";
+  let nativeRefusal = "";
+  let embeddedError = null;
+
+  if (isRecord(payload)) {
+    if (payload.error !== undefined && payload.error !== null) {
+      embeddedError = payload.error;
+    } else if (payload.type === "error") {
+      embeddedError = payload;
+    }
+
+    if (source === "claude" || protocol === "anthropic") {
+      if (typeof payload.stop_reason === "string" && payload.stop_reason) {
+        finishReason = payload.stop_reason;
+      }
+    } else if (source === "makersuite" || source === "vertexai" || protocol === "google") {
+      const fr = payload.candidates?.[0]?.finishReason;
+      if (typeof fr === "string" && fr) finishReason = fr;
+      const br = payload.promptFeedback?.blockReason;
+      if (typeof br === "string" && br) blockReason = br;
+    } else if (source === "cohere") {
+      if (typeof payload.finish_reason === "string" && payload.finish_reason) {
+        finishReason = payload.finish_reason;
+      }
+    } else {
+      const choice = Array.isArray(payload.choices) ? payload.choices[0] : null;
+      if (isRecord(choice)) {
+        if (typeof choice.finish_reason === "string" && choice.finish_reason) {
+          finishReason = choice.finish_reason;
+        }
+        if (typeof choice.message?.refusal === "string" && choice.message.refusal) {
+          nativeRefusal = choice.message.refusal;
+        }
+      }
+    }
+  }
+
+  return { text, finishReason, blockReason, nativeRefusal, embeddedError };
+}
+
+function createSseLineAccumulator(source, protocol) {
+  const chunks = [];
+  const refusalChunks = [];
+  let finishReason = "";
+  let blockReason = "";
+  let embeddedError = null;
+  let pendingDataLines = [];
+
+  function consumeParsedEvent(parsed) {
+    if (!isRecord(parsed)) return;
+    if (parsed.error !== undefined && parsed.error !== null) {
+      embeddedError = parsed.error;
+    } else if (parsed.type === "error") {
+      embeddedError = parsed;
+    }
+
+    if (source === "claude" || protocol === "anthropic") {
+      const sr = parsed.delta?.stop_reason || parsed.stop_reason;
+      if (typeof sr === "string" && sr) finishReason = sr;
+    } else if (source === "makersuite" || source === "vertexai" || protocol === "google") {
+      const fr = parsed.candidates?.[0]?.finishReason;
+      if (typeof fr === "string" && fr) finishReason = fr;
+      const br = parsed.promptFeedback?.blockReason;
+      if (typeof br === "string" && br) blockReason = br;
+    } else if (source === "cohere") {
+      const fr = parsed.delta?.finish_reason || parsed.finish_reason;
+      if (typeof fr === "string" && fr) finishReason = fr;
+    } else {
+      const choice = Array.isArray(parsed.choices) ? parsed.choices[0] : null;
+      if (isRecord(choice)) {
+        if (typeof choice.finish_reason === "string" && choice.finish_reason) {
+          finishReason = choice.finish_reason;
+        }
+        if (typeof choice.delta?.refusal === "string" && choice.delta.refusal) {
+          refusalChunks.push(choice.delta.refusal);
+        } else if (typeof choice.message?.refusal === "string" && choice.message.refusal) {
+          refusalChunks.push(choice.message.refusal);
+        }
+      }
+    }
+
+    const piece = extractStreamDeltaText(source, protocol, parsed);
+    if (piece) chunks.push(piece);
+  }
+
+  function flushPending() {
+    if (pendingDataLines.length === 0) return;
+    const joined = pendingDataLines.join("\n").trim();
+    pendingDataLines = [];
+    if (!joined || joined === "[DONE]") return;
+    try {
+      const parsed = JSON.parse(joined);
+      consumeParsedEvent(parsed);
+    } catch {
+      // ignore non-JSON SSE keepalive/meta frames
+    }
+  }
+
+  function pushLine(rawLine) {
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    if (!line) {
+      flushPending();
+      return;
+    }
+    if (line.startsWith(":") || line.startsWith("event:") || line.startsWith("id:") || line.startsWith("retry:")) {
+      return;
+    }
+    if (line.startsWith("data:")) {
+      const dataPart = line.slice(5).replace(/^ /, "");
+      if (dataPart.trim() === "[DONE]") {
+        flushPending();
+        return;
+      }
+      if (pendingDataLines.length === 0) {
+        try {
+          const parsed = JSON.parse(dataPart);
+          consumeParsedEvent(parsed);
+          return;
+        } catch {
+          // Multi-line JSON SSE event; buffer until blank line or parseable
+        }
+      }
+      pendingDataLines.push(dataPart);
+      if (pendingDataLines.length > 1) {
+        const joined = pendingDataLines.join("\n").trim();
+        try {
+          const parsed = JSON.parse(joined);
+          pendingDataLines = [];
+          consumeParsedEvent(parsed);
+        } catch {
+          // wait for more lines
+        }
+      }
+    }
+  }
+
+  function finish() {
+    flushPending();
+    return {
+      text: chunks.join(""),
+      finishReason,
+      blockReason,
+      nativeRefusal: refusalChunks.join(""),
+      embeddedError,
+    };
+  }
+
+  return { pushLine, finish };
+}
+
+function parseSseResult(rawText, source, protocol) {
+  const acc = createSseLineAccumulator(source, protocol);
+  for (const line of String(rawText ?? "").split("\n")) {
+    acc.pushLine(line);
+  }
+  return acc.finish();
+}
+
+async function readDualModeCompletionResult(res, { source, protocol, signal }) {
+  const contentType = String(res.headers?.get?.("content-type") || "").toLowerCase();
+  const isSseHeader = contentType.includes("text/event-stream");
+
+  if (isSseHeader && res.body && typeof res.body.getReader === "function") {
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    const acc = createSseLineAccumulator(source, protocol);
+    let buffer = "";
+    const onAbort = () => {
+      try {
+        void reader.cancel(signal?.reason || new Error("Aborted")).catch(() => {});
+      } catch {
+        // ignore cancel error
+      }
+    };
+    if (signal) {
+      if (signal.aborted) {
+        onAbort();
+      } else {
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+    }
+    try {
+      while (true) {
+        if (signal?.aborted) {
+          throw signal.reason || Object.assign(new Error("Aborted"), { name: "AbortError" });
+        }
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let nlIdx = buffer.indexOf("\n");
+        while (nlIdx >= 0) {
+          acc.pushLine(buffer.slice(0, nlIdx));
+          buffer = buffer.slice(nlIdx + 1);
+          nlIdx = buffer.indexOf("\n");
+        }
+      }
+      buffer += decoder.decode();
+      if (buffer) {
+        acc.pushLine(buffer);
+      }
+      return acc.finish();
+    } finally {
+      if (signal) {
+        signal.removeEventListener("abort", onAbort);
+      }
+      try {
+        reader.releaseLock();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  const rawBody = await res.text();
+  if (isSseHeader) {
+    return parseSseResult(rawBody, source, protocol);
+  }
+
+  const trimmed = rawBody.trim();
+  if (trimmed && !trimmed.startsWith("{") && !trimmed.startsWith("[") && /^(?:data:|event:|id:|retry:|:)/m.test(trimmed)) {
+    return parseSseResult(rawBody, source, protocol);
+  }
+
+  let payload;
+  try {
+    payload = JSON.parse(rawBody);
+  } catch {
+    const err = new Error("Upstream returned non-JSON response");
+    err.code = "LEDGER_INVALID_JSON";
+    throw err;
+  }
+  return extractProviderJsonResult(source, protocol, payload);
 }
 
 export async function invokeModelJson({
@@ -518,8 +1320,12 @@ export async function invokeModelJson({
   signal = null,
   fetchImpl = fetch,
   timeoutMs = DEFAULT_LLM_TIMEOUT_MS,
+  stUpstreamUrl = null,
+  csrfCache = null,
 }) {
-  const { url, headers, body } = buildCompletionRequest(target, { systemPrompt, userPrompt });
+  const useStLoopback = Boolean(stUpstreamUrl) && (target.mode === "follow_main" || target.mode === "profile");
+  const stBaseUrl = useStLoopback ? String(stUpstreamUrl).trim().replace(/\/+$/, "") : "";
+
   const localController = new AbortController();
   const onExternalAbort = () => localController.abort(signal?.reason || new Error("Aborted"));
 
@@ -538,34 +1344,205 @@ export async function invokeModelJson({
   }, timeoutMs);
   if (typeof timer.unref === "function") timer.unref();
 
+  const initialMaxTokens = Math.floor(Number(target.maxTokens) || MIN_LEDGER_MAX_TOKENS);
   const started = performance.now();
-  try {
-    const res = await fetchImpl(url, {
+
+  async function executeAttempt(attemptMaxTokens, csrfRefreshed = false) {
+    if (useStLoopback) {
+      const csrf = await getStCsrfSession(stBaseUrl, {
+        fetchImpl,
+        signal: localController.signal,
+        csrfCache,
+        forceRefresh: csrfRefreshed,
+      });
+      const generateData = buildStLoopbackGenerateData(target, {
+        systemPrompt,
+        userPrompt,
+        maxTokens: attemptMaxTokens,
+      });
+      const res = await fetchImpl(`${stBaseUrl}/api/backends/chat-completions/generate`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "text/event-stream, application/json",
+          "X-CSRF-Token": csrf.token,
+          ...(csrf.cookie ? { Cookie: csrf.cookie } : {}),
+        },
+        body: JSON.stringify(generateData),
+        signal: localController.signal,
+      });
+      if (res.status === 403 && !csrfRefreshed) {
+        try {
+          await res.text();
+        } catch {
+          // drain 403 body
+        }
+        return await executeAttempt(attemptMaxTokens, true);
+      }
+      return res;
+    }
+
+    const { url, headers, body } = buildCompletionRequest(target, {
+      systemPrompt,
+      userPrompt,
+      maxTokens: attemptMaxTokens,
+    });
+    return await fetchImpl(url, {
       method: "POST",
       headers,
       body,
       signal: localController.signal,
     });
-    const latencyMs = Math.max(0, Math.round(performance.now() - started));
-    const rawBody = await res.text();
-    if (!res.ok) {
-      const safeSnippet = redactSensitiveText(rawBody.slice(0, 260), [target.apiKey]);
-      const err = new Error(`Upstream HTTP ${res.status}: ${safeSnippet}`);
-      err.code = res.status === 429 ? "LEDGER_UPSTREAM_429" : "LEDGER_UPSTREAM_HTTP";
-      err.httpStatus = res.status;
-      throw err;
+  }
+
+  function buildClassifiedHttpError(status, rawErrBody) {
+    const safeSnippet = redactSensitiveText(String(rawErrBody || "").slice(0, 260), [target.apiKey]);
+    const err = new Error(`Upstream HTTP ${status}: ${safeSnippet}`);
+    if (isAuthOrQuotaError(status, rawErrBody)) {
+      err.code = "LEDGER_AUTH_OR_QUOTA";
+    } else if (isContentFilteredError({ status, rawText: rawErrBody })) {
+      err.code = "LEDGER_CONTENT_FILTERED";
+    } else if (status === 429) {
+      err.code = "LEDGER_UPSTREAM_429";
+    } else {
+      err.code = "LEDGER_UPSTREAM_HTTP";
     }
-    let payload;
-    try {
-      payload = JSON.parse(rawBody);
-    } catch {
-      const err = new Error("Upstream returned non-JSON response");
-      err.code = "LEDGER_INVALID_JSON";
-      throw err;
+    err.httpStatus = status;
+    return err;
+  }
+
+  try {
+    let attemptMaxTokens = initialMaxTokens;
+    let didDowngrade400 = false;
+    let didUpscaleTruncated = false;
+
+    while (true) {
+      const res = await executeAttempt(attemptMaxTokens, false);
+
+      if (!res.ok) {
+        const rawErrBody = await res.text();
+        if (!didDowngrade400 && !didUpscaleTruncated && isMaxTokens400Error(res.status, rawErrBody, attemptMaxTokens)) {
+          didDowngrade400 = true;
+          attemptMaxTokens = FALLBACK_LEDGER_MAX_TOKENS;
+          continue;
+        }
+        throw buildClassifiedHttpError(res.status, rawErrBody);
+      }
+
+      const result = await readDualModeCompletionResult(res, {
+        source: target.source,
+        protocol: target.protocol,
+        signal: localController.signal,
+      });
+
+      if (result.embeddedError) {
+        const errStr = typeof result.embeddedError === "string"
+          ? result.embeddedError
+          : JSON.stringify(result.embeddedError);
+        const safeSnippet = redactSensitiveText(errStr.slice(0, 260), [target.apiKey]);
+        const err = new Error(`Upstream error: ${safeSnippet}`);
+        if (isAuthOrQuotaError(200, errStr)) {
+          err.code = "LEDGER_AUTH_OR_QUOTA";
+        } else if (isContentFilteredError({
+          status: 200,
+          rawText: errStr,
+          finishReason: result.finishReason,
+          blockReason: result.blockReason,
+          embeddedError: result.embeddedError,
+        })) {
+          err.code = "LEDGER_CONTENT_FILTERED";
+        } else {
+          err.code = "LEDGER_UPSTREAM_HTTP";
+        }
+        throw err;
+      }
+
+      if (isContentFilteredError({
+        status: 200,
+        finishReason: result.finishReason,
+        blockReason: result.blockReason,
+      })) {
+        const reasonLabel = result.blockReason || result.finishReason || "content_filter";
+        const err = new Error(`Upstream content filtered (${reasonLabel})`);
+        err.code = "LEDGER_CONTENT_FILTERED";
+        throw err;
+      }
+
+      if (
+        String(result.finishReason || "").trim().toLowerCase() === "refusal"
+        || String(result.nativeRefusal || "").trim().length > 0
+      ) {
+        const detail = redactSensitiveText(String(result.nativeRefusal || result.finishReason || "refusal").slice(0, 180), [target.apiKey]);
+        const err = new Error(`Model refused ledger request: ${detail}`);
+        err.code = "LEDGER_SOFT_REFUSED";
+        throw err;
+      }
+
+      const tryUpscaleOrThrowTruncated = (reasonMsg) => {
+        if (!didUpscaleTruncated && !didDowngrade400 && attemptMaxTokens < 16384) {
+          didUpscaleTruncated = true;
+          attemptMaxTokens = Math.min(MAX_LEDGER_MAX_TOKENS, Math.max(16384, attemptMaxTokens * 2));
+          return true;
+        }
+        const err = new Error(reasonMsg);
+        err.code = "LEDGER_TRUNCATED";
+        throw err;
+      };
+
+      if (isTruncatedFinishReason(result.finishReason)) {
+        if (tryUpscaleOrThrowTruncated(`Model output truncated (${result.finishReason})`)) {
+          continue;
+        }
+      }
+
+      const stripped = stripThinkingBlocks(result.text);
+      if (!stripped) {
+        if (hasUnclosedThinkingBlock(result.text)) {
+          if (tryUpscaleOrThrowTruncated("Model output truncated inside unclosed thinking block")) {
+            continue;
+          }
+        }
+        const err = new Error("Model returned empty response after stripping thinking blocks");
+        err.code = "LEDGER_SOFT_REFUSED";
+        throw err;
+      }
+
+      let data;
+      try {
+        data = extractStructuredFromModelResponse(result.text);
+      } catch (parseErr) {
+        if (hasUnclosedThinkingBlock(result.text)) {
+          if (tryUpscaleOrThrowTruncated("Model output truncated inside unclosed thinking block")) {
+            continue;
+          }
+        }
+        if (isRefusalProse(stripped)) {
+          const err = new Error("Model returned refusal prose instead of structured archive");
+          err.code = "LEDGER_SOFT_REFUSED";
+          throw err;
+        }
+        throw parseErr;
+      }
+
+      if (
+        isRefusalProse(data.title)
+        || isRefusalProse(data.summary)
+        || isRefusalProse(data.ledger?.scene_brief)
+      ) {
+        const err = new Error("Model embedded refusal prose inside structured archive fields");
+        err.code = "LEDGER_SOFT_REFUSED";
+        throw err;
+      }
+
+      if (!String(data.title || "").trim() && !String(data.summary || "").trim()) {
+        const err = new Error("Model returned empty structured archive fields");
+        err.code = "LEDGER_SOFT_REFUSED";
+        throw err;
+      }
+
+      const latencyMs = Math.max(0, Math.round(performance.now() - started));
+      return { data, latencyMs };
     }
-    const contentText = extractTextFromProviderJson(target.protocol, payload);
-    const data = extractJsonFromModelResponse(contentText);
-    return { data, latencyMs };
   } catch (err) {
     if (signal?.aborted && !timedOut) {
       const abortErr = new Error("Preempted by foreground generation");
@@ -581,6 +1558,7 @@ export async function invokeModelJson({
     const safeMsg = redactSensitiveText(err?.message || String(err), [target.apiKey]);
     const wrapped = new Error(safeMsg);
     wrapped.code = err?.code || "LEDGER_MODEL_ERROR";
+    if (err?.httpStatus !== undefined) wrapped.httpStatus = err.httpStatus;
     throw wrapped;
   } finally {
     clearTimeout(timer);
