@@ -2620,7 +2620,7 @@ class VanillaStStateMachineTests(unittest.TestCase):
                 ops_marker=b"# ops-3.2.0\n",
             )
             rel_v2_ops = base / "release-v2-ops"
-            _, sha_v2_ops = build_release_bundle(
+            manifest_v2_ops, sha_v2_ops = build_release_bundle(
                 rel_v2_ops,
                 version="3.2.1",
                 commit="2" * 40,
@@ -2672,7 +2672,12 @@ class VanillaStStateMachineTests(unittest.TestCase):
                 ops_marker=b"# ops-3.2.1\n",
             )
             # Update nora-story-ledger manifest.json version inside release-v3-ext (app archive + app module)
+            # and reuse the exact vanillaSt tarball/descriptor from release-v2-ops (immune to gzip mtime ticks)
             # so ops/vanillaSt/nora-mcp remain 100% unchanged and ONLY baseline extension upgrades.
+            vst_archive_name = manifest_v2_ops["vanillaSt"]["archive"]
+            shutil.copy2(rel_v2_ops / vst_archive_name, rel_v3_ext / vst_archive_name)
+            manifest_v3_ext["vanillaSt"] = dict(manifest_v2_ops["vanillaSt"])
+            self.assertTrue(BUNDLE.vanilla_st_matches(home1, manifest_v3_ext))
             ledger_ext_manifest = json.dumps({
                 "display_name": "诺拉剧情账本",
                 "loading_order": 50,
