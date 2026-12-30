@@ -66,6 +66,7 @@ export {
   normalizeCharacterKey,
   normalizeChatKey,
   normalizeLedgerConfig,
+  readStChatFloorRolesSync,
   readStChatJsonlReadOnly,
   readStChatJsonlStreamReadOnly,
   redactSensitiveText,

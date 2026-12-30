@@ -243,7 +243,10 @@ export function isSafeRegexPattern(pattern) {
     return false;
   }
   let inCharClass = false;
+  let charClassStart = -1;
   let prevWasQuantifier = false;
+  let pendingWildcardAtom = false;
+  let prevWildcardQuantified = false;
   const groupStack = [];
 
   for (let i = 0; i < pattern.length; i += 1) {
@@ -254,21 +257,53 @@ export function isSafeRegexPattern(pattern) {
         for (const frame of groupStack) frame.hasBackref = true;
       }
       i += 1;
-      prevWasQuantifier = false;
+      if (!inCharClass) {
+        prevWasQuantifier = false;
+        pendingWildcardAtom = false;
+        prevWildcardQuantified = false;
+      }
       continue;
     }
     if (inCharClass) {
-      if (ch === "]") inCharClass = false;
+      if (ch === "]") {
+        inCharClass = false;
+        const innerClass = pattern.slice(charClassStart + 1, i);
+        const isWildcardClass =
+          innerClass === "\\s\\S"
+          || innerClass === "\\S\\s"
+          || innerClass === "\\d\\D"
+          || innerClass === "\\D\\d"
+          || innerClass === "\\w\\W"
+          || innerClass === "\\W\\w";
+        if (isWildcardClass) {
+          if (pendingWildcardAtom) prevWildcardQuantified = false;
+          pendingWildcardAtom = true;
+        } else {
+          pendingWildcardAtom = false;
+          prevWildcardQuantified = false;
+        }
+      }
       continue;
     }
     if (ch === "[") {
       inCharClass = true;
+      charClassStart = i;
+      prevWasQuantifier = false;
+      continue;
+    }
+    if (ch === ".") {
+      if (pendingWildcardAtom) {
+        prevWildcardQuantified = false;
+      }
+      pendingWildcardAtom = true;
       prevWasQuantifier = false;
       continue;
     }
     if (ch === "(") {
       groupStack.push({ hasQuantifier: false, hasAlternation: false, hasBackref: false });
       prevWasQuantifier = false;
+      pendingWildcardAtom = false;
+      prevWildcardQuantified = false;
       continue;
     }
     if (ch === "|") {
@@ -276,6 +311,8 @@ export function isSafeRegexPattern(pattern) {
         groupStack[groupStack.length - 1].hasAlternation = true;
       }
       prevWasQuantifier = false;
+      pendingWildcardAtom = false;
+      prevWildcardQuantified = false;
       continue;
     }
     if (ch === ")") {
@@ -301,21 +338,31 @@ export function isSafeRegexPattern(pattern) {
       if (groupStack.length > 0) {
         const parent = groupStack[groupStack.length - 1];
         if (frame.hasQuantifier || groupQuantified) parent.hasQuantifier = true;
+        if (frame.hasAlternation) parent.hasAlternation = true;
         if (frame.hasBackref) parent.hasBackref = true;
       }
       prevWasQuantifier = false;
+      pendingWildcardAtom = false;
+      prevWildcardQuantified = false;
       continue;
     }
     if (ch === "+" || ch === "*") {
       if (prevWasQuantifier) return false;
+      if (pendingWildcardAtom && prevWildcardQuantified) return false;
       if (groupStack.length > 0) {
         groupStack[groupStack.length - 1].hasQuantifier = true;
       }
+      prevWildcardQuantified = pendingWildcardAtom;
+      pendingWildcardAtom = false;
       prevWasQuantifier = true;
       continue;
     }
     if (ch === "?") {
       // Lazy modifier after quantifier (`*?`, `+?`, `??`, `{1,3}?`) is safe
+      if (!prevWasQuantifier) {
+        prevWildcardQuantified = false;
+      }
+      pendingWildcardAtom = false;
       prevWasQuantifier = false;
       continue;
     }
@@ -327,15 +374,20 @@ export function isSafeRegexPattern(pattern) {
         const hasComma = braceMatch[2] !== undefined;
         const max = braceMatch[2] ? Number(braceMatch[2]) : Infinity;
         if (min > 100 || (Number.isFinite(max) && max > 200)) return false;
+        if (hasComma && pendingWildcardAtom && prevWildcardQuantified) return false;
         if ((hasComma || min > 1) && groupStack.length > 0) {
           groupStack[groupStack.length - 1].hasQuantifier = true;
         }
+        prevWildcardQuantified = hasComma && pendingWildcardAtom;
+        pendingWildcardAtom = false;
         i += braceMatch[0].length - 1;
         prevWasQuantifier = true;
         continue;
       }
     }
     prevWasQuantifier = false;
+    pendingWildcardAtom = false;
+    prevWildcardQuantified = false;
   }
 
   return !inCharClass && groupStack.length === 0;
@@ -635,11 +687,13 @@ export function stripThinkingDialects(rawText, { mode = "input" } = {}) {
           hasClosedTopLevelPair = true;
         }
       } else {
-        // Orphan closing tag with empty stack (assistant prefill draft `...draft</think>prose`)
-        if (!hasClosedTopLevelPair) {
+        // Orphan closing tag with empty stack (assistant prefill draft `...draft</think>prose`).
+        // In input mode, only strip [0, tok.end] if non-whitespace prose follows; if it sits at
+        // the end of a floor with no trailing prose, strip ONLY the stray closing tag itself.
+        const hasTrailingNonWs = text.slice(tok.end).trim().length > 0;
+        if (!hasClosedTopLevelPair && (mode !== "input" || hasTrailingNonWs)) {
           cuts.push([0, tok.end]);
         } else {
-          // Stray extra closing tag after already-closed block: strip just the tag itself
           cuts.push([tok.start, tok.end]);
         }
       }
@@ -693,7 +747,10 @@ export function hasUnclosedThinkingDialect(rawText) {
 // ---------------------------------------------------------------------------
 // Built-in heavy HTML / MVU / fenced block cleaning
 // ---------------------------------------------------------------------------
-function stripBalancedHeavyHtmlBlocks(input) {
+const ALWAYS_STRIP_HTML_WIDGET_TAGS = new Set(["table", "details", "form", "button", "nav", "aside"]);
+const MAX_HTML_BLOCK_RECURSION = 32;
+
+function stripBalancedHeavyHtmlBlocks(input, depth = 0) {
   let text = input;
   const openTagRe = /<(div|table|details|section|article|header|footer|nav|aside|form|button)\b([^>]*)>/gi;
   let result = "";
@@ -712,18 +769,18 @@ function stripBalancedHeavyHtmlBlocks(input) {
 
     const tokenRe = new RegExp(`<(\\/?)${tag}\\b[^>]*>`, "gi");
     tokenRe.lastIndex = openTagRe.lastIndex;
-    let depth = 1;
+    let tagDepth = 1;
     let endIdx = -1;
     let tok;
     while ((tok = tokenRe.exec(text)) !== null) {
       if (tok[1] === "/") {
-        depth -= 1;
-        if (depth === 0) {
+        tagDepth -= 1;
+        if (tagDepth === 0) {
           endIdx = tokenRe.lastIndex;
           break;
         }
       } else if (!tok[0].endsWith("/>")) {
-        depth += 1;
+        tagDepth += 1;
       }
     }
 
@@ -733,26 +790,43 @@ function stripBalancedHeavyHtmlBlocks(input) {
       continue;
     }
 
-    const fullBlock = text.slice(startIdx, endIdx);
-    const looksLikeWidget =
-      tag === "table"
-      || tag === "details"
-      || tag === "form"
-      || tag === "button"
-      || /\b(?:class|style|id|data-[a-z0-9_-]+|onclick|role|aria-)\s*=/i.test(attrs)
-      || /<(?:table|tr|td|th|span|button|input|progress|meter|style|script|svg|div|ul|ol|li|summary)\b/i.test(
-        fullBlock.slice(match[0].length, -tag.length - 3),
-      );
-
     result += text.slice(pos, startIdx);
-    if (looksLikeWidget) {
+    if (ALWAYS_STRIP_HTML_WIDGET_TAGS.has(tag)) {
       result += "\n";
       pos = endIdx;
-    } else {
-      const inner = fullBlock.slice(match[0].length, fullBlock.length - (`</${tag}>`).length);
-      result += `${inner}\n`;
-      pos = endIdx;
+      continue;
     }
+
+    const fullBlock = text.slice(startIdx, endIdx);
+    const inner = fullBlock.slice(match[0].length, fullBlock.length - (`</${tag}>`).length);
+    // Inner-first recursive stripping: remove embedded tables/HUD widgets before evaluating prose
+    const cleanedInner = depth < MAX_HTML_BLOCK_RECURSION
+      ? stripBalancedHeavyHtmlBlocks(inner, depth + 1)
+      : inner;
+    const plainText = cleanedInner.replace(/<[^>]+>/g, "");
+    const nonWsLen = plainText.replace(/\s+/g, "").length;
+    const hasNarrativeProse =
+      /[。！？!?…]/.test(plainText)
+      || /[“”「」『』]/.test(plainText)
+      || /<p\b/i.test(cleanedInner)
+      || nonWsLen >= 48;
+
+    if (hasNarrativeProse) {
+      result += `${cleanedInner}\n`;
+      pos = endIdx;
+      continue;
+    }
+
+    const hasWidgetAttrsOrChildren =
+      /\b(?:class|style|id|data-[a-z0-9_-]+|onclick|role|aria-)\s*=/i.test(attrs)
+      || /<[a-zA-Z][^>]*>/.test(inner);
+
+    if (hasWidgetAttrsOrChildren) {
+      result += "\n";
+    } else {
+      result += `${cleanedInner}\n`;
+    }
+    pos = endIdx;
   }
   return result;
 }
@@ -910,7 +984,7 @@ function parseSingleKv(rawSegment) {
     const value = colonMatch[2].trim();
     if (!key || !value) return null;
     if (SPEECH_VERB_SUFFIX_RE.test(key)) return null;
-    if (/^[“"「『].{20,}[”"」』]$/.test(value)) return null;
+    if (/^[“"「『]/.test(value)) return null;
     if (value.length > 90 && (value.match(/[。！？!?]/g) || []).length >= 2) return null;
     return { key, value, sep: cleaned.includes("：") ? "：" : ": " };
   }
@@ -1121,6 +1195,9 @@ function replaceConfirmedStatusBlocksRecursive(text, confirmedTags, trackers) {
 function preCleanFloorBeforeChapterStage(rawText, { promptOnlyRegexScripts = null, isUser = false } = {}) {
   if (typeof rawText !== "string" || !rawText.trim()) return "";
   let text = stripStage0MediaAndControls(rawText);
+  if (text.length > MAX_REGEX_INPUT_CHARS) {
+    text = text.slice(0, MAX_REGEX_INPUT_CHARS);
+  }
   if (Array.isArray(promptOnlyRegexScripts) && promptOnlyRegexScripts.length > 0) {
     text = applySafePromptOnlyRegexes(text, promptOnlyRegexScripts, { isUser });
   }

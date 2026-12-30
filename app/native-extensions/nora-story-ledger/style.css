@@ -128,6 +128,12 @@
   font-style: italic;
 }
 
+#nora-story-ledger-settings .menu_button {
+  width: fit-content;
+  white-space: nowrap;
+  padding: 4px 10px;
+}
+
 #nora-story-ledger-settings .nora-ledger-hidden {
-  display: none;
+  display: none !important;
 }

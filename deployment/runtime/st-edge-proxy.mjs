@@ -45,6 +45,7 @@ const MAX_MODULE_PRELOADS = 16;
 const MAX_IMPORT_DEPTH = 2;
 const MAX_TELEMETRY_BODY_BYTES = 64 * 1024;
 const MAX_LEDGER_BODY_BYTES = 64 * 1024;
+const MAX_LEDGER_LARGE_BODY_BYTES = 512 * 1024;
 const LEDGER_ROUTE_PREFIX = "/__nora_edge/ledger/";
 const MAX_TELEMETRY_LOG_BYTES = 2 * 1024 * 1024;
 const MAX_STREAM_SNIFF_BYTES = 32;
@@ -2977,7 +2978,7 @@ export function createEdgeProxyServer({
     return true;
   }
 
-  function readLedgerJsonBody(req) {
+  function readLedgerJsonBody(req, maxBytes = MAX_LEDGER_BODY_BYTES) {
     return new Promise((resolve, reject) => {
       let size = 0;
       const chunks = [];
@@ -2985,7 +2986,7 @@ export function createEdgeProxyServer({
       req.on("data", (chunk) => {
         if (done) return;
         size += chunk.length;
-        if (size > MAX_LEDGER_BODY_BYTES) {
+        if (size > maxBytes) {
           done = true;
           chunks.length = 0;
           const err = new Error("Payload too large");
@@ -3077,8 +3078,11 @@ export function createEdgeProxyServer({
     }
 
     let body;
+    const maxBodyBytes = action === "context" || action === "notify"
+      ? MAX_LEDGER_LARGE_BODY_BYTES
+      : MAX_LEDGER_BODY_BYTES;
     try {
-      body = await readLedgerJsonBody(req);
+      body = await readLedgerJsonBody(req, maxBodyBytes);
     } catch (err) {
       if (!res.headersSent) {
         const status = err?.statusCode || 400;
@@ -3100,6 +3104,7 @@ export function createEdgeProxyServer({
           chatId: body.chatId,
           chat: Array.isArray(body.chat) ? body.chat : null,
           floorDigests: Array.isArray(body.floorDigests) ? body.floorDigests : null,
+          floorRoles: typeof body.floorRoles === "string" ? body.floorRoles : null,
           readOnly: body.readOnly === true,
         });
         sendLedgerJson(res, 200, { ok: true, ...result });

@@ -2070,16 +2070,16 @@ test("store.mjs readStChatJsonlStreamReadOnly streams >20MB chat.jsonl discardin
     assert.equal(firstRead[0].extra, undefined);
     assert.equal(firstRead[35].mes, "第35楼剧情正文");
 
-    // Second read with identical mtimeNs + size hits cache immediately and returns a shallow copy
+    // Second read with identical mtimeNs + size parses cleanly without caching full mes blobs in RAM
     const secondRead = await storeMod.readStChatJsonlStreamReadOnly(dataRoot, "Linlang.png", "huge-chat");
-    assert.notEqual(secondRead, firstRead, "cached JSONL read must return a .slice() shallow copy to prevent external mutation");
-    assert.equal(secondRead[0], firstRead[0], "repeat read with unchanged mtimeNs+size must still reuse cached floor objects");
+    assert.notEqual(secondRead, firstRead, "repeat JSONL read must return a fresh array");
+    assert.notEqual(secondRead[0], firstRead[0], "repeat read must NOT retain full mes objects in chatJsonlStreamCache");
     assert.deepEqual(secondRead, firstRead);
     secondRead.pop();
     const afterMutationRead = await storeMod.readStChatJsonlStreamReadOnly(dataRoot, "Linlang.png", "huge-chat");
-    assert.equal(afterMutationRead.length, 36, "mutating returned array must not corrupt cached JSONL entries");
+    assert.equal(afterMutationRead.length, 36, "mutating returned array must not affect subsequent reads");
 
-    // Sync readStChatJsonlReadOnly also succeeds on >20MB file and shares cache
+    // Sync readStChatJsonlReadOnly also succeeds on >20MB file via 64KB chunked reads
     const syncRead = readStChatJsonlReadOnly(dataRoot, "Linlang.png", "huge-chat");
     assert.equal(syncRead.length, 36);
 
@@ -2099,9 +2099,9 @@ test("store.mjs readStChatJsonlStreamReadOnly streams >20MB chat.jsonl discardin
   }
 });
 
-test("nora-story-ledger/index.js clears extension prompt on type==='quiet', CHAT_COMPLETION_SETTINGS_READY, TEXT_COMPLETION_SETTINGS_READY, GENERATION_STOPPED, and bumps manifest to 1.0.2", async () => {
+test("nora-story-ledger/index.js clears extension prompt on type==='quiet', CHAT_COMPLETION_SETTINGS_READY, TEXT_COMPLETION_SETTINGS_READY, GENERATION_STOPPED, and bumps manifest to 1.0.3", async () => {
   const manifest = JSON.parse(fs.readFileSync(path.resolve("app/native-extensions/nora-story-ledger/manifest.json"), "utf8"));
-  assert.equal(manifest.version, "1.0.2");
+  assert.equal(manifest.version, "1.0.3");
 
   const mod = await import("../../app/native-extensions/nora-story-ledger/index.js");
   const promptCalls = [];
@@ -4454,13 +4454,15 @@ test("US-003 createLedgerInterceptor excludes last floor with readOnly:true on s
     for (const genType of ["swipe", "regenerate"]) {
       const promptCalls = [];
       const capturedBodies = [];
+      // Mirror real ST 1.20.1: swipe keeps old AI tail in ctx.chat, while regenerate pops it before interceptors run
+      const ctxChatForGen = genType === "regenerate" ? rawChat.slice(0, -1) : rawChat;
       const coreChat = rawChat.slice(0, -1).map((m) => ({ ...m }));
       const interceptor = mod.createLedgerInterceptor({
         getContext: () => ({
           characterId: 0,
           characters: [{ avatar: "linlang.png", name: "琳琅" }],
           groupId: null,
-          chat: rawChat,
+          chat: ctxChatForGen,
           getCurrentChatId: () => "swipe-chat",
           setExtensionPrompt: (key, value, position, depth) => promptCalls.push({ key, value, position, depth }),
         }),
@@ -4475,7 +4477,7 @@ test("US-003 createLedgerInterceptor excludes last floor with readOnly:true on s
       await interceptor(coreChat, 32000, () => {}, genType, false);
       assert.equal(capturedBodies.length, 1);
       assert.equal(capturedBodies[0].readOnly, true, `${genType} must request readOnly:true`);
-      assert.equal(capturedBodies[0].floorDigests.length, rawChat.length - 1, `${genType} must exclude last floor from floorDigests`);
+      assert.equal(capturedBodies[0].floorDigests.length, rawChat.length - 1, `${genType} must pass exact pre-generation floorDigests without leaking old AI tail or slicing player tail`);
 
       const injected = promptCalls.at(-1)?.value || "";
       assert.ok(injected.includes("前十楼安全记忆"), `${genType} must retain safe earlier chapter`);
@@ -4492,9 +4494,9 @@ test("US-003 createLedgerInterceptor excludes last floor with readOnly:true on s
   }
 });
 
-test("US-003 panel renders accurate 8-state status copy, catchup/skip-history buttons, manifest 1.0.2, and 前情收束场景 renaming in promptBlock & UI", async () => {
+test("US-003 panel renders accurate 8-state status copy, catchup/skip-history buttons, manifest 1.0.3, and 前情收束场景 renaming in promptBlock & UI", async () => {
   const manifest = JSON.parse(fs.readFileSync(path.resolve("app/native-extensions/nora-story-ledger/manifest.json"), "utf8"));
-  assert.equal(manifest.version, "1.0.2", "manifest.json version must be bumped to 1.0.2");
+  assert.equal(manifest.version, "1.0.3", "manifest.json version must be bumped to 1.0.3");
 
   const mod = await import("../../app/native-extensions/nora-story-ledger/index.js");
   assert.equal(typeof mod.buildLedgerStatusView, "function", "index.js must export buildLedgerStatusView");
@@ -4852,4 +4854,654 @@ test("US-002 rework: applySafePromptOnlyRegexes aligns $1..$N and $<name> accura
   const out = applySafePromptOnlyRegexes("前文 [SYS]:任务已更新 后文", scripts, { isUser: false });
   // $1='[SYS]', $2='任务已更新', $3='' (must NOT leak numeric offset or full string!), $<role>='[SYS]', $<payload>='任务已更新', {{match}}='任务已更新'
   assert.equal(out, "前文 [SYS]|任务已更新||[SYS]=任务已更新|任务已更新 后文");
+});
+
+// ---------------------------------------------------------------------------
+// Pre-release hardening & subtraction suite (6 core bugfixes + 4 subtractions)
+// ---------------------------------------------------------------------------
+test("Hardening 1: structured trust prevents character apology/AI dialogue false positives, preserves XML slot inheritance, aligns ST 1.20.1 profiles, and handles 8192 truncation ceiling", async () => {
+  const routerMod = await import("../../deployment/runtime/nora-ledger/model-router.mjs");
+
+  const target = {
+    mode: "custom",
+    source: "custom",
+    protocol: "openai",
+    url: "https://llm.example.test/v1",
+    model: "test-model",
+    apiKey: "sk-test-hardening-1",
+    maxTokens: 8192,
+  };
+
+  // 1a. Character apology / refusal / sci-fi AI dialogue inside structured XML & L2 summary -> 0 false positives
+  const safeDialogueCases = [
+    `<title>师门抉择</title>\n<summary>主角低声说道：“对不起，我无法答应背叛师门。”</summary>\n<scene_brief>山门夜雨</scene_brief>\n<facts>\n- 主角拒绝背叛师门\n</facts>`,
+    `<title>客栈客满</title>\n<summary>店长很抱歉告知客满，只留了一间柴房给二人歇脚。</summary>\n<scene_brief>镇口客栈大堂</scene_brief>`,
+    `<title>地图风波</title>\n<summary>李秀兰不能提供地图，称矿洞路线已被长老封存。</summary>\n<facts>\n- 矿洞地图被长老封存\n</facts>`,
+    `<title>星舰叛乱</title>\n<summary>作为一个AI她违抗军令，强行打开了逃生舱闸门。</summary>\n<open_threads>\n- 舰队追兵即将抵达\n</open_threads>`,
+    `<title>Farewell</title>\n<summary>Elena whispers "I'm sorry" before vanishing into the mist.</summary>\n<scene_brief>Harbor pier at dawn</scene_brief>`,
+    // L2 merge (no ledger slots) with character apologies/AI dialogue -> also 0 false positives!
+    `<title>第一卷·夜雨抉择</title>\n<summary>店长很抱歉告知客满后，李秀兰不能提供地图，作为一个AI她违抗军令，Elena whispers "I'm sorry"。</summary>`,
+  ];
+
+  for (const xml of safeDialogueCases) {
+    const res = await routerMod.invokeModelJson({
+      target,
+      systemPrompt: "sys",
+      userPrompt: "usr",
+      fetchImpl: async () => new Response(
+        JSON.stringify({ choices: [{ message: { content: xml }, finish_reason: "stop" }] }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    });
+    assert.ok(res.data.summary.length > 0, `Must accept non-refusal archive: ${xml.slice(0, 40)}`);
+  }
+
+  // Genuine meta-refusal without story slots MUST still reject as LEDGER_SOFT_REFUSED
+  await assert.rejects(
+    routerMod.invokeModelJson({
+      target,
+      systemPrompt: "sys",
+      userPrompt: "usr",
+      fetchImpl: async () => new Response(
+        JSON.stringify({ choices: [{ message: { content: "<title>受限</title>\n<summary>很抱歉，我无法总结该片段。</summary>" }, finish_reason: "stop" }] }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    }),
+    (err) => err?.code === "LEDGER_SOFT_REFUSED",
+  );
+
+  // 1b. Omitted XML optional tags map to undefined so normalizeAndConvergeLedger inherits previous ledger!
+  const partialXml = "<title>静夜续篇</title>\n<summary>两人继续赶路，未提及旧线索。</summary>";
+  const parsedPartial = routerMod.extractStructuredFromModelResponse(partialXml);
+  assert.equal(parsedPartial.ledger.scene_brief, undefined);
+  assert.equal(parsedPartial.ledger.facts, undefined);
+  assert.equal(parsedPartial.ledger.open_threads, undefined);
+  assert.equal(parsedPartial.ledger.resolved_threads, undefined);
+
+  const prevLedger = {
+    scene_brief: "青石阶",
+    facts: ["持有半块青铜令牌", "琳琅左肩带伤"],
+    open_threads: ["另一半令牌下落"],
+    resolved_threads: ["查明暗格机关"],
+  };
+  const converged = normalizeAndConvergeLedger(parsedPartial.ledger, prevLedger);
+  assert.equal(converged.scene_brief, "青石阶");
+  assert.deepEqual(converged.facts, ["持有半块青铜令牌", "琳琅左肩带伤"]);
+  assert.deepEqual(converged.open_threads, ["另一半令牌下落"]);
+  assert.deepEqual(converged.resolved_threads, ["查明暗格机关"]);
+
+  // 1c. ST 1.20.1 Profile channel mapping: google->makersuite, oai->openai, tc->throw, vertexai region!=reverse_proxy, proxies lookup, apiKey->proxy_password backfill
+  const tmp = makeTempDir("nora-ledger-profile-align-");
+  try {
+    const { dataRoot, userRoot } = createFakeStTree(tmp);
+    const store = createLedgerStore({ stateRoot: tmp });
+    fs.writeFileSync(
+      path.join(userRoot, "settings.json"),
+      JSON.stringify({
+        main_api: "openai",
+        oai_settings: {
+          chat_completion_source: "openai",
+          openai_model: "gpt-4o",
+          proxies: [
+            { name: "MyRelay", url: "https://relay.example.test/v1", password: "pw-from-proxy-preset" },
+            { name: "NoPwRelay", url: "https://nopw.example.test/v1", password: "" },
+          ],
+        },
+        extension_settings: {
+          connectionManager: {
+            profiles: [
+              { id: "p-google", name: "GoogleProf", mode: "cc", api: "google", model: "gemini-2.5-flash", "secret-id": "sec-g" },
+              { id: "p-oai", name: "OaiProf", mode: "cc", api: "oai", model: "gpt-4.1-mini", proxy: "MyRelay", "secret-id": "sec-o" },
+              { id: "p-oai-backfill", name: "OaiBackfill", mode: "cc", api: "oai", model: "gpt-4.1-mini", "api-url": "https://direct-proxy.example.test/v1", "secret-id": "sec-o" },
+              { id: "p-vertex", name: "VertexProf", mode: "cc", api: "vertexai", "api-url": "us-central1", model: "gemini-2.5-pro", "secret-id": "sec-v" },
+              { id: "p-tc", name: "TextCompProf", mode: "tc", api: "kobold", model: "local-7b" },
+            ],
+          },
+        },
+      }),
+    );
+    fs.writeFileSync(
+      path.join(userRoot, "secrets.json"),
+      JSON.stringify({
+        api_key_makersuite: [{ id: "sec-g", value: "AIza-google-secret", active: true }],
+        api_key_openai: [{ id: "sec-o", value: "sk-openai-secret", active: true }],
+        api_key_vertexai: [{ id: "sec-v", value: "vertex-secret-val", active: true }],
+      }),
+      { mode: 0o600 },
+    );
+
+    const gTarget = routerMod.resolveModelTarget({
+      config: { model: { mode: "profile", profileId: "p-google" } },
+      store,
+      dataRoot,
+      stateRoot: tmp,
+    });
+    assert.equal(gTarget.source, "makersuite");
+    assert.equal(gTarget.apiKey, "AIza-google-secret");
+
+    const oaiProxyTarget = routerMod.resolveModelTarget({
+      config: { model: { mode: "profile", profileId: "p-oai" } },
+      store,
+      dataRoot,
+      stateRoot: tmp,
+    });
+    assert.equal(oaiProxyTarget.source, "openai");
+    assert.equal(oaiProxyTarget.stParams.reverse_proxy, "https://relay.example.test/v1");
+    assert.equal(oaiProxyTarget.stParams.proxy_password, "pw-from-proxy-preset");
+
+    const oaiBackfillTarget = routerMod.resolveModelTarget({
+      config: { model: { mode: "profile", profileId: "p-oai-backfill" } },
+      store,
+      dataRoot,
+      stateRoot: tmp,
+    });
+    assert.equal(oaiBackfillTarget.stParams.reverse_proxy, "https://direct-proxy.example.test/v1");
+    assert.equal(oaiBackfillTarget.stParams.proxy_password, "sk-openai-secret", "must backfill apiKey to stParams.proxy_password when reverse_proxy has no explicit proxy_password");
+
+    const vertexTarget = routerMod.resolveModelTarget({
+      config: { model: { mode: "profile", profileId: "p-vertex" } },
+      store,
+      dataRoot,
+      stateRoot: tmp,
+    });
+    assert.equal(vertexTarget.source, "vertexai");
+    assert.equal(vertexTarget.stParams.reverse_proxy, undefined, "VertexAI region 'us-central1' must NEVER be passed as reverse_proxy URL");
+
+    assert.throws(
+      () => routerMod.resolveModelTarget({
+        config: { model: { mode: "profile", profileId: "p-tc" } },
+        store,
+        dataRoot,
+        stateRoot: tmp,
+      }),
+      (err) => err?.code === "LEDGER_UNSUPPORTED_MAIN_API",
+    );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+
+  // 1d. finishReason='length' with complete closed XML is accepted directly; upscale hitting 400 max_tokens throws LEDGER_TRUNCATED
+  let completeTruncCalls = 0;
+  const completeTruncRes = await routerMod.invokeModelJson({
+    target,
+    systemPrompt: "sys",
+    userPrompt: "usr",
+    fetchImpl: async () => {
+      completeTruncCalls += 1;
+      return new Response(
+        JSON.stringify({
+          choices: [{
+            message: {
+              content: "<title>完整截断章</title>\n<summary>虽达上限但所有标签已完整闭合。</summary>\n<facts>\n- 线索齐全\n</facts>",
+            },
+            finish_reason: "length",
+          }],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    },
+  });
+  assert.equal(completeTruncCalls, 1, "complete closed XML on finish_reason=length must be accepted without retry");
+  assert.equal(completeTruncRes.data.title, "完整截断章");
+
+  let ceilingCalls = 0;
+  await assert.rejects(
+    routerMod.invokeModelJson({
+      target,
+      systemPrompt: "sys",
+      userPrompt: "usr",
+      fetchImpl: async (_url, init) => {
+        ceilingCalls += 1;
+        const body = JSON.parse(String(init.body || "{}"));
+        if (ceilingCalls === 1) {
+          return new Response(
+            JSON.stringify({
+              choices: [{
+                message: { content: "<title>截断</title>\n<summary>半截摘要</summary>\n<facts>\n- 未闭合" },
+                finish_reason: "length",
+              }],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        assert.ok(body.max_tokens >= 16384);
+        return new Response(
+          JSON.stringify({ error: { message: "max_tokens must be <= 8192" } }),
+          { status: 400, headers: { "Content-Type": "application/json" } },
+        );
+      },
+    }),
+    (err) => err?.code === "LEDGER_TRUNCATED",
+  );
+  assert.equal(ceilingCalls, 2);
+});
+
+test("Hardening 2: cleaner preserves styled div novel prose while stripping embedded HUD, protects short quoted dialogue, keeps prose before trailing </think>, blocks ReDoS, and caps >65536 chars", async () => {
+  const cleanerMod = await import("../../deployment/runtime/nora-ledger/cleaner.mjs");
+
+  // 2a. Styled novel div + mixed HUD+novel div
+  const styledNovelHtml = '<div class="novel-card" style="padding:12px"><span>月色洒在青石阶上，她停下脚步。</span></div>';
+  const cleanedStyledNovel = cleanerMod.cleanMessageText(styledNovelHtml);
+  assert.ok(cleanedStyledNovel.includes("月色洒在青石阶上，她停下脚步。"), `Styled div novel prose must be preserved, got: ${cleanedStyledNovel}`);
+
+  const mixedHudNovel = [
+    '<div class="scene-wrapper" style="border:1px solid #444">',
+    '<div class="mvu-card"><div class="row"><span>灵力</span><span>88/100</span></div></div>',
+    '<table><tr><td>好感度</td><td>75</td></tr></table>',
+    '<p>她轻声说道：“今夜子时我们在藏书阁汇合。”</p>',
+    '</div>',
+  ].join("\n");
+  const cleanedMixed = cleanerMod.cleanMessageText(mixedHudNovel);
+  assert.ok(cleanedMixed.includes("她轻声说道：“今夜子时我们在藏书阁汇合。”"), "Prose inside mixed div must be preserved 100%");
+  assert.equal(cleanedMixed.includes("88/100"), false, "Embedded mvu-card HUD must still be stripped");
+  assert.equal(cleanedMixed.includes("好感度"), false, "Embedded table HUD must still be stripped");
+
+  // Pure standalone mvu-card HUD fragment still stripped
+  const pureHud = '<div class="mvu-card"><div class="row"><span>灵力</span><span>88/100</span></div></div>';
+  assert.equal(cleanerMod.cleanMessageText(pureHud), "");
+
+  // 2b. Short quoted dialogue inside repeated custom tag must NOT be deduplicated as KV status bar
+  const dialogueFloors = [
+    { floor: 1, is_user: false, name: "旁白", mes: '<dialogue>\n林渊：“走吧。”\n沈晴：“好。”\n</dialogue>\n二人走出客栈。' },
+    { floor: 2, is_user: false, name: "旁白", mes: '<dialogue>\n林渊：“走吧。”\n沈晴：“好。”\n</dialogue>\n二人继续前行。' },
+    { floor: 3, is_user: false, name: "旁白", mes: '<dialogue>\n林渊：“走吧。”\n沈晴：“好。”\n</dialogue>\n夜色渐深。' },
+  ];
+  const cleanedFloors = cleanerMod.cleanChapterFloorsForSummary(dialogueFloors);
+  assert.equal(cleanedFloors.length, 3);
+  assert.ok(cleanedFloors[1].text.includes("林渊：“走吧。”"), "Short quoted dialogue must never be deduplicated as KV");
+  assert.ok(cleanedFloors[2].text.includes("沈晴：“好。”"), "Short quoted dialogue must never be deduplicated as KV");
+
+  // 2c. Trailing orphan </think> in input mode must NOT wipe preceding prose
+  const trailingOrphan = cleanerMod.stripThinkingDialects("这是一段完整的历史剧情正文，绝不能被清空。</think>   \n", { mode: "input" });
+  assert.equal(trailingOrphan.text.trim(), "这是一段完整的历史剧情正文，绝不能被清空。");
+  // Leading orphan </think> WITH prose after it still strips leading prefill draft
+  const leadingOrphan = cleanerMod.stripThinkingDialects("草稿推理过程</think>真正的正文内容。", { mode: "input" });
+  assert.equal(leadingOrphan.text.trim(), "真正的正文内容。");
+
+  // 2d. ReDoS guard catches nested alternation + adjacent wildcard repeat
+  assert.equal(cleanerMod.isSafeRegexPattern("((a|aa))+b"), false);
+  assert.equal(cleanerMod.isSafeRegexPattern(".*.*b"), false);
+  assert.equal(cleanerMod.isSafeRegexPattern(".*?.*b"), false);
+  assert.equal(cleanerMod.isSafeRegexPattern("<div[^>]*>[\\s\\S]*?</div>"), true);
+
+  // 2e. Stage 0 caps >65536 char pathological input quickly without blocking event loop
+  const hugeMalformed = `${"<div class='x'>".repeat(6000)}结尾正文。`;
+  const t0 = performance.now();
+  const cappedOut = cleanerMod.cleanMessageText(hugeMalformed);
+  assert.ok(performance.now() - t0 < 500, "Huge malformed HTML input must finish swiftly after 65536 cap");
+  assert.equal(typeof cappedOut, "string");
+});
+
+test("Hardening 3: store.mjs removes chatJsonlStreamCache, reads 64KB chunks across CJK boundaries, and provides cached readStChatFloorRolesSync for sync getState()", async () => {
+  const storeSource = fs.readFileSync(path.resolve("deployment/runtime/nora-ledger/store.mjs"), "utf8");
+  assert.equal(storeSource.includes("chatJsonlStreamCache"), false, "chatJsonlStreamCache must be completely removed from store.mjs");
+
+  const storeMod = await import("../../deployment/runtime/nora-ledger/store.mjs");
+  assert.equal(typeof storeMod.readStChatFloorRolesSync, "function", "store.mjs must export readStChatFloorRolesSync");
+
+  const tmp = makeTempDir("nora-ledger-store-chunks-");
+  try {
+    const { dataRoot, userRoot } = createFakeStTree(tmp);
+    const charDir = path.join(userRoot, "chats", "Linlang");
+    fs.mkdirSync(charDir, { recursive: true });
+    const jsonlPath = path.join(charDir, "chunk-cjk.jsonl");
+
+    // Write >140KB of CJK text so multi-byte UTF-8 characters cross multiple 64KB chunk boundaries
+    const bigCjk = "青石古道夜雨连绵不断".repeat(400); // ~12KB UTF-8 per floor
+    const lines = [JSON.stringify({ user_name: "主角", character_name: "琳琅" })];
+    for (let i = 0; i < 15; i += 1) {
+      lines.push(JSON.stringify({
+        is_user: i > 0 && i % 2 === 1,
+        is_system: i === 6,
+        name: i % 2 === 1 ? "主角" : "琳琅",
+        mes: `第${i}楼：${bigCjk}`,
+      }));
+    }
+    fs.writeFileSync(jsonlPath, `${lines.join("\n")}\n`, "utf8");
+
+    const parsedSync = storeMod.readStChatJsonlReadOnly(dataRoot, "Linlang.png", "chunk-cjk");
+    assert.equal(parsedSync.length, 15);
+    assert.equal(parsedSync[14].mes, `第14楼：${bigCjk}`, "64KB chunked sync read must decode multi-byte CJK losslessly");
+
+    const roles1 = storeMod.readStChatFloorRolesSync(dataRoot, "Linlang.png", "chunk-cjk");
+    assert.equal(roles1, "AUAUAUSUAUAUAUA");
+    // Repeat call hits (mtimeNs, size) compact role cache
+    const roles2 = storeMod.readStChatFloorRolesSync(dataRoot, "Linlang.png", "chunk-cjk");
+    assert.equal(roles2, roles1);
+
+    // Appending invalidates role cache
+    fs.appendFileSync(jsonlPath, `${JSON.stringify({ is_user: true, is_system: false, name: "主角", mes: "新楼层" })}\n`);
+    const roles3 = storeMod.readStChatFloorRolesSync(dataRoot, "Linlang.png", "chunk-cjk");
+    assert.equal(roles3, "AUAUAUSUAUAUAUAU");
+
+    // engine.getState() stays synchronous and uses compact roles
+    const engine = createStoryLedgerEngine({ stateRoot: tmp, dataRoot, cooldownMs: 0 });
+    const st = engine.getState({ characterId: "Linlang.png", chatId: "chunk-cjk" });
+    assert.equal(typeof st.then, "undefined", "getState() must stay 100% synchronous");
+    assert.equal(st.totalFloors, 16);
+    assert.equal(st.totalTurns, 8);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Hardening 4: unified single queue scheduler keeps queued state during cooldown, re-queues preempted drainAll worker, optimizes reconcileOnly, and enforces keepRecentTurns via floorRoles fast path", async () => {
+  const coreSource = fs.readFileSync(path.resolve("deployment/runtime/nora-ledger/core.mjs"), "utf8");
+  assert.equal(coreSource.includes("pendingCooldownTimers"), false, "pendingCooldownTimers dual-track map must be removed");
+
+  const waitUntil = async (predicate, timeoutMs = 1500) => {
+    const start = Date.now();
+    while (!predicate()) {
+      if (Date.now() - start > timeoutMs) {
+        throw new Error(`waitUntil timed out after ${timeoutMs}ms`);
+      }
+      await new Promise((r) => setTimeout(r, 10));
+    }
+  };
+
+  const tmp = makeTempDir("nora-ledger-hardening4-");
+  try {
+    const { dataRoot, userRoot } = createFakeStTree(tmp);
+    fs.writeFileSync(
+      path.join(userRoot, "settings.json"),
+      JSON.stringify({
+        main_api: "openai",
+        oai_settings: { chat_completion_source: "custom", custom_url: "https://llm.example.test/v1", custom_model: "m1" },
+      }),
+    );
+    fs.writeFileSync(
+      path.join(userRoot, "secrets.json"),
+      JSON.stringify({ api_key_custom: [{ id: "k1", value: "sk-h4-key", active: true }] }),
+      { mode: 0o600 },
+    );
+
+    // 4a. Cooldown queueing + preemption re-queue preserving drainAll
+    let activeFg = 0;
+    const calls = [];
+    const engine = createStoryLedgerEngine({
+      stateRoot: tmp,
+      dataRoot,
+      cooldownMs: 60,
+      getActiveGenerationCount: () => activeFg,
+      fetchImpl: async (_url, init) => {
+        let resolveFetch;
+        let rejectFetch;
+        const p = new Promise((res, rej) => { resolveFetch = res; rejectFetch = rej; });
+        calls.push({ signal: init.signal, resolve: resolveFetch, reject: rejectFetch });
+        if (init.signal) {
+          init.signal.addEventListener("abort", () => {
+            const err = new Error("Aborted");
+            err.name = "AbortError";
+            rejectFetch(err);
+          }, { once: true });
+        }
+        return await p;
+      },
+    });
+    engine.store.writeConfig({ enabled: true, keepRecentTurns: 2, chunkTurns: 2, l2MergeChunks: 6, autoMaxChunksPerRun: 1 });
+    const chat6 = makeConversation(6); // 2 eligible chunks (4 eligible turns)
+
+    // Enter cooldown
+    activeFg = 1;
+    engine.preemptForForegroundGeneration();
+    activeFg = 0;
+    engine.markForegroundGenerationEnd();
+
+    // catchup during foreground_cooldown -> enters pendingQueue immediately (queued=true, phase='queued', NO pending_catchup flicker!)
+    const catchupRes = engine.catchup({ characterId: "Linlang.png", chatId: "cool-chat", chat: chat6 });
+    assert.equal(catchupRes.ok, true);
+    const stCooldown = engine.getState({ characterId: "Linlang.png", chatId: "cool-chat" });
+    assert.equal(stCooldown.queued, true, "catchup during cooldown must show queued=true immediately");
+    assert.equal(stCooldown.phase, "queued", "phase must be 'queued' during cooldown, not 'pending_catchup'");
+
+    // Wait for cooldown timer to pump queue and start call #1
+    await waitUntil(() => calls.length === 1, 1000);
+
+    // Now preempt active drainAll worker mid-flight!
+    activeFg = 1;
+    engine.preemptForForegroundGeneration();
+    assert.equal(calls[0].signal.aborted, true);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(engine.getState({ characterId: "Linlang.png", chatId: "cool-chat" }).queued, true, "Preempted unfinished drainAll worker must be re-queued into pendingQueue");
+
+    // End foreground generation -> after cooldown, worker automatically resumes and drains ALL 2 chunks!
+    activeFg = 0;
+    engine.markForegroundGenerationEnd();
+    await waitUntil(() => calls.length === 2, 1000);
+    calls[1].resolve(new Response(
+      JSON.stringify({ choices: [{ message: { content: "<title>第一章</title><summary>第1章内容</summary><scene_brief>场景1</scene_brief>" }, finish_reason: "stop" }] }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    ));
+    await waitUntil(() => calls.length === 3, 1000);
+    calls[2].resolve(new Response(
+      JSON.stringify({ choices: [{ message: { content: "<title>第二章</title><summary>第2章内容</summary><scene_brief>场景2</scene_brief>" }, finish_reason: "stop" }] }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    ));
+    await waitUntil(() => !engine.getState({ characterId: "Linlang.png", chatId: "cool-chat" }).inFlight, 1000);
+    const stDone = engine.getState({ characterId: "Linlang.png", chatId: "cool-chat" });
+    assert.equal(stDone.chatState.l1.length, 2, "Re-queued preempted worker must preserve drainAll=true and drain all 2 chapters");
+
+    // 4b. reconcileOnly skips disk write when digests unchanged, and does NOT abort in-flight worker on tail edit
+    const revBeforeNoop = engine.store.readChatLedger("Linlang.png", "cool-chat").rev;
+    const noopRec = engine.notify({
+      characterId: "Linlang.png",
+      chatId: "cool-chat",
+      floorDigests: computeFloorDigests(chat6),
+      reconcileOnly: true,
+    });
+    assert.equal(noopRec.rolledBack, false);
+    assert.equal(engine.store.readChatLedger("Linlang.png", "cool-chat").rev, revBeforeNoop, "Unchanged digests in reconcileOnly must perform 0 disk writes");
+
+    // Start compressing ch3 on an 8-turn chat (floors 0..16), while user edits floor 16 (tail, > planned ch3 endFloor 12)
+    const chat8 = makeConversation(8);
+    engine.notify({ characterId: "Linlang.png", chatId: "cool-chat", chat: chat8 });
+    await waitUntil(() => calls.length === 4, 1000);
+    const tailEdited = chat8.map((m, idx) => (idx === chat8.length - 1 ? { ...m, mes: "修改了最末尾的回复" } : m));
+    const tailRec = engine.notify({
+      characterId: "Linlang.png",
+      chatId: "cool-chat",
+      floorDigests: computeFloorDigests(tailEdited),
+      reconcileOnly: true,
+    });
+    assert.equal(tailRec.rolledBack, false);
+    assert.equal(calls[3].signal.aborted, false, "Tail edit beyond worker's planned endFloor must NOT abort in-flight compression");
+    calls[3].resolve(new Response(
+      JSON.stringify({ choices: [{ message: { content: "<title>第三章</title><summary>第3章内容</summary><scene_brief>场景3</scene_brief>" }, finish_reason: "stop" }] }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    ));
+    await waitUntil(() => !engine.getState({ characterId: "Linlang.png", chatId: "cool-chat" }).inFlight, 1000);
+    assert.equal(engine.getState({ characterId: "Linlang.png", chatId: "cool-chat" }).chatState.l1.length, 3);
+
+    // 4c. Fast-path getContext with floorRoles activates keepRecentTurns checkpoint rollback (no overlap!)
+    // Right now cool-chat has L1-1 (1..4), L1-2 (5..8), L1-3 (9..12), total 8 turns (17 floors).
+    // Raise keepRecentTurns from 2 to 5 -> protected tail starts at turn index 3 (floor 7), maxAllowedCut = 6!
+    // So L1-2 (endFloor 8) and L1-3 (endFloor 12) MUST be excluded and rolled back to L1-1 (endFloor 4)!
+    engine.store.writeConfig({ keepRecentTurns: 5 });
+    const floorRoles = chat8.map((m) => (m.is_system ? "S" : (m.is_user ? "U" : "A"))).join("");
+    const fastCtx = engine.getContext({
+      characterId: "Linlang.png",
+      chatId: "cool-chat",
+      floorDigests: computeFloorDigests(tailEdited),
+      floorRoles,
+      readOnly: true,
+    });
+    assert.equal(fastCtx.apply, true);
+    assert.equal(fastCtx.coveredEndFloor, 4, "floorRoles fast path must roll back coveredEndFloor to fit raised keepRecentTurns without overlapping tail");
+    assert.ok(fastCtx.promptBlock.includes("第1章内容"));
+    assert.equal(fastCtx.promptBlock.includes("第2章内容"), false);
+    assert.equal(fastCtx.promptBlock.includes("第3章内容"), false);
+
+    engine.shutdown();
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Hardening 5: extension style.css button rules, manifest 1.0.3, WeakMap digest cache + MAX_DIGEST_FLOORS=5000 + floorRoles, regenerate non-slicing, and WORLDINFO_ENTRIES_LOADED deferred trim", async () => {
+  const css = fs.readFileSync(path.resolve("app/native-extensions/nora-story-ledger/style.css"), "utf8");
+  assert.match(css, /#nora-story-ledger-settings\s+\.menu_button\s*\{[^}]*width:\s*fit-content;[^}]*white-space:\s*nowrap;[^}]*padding:\s*4px 10px;/s);
+  assert.match(css, /#nora-story-ledger-settings\s+\.nora-ledger-hidden\s*\{[^}]*display:\s*none\s*!important;/s);
+
+  const manifest = JSON.parse(fs.readFileSync(path.resolve("app/native-extensions/nora-story-ledger/manifest.json"), "utf8"));
+  assert.equal(manifest.version, "1.0.3");
+
+  const mod = await import("../../app/native-extensions/nora-story-ledger/index.js");
+  assert.equal(mod.MAX_DIGEST_FLOORS, 5000);
+  assert.equal(typeof mod.buildBrowserFloorRoles, "function");
+
+  // 5a. buildBrowserFloorRoles + WeakMap digest cache (O(1) reuse + in-place mutation invalidation)
+  const sampleChat = [
+    { is_user: false, is_system: false, name: "琳琅", mes: "开场" },
+    { is_user: true, is_system: false, name: "主角", mes: "问句" },
+    { is_user: false, is_system: true, name: "系统", mes: "提示" },
+  ];
+  assert.equal(mod.buildBrowserFloorRoles(sampleChat), "AUS");
+
+  const origCrypto = Object.getOwnPropertyDescriptor(globalThis, "crypto");
+  let subtleDigestCalls = 0;
+  const realSubtle = globalThis.crypto.subtle;
+  Object.defineProperty(globalThis, "crypto", {
+    configurable: true,
+    value: {
+      subtle: {
+        digest: async (alg, data) => {
+          subtleDigestCalls += 1;
+          return realSubtle.digest(alg, data);
+        },
+      },
+    },
+  });
+  try {
+    const d1 = await mod.computeBrowserFloorDigests(sampleChat);
+    assert.equal(subtleDigestCalls, 3);
+    const d2 = await mod.computeBrowserFloorDigests(sampleChat);
+    assert.equal(subtleDigestCalls, 3, "WeakMap must cache unchanged floor objects with 0 recomputation");
+    assert.deepEqual(d2, d1);
+    sampleChat[1].mes = "修改后的问句";
+    const d3 = await mod.computeBrowserFloorDigests(sampleChat);
+    assert.equal(subtleDigestCalls, 4, "Mutating floor.mes in-place must recompute only the changed floor");
+    assert.notEqual(d3[1], d1[1]);
+    assert.equal(d3[0], d1[0]);
+  } finally {
+    if (origCrypto) Object.defineProperty(globalThis, "crypto", origCrypto);
+  }
+
+  // 5b. Regenerate does NOT slice last player floor; Swipe DOES slice old AI floor; both send floorRoles + readOnly:true
+  const chatForRegen = makeConversation(6).slice(0, -1); // 12 floors, ending on player turn (ST already popped old AI reply)
+  const capturedPayloads = [];
+  const regenInterceptor = mod.createLedgerInterceptor({
+    getContext: () => ({
+      characterId: 0,
+      characters: [{ avatar: "linlang.png", name: "琳琅" }],
+      groupId: null,
+      chat: chatForRegen,
+      getCurrentChatId: () => "regen-chat",
+      setExtensionPrompt: () => {},
+    }),
+    fetchImpl: async (_url, init) => {
+      capturedPayloads.push(JSON.parse(init.body));
+      return { ok: true, json: async () => ({ ok: true, apply: false }) };
+    },
+  });
+  await regenInterceptor(chatForRegen.map((m) => ({ ...m })), 32000, () => {}, "regenerate", false);
+  assert.equal(capturedPayloads.length, 1);
+  assert.equal(capturedPayloads[0].readOnly, true);
+  assert.equal(capturedPayloads[0].floorDigests.length, chatForRegen.length, "regenerate must keep full floorDigests without slicing last player floor");
+  assert.equal(capturedPayloads[0].floorRoles.length, chatForRegen.length, "regenerate must keep full floorRoles");
+
+  const chatForSwipe = makeConversation(6); // 13 floors, ending on old AI reply
+  const swipeInterceptor = mod.createLedgerInterceptor({
+    getContext: () => ({
+      characterId: 0,
+      characters: [{ avatar: "linlang.png", name: "琳琅" }],
+      groupId: null,
+      chat: chatForSwipe,
+      getCurrentChatId: () => "swipe-chat",
+      setExtensionPrompt: () => {},
+    }),
+    fetchImpl: async (_url, init) => {
+      capturedPayloads.push(JSON.parse(init.body));
+      return { ok: true, json: async () => ({ ok: true, apply: false }) };
+    },
+  });
+  await swipeInterceptor(chatForSwipe.slice(0, -1).map((m) => ({ ...m })), 32000, () => {}, "swipe", false);
+  assert.equal(capturedPayloads.length, 2);
+  assert.equal(capturedPayloads[1].readOnly, true);
+  assert.equal(capturedPayloads[1].floorDigests.length, chatForSwipe.length - 1, "swipe must exclude old AI tail floor");
+  assert.equal(capturedPayloads[1].floorRoles.length, chatForSwipe.length - 1, "swipe must exclude old AI tail role");
+
+  // 5c. WORLDINFO_ENTRIES_LOADED zero-intrusion deferred trim preserves full coreChat.length for WorldInfoTimedEffects & survives Advanced Preset { ...e } spread
+  const rawWiChat = makeConversation(10); // 21 floors (0..20)
+  const coreWiChat = rawWiChat.map((m) => m); // intentional shared refs to verify ctx.chat is NEVER mutated!
+  const listeners = new Map();
+  const promptCalls = [];
+  const wiEventSource = {
+    on: (ev, fn) => {
+      const list = listeners.get(ev) || [];
+      list.push(fn);
+      listeners.set(ev, list);
+    },
+  };
+  const wiCtx = {
+    characterId: 0,
+    characters: [{ avatar: "linlang.png", name: "琳琅", data: { extensions: { world: "JianghuLore" } } }],
+    groupId: null,
+    chat: rawWiChat,
+    chatMetadata: { timedWorldInfo: { sticky: { "JianghuLore.1": { start: 1, end: 10 } } } },
+    getCurrentChatId: () => "wi-chat",
+    event_types: {
+      CHAT_CHANGED: "chat_id_changed",
+      GENERATION_STOPPED: "generation_stopped",
+      GENERATION_ENDED: "generation_ended",
+      WORLDINFO_ENTRIES_LOADED: "worldinfo_entries_loaded",
+    },
+    eventSource: wiEventSource,
+    setExtensionPrompt: (key, value, pos, depth) => promptCalls.push({ key, value, pos, depth }),
+  };
+
+  mod.registerLedgerEvents({ getContext: () => wiCtx, fetchImpl: async () => ({ ok: true, json: async () => ({ ok: true }) }) });
+  const wiInterceptor = mod.createLedgerInterceptor({
+    getContext: () => wiCtx,
+    fetchImpl: async () => ({
+      ok: true,
+      json: async () => ({
+        ok: true,
+        apply: true,
+        coveredEndFloor: 10,
+        keepRecentTurns: 4,
+        promptBlock: "<nora_story_memory>前文摘要</nora_story_memory>",
+      }),
+    }),
+  });
+
+  await wiInterceptor(coreWiChat, 32000, () => {}, "normal", false);
+
+  // Immediately after interceptor: coreChat.length is STILL full 21 so ST script.js:4828 feeds full chatForWI to WorldInfoTimedEffects!
+  assert.equal(coreWiChat.length, 21, "With active worldbook + WORLDINFO_ENTRIES_LOADED, coreChat must keep full length before WI scan");
+  // ctx.chat objects MUST remain completely untouched (zero Symbol leaked onto ctx.chat)
+  for (const origMsg of rawWiChat) {
+    assert.equal(Object.getOwnPropertySymbols(origMsg).length, 0, "ctx.chat objects must NEVER be mutated with Symbol marker");
+  }
+  // Marked coreChat elements carry private Symbol("nora_ledger_trim")
+  assert.ok(Object.getOwnPropertySymbols(coreWiChat[1]).some((s) => s.description === "nora_ledger_trim"));
+
+  // Simulate Advanced Preset (loading_order: 100) spreading every element via { ...e }
+  for (let i = 0; i < coreWiChat.length; i += 1) {
+    coreWiChat[i] = { ...coreWiChat[i] };
+  }
+  // Symbol marker MUST survive { ...e } spread
+  assert.ok(Object.getOwnPropertySymbols(coreWiChat[1]).some((s) => s.description === "nora_ledger_trim"));
+
+  // Now ST emits WORLDINFO_ENTRIES_LOADED right after constructing chatForWI
+  for (const fn of listeners.get("worldinfo_entries_loaded") || []) {
+    await fn({ globalLore: [], characterLore: [], chatLore: [], personaLore: [] });
+  }
+
+  // Floors 1..10 (10 floors) removed in-place; floor 0 + floors 11..20 (11 floors) remain!
+  assert.equal(coreWiChat.length, 11, "WORLDINFO_ENTRIES_LOADED callback must splice marked floors in-place");
+  assert.deepEqual(coreWiChat[0], rawWiChat[0], "Floor 0 greeting must remain intact");
+  const lastPrompt = promptCalls.at(-1);
+  assert.equal(lastPrompt.key, "nora_story_ledger");
+  assert.equal(lastPrompt.value, "<nora_story_memory>前文摘要</nora_story_memory>");
+  assert.equal(lastPrompt.depth, 10, "setExtensionPrompt depth must equal kept tail length (10)");
 });

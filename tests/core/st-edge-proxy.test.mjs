@@ -4141,6 +4141,39 @@ test("US-003 st-edge-proxy forwards floorDigests + reconcileOnly on /__nora_edge
     assert.equal(recordedContextArgs.length, 1);
     assert.equal(recordedContextArgs[0].readOnly, true);
     assert.deepEqual(recordedContextArgs[0].floorDigests, ["aaa", "bbb"]);
+
+    // 3. /context and /notify accept >64KB (up to 512KB) with floorRoles forwarded, reject >512KB with 413, while /config stays 64KB
+    const manyDigests = Array.from({ length: 2000 }, (_, i) => String(i).padStart(64, "a"));
+    const manyRoles = "A" + "UA".repeat(999) + "U";
+    const bigCtxRes = await postLedger("/__nora_edge/ledger/context", {
+      characterId: "linlang.png",
+      chatId: "chat-2000",
+      floorDigests: manyDigests,
+      floorRoles: manyRoles,
+    });
+    assert.equal(bigCtxRes.status, 200, "context route must allow >64KB up to 512KB");
+    assert.equal(recordedContextArgs.at(-1).floorRoles, manyRoles);
+    assert.equal(recordedContextArgs.at(-1).floorDigests.length, 2000);
+
+    const bigNotifyRes = await postLedger("/__nora_edge/ledger/notify", {
+      characterId: "linlang.png",
+      chatId: "chat-2000",
+      floorDigests: manyDigests,
+      reconcileOnly: true,
+    });
+    assert.equal(bigNotifyRes.status, 200, "notify route must allow >64KB up to 512KB");
+
+    const tooBigCtxRes = await postLedger("/__nora_edge/ledger/context", {
+      characterId: "linlang.png",
+      chatId: "chat-huge",
+      pad: "x".repeat(520 * 1024),
+    });
+    assert.equal(tooBigCtxRes.status, 413, "context route must reject >512KB with 413");
+
+    const tooBigCfgRes = await postLedger("/__nora_edge/ledger/config", {
+      pad: "x".repeat(70 * 1024),
+    });
+    assert.equal(tooBigCfgRes.status, 413, "config route must stay capped at 64KB");
   } finally {
     if (edgeServer) await new Promise((r) => edgeServer.close(r));
     if (upstream) await new Promise((r) => upstream.close(r));

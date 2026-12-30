@@ -12,6 +12,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
+import { StringDecoder } from "node:string_decoder";
 
 export const LEDGER_DIR_NAME = "nora-ledger";
 export const LEDGER_CONFIG_SCHEMA = "nora-story-ledger-config/1";
@@ -19,9 +20,10 @@ export const LEDGER_CHAT_SCHEMA = "nora-story-ledger-chat/1";
 export const LEDGER_SECRETS_SCHEMA = "nora-story-ledger-secrets/1";
 
 const MAX_CHAT_CACHE_ENTRIES = 64;
-const MAX_CHAT_JSONL_CACHE_ENTRIES = 16;
+const MAX_CHAT_FLOOR_ROLES_CACHE_ENTRIES = 32;
+const SYNC_JSONL_CHUNK_BYTES = 64 * 1024;
 const MAX_CHAT_JSONL_BYTES = 256 * 1024 * 1024;
-const chatJsonlStreamCache = new Map();
+const chatFloorRolesCache = new Map();
 
 export const DEFAULT_LEDGER_CONFIG = Object.freeze({
   schema: LEDGER_CONFIG_SCHEMA,
@@ -270,29 +272,55 @@ export function inferStateRoot({ stateRoot = null, configPath = null, dataRoot =
   return null;
 }
 
-function getCachedStChatJsonl(realFile, stat) {
-  const cached = chatJsonlStreamCache.get(realFile);
+function getCachedChatFloorRoles(realFile, stat) {
+  const cached = chatFloorRolesCache.get(realFile);
   if (!cached || cached.mtimeNs !== stat.mtimeNs || cached.size !== stat.size) {
     return null;
   }
-  chatJsonlStreamCache.delete(realFile);
-  chatJsonlStreamCache.set(realFile, cached);
-  return cached.messages.slice();
+  chatFloorRolesCache.delete(realFile);
+  chatFloorRolesCache.set(realFile, cached);
+  return cached.roles;
 }
 
-function setCachedStChatJsonl(realFile, stat, messages) {
-  if (chatJsonlStreamCache.has(realFile)) {
-    chatJsonlStreamCache.delete(realFile);
+function setCachedChatFloorRoles(realFile, stat, roles) {
+  if (chatFloorRolesCache.has(realFile)) {
+    chatFloorRolesCache.delete(realFile);
   }
-  chatJsonlStreamCache.set(realFile, {
+  chatFloorRolesCache.set(realFile, {
     mtimeNs: stat.mtimeNs,
     size: stat.size,
-    messages: Array.isArray(messages) ? messages.slice() : [],
+    roles,
   });
-  while (chatJsonlStreamCache.size > MAX_CHAT_JSONL_CACHE_ENTRIES) {
-    const oldest = chatJsonlStreamCache.keys().next().value;
+  while (chatFloorRolesCache.size > MAX_CHAT_FLOOR_ROLES_CACHE_ENTRIES) {
+    const oldest = chatFloorRolesCache.keys().next().value;
     if (oldest === undefined) break;
-    chatJsonlStreamCache.delete(oldest);
+    chatFloorRolesCache.delete(oldest);
+  }
+}
+
+function forEachJsonlLineSync(realFile, onLine) {
+  const fd = fs.openSync(realFile, "r");
+  const buf = Buffer.allocUnsafe(SYNC_JSONL_CHUNK_BYTES);
+  const decoder = new StringDecoder("utf8");
+  let leftover = "";
+  try {
+    while (true) {
+      const bytesRead = fs.readSync(fd, buf, 0, SYNC_JSONL_CHUNK_BYTES, null);
+      if (bytesRead <= 0) break;
+      const chunk = leftover + decoder.write(buf.subarray(0, bytesRead));
+      let start = 0;
+      let nlIdx = chunk.indexOf("\n", start);
+      while (nlIdx >= 0) {
+        onLine(chunk.slice(start, nlIdx));
+        start = nlIdx + 1;
+        nlIdx = chunk.indexOf("\n", start);
+      }
+      leftover = start < chunk.length ? chunk.slice(start) : "";
+    }
+    const tail = leftover + decoder.end();
+    if (tail) onLine(tail);
+  } finally {
+    fs.closeSync(fd);
   }
 }
 
@@ -351,10 +379,7 @@ function projectChatFloor(parsed) {
 export async function readStChatJsonlStreamReadOnly(dataRoot, characterId, chatId) {
   const resolved = resolveSafeStChatJsonlFile(dataRoot, characterId, chatId);
   if (!resolved) return null;
-  const { realFile, stat } = resolved;
-
-  const cached = getCachedStChatJsonl(realFile, stat);
-  if (cached) return cached;
+  const { realFile } = resolved;
 
   const stream = fs.createReadStream(realFile, { encoding: "utf8" });
   const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
@@ -379,25 +404,19 @@ export async function readStChatJsonlStreamReadOnly(dataRoot, characterId, chatI
     stream.destroy();
   }
 
-  setCachedStChatJsonl(realFile, stat, messages);
   return messages;
 }
 
 export function readStChatJsonlReadOnly(dataRoot, characterId, chatId) {
   const resolved = resolveSafeStChatJsonlFile(dataRoot, characterId, chatId);
   if (!resolved) return null;
-  const { realFile, stat } = resolved;
-
-  const cached = getCachedStChatJsonl(realFile, stat);
-  if (cached) return cached;
+  const { realFile } = resolved;
 
   try {
-    const raw = fs.readFileSync(realFile, "utf8");
-    const lines = raw.split(/\r?\n/);
     const messages = [];
-    for (const line of lines) {
+    forEachJsonlLineSync(realFile, (line) => {
       const trimmed = line.trim();
-      if (!trimmed) continue;
+      if (!trimmed) return;
       try {
         const parsed = JSON.parse(trimmed);
         if (isRecord(parsed) && typeof parsed.mes === "string") {
@@ -406,9 +425,41 @@ export function readStChatJsonlReadOnly(dataRoot, characterId, chatId) {
       } catch {
         // ignore malformed line
       }
-    }
-    setCachedStChatJsonl(realFile, stat, messages);
+    });
     return messages;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Lightweight synchronous reader returning a compact role string (`"A"`, `"U"`, `"S"` per floor),
+ * cached by `(mtimeNs, size)` up to 32 entries with zero `mes` prose retained in RAM.
+ */
+export function readStChatFloorRolesSync(dataRoot, characterId, chatId) {
+  const resolved = resolveSafeStChatJsonlFile(dataRoot, characterId, chatId);
+  if (!resolved) return null;
+  const { realFile, stat } = resolved;
+
+  const cached = getCachedChatFloorRoles(realFile, stat);
+  if (cached !== null) return cached;
+
+  try {
+    let roles = "";
+    forEachJsonlLineSync(realFile, (line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return;
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (isRecord(parsed) && typeof parsed.mes === "string") {
+          roles += parsed.is_system ? "S" : (parsed.is_user ? "U" : "A");
+        }
+      } catch {
+        // ignore malformed line
+      }
+    });
+    setCachedChatFloorRoles(realFile, stat, roles);
+    return roles;
   } catch {
     return null;
   }
