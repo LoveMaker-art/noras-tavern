@@ -31,6 +31,7 @@ export {
 } from "./forest.mjs";
 export {
   CHAT_COMPLETION_SOURCE_CONFIG,
+  compute429BackoffDelayMs,
   extractJsonFromModelResponse,
   extractStreamDeltaText,
   extractStructuredFromModelResponse,
@@ -40,6 +41,7 @@ export {
   isContentFilteredError,
   isRefusalProse,
   isTruncatedFinishReason,
+  parseRetryAfterMs,
   resolveModelTarget,
   upgradeClawlingHttpUrl,
 } from "./model-router.mjs";

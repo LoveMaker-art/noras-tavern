@@ -3113,6 +3113,24 @@ export function createEdgeProxyServer({
         sendLedgerJson(res, 200, result);
         return;
       }
+      if (action === "catchup") {
+        const result = await resolvedLedgerEngine.catchup({
+          characterId: body.characterId,
+          chatId: body.chatId,
+          chat: Array.isArray(body.chat) ? body.chat : null,
+        });
+        sendLedgerJson(res, 200, result);
+        return;
+      }
+      if (action === "skip-history") {
+        const result = await resolvedLedgerEngine.skipHistory({
+          characterId: body.characterId,
+          chatId: body.chatId,
+          chat: Array.isArray(body.chat) ? body.chat : null,
+        });
+        sendLedgerJson(res, 200, result);
+        return;
+      }
       if (action === "config") {
         const result = resolvedLedgerEngine.updateConfig(body);
         sendLedgerJson(res, 200, result);

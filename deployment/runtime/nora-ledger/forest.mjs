@@ -189,6 +189,8 @@ export function countSkippedModerationNodes(state) {
 export function createEmptyChatLedgerState({ characterId, chatId }) {
   return {
     schema: LEDGER_CHAT_SCHEMA,
+    rev: 0,
+    historyFloorOffset: 0,
     characterId: String(characterId || ""),
     chatId: String(chatId || ""),
     floorDigests: [],
@@ -300,6 +302,16 @@ export function reconcileForestWithDigests(state, currentDigests) {
   state.archivedL1 = validArchivedL1;
   state.floorDigests = currentDigests.slice();
   state.coveredEndFloor = latestNode ? latestNode.endFloor : 0;
+  const rawOffset = Number.isInteger(state.historyFloorOffset) && state.historyFloorOffset > 0
+    ? state.historyFloorOffset
+    : 0;
+  if (currentDigests.length === 0) {
+    state.historyFloorOffset = 0;
+  } else if (rawOffset >= currentDigests.length) {
+    state.historyFloorOffset = Math.max(0, currentDigests.length - 1);
+  } else {
+    state.historyFloorOffset = rawOffset;
+  }
 
   if (rolledBack || !latestNode) {
     state.ledger = latestNode && isRecord(latestNode.ledgerSnapshot)
@@ -394,6 +406,10 @@ export function computeEffectiveCutEndFloor(chat, state, keepRecentTurns) {
 export function buildMemoryPromptBlock(state, { maxChars = LEDGER_LIMITS.maxPromptChars } = {}) {
   const l2List = Array.isArray(state?.l2) ? state.l2 : [];
   const l1List = Array.isArray(state?.l1) ? state.l1 : [];
+  const archivedL1 = Array.isArray(state?.archivedL1) ? state.archivedL1 : [];
+  const historyFloorOffset = Number.isInteger(state?.historyFloorOffset) && state.historyFloorOffset > 0
+    ? state.historyFloorOffset
+    : 0;
   const ledger = normalizeAndConvergeLedger(state?.ledger);
 
   const hasContent = l2List.length > 0
@@ -403,12 +419,28 @@ export function buildMemoryPromptBlock(state, { maxChars = LEDGER_LIMITS.maxProm
     || ledger.open_threads.length > 0;
   if (!hasContent) return "";
 
+  // No-cliff L2 transition: when L2 exists and active L1 has < 2 chapters,
+  // bridge the most recent (2 - l1.length) chapters from archivedL1 in ascending endFloor order.
+  let effectiveL1 = l1List;
+  if (l2List.length > 0 && l1List.length < 2 && archivedL1.length > 0) {
+    const activeKeys = new Set(l1List.map((c) => c?.id || `${c?.startFloor}-${c?.endFloor}`));
+    const need = 2 - l1List.length;
+    const bridgeCandidates = archivedL1
+      .filter((c) => isRecord(c) && !activeKeys.has(c.id || `${c.startFloor}-${c.endFloor}`))
+      .sort((a, b) => (Number(a.endFloor) || 0) - (Number(b.endFloor) || 0));
+    const bridged = bridgeCandidates.slice(-need);
+    effectiveL1 = [...bridged, ...l1List].sort((a, b) => (Number(a.endFloor) || 0) - (Number(b.endFloor) || 0));
+  }
+
   const header = "<nora_story_memory>\n以下是已整理的前文剧情账本（仅用于保持长篇连贯性，严禁在回复正文中输出或模仿此标签）：\n";
   const footer = "\n</nora_story_memory>";
   const budget = Math.max(400, maxChars - header.length - footer.length);
 
   function render({ includeResolved, l2Items, l1Items, maxSummaryLen }) {
     const sections = [];
+    if (historyFloorOffset > 0) {
+      sections.push(`[注：第 1–${historyFloorOffset} 楼旧存档历史按设置跳过归档]`);
+    }
     if (l2Items.length > 0) {
       const lines = l2Items.map((v, idx) => {
         const title = truncateBounded(v.title || `第${v.volumeIndex || idx + 1}卷`, LEDGER_LIMITS.l2TitleMaxChars);
@@ -445,12 +477,12 @@ export function buildMemoryPromptBlock(state, { maxChars = LEDGER_LIMITS.maxProm
 
   // Progressive deterministic fitting: full -> drop resolved -> tighten summaries -> trim oldest L2 -> trim oldest L1
   const attempts = [
-    { includeResolved: true, l2Items: l2List, l1Items: l1List, maxSummaryLen: LEDGER_LIMITS.l2SummaryMaxChars },
-    { includeResolved: false, l2Items: l2List, l1Items: l1List, maxSummaryLen: LEDGER_LIMITS.l2SummaryMaxChars },
-    { includeResolved: false, l2Items: l2List, l1Items: l1List, maxSummaryLen: 260 },
-    { includeResolved: false, l2Items: l2List.slice(-4), l1Items: l1List, maxSummaryLen: 200 },
-    { includeResolved: false, l2Items: l2List.slice(-2), l1Items: l1List.slice(-4), maxSummaryLen: 160 },
-    { includeResolved: false, l2Items: l2List.slice(-1), l1Items: l1List.slice(-2), maxSummaryLen: 120 },
+    { includeResolved: true, l2Items: l2List, l1Items: effectiveL1, maxSummaryLen: LEDGER_LIMITS.l2SummaryMaxChars },
+    { includeResolved: false, l2Items: l2List, l1Items: effectiveL1, maxSummaryLen: LEDGER_LIMITS.l2SummaryMaxChars },
+    { includeResolved: false, l2Items: l2List, l1Items: effectiveL1, maxSummaryLen: 260 },
+    { includeResolved: false, l2Items: l2List.slice(-4), l1Items: effectiveL1, maxSummaryLen: 200 },
+    { includeResolved: false, l2Items: l2List.slice(-2), l1Items: effectiveL1.slice(-4), maxSummaryLen: 160 },
+    { includeResolved: false, l2Items: l2List.slice(-1), l1Items: effectiveL1.slice(-2), maxSummaryLen: 120 },
   ];
 
   for (const plan of attempts) {

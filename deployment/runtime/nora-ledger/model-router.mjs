@@ -17,6 +17,9 @@ import path from "node:path";
 import { redactSensitiveText } from "./store.mjs";
 
 export const DEFAULT_LLM_TIMEOUT_MS = 120_000;
+export const DEFAULT_429_RETRY_BASE_DELAY_MS = 1500;
+export const MAX_429_RETRY_DELAY_MS = 15_000;
+export const MAX_429_RETRIES = 2;
 export const MIN_LEDGER_MAX_TOKENS = 8192;
 export const MAX_LEDGER_MAX_TOKENS = 32768;
 export const FALLBACK_LEDGER_MAX_TOKENS = 4096;
@@ -889,9 +892,80 @@ async function getStCsrfSession(stBaseUrl, { fetchImpl, signal, csrfCache, force
 
 const AUTH_OR_QUOTA_RE = /(?:invalid_api_key|authentication_error|insufficient_quota|account_deactivated|billing_hard_limit|permission_denied|Arrearage)/i;
 
-const CONTENT_FILTER_TEXT_RE = /(?:content_filter|content_policy_violation|data_inspection_failed|inappropriate_content|PROHIBITED_CONTENT|\bSAFETY\b|BLOCKLIST|\bSPII\b|IMAGE_SAFETY|sensitive_words|input_moderation|output_moderation|risk_control|"code"\s*:\s*"?1301"?|内容安全|敏感词|违规内容)/i;
+const CONTENT_FILTER_TEXT_CI_RE = /(?:content_filter|content_policy_violation|data_inspection_failed|inappropriate_content|PROHIBITED_CONTENT|BLOCKLIST|\bSPII\b|IMAGE_SAFETY|safety_settings|safety_ratings|safety\s+policy|sensitive_words|input_moderation|output_moderation|risk_control|"code"\s*:\s*"?1301"?|内容安全|敏感词|违规内容)/i;
+const CONTENT_FILTER_TEXT_CS_RE = /\bSAFETY\b/;
 
 const CONTENT_FILTER_REASON_RE = /^(?:content_filter|content_policy_violation|data_inspection_failed|inappropriate_content|PROHIBITED_CONTENT|SAFETY|BLOCKLIST|SPII|IMAGE_SAFETY|sensitive_words|input_moderation|output_moderation|risk_control)$/i;
+
+function matchesContentFilterText(text) {
+  const s = String(text || "");
+  if (!s) return false;
+  return CONTENT_FILTER_TEXT_CI_RE.test(s) || CONTENT_FILTER_TEXT_CS_RE.test(s);
+}
+
+export function parseRetryAfterMs(headerValue, nowMs = Date.now()) {
+  if (headerValue === null || headerValue === undefined) return null;
+  const trimmed = String(headerValue).trim();
+  if (!trimmed) return null;
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const secs = Number(trimmed);
+    if (!Number.isFinite(secs)) return null;
+    return Math.max(0, Math.min(MAX_429_RETRY_DELAY_MS, Math.round(secs * 1000)));
+  }
+  const parsedMs = Date.parse(trimmed);
+  if (!Number.isFinite(parsedMs)) return null;
+  return Math.max(0, Math.min(MAX_429_RETRY_DELAY_MS, parsedMs - nowMs));
+}
+
+export function compute429BackoffDelayMs(
+  attempt,
+  {
+    retryAfterHeader = null,
+    baseDelayMs = DEFAULT_429_RETRY_BASE_DELAY_MS,
+    nowMs = Date.now(),
+    random = Math.random,
+  } = {},
+) {
+  const retryAfter = parseRetryAfterMs(retryAfterHeader, nowMs);
+  if (retryAfter !== null) {
+    return retryAfter;
+  }
+  const safeBase = Number.isFinite(Number(baseDelayMs)) && Number(baseDelayMs) > 0
+    ? Number(baseDelayMs)
+    : 0;
+  if (safeBase <= 0) return 0;
+  const safeAttempt = Math.max(0, Math.floor(Number(attempt) || 0));
+  const exp = safeBase * (2 ** safeAttempt);
+  const maxJitter = Math.max(1, Math.round(safeBase * 0.25));
+  const jitter = Math.floor(random() * maxJitter);
+  return Math.min(exp + jitter, MAX_429_RETRY_DELAY_MS);
+}
+
+function sleepWithAbort(delayMs, signal) {
+  if (signal?.aborted) {
+    return Promise.reject(signal.reason || Object.assign(new Error("Aborted"), { name: "AbortError" }));
+  }
+  if (!(delayMs > 0)) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(signal?.reason || Object.assign(new Error("Aborted"), { name: "AbortError" }));
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      if (signal) signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, delayMs);
+    if (typeof timer.unref === "function") timer.unref();
+    if (signal) {
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+  });
+}
 
 const REFUSAL_PROSE_PATTERNS = [
   /\bI(?:'m| am)\s+sorry\b/i,
@@ -927,23 +1001,23 @@ export function isContentFilteredError({
   const code = Number(status);
   const fr = String(finishReason || "").trim();
   const br = String(blockReason || "").trim();
-  if (fr && (CONTENT_FILTER_REASON_RE.test(fr) || CONTENT_FILTER_TEXT_RE.test(fr))) {
+  if (fr && (CONTENT_FILTER_REASON_RE.test(fr) || matchesContentFilterText(fr))) {
     return true;
   }
-  if (br && (CONTENT_FILTER_REASON_RE.test(br) || CONTENT_FILTER_TEXT_RE.test(br))) {
+  if (br && (CONTENT_FILTER_REASON_RE.test(br) || matchesContentFilterText(br))) {
     return true;
   }
   const errStr = typeof embeddedError === "string"
     ? embeddedError
     : (embeddedError ? JSON.stringify(embeddedError) : "");
-  if (errStr && CONTENT_FILTER_TEXT_RE.test(errStr)) {
+  if (errStr && matchesContentFilterText(errStr)) {
     return true;
   }
   const text = String(rawText || "");
   if (code === 451) {
     return true;
   }
-  if ((code === 400 || code === 422 || code === 200 || code === 0) && text && CONTENT_FILTER_TEXT_RE.test(text)) {
+  if ((code === 400 || code === 422 || code === 200 || code === 0) && text && matchesContentFilterText(text)) {
     return true;
   }
   return false;
@@ -1322,6 +1396,8 @@ export async function invokeModelJson({
   timeoutMs = DEFAULT_LLM_TIMEOUT_MS,
   stUpstreamUrl = null,
   csrfCache = null,
+  retryBaseDelayMs = DEFAULT_429_RETRY_BASE_DELAY_MS,
+  max429Retries = MAX_429_RETRIES,
 }) {
   const useStLoopback = Boolean(stUpstreamUrl) && (target.mode === "follow_main" || target.mode === "profile");
   const stBaseUrl = useStLoopback ? String(stUpstreamUrl).trim().replace(/\/+$/, "") : "";
@@ -1415,6 +1491,7 @@ export async function invokeModelJson({
     let attemptMaxTokens = initialMaxTokens;
     let didDowngrade400 = false;
     let didUpscaleTruncated = false;
+    let retries429 = 0;
 
     while (true) {
       const res = await executeAttempt(attemptMaxTokens, false);
@@ -1424,6 +1501,16 @@ export async function invokeModelJson({
         if (!didDowngrade400 && !didUpscaleTruncated && isMaxTokens400Error(res.status, rawErrBody, attemptMaxTokens)) {
           didDowngrade400 = true;
           attemptMaxTokens = FALLBACK_LEDGER_MAX_TOKENS;
+          continue;
+        }
+        if (res.status === 429 && !isAuthOrQuotaError(429, rawErrBody) && retries429 < max429Retries) {
+          const retryAfterHeader = typeof res.headers?.get === "function" ? res.headers.get("retry-after") : null;
+          const delayMs = compute429BackoffDelayMs(retries429, {
+            retryAfterHeader,
+            baseDelayMs: retryBaseDelayMs,
+          });
+          retries429 += 1;
+          await sleepWithAbort(delayMs, localController.signal);
           continue;
         }
         throw buildClassifiedHttpError(res.status, rawErrBody);

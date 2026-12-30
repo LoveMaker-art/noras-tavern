@@ -1832,12 +1832,12 @@ server.tool(
 
 server.tool(
   "st.ledger.manage",
-  "Manage Nora Story Ledger switches, model routing, status, or rebuild.",
+  "Manage Nora Story Ledger switches, model routing, catchup, or rebuild.",
   {
-    action: z.enum(["status", "set_enabled", "configure_model", "rebuild"]).describe("Operation: 'status' (read-only), 'set_enabled', 'configure_model', or 'rebuild'."),
+    action: z.enum(["status", "set_enabled", "configure_model", "rebuild", "catchup", "skip_history"]).describe("Operation: 'status' (read-only), 'set_enabled', 'configure_model', 'rebuild', 'catchup', or 'skip_history'."),
     enabled: z.boolean().optional().describe("Target enabled state for action='set_enabled' (global or per-character)."),
-    characterAvatar: z.string().min(1).max(200).optional().describe("Optional character avatar/name for per-card set_enabled or rebuild."),
-    chatFile: z.string().min(1).max(260).optional().describe("Optional chat filename for action='rebuild' (defaults to latest active chat)."),
+    characterAvatar: z.string().min(1).max(200).optional().describe("Optional character avatar/name for per-card set_enabled, catchup, skip_history, or rebuild."),
+    chatFile: z.string().min(1).max(260).optional().describe("Optional chat filename for catchup, skip_history, or rebuild (defaults to latest active chat)."),
     mode: z.enum(["follow_main", "profile", "custom"]).optional().describe("Background summarizer routing mode for action='configure_model'."),
     profileId: z.string().min(1).max(200).optional().describe("Saved ST Connection Manager profile ID for mode='profile'."),
     profileName: z.string().min(1).max(200).optional().describe("Saved ST Connection Manager profile name for mode='profile'."),
@@ -1849,6 +1849,7 @@ server.tool(
     keepRecentTurns: z.number().int().min(2).max(50).optional().describe("Turns kept verbatim at chat tail (default 10)."),
     chunkTurns: z.number().int().min(2).max(32).optional().describe("Turns per L1 chapter chunk (default 8)."),
     l2MergeChunks: z.number().int().min(2).max(24).optional().describe("L1 chapters merged into one L2 volume (default 6)."),
+    autoMaxChunksPerRun: z.number().int().min(1).max(16).optional().describe("Max L1 chunks auto-compressed per turn (default 2, range 1..16)."),
     confirm: z.boolean().optional(),
   },
   async (request) => textResult(await ledgerPlane.manageLedger(request)),

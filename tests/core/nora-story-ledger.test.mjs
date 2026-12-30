@@ -2995,3 +2995,641 @@ test("nora-story-ledger/index.js warnBox renders moderationPaused, auth_or_quota
   });
   assert.deepEqual(wNone, []);
 });
+
+// ---------------------------------------------------------------------------
+// Phase 1 (US-001): Global single-concurrency queue, Scheme A+ catchup,
+// skip_history, rev CAS, 429 Retry-After backoff, no-cliff L2 bridge, 2 review fixes
+// ---------------------------------------------------------------------------
+test("US-001 store.mjs hydrates autoMaxChunksPerRun (default 2, 1..16), rev & historyFloorOffset, and enforces expectedRev CAS", () => {
+  const tmp = makeTempDir("nora-ledger-us001-store-");
+  try {
+    const store = createLedgerStore({ stateRoot: tmp });
+
+    // Default config includes autoMaxChunksPerRun = 2
+    const cfg0 = store.readConfig();
+    assert.equal(cfg0.autoMaxChunksPerRun, 2);
+
+    // Old config.json missing autoMaxChunksPerRun hydrates to 2
+    fs.mkdirSync(path.join(tmp, "nora-ledger"), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmp, "nora-ledger", "config.json"),
+      JSON.stringify({ schema: "nora-story-ledger-config/1", enabled: true, keepRecentTurns: 10, chunkTurns: 8, l2MergeChunks: 6 }),
+    );
+    assert.equal(store.readConfig().autoMaxChunksPerRun, 2);
+
+    // Clamps out-of-range autoMaxChunksPerRun to [1, 16]
+    assert.equal(store.writeConfig({ autoMaxChunksPerRun: 0 }).autoMaxChunksPerRun, 1);
+    assert.equal(store.writeConfig({ autoMaxChunksPerRun: 99 }).autoMaxChunksPerRun, 16);
+    assert.equal(store.writeConfig({ autoMaxChunksPerRun: 3 }).autoMaxChunksPerRun, 3);
+
+    // Legacy <chat>.json without rev / historyFloorOffset hydrates to 0 / 0
+    const charDir = path.join(tmp, "nora-ledger", "linlang.png");
+    fs.mkdirSync(charDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(charDir, "legacy.json"),
+      JSON.stringify({ schema: "nora-story-ledger-chat/1", characterId: "linlang.png", chatId: "legacy", coveredEndFloor: 16, l1: [], l2: [] }),
+    );
+    const hydrated = store.readChatLedger("linlang.png", "legacy");
+    assert.equal(hydrated.rev, 0);
+    assert.equal(hydrated.historyFloorOffset, 0);
+
+    // Monotonic rev increments on writeChatLedger and rejects stale expectedRev with LEDGER_REV_CONFLICT
+    const w1 = store.writeChatLedger("linlang.png", "legacy", { ...hydrated, coveredEndFloor: 16 }, { expectedRev: 0 });
+    assert.equal(w1.rev, 1);
+    const w2 = store.writeChatLedger("linlang.png", "legacy", { ...w1, coveredEndFloor: 32 }, { expectedRev: 1 });
+    assert.equal(w2.rev, 2);
+
+    assert.throws(
+      () => store.writeChatLedger("linlang.png", "legacy", { ...w1, coveredEndFloor: 999 }, { expectedRev: 1 }),
+      (err) => err?.code === "LEDGER_REV_CONFLICT",
+    );
+    assert.equal(store.readChatLedger("linlang.png", "legacy").coveredEndFloor, 32);
+    assert.equal(store.readChatLedger("linlang.png", "legacy").rev, 2);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("US-001 core.mjs enforces global maxGlobalConcurrency=1 LIFO queue, catchup upgrade, foreground dequeue pause, and external rev CAS abort", async () => {
+  const tmp = makeTempDir("nora-ledger-us001-queue-");
+  try {
+    const { dataRoot, userRoot } = createFakeStTree(tmp);
+    fs.writeFileSync(
+      path.join(userRoot, "settings.json"),
+      JSON.stringify({
+        main_api: "openai",
+        oai_settings: { chat_completion_source: "custom", custom_url: "https://llm.example.test/v1", custom_model: "queue-model" },
+      }),
+    );
+    fs.writeFileSync(
+      path.join(userRoot, "secrets.json"),
+      JSON.stringify({ api_key_custom: [{ id: "k1", value: "sk-queue-key-0001", active: true }] }),
+      { mode: 0o600 },
+    );
+
+    let activeFg = 0;
+    let inFlightNow = 0;
+    let maxConcurrent = 0;
+    const callOrder = [];
+    const deferredCalls = [];
+
+    const waitUntil = async (pred, timeoutMs = 2000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (pred()) return;
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      throw new Error("Timed out waiting for condition");
+    };
+
+    const makeOkXml = (tag) => new Response(
+      JSON.stringify({
+        choices: [{
+          message: {
+            content: `<title>${tag}</title>\n<summary>${tag}摘要</summary>\n<scene_brief>${tag}场景</scene_brief>\n<facts>\n- ${tag}事实\n</facts>\n<open_threads></open_threads>\n<resolved_threads></resolved_threads>`,
+          },
+          finish_reason: "stop",
+        }],
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+
+    const engine = createStoryLedgerEngine({
+      stateRoot: tmp,
+      dataRoot,
+      cooldownMs: 0,
+      getActiveGenerationCount: () => activeFg,
+      fetchImpl: async (_url, init) => {
+        inFlightNow += 1;
+        maxConcurrent = Math.max(maxConcurrent, inFlightNow);
+        const body = JSON.parse(String(init.body || "{}"));
+        const userText = String(body.messages?.[1]?.content || "");
+        const tagMatch = userText.match(/\[(card-[A-Z])\]/);
+        const tag = tagMatch ? tagMatch[1] : "unknown";
+        callOrder.push(tag);
+        return await new Promise((resolve, reject) => {
+          const entry = { tag, signal: init.signal, resolve, reject };
+          deferredCalls.push(entry);
+          if (init.signal?.aborted) {
+            inFlightNow -= 1;
+            reject(Object.assign(new Error("Aborted"), { name: "AbortError" }));
+            return;
+          }
+          init.signal?.addEventListener("abort", () => {
+            inFlightNow -= 1;
+            reject(Object.assign(new Error("Aborted"), { name: "AbortError" }));
+          }, { once: true });
+        }).then((res) => {
+          inFlightNow -= 1;
+          return res;
+        });
+      },
+    });
+
+    const chatA = makeConversation(18, { prefixTag: "card-A" });
+    const chatB = makeConversation(34, { prefixTag: "card-B" }); // 3 eligible chunks (24 turns + 10 recent)
+    const chatC = makeConversation(18, { prefixTag: "card-C" });
+
+    // Enqueue A (starts immediately), then B (queued), then C (queued on top - LIFO!)
+    const rA = engine.notify({ characterId: "charA.png", chatId: "chat-a", chat: chatA });
+    assert.equal(rA.action, "started");
+    await waitUntil(() => deferredCalls.length === 1);
+
+    const rB = engine.notify({ characterId: "charB.png", chatId: "chat-b", chat: chatB });
+    assert.equal(rB.action, "queued");
+    assert.equal(engine.getState({ characterId: "charB.png", chatId: "chat-b" }).phase, "queued");
+
+    const rC = engine.notify({ characterId: "charC.png", chatId: "chat-c", chat: chatC });
+    assert.equal(rC.action, "queued");
+    assert.equal(maxConcurrent, 1, "global concurrency must remain strictly <= 1");
+
+    // Upgrade queued B to catchup (drainAll: true), then re-notify C so C stays LIFO top
+    const rBCatchup = engine.catchup({ characterId: "charB.png", chatId: "chat-b", chat: chatB });
+    assert.equal(rBCatchup.action, "queued");
+    engine.notify({ characterId: "charC.png", chatId: "chat-c", chat: chatC });
+
+    // Finish A -> C MUST start next (LIFO latest active priority!)
+    deferredCalls[0].resolve(makeOkXml("card-A-ch1"));
+    await waitUntil(() => deferredCalls.length === 2);
+    assert.equal(callOrder[1], "card-C", "LIFO queue must run latest active card-C before card-B");
+    assert.equal(maxConcurrent, 1);
+
+    // Finish C -> B starts next and drains ALL 3 chunks because it was upgraded to catchup (drainAll: true)!
+    deferredCalls[1].resolve(makeOkXml("card-C-ch1"));
+    await waitUntil(() => deferredCalls.length === 3);
+    assert.equal(callOrder[2], "card-B");
+    deferredCalls[2].resolve(makeOkXml("card-B-ch1"));
+    await waitUntil(() => deferredCalls.length === 4);
+    deferredCalls[3].resolve(makeOkXml("card-B-ch2"));
+    await waitUntil(() => deferredCalls.length === 5);
+    deferredCalls[4].resolve(makeOkXml("card-B-ch3"));
+    await waitUntil(() => !engine.getState({ characterId: "charB.png", chatId: "chat-b" }).inFlight);
+
+    assert.equal(maxConcurrent, 1, "global concurrency must never exceed 1 across all runs");
+    const stB = engine.getState({ characterId: "charB.png", chatId: "chat-b" });
+    assert.equal(stB.chatState.l1.length, 3, "upgraded catchup job must drain all 3 chapters");
+    assert.equal(stB.pendingCatchupChunks, 0);
+    assert.equal(stB.phase, "ready");
+
+    // Foreground preemption aborts active worker <1ms AND pauses queue dequeue while foreground is active
+    const chatD = makeConversation(18, { prefixTag: "card-D" });
+    const chatE = makeConversation(18, { prefixTag: "card-E" });
+    engine.notify({ characterId: "charD.png", chatId: "chat-d", chat: chatD });
+    await waitUntil(() => deferredCalls.length === 6);
+    engine.notify({ characterId: "charE.png", chatId: "chat-e", chat: chatE });
+
+    activeFg = 1;
+    const t0 = performance.now();
+    engine.preemptForForegroundGeneration();
+    assert.equal(deferredCalls[5].signal.aborted, true);
+    assert.ok(performance.now() - t0 < 5, "preempt must abort synchronously in <1ms");
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(deferredCalls.length, 6, "queued card-E must NOT dequeue while foreground generation is active");
+    activeFg = 0;
+    engine.shutdown();
+
+    // External st-mcp rev bump on disk aborts stale in-flight write (CAS protection)
+    const casCalls = [];
+    const casEngine = createStoryLedgerEngine({
+      stateRoot: tmp,
+      dataRoot,
+      cooldownMs: 0,
+      fetchImpl: async () => new Promise((resolve) => { casCalls.push(resolve); }),
+    });
+    const chatCas = makeConversation(18, { prefixTag: "card-CAS" });
+    // Seed initial disk file at rev 1
+    casEngine.store.writeChatLedger("charCas.png", "chat-cas", {
+      schema: "nora-story-ledger-chat/1",
+      characterId: "charCas.png",
+      chatId: "chat-cas",
+      floorDigests: computeFloorDigests(chatCas),
+      coveredEndFloor: 0,
+      historyFloorOffset: 0,
+      l1: [],
+      l2: [],
+      archivedL1: [],
+      ledger: { scene_brief: "初始", facts: [], open_threads: [], resolved_threads: [] },
+    });
+    const pCas = casEngine.compressChatNow({ characterId: "charCas.png", chatId: "chat-cas", chat: chatCas });
+    await waitUntil(() => casCalls.length === 1);
+
+    // Simulate external st-mcp bumping rev on disk while LLM call is in flight
+    const casPath = path.join(tmp, "nora-ledger", "charCas.png", "chat-cas.json");
+    const diskObj = JSON.parse(fs.readFileSync(casPath, "utf8"));
+    diskObj.rev = (diskObj.rev || 0) + 1;
+    diskObj.ledger.scene_brief = "EXTERNAL_MCP_RESET";
+    fs.writeFileSync(casPath, `${JSON.stringify(diskObj, null, 2)}\n`, { mode: 0o600 });
+
+    // Now the stale LLM call resolves — it MUST detect rev mismatch and abandon overwriting!
+    casCalls[0](makeOkXml("STALE_SHOULD_NOT_WRITE"));
+    const casRes = await pCas;
+    assert.equal(casRes.aborted, true);
+    const afterCas = casEngine.store.readChatLedger("charCas.png", "chat-cas");
+    assert.equal(afterCas.ledger.scene_brief, "EXTERNAL_MCP_RESET");
+    assert.equal(afterCas.l1.length, 0);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("US-001 Scheme A+ notify caps at 2 chunks/run, catchup drains all remaining into L2 with archivedL1 bridge, skipHistory skips old floors with 0 LLM, and edge proxy exposes /catchup & /skip-history", async () => {
+  const tmp = makeTempDir("nora-ledger-us001-schemeA-");
+  try {
+    const { stRoot, configPath, dataRoot, userRoot, stateRoot } = createFakeStTree(tmp);
+    fs.writeFileSync(
+      path.join(userRoot, "settings.json"),
+      JSON.stringify({
+        main_api: "openai",
+        oai_settings: { chat_completion_source: "custom", custom_url: "https://llm.example.test/v1", custom_model: "catchup-model" },
+      }),
+    );
+    fs.writeFileSync(
+      path.join(userRoot, "secrets.json"),
+      JSON.stringify({ api_key_custom: [{ id: "k1", value: "sk-catchup-key", active: true }] }),
+      { mode: 0o600 },
+    );
+
+    let llmCalls = 0;
+    const fakeFetch = async (_url, init) => {
+      llmCalls += 1;
+      const body = JSON.parse(String(init.body || "{}"));
+      const isL2 = String(body.messages?.[0]?.content || "").includes("L2");
+      const content = isL2
+        ? `<title>第一卷总纲</title>\n<summary>前六章完整卷章总纲内容。</summary>`
+        : `<title>第${llmCalls}章标题</title>\n<summary>第${llmCalls}章详细剧情梗概。</summary>\n<scene_brief>第${llmCalls}章场景</scene_brief>\n<facts>\n- 事实${llmCalls}\n</facts>\n<open_threads>\n- 伏笔${llmCalls}\n</open_threads>\n<resolved_threads></resolved_threads>`;
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content }, finish_reason: "stop" }] }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+
+    const waitUntil = async (pred, timeoutMs = 2000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (pred()) return;
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      throw new Error("Timed out waiting for condition");
+    };
+
+    const engine = createStoryLedgerEngine({
+      stateRoot,
+      dataRoot,
+      cooldownMs: 0,
+      fetchImpl: fakeFetch,
+    });
+
+    // 1. 60-turn (121-floor) old chat: notify compresses at most 2 chunks (coveredEndFloor=32) and reports pendingCatchupChunks=4
+    const chat60 = makeConversation(60, { prefixTag: "old60" });
+    const nRes = engine.notify({ characterId: "linlang.png", chatId: "old-60", chat: chat60 });
+    assert.equal(nRes.action, "started");
+    await waitUntil(() => !engine.getState({ characterId: "linlang.png", chatId: "old-60" }).inFlight);
+
+    assert.equal(llmCalls, 2, "notify must auto-compress at most autoMaxChunksPerRun=2 chapters");
+    const stAfterNotify = engine.getState({ characterId: "linlang.png", chatId: "old-60" });
+    assert.equal(stAfterNotify.chatState.coveredEndFloor, 32);
+    assert.equal(stAfterNotify.chatState.l1.length, 2);
+    assert.equal(stAfterNotify.pendingCatchupChunks, 4);
+    assert.equal(stAfterNotify.phase, "pending_catchup");
+    assert.equal(stAfterNotify.totalTurns, 60);
+    assert.equal(stAfterNotify.minTriggerTurns, 18);
+
+    // 2. catchup() preserves L1-1 & L1-2, serially drains remaining 4 chapters -> merges all 6 into L2-1!
+    const cRes = engine.catchup({ characterId: "linlang.png", chatId: "old-60", chat: chat60 });
+    assert.equal(cRes.action, "started");
+    await waitUntil(() => !engine.getState({ characterId: "linlang.png", chatId: "old-60" }).inFlight);
+
+    // 4 remaining L1 + 1 L2 rollover = 5 additional LLM calls (total 7)
+    assert.equal(llmCalls, 7);
+    const stAfterCatchup = engine.getState({ characterId: "linlang.png", chatId: "old-60" });
+    assert.equal(stAfterCatchup.chatState.l2.length, 1);
+    assert.equal(stAfterCatchup.chatState.l1.length, 0, "disk L1 archive contract remains intact");
+    assert.equal(stAfterCatchup.chatState.coveredEndFloor, 96);
+    assert.equal(stAfterCatchup.pendingCatchupChunks, 0);
+    assert.equal(stAfterCatchup.phase, "ready");
+
+    // 3. No-cliff L2 bridge: buildMemoryPromptBlock bridges last 2 chapters from archivedL1 in ascending endFloor order!
+    const ctxAfterL2 = engine.getContext({ characterId: "linlang.png", chatId: "old-60", chat: chat60 });
+    assert.equal(ctxAfterL2.apply, true);
+    assert.ok(ctxAfterL2.promptBlock.includes("[前情总纲]"));
+    assert.ok(ctxAfterL2.promptBlock.includes("[分章回顾]"), "L2 rollover must bridge recent 2 chapters from archivedL1");
+    assert.ok(ctxAfterL2.promptBlock.includes("章5·65-80楼"));
+    assert.ok(ctxAfterL2.promptBlock.includes("章6·81-96楼"));
+    assert.equal(ctxAfterL2.promptBlock.includes("章4·49-64楼"), false);
+    assert.ok(ctxAfterL2.promptBlock.indexOf("章5·65-80楼") < ctxAfterL2.promptBlock.indexOf("章6·81-96楼"));
+
+    // When active L1 has 1 chapter, bridges exactly 1 chapter (L1-6) + L1-7 in ascending order
+    const diskAfterL2 = engine.store.readChatLedger("linlang.png", "old-60");
+    const blockWith1Active = buildMemoryPromptBlock({
+      ...diskAfterL2,
+      l1: [{ id: "L1-7", status: "ok", chapterIndex: 7, startFloor: 97, endFloor: 112, title: "第7章标题", summary: "第7章梗概" }],
+    });
+    assert.equal(blockWith1Active.includes("章5·65-80楼"), false);
+    assert.ok(blockWith1Active.includes("章6·81-96楼"));
+    assert.ok(blockWith1Active.includes("章7·97-112楼"));
+    assert.ok(blockWith1Active.indexOf("章6·81-96楼") < blockWith1Active.indexOf("章7·97-112楼"));
+
+    // 4. skipHistory() on another 60-turn old chat: 0 LLM calls, records historyFloorOffset=100, does NOT blindly cut before new L1
+    const chatSkip60 = makeConversation(60, { prefixTag: "skip60" });
+    const callsBeforeSkip = llmCalls;
+    const skipRes = engine.skipHistory({ characterId: "linlang.png", chatId: "skip-60", chat: chatSkip60 });
+    assert.equal(skipRes.ok, true);
+    assert.equal(skipRes.historyFloorOffset, 100);
+    assert.equal(llmCalls, callsBeforeSkip, "skipHistory must make 0 LLM calls");
+
+    const ctxBeforeNewChunk = engine.getContext({ characterId: "linlang.png", chatId: "skip-60", chat: chatSkip60 });
+    assert.equal(ctxBeforeNewChunk.apply, false, "must NOT blindly cut history before any L1/L2 exists");
+    const stSkipped = engine.getState({ characterId: "linlang.png", chatId: "skip-60" });
+    assert.equal(stSkipped.historyFloorOffset, 100);
+    assert.equal(stSkipped.pendingCatchupChunks, 0);
+    assert.equal(stSkipped.phase, "ready");
+
+    // After 8 more turns (68 turns total): compresses ONLY floors 101..116, prompt block includes skip note!
+    const chatSkip68 = makeConversation(68, { prefixTag: "skip60" });
+    const res68 = await engine.compressChatNow({ characterId: "linlang.png", chatId: "skip-60", chat: chatSkip68 });
+    assert.equal(res68.compressedChunks, 1);
+    assert.equal(llmCalls, callsBeforeSkip + 1);
+    const st68 = engine.getState({ characterId: "linlang.png", chatId: "skip-60" });
+    assert.equal(st68.chatState.l1.length, 1);
+    assert.equal(st68.chatState.l1[0].startFloor, 101);
+    assert.equal(st68.chatState.l1[0].endFloor, 116);
+    const ctx68 = engine.getContext({ characterId: "linlang.png", chatId: "skip-60", chat: chatSkip68 });
+    assert.equal(ctx68.apply, true);
+    assert.equal(ctx68.coveredEndFloor, 116);
+    assert.ok(ctx68.promptBlock.includes("[注：第 1–100 楼旧存档历史按设置跳过归档]"));
+
+    // Explicit rebuild resets historyFloorOffset = 0
+    engine.rebuild({ characterId: "linlang.png", chatId: "skip-60", chat: chatSkip60 });
+    await waitUntil(() => !engine.getState({ characterId: "linlang.png", chatId: "skip-60" }).inFlight);
+    assert.equal(engine.getState({ characterId: "linlang.png", chatId: "skip-60" }).historyFloorOffset, 0);
+
+    // 5. Unorganized 65-floor (32-turn) old chat on disk (no <chat>.json yet!) reports phase='pending_catchup', NOT 'short_chat'
+    const chat32 = makeConversation(32, { prefixTag: "disk65" });
+    const chatDir = path.join(userRoot, "chats", "linlang");
+    fs.mkdirSync(chatDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(chatDir, "unorganized-65.jsonl"),
+      [JSON.stringify({ user_name: "主角", character_name: "琳琅" }), ...chat32.map((m) => JSON.stringify(m))].join("\n") + "\n",
+    );
+    const stUnorg = engine.getState({ characterId: "linlang.png", chatId: "unorganized-65" });
+    assert.equal(stUnorg.totalFloors, 65);
+    assert.equal(stUnorg.totalTurns, 32);
+    assert.equal(stUnorg.pendingCatchupChunks, 2);
+    assert.equal(stUnorg.phase, "pending_catchup");
+
+    // 6. st-edge-proxy mounts POST /__nora_edge/ledger/{catchup,skip-history} under !authEnabled & blocks under authEnabled
+    const upstream = http.createServer((_req, res) => { res.writeHead(200); res.end("ok"); });
+    await new Promise((r) => upstream.listen(0, "127.0.0.1", r));
+    const upPort = upstream.address().port;
+    const { server: edgeSrv } = createEdgeProxyServer({
+      stRoot,
+      upstreamPort: upPort,
+      configPath,
+      dataRoot,
+      stateRoot,
+      ledgerEngine: engine,
+    });
+    await new Promise((r) => edgeSrv.listen(0, "127.0.0.1", r));
+    const edgePort = edgeSrv.address().port;
+    try {
+      const skipHttp = await httpRequest({
+        port: edgePort,
+        method: "POST",
+        reqPath: "/__nora_edge/ledger/skip-history",
+        headers: { "Content-Type": "application/json", "X-Nora-Ledger": "1" },
+        body: JSON.stringify({ characterId: "linlang.png", chatId: "unorganized-65" }),
+      });
+      assert.equal(skipHttp.status, 200);
+      const skipJson = JSON.parse(skipHttp.body.toString("utf8"));
+      assert.equal(skipJson.ok, true);
+      assert.equal(skipJson.historyFloorOffset, 44);
+
+      const catchupHttp = await httpRequest({
+        port: edgePort,
+        method: "POST",
+        reqPath: "/__nora_edge/ledger/catchup",
+        headers: { "Content-Type": "application/json", "X-Nora-Ledger": "1" },
+        body: JSON.stringify({ characterId: "linlang.png", chatId: "unorganized-65" }),
+      });
+      assert.equal(catchupHttp.status, 200);
+      assert.equal(JSON.parse(catchupHttp.body.toString("utf8")).ok, true);
+    } finally {
+      edgeSrv.close();
+      upstream.close();
+    }
+
+    // authEnabled: true MUST reject /catchup and /skip-history with 403 no-store
+    const authConfigPath = path.join(tmp, "vanilla-st-runtime", "config-auth.yaml");
+    fs.writeFileSync(authConfigPath, "basicAuthMode: true\nenableUserAccounts: false\n");
+    const authUp = http.createServer((_req, res) => { res.writeHead(200); res.end("ok"); });
+    await new Promise((r) => authUp.listen(0, "127.0.0.1", r));
+    const { server: authSrv } = createEdgeProxyServer({
+      stRoot,
+      upstreamPort: authUp.address().port,
+      configPath: authConfigPath,
+      dataRoot,
+      stateRoot,
+      ledgerEngine: engine,
+    });
+    await new Promise((r) => authSrv.listen(0, "127.0.0.1", r));
+    try {
+      for (const ep of ["/__nora_edge/ledger/catchup", "/__nora_edge/ledger/skip-history"]) {
+        const res = await httpRequest({
+          port: authSrv.address().port,
+          method: "POST",
+          reqPath: ep,
+          headers: { "Content-Type": "application/json", "X-Nora-Ledger": "1" },
+          body: JSON.stringify({ characterId: "linlang.png", chatId: "unorganized-65" }),
+        });
+        assert.equal(res.status, 403, `${ep} must return 403 when authEnabled`);
+      }
+    } finally {
+      authSrv.close();
+      authUp.close();
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("US-001 model-router.mjs retries HTTP 429 with Retry-After/bounded backoff (max 2 retries), aborts in <1ms on signal, and tightens SAFETY matching", async () => {
+  const target = {
+    mode: "custom",
+    source: "custom",
+    protocol: "openai",
+    url: "https://llm.example.test/v1",
+    model: "rate-limited-model",
+    apiKey: "sk-429-test-key",
+    maxTokens: 8192,
+  };
+
+  const routerMod = await import("../../deployment/runtime/nora-ledger/model-router.mjs");
+  // Verify parseRetryAfterMs supports both numeric seconds & HTTP-date strings (clamped to <= 15000ms)
+  const fixedNow = Date.UTC(2026, 11, 30, 12, 0, 0);
+  assert.equal(routerMod.parseRetryAfterMs("2", fixedNow), 2000);
+  assert.equal(routerMod.parseRetryAfterMs("999", fixedNow), 15000);
+  assert.equal(routerMod.parseRetryAfterMs("Wed, 30 Dec 2026 12:00:05 GMT", fixedNow), 5000);
+
+  // 1. 429 with Retry-After & exponential backoff retries up to 2 times and succeeds on 3rd attempt (same channel/URL)
+  let attempts = 0;
+  const seenUrls = [];
+  const resOk = await invokeModelJson({
+    target,
+    systemPrompt: "sys",
+    userPrompt: "usr",
+    retryBaseDelayMs: 10,
+    fetchImpl: async (url) => {
+      attempts += 1;
+      seenUrls.push(url);
+      if (attempts === 1) {
+        return new Response(JSON.stringify({ error: { message: "rate limited" } }), {
+          status: 429,
+          headers: { "Content-Type": "application/json", "Retry-After": "0.01" },
+        });
+      }
+      if (attempts === 2) {
+        return new Response(JSON.stringify({ error: { message: "still rate limited" } }), {
+          status: 429,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: "<title>重试成功</title><summary>第3次成功</summary>" }, finish_reason: "stop" }] }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    },
+  });
+  assert.equal(attempts, 3);
+  assert.equal(resOk.data.title, "重试成功");
+  assert.deepEqual(new Set(seenUrls).size, 1, "429 retry must never switch provider/channel");
+
+  // 2. 3 consecutive 429s stop after max 2 retries (3 total attempts) with LEDGER_UPSTREAM_429
+  let attemptsFail = 0;
+  await assert.rejects(
+    invokeModelJson({
+      target,
+      systemPrompt: "sys",
+      userPrompt: "usr",
+      retryBaseDelayMs: 5,
+      fetchImpl: async () => {
+        attemptsFail += 1;
+        return new Response(JSON.stringify({ error: { message: "too many requests" } }), {
+          status: 429,
+          headers: { "Content-Type": "application/json" },
+        });
+      },
+    }),
+    (err) => err?.code === "LEDGER_UPSTREAM_429",
+  );
+  assert.equal(attemptsFail, 3, "must try initial + 2 retries = 3 attempts max");
+
+  // 3. Aborting signal during 429 Retry-After backoff interrupts immediately in <5ms
+  const ac = new AbortController();
+  let abortAttempts = 0;
+  const tStart = performance.now();
+  const abortPromise = invokeModelJson({
+    target,
+    systemPrompt: "sys",
+    userPrompt: "usr",
+    signal: ac.signal,
+    retryBaseDelayMs: 5000,
+    fetchImpl: async () => {
+      abortAttempts += 1;
+      setTimeout(() => ac.abort(Object.assign(new Error("Preempted"), { name: "AbortError" })), 15);
+      return new Response(JSON.stringify({ error: { message: "slow down" } }), {
+        status: 429,
+        headers: { "Content-Type": "application/json", "Retry-After": "10" },
+      });
+    },
+  });
+  await assert.rejects(abortPromise, (err) => err?.code === "LEDGER_PREEMPTED");
+  const elapsed = performance.now() - tStart;
+  assert.ok(elapsed < 200, `429 backoff must abort immediately on foreground signal, took ${elapsed}ms`);
+  assert.equal(abortAttempts, 1);
+
+  // 4. Review fix #2: lowercase ordinary English 'safety' must NOT misclassify as LEDGER_CONTENT_FILTERED
+  await assert.rejects(
+    invokeModelJson({
+      target,
+      systemPrompt: "sys",
+      userPrompt: "usr",
+      fetchImpl: async () => new Response(
+        JSON.stringify({ error: { message: "Invalid parameter: safety threshold out of range" } }),
+        { status: 400, headers: { "Content-Type": "application/json" } },
+      ),
+    }),
+    (err) => err?.code === "LEDGER_UPSTREAM_HTTP",
+  );
+  // While uppercase SAFETY enum and explicit safety_settings/safety_ratings/safety policy DO classify as LEDGER_CONTENT_FILTERED
+  for (const body of [
+    JSON.stringify({ error: { message: "Blocked by SAFETY filter" } }),
+    JSON.stringify({ error: { message: "Invalid safety_ratings response" } }),
+    JSON.stringify({ error: { message: "Request violated safety policy" } }),
+  ]) {
+    await assert.rejects(
+      invokeModelJson({
+        target,
+        systemPrompt: "sys",
+        userPrompt: "usr",
+        fetchImpl: async () => new Response(body, { status: 400, headers: { "Content-Type": "application/json" } }),
+      }),
+      (err) => err?.code === "LEDGER_CONTENT_FILTERED",
+    );
+  }
+});
+
+test("US-001 review fix #1: L2 rollover success preserves consecutiveModerationSkips streak", async () => {
+  const tmp = makeTempDir("nora-ledger-us001-l2streak-");
+  try {
+    const { dataRoot, userRoot } = createFakeStTree(tmp);
+    fs.writeFileSync(
+      path.join(userRoot, "settings.json"),
+      JSON.stringify({
+        main_api: "openai",
+        oai_settings: { chat_completion_source: "custom", custom_url: "https://gw.example.test/v1", custom_model: "strict-gw" },
+      }),
+    );
+    fs.writeFileSync(
+      path.join(userRoot, "secrets.json"),
+      JSON.stringify({ api_key_custom: [{ id: "k1", value: "sk-streak-key", active: true }] }),
+      { mode: 0o600 },
+    );
+
+    const engine = createStoryLedgerEngine({
+      stateRoot: tmp,
+      dataRoot,
+      cooldownMs: 0,
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(String(init.body || "{}"));
+        const isL2 = String(body.messages?.[0]?.content || "").includes("L2");
+        if (isL2) {
+          return new Response(
+            JSON.stringify({ choices: [{ message: { content: "<title>第一卷</title><summary>合并总纲</summary>" }, finish_reason: "stop" }] }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({ error: { code: "content_filter", message: "blocked" } }),
+          { status: 400, headers: { "Content-Type": "application/json" } },
+        );
+      },
+    });
+    engine.updateConfig({ l2MergeChunks: 2 });
+
+    // Run 1: 26 turns (2 chunks) -> both skipped_moderation (streak=2) -> triggers L2 rollover (succeeds!)
+    const chat26 = makeConversation(26, { prefixTag: "streak" });
+    await engine.compressChatNow({ characterId: "linlang.png", chatId: "streak-chat", chat: chat26 });
+    const stMid = engine.getState({ characterId: "linlang.png", chatId: "streak-chat" });
+    assert.equal(stMid.chatState.l2.length, 1);
+    assert.equal(stMid.chatState.modelMeta.consecutiveModerationSkips, 2, "L2 success must NOT reset consecutiveModerationSkips");
+
+    // Run 2: 34 turns (chunk 3 also skipped_moderation) -> streak hits 3 -> triggers moderationPaused!
+    const chat34 = makeConversation(34, { prefixTag: "streak" });
+    const res3 = await engine.compressChatNow({ characterId: "linlang.png", chatId: "streak-chat", chat: chat34 });
+    assert.equal(res3.paused, true);
+    assert.equal(res3.pauseReason, "moderation");
+    assert.equal(engine.getState({ characterId: "linlang.png", chatId: "streak-chat" }).phase, "paused");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
