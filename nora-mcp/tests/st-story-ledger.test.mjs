@@ -1706,3 +1706,191 @@ test('Rework R2: plugin-catalog.ts resolves cloud deployment fallback layouts (t
     if (origNoraHermes !== undefined) process.env.NORA_MCP_HERMES_HOME = origNoraHermes;
   }
 });
+
+test('v3.2.2 1-hop self-describing companionHint: buildLedgerCompanionHint branches & end-to-end st.play.snapshot / st.ledger.read on 65-floor old archive, slowMainModelHint, autoYielded, and no-character', async (t) => {
+  const ledgerPlane = await import('../dist/st/ledger-plane.js');
+  assert.equal(typeof ledgerPlane.buildLedgerCompanionHint, 'function', 'ledger-plane.ts must export buildLedgerCompanionHint');
+
+  // 1. Pure unit tests for buildLedgerCompanionHint
+  assert.equal(
+    ledgerPlane.buildLedgerCompanionHint({
+      enabled: false,
+      autoYielded: true,
+      pendingCatchupChunks: 3,
+      totalFloors: 65,
+      autoMaxChunksPerRun: 2,
+      slowMainModelHint: true,
+      memoryConflictDetail: '检测到在役记忆插件「NE-Memory」，诺拉剧情账本已自动避让暂停。',
+    }),
+    '检测到在役记忆插件「NE-Memory」，诺拉剧情账本已自动避让暂停。',
+    'autoYielded must take top priority and return memoryConflictDetail',
+  );
+  const autoYieldFallback = ledgerPlane.buildLedgerCompanionHint({
+    enabled: false,
+    autoYielded: true,
+    pendingCatchupChunks: 0,
+    totalFloors: 0,
+    autoMaxChunksPerRun: 2,
+    slowMainModelHint: false,
+    memoryConflictDetail: null,
+  });
+  assert.ok(typeof autoYieldFallback === 'string' && autoYieldFallback.includes('自动避让'), 'autoYielded without detail must return fallback explanation');
+
+  assert.equal(
+    ledgerPlane.buildLedgerCompanionHint({
+      enabled: true,
+      autoYielded: false,
+      pendingCatchupChunks: 2,
+      totalFloors: 65,
+      autoMaxChunksPerRun: 2,
+      slowMainModelHint: true,
+      memoryConflictDetail: null,
+    }),
+    '当前存档共 65 楼，尚有 2 章早期前文未整理（发新消息默认每轮渐进整理 2 章）；先答完玩家正事后，可在末尾自然顺口轻提一句（同段对话最多提 1 次，勿抛英文键名）：也可一键追平前文、零消耗跳过旧历史从当前楼记起，或绑定便宜轻快副模型。',
+  );
+
+  assert.equal(
+    ledgerPlane.buildLedgerCompanionHint({
+      enabled: true,
+      autoYielded: false,
+      pendingCatchupChunks: 0,
+      totalFloors: 40,
+      autoMaxChunksPerRun: 2,
+      slowMainModelHint: true,
+      memoryConflictDetail: null,
+    }),
+    '当前剧情账本跟随酒馆主模型且单次后台整理耗时偏长；先答完玩家正事后，可在末尾自然顺口轻提一句（同段对话最多提 1 次，勿抛英文键名或毫秒数）：可切换馆内已存快模型或同渠道轻快小模型省时省额度。',
+  );
+
+  assert.equal(
+    ledgerPlane.buildLedgerCompanionHint({
+      enabled: false,
+      autoYielded: false,
+      pendingCatchupChunks: 3,
+      totalFloors: 65,
+      autoMaxChunksPerRun: 2,
+      slowMainModelHint: true,
+      memoryConflictDetail: null,
+    }),
+    null,
+    'disabled ledger (without autoYielded) must return null companionHint',
+  );
+
+  assert.equal(
+    ledgerPlane.buildLedgerCompanionHint({
+      enabled: true,
+      autoYielded: false,
+      pendingCatchupChunks: 0,
+      totalFloors: 10,
+      autoMaxChunksPerRun: 2,
+      slowMainModelHint: false,
+      memoryConflictDetail: null,
+    }),
+    null,
+  );
+
+  // 2. End-to-end MCP: 65-floor unorganized old archive -> both st.play.snapshot & st.ledger.read carry companionHint
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'st-mcp-companion-hint-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+
+  const characters = [
+    {
+      avatar: 'Linlang.png',
+      name: '琳琅',
+      description: '旧宗门剑修',
+      first_mes: '序章开场',
+      data: { name: '琳琅', first_mes: '序章开场', extensions: {} },
+    },
+  ];
+  const settings = {
+    main_api: 'openai',
+    oai_settings: { chat_completion_source: 'custom', custom_url: 'https://api.example.com/v1', custom_model: 'main-model' },
+    extension_settings: { disabledExtensions: [] },
+  };
+  // 1 metadata header + 1 floor-0 greeting + 32 turns (64 floors) = 65 floors -> 32 turns, keep 10, eligible 22, chunk 8 -> 2 pendingCatchupChunks
+  const chatLines = [
+    { user_name: '主角', character_name: '琳琅', chat_metadata: {} },
+    { name: '琳琅', is_user: false, mes: '序章开场' },
+  ];
+  for (let i = 1; i <= 32; i += 1) {
+    chatLines.push({ name: '主角', is_user: true, mes: `第${i}轮提问` });
+    chatLines.push({ name: '琳琅', is_user: false, mes: `第${i}轮回应` });
+  }
+
+  const fx = await seedFixture(root, { settings, characters, chatLines });
+  const stub = makeStubStServer(settings, characters);
+  await new Promise((r) => stub.server.listen(0, '127.0.0.1', r));
+  t.after(() => stub.server.close());
+  const port = stub.server.address().port;
+  await fs.writeFile(fx.configPath, `port: ${port}\ndataRoot: ${JSON.stringify(fx.dataRoot)}\nlisten: false\n`);
+
+  const client = new Client({ name: 'ledger-companion-hint-test', version: '1.0.0' });
+  await client.connect(new StdioClientTransport({
+    command: process.execPath,
+    args: [path.join(mcpRoot, 'dist', 'server.js')],
+    env: {
+      PATH: process.env.PATH || '',
+      ST_MCP_MODE: 'read-only',
+      ST_MCP_STATE_ROOT: root,
+      ST_MCP_ST_ROOT: fx.stRoot,
+      ST_MCP_NATIVE_DATA_ROOT: fx.dataRoot,
+      ST_MCP_USER_DATA_ROOT: fx.userDataRoot,
+      ST_MCP_CONFIG_PATH: fx.configPath,
+      ST_MCP_BASE_URL: `http://127.0.0.1:${port}`,
+      ST_MCP_LOG_DIRS: fx.logsDir,
+    },
+    stderr: 'pipe',
+  }));
+  t.after(() => client.close().catch(() => {}));
+
+  const call = async (name, args = {}) => {
+    const res = await client.callTool({ name, arguments: args });
+    return { isError: res.isError === true, data: JSON.parse(res.content[0].text), rawText: res.content[0].text };
+  };
+
+  const snapRes = await call('st.play.snapshot', {});
+  assert.equal(snapRes.isError, false, JSON.stringify(snapRes.data));
+  assert.equal(snapRes.data.ledgerSummary.totalFloors, 65);
+  assert.equal(snapRes.data.ledgerSummary.pendingCatchupChunks, 2);
+  assert.equal(
+    snapRes.data.ledgerSummary.companionHint,
+    '当前存档共 65 楼，尚有 2 章早期前文未整理（发新消息默认每轮渐进整理 2 章）；先答完玩家正事后，可在末尾自然顺口轻提一句（同段对话最多提 1 次，勿抛英文键名）：也可一键追平前文、零消耗跳过旧历史从当前楼记起，或绑定便宜轻快副模型。',
+  );
+
+  const readRes = await call('st.ledger.read', {});
+  assert.equal(readRes.isError, false, JSON.stringify(readRes.data));
+  assert.equal(readRes.data.companionHint, snapRes.data.ledgerSummary.companionHint);
+
+  // 3. No-character readLedger returns companionHint: null (or autoYielded hint when memory conflict exists)
+  const emptyRoot = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'st-mcp-nochar-hint-')));
+  t.after(() => fs.rm(emptyRoot, { recursive: true, force: true }));
+  const emptyFx = await seedFixture(emptyRoot, { settings, characters: [] });
+  const emptyStub = makeStubStServer(settings, []);
+  await new Promise((r) => emptyStub.server.listen(0, '127.0.0.1', r));
+  t.after(() => emptyStub.server.close());
+  const emptyPort = emptyStub.server.address().port;
+  await fs.writeFile(emptyFx.configPath, `port: ${emptyPort}\ndataRoot: ${JSON.stringify(emptyFx.dataRoot)}\nlisten: false\n`);
+
+  const emptyClient = new Client({ name: 'ledger-nochar-hint-test', version: '1.0.0' });
+  await emptyClient.connect(new StdioClientTransport({
+    command: process.execPath,
+    args: [path.join(mcpRoot, 'dist', 'server.js')],
+    env: {
+      PATH: process.env.PATH || '',
+      ST_MCP_MODE: 'read-only',
+      ST_MCP_STATE_ROOT: emptyRoot,
+      ST_MCP_ST_ROOT: emptyFx.stRoot,
+      ST_MCP_NATIVE_DATA_ROOT: emptyFx.dataRoot,
+      ST_MCP_USER_DATA_ROOT: emptyFx.userDataRoot,
+      ST_MCP_CONFIG_PATH: emptyFx.configPath,
+      ST_MCP_BASE_URL: `http://127.0.0.1:${emptyPort}`,
+      ST_MCP_LOG_DIRS: emptyFx.logsDir,
+    },
+    stderr: 'pipe',
+  }));
+  t.after(() => emptyClient.close().catch(() => {}));
+
+  const noCharRes = JSON.parse((await emptyClient.callTool({ name: 'st.ledger.read', arguments: {} })).content[0].text);
+  assert.equal(noCharRes.status, 'no-character');
+  assert.equal(noCharRes.companionHint, null);
+});

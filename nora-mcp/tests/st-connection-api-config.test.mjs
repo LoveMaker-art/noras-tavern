@@ -1947,3 +1947,139 @@ test('ST 1.20.1 US-002: custom_provider_state conflict cleanup, custom-connectio
     assert.equal(updRes.ok, true);
     assert.equal(mock.getSettings().oai_settings.custom_provider_state?.active, null);
 });
+
+test('v3.2.2 1-hop self-describing ledgerModelHint: readLedgerFollowMainHint (default, platform-default exclusion, symlink guard, disabled/non-follow_main) & attachment in configureConnection / manageConnectionProfile', async (t) => {
+    const connMod = await import('../dist/st/connection-config.js');
+    assert.equal(typeof connMod.readLedgerFollowMainHint, 'function', 'connection-config.ts must export readLedgerFollowMainHint');
+
+    const EXPECTED_HINT = '诺拉剧情账本当前默认跟随酒馆主模型；可在交差时零压力自然顺带半句（勿逼问、勿抛英文键名）：若同渠道有便宜轻快的小模型，随时报个名字即可免密绑为后台剧情账本副模型省额度。';
+
+    const stateRoot = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'st-conn-ledger-hint-')));
+    t.after(() => fs.rm(stateRoot, { recursive: true, force: true }));
+
+    // 1. Unit tests for readLedgerFollowMainHint
+    // 1a. Missing config.json -> default enabled:true, follow_main -> returns hint
+    assert.equal(await connMod.readLedgerFollowMainHint(stateRoot, '我的主力 Claude'), EXPECTED_HINT);
+    // 1b. ClawNest platform default profile -> null
+    assert.equal(await connMod.readLedgerFollowMainHint(stateRoot, 'ClawNest 平台默认'), null);
+    assert.equal(await connMod.readLedgerFollowMainHint(stateRoot, 'clawnest平台默认（官方）'), null);
+
+    const ledgerDir = path.join(stateRoot, 'nora-ledger');
+    await fs.mkdir(ledgerDir, { recursive: true });
+    const cfgPath = path.join(ledgerDir, 'config.json');
+
+    // 1c. Explicit enabled: false -> null
+    await fs.writeFile(cfgPath, JSON.stringify({ enabled: false, model: { mode: 'follow_main' } }));
+    assert.equal(await connMod.readLedgerFollowMainHint(stateRoot, '我的主力 Claude'), null);
+
+    // 1d. Explicit model.mode: "profile" or "custom" -> null
+    await fs.writeFile(cfgPath, JSON.stringify({ enabled: true, model: { mode: 'profile' } }));
+    assert.equal(await connMod.readLedgerFollowMainHint(stateRoot, '我的主力 Claude'), null);
+    await fs.writeFile(cfgPath, JSON.stringify({ enabled: true, model: { mode: 'custom' } }));
+    assert.equal(await connMod.readLedgerFollowMainHint(stateRoot, '我的主力 Claude'), null);
+
+    // 1e. Symlink config.json -> rejected cleanly, returns null
+    const outsideCfg = path.join(stateRoot, 'outside-config.json');
+    await fs.writeFile(outsideCfg, JSON.stringify({ enabled: true, model: { mode: 'follow_main' } }));
+    await fs.unlink(cfgPath);
+    await fs.symlink(outsideCfg, cfgPath);
+    assert.equal(await connMod.readLedgerFollowMainHint(stateRoot, '我的主力 Claude'), null);
+    await fs.unlink(cfgPath);
+
+    // 2. Integration tests via configureConnection & manageConnectionProfile
+    const stub = await startLocalProbeStub(t, (_req, res) => {
+        res.statusCode = 200;
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ data: [{ id: 'claude-opus-4-6' }] }));
+    });
+    const mock = createStSecretsAndSettingsMock();
+    mock.getSecrets().api_key_custom = [{ id: 'sec-1', label: 'Key1', value: 'sk-existing-1111', active: true }];
+    const mockSettings = mock.getSettings();
+    mockSettings.main_api = 'openai';
+    mockSettings.oai_settings.chat_completion_source = 'custom';
+    mockSettings.oai_settings.custom_url = stub.baseUrl;
+    mockSettings.oai_settings.custom_model = 'old-model';
+    mockSettings.extension_settings.connectionManager = {
+        selectedProfile: 'prof-platform',
+        profiles: [
+            { id: 'prof-platform', name: 'ClawNest 平台默认', mode: 'cc', api: 'custom', 'api-url': stub.baseUrl, model: 'default-model', 'secret-id': 'sec-1' },
+            { id: 'prof-custom', name: '主力中转 Claude', mode: 'cc', api: 'custom', 'api-url': stub.baseUrl, model: 'claude-opus-4-6', 'secret-id': 'sec-1' },
+        ],
+    };
+    const plane = new StChatGroupBgConnPlane(
+        { stateRoot, userDataRoot: undefined },
+        mock.http,
+        { allowLoopbackForTest: true },
+    );
+
+    // 2a. configureConnection on non-platform profile with follow_main default -> includes ledgerModelHint
+    const cfgRes = await plane.configureConnection({
+        source: 'custom',
+        customUrl: stub.baseUrl,
+        apiKey: 'sk-test-new-key-9999',
+        model: 'claude-opus-4-6',
+        profileName: '我的主力中转',
+        confirm: true,
+    });
+    assert.equal(cfgRes.ok, true);
+    assert.equal(cfgRes.ledgerModelHint, EXPECTED_HINT);
+
+    // 2b. manageConnectionProfile(switch) to non-platform profile -> includes ledgerModelHint
+    const swCustom = await plane.manageConnectionProfile({
+        action: 'switch',
+        profileName: '主力中转 Claude',
+        confirm: true,
+    });
+    assert.equal(swCustom.ok, true);
+    assert.equal(swCustom.ledgerModelHint, EXPECTED_HINT);
+
+    // 2c. manageConnectionProfile(switch) to ClawNest platform default -> omits ledgerModelHint
+    const swPlatform = await plane.manageConnectionProfile({
+        action: 'switch',
+        profileName: 'ClawNest 平台默认',
+        confirm: true,
+    });
+    assert.equal(swPlatform.ok, true);
+    assert.equal(swPlatform.ledgerModelHint, undefined);
+
+    // 2d. manageConnectionProfile(upsert, activate: false) -> omits ledgerModelHint
+    const upInactive = await plane.manageConnectionProfile({
+        action: 'upsert',
+        profileName: '备用小模型档',
+        source: 'custom',
+        customUrl: stub.baseUrl,
+        model: 'gemini-2.5-flash',
+        secretId: 'sec-1',
+        activate: false,
+        confirm: true,
+    });
+    assert.equal(upInactive.ok, true);
+    assert.equal(upInactive.ledgerModelHint, undefined);
+
+    // 2e. manageConnectionProfile(upsert, activate: true) -> includes ledgerModelHint
+    const upActive = await plane.manageConnectionProfile({
+        action: 'upsert',
+        profileName: '主力激活档',
+        source: 'custom',
+        customUrl: stub.baseUrl,
+        model: 'claude-opus-4-6',
+        secretId: 'sec-1',
+        activate: true,
+        confirm: true,
+    });
+    assert.equal(upActive.ok, true);
+    assert.equal(upActive.ledgerModelHint, EXPECTED_HINT);
+
+    // 2f. Once ledger switches to custom/profile mode, configureConnection omits ledgerModelHint
+    await fs.writeFile(cfgPath, JSON.stringify({ enabled: true, model: { mode: 'profile', profileName: '备用小模型档' } }));
+    const cfgAfterProfileMode = await plane.configureConnection({
+        source: 'custom',
+        customUrl: stub.baseUrl,
+        apiKey: 'sk-test-new-key-8888',
+        model: 'claude-opus-4-6',
+        profileName: '我的主力中转',
+        confirm: true,
+    });
+    assert.equal(cfgAfterProfileMode.ok, true);
+    assert.equal(cfgAfterProfileMode.ledgerModelHint, undefined);
+});

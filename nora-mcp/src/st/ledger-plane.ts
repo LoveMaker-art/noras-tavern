@@ -113,6 +113,32 @@ export interface LedgerSummary {
   skippedModerationCount: number;
   moderationPaused: boolean;
   pauseReason: LedgerPauseReason;
+  companionHint: string | null;
+}
+
+export function buildLedgerCompanionHint(params: {
+  enabled: boolean;
+  autoYielded: boolean;
+  pendingCatchupChunks: number;
+  totalFloors: number;
+  autoMaxChunksPerRun: number;
+  slowMainModelHint: boolean;
+  memoryConflictDetail?: string | null;
+}): string | null {
+  if (params.autoYielded === true) {
+    const detail = typeof params.memoryConflictDetail === "string" ? params.memoryConflictDetail.trim() : "";
+    return detail || "检测到在役记忆插件/脚本，诺拉剧情账本已自动避让暂停（0 裁剪、0 后台总结）；如需对当前角色改由诺拉接管，可勾选「对当前这张卡生效」或由诺拉单卡开启。";
+  }
+  if (params.enabled && params.pendingCatchupChunks > 0) {
+    const totalFloors = normalizeNonNegInt(params.totalFloors);
+    const pendingCatchupChunks = normalizeNonNegInt(params.pendingCatchupChunks);
+    const autoMaxChunksPerRun = clampInt(params.autoMaxChunksPerRun, 2, 1, 16);
+    return `当前存档共 ${totalFloors} 楼，尚有 ${pendingCatchupChunks} 章早期前文未整理（发新消息默认每轮渐进整理 ${autoMaxChunksPerRun} 章）；先答完玩家正事后，可在末尾自然顺口轻提一句（同段对话最多提 1 次，勿抛英文键名）：也可一键追平前文、零消耗跳过旧历史从当前楼记起，或绑定便宜轻快副模型。`;
+  }
+  if (params.enabled && params.slowMainModelHint === true) {
+    return "当前剧情账本跟随酒馆主模型且单次后台整理耗时偏长；先答完玩家正事后，可在末尾自然顺口轻提一句（同段对话最多提 1 次，勿抛英文键名或毫秒数）：可切换馆内已存快模型或同渠道轻快小模型省时省额度。";
+  }
+  return null;
 }
 
 export interface LedgerReadRequest {
@@ -1238,6 +1264,15 @@ export async function buildLedgerSummaryForPlaySnapshot(
     skippedModerationCount: typeof meta.skippedModerationCount === "number" ? meta.skippedModerationCount : 0,
     moderationPaused: meta.moderationPaused === true,
     pauseReason: normalizePauseReason(meta.pauseReason),
+    companionHint: buildLedgerCompanionHint({
+      enabled: effective.enabled,
+      autoYielded: effective.autoYielded,
+      pendingCatchupChunks: progress.pendingCatchupChunks,
+      totalFloors: progress.totalFloors,
+      autoMaxChunksPerRun: ledgerCfg.autoMaxChunksPerRun,
+      slowMainModelHint: meta.slowMainModelHint === true,
+      memoryConflictDetail: effective.memoryConflict.detail,
+    }),
   };
 }
 
@@ -1369,6 +1404,15 @@ export class StLedgerPlane {
         l1: [],
         ledger: { scene_brief: "", facts: [], open_threads: [], resolved_threads: [] },
         modelMeta: buildSanitizedModelMeta(null, cfgState.config.model.mode),
+        companionHint: buildLedgerCompanionHint({
+          enabled: effective.enabled,
+          autoYielded: effective.autoYielded,
+          pendingCatchupChunks: 0,
+          totalFloors: 0,
+          autoMaxChunksPerRun: cfgState.config.autoMaxChunksPerRun,
+          slowMainModelHint: false,
+          memoryConflictDetail: effective.memoryConflict.detail,
+        }),
       };
     }
 
@@ -1448,6 +1492,15 @@ export class StLedgerPlane {
         resolved_threads: Array.isArray(rawLedger.resolved_threads) ? rawLedger.resolved_threads.filter((x): x is string => typeof x === "string") : [],
       },
       modelMeta: sanitizedMeta,
+      companionHint: buildLedgerCompanionHint({
+        enabled: effective.enabled,
+        autoYielded: effective.autoYielded,
+        pendingCatchupChunks: progress.pendingCatchupChunks,
+        totalFloors: progress.totalFloors,
+        autoMaxChunksPerRun: cfgState.config.autoMaxChunksPerRun,
+        slowMainModelHint: sanitizedMeta.slowMainModelHint === true,
+        memoryConflictDetail: effective.memoryConflict.detail,
+      }),
       updatedAt: typeof chatState?.updatedAt === "string" ? chatState.updatedAt : null,
     });
 
