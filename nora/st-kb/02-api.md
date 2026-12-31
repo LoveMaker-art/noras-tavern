@@ -1,3 +1,10 @@
+---
+id: "02-api"
+title: "02：API 模型接入与连接配置（ST 1.20.1）"
+summary: "顶栏左 2 API 连接：5 大 API 类型、26 种聊天补全来源与自定义端点、密钥管理、代理预设、提示词后处理、附加参数与请求头、Token 限制参数与 5 步亮绿灯。"
+keywords: ["亮绿灯", "中转站", "反代", "填key", "连不上", "接api", "400", "401", "403", "429", "502", "api连接", "聊天补全", "自定义", "密钥", "代理预设", "提示词后处理", "连接配置", "绿灯", "附加参数", "请求头", "请求标头", "include_headers", "include_body", "exclude_body", "max_completion_tokens", "openai_token_limit_parameter", "token限制参数", "token 限制参数", "custom-connection", "deepseek-flash", "命名 Custom 提供商", "openrouter-providers"]
+---
+
 # 02：API 模型接入与连接配置（ST 1.20.1）
 
 > **定位与职责**：本篇唯一承载顶栏左 2【插头 `fa-plug-circle-exclamation` · `API 连接`】的完整功能，包括 5 大 API 类型、26 种 `聊天补全来源` 与自定义端点、15 种本地/云端文本补全后端、`管理 API 密钥`、`代理预设`、`提示词后处理` 8 档模式、`附加参数`、状态检测与测试消息、`API 连接配置`（Connection Profiles）及 5 步亮绿灯流程。

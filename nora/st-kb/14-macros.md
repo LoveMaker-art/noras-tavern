@@ -1,3 +1,10 @@
+---
+id: "14-macros"
+title: "14：ST 1.20.1 宏系统与 STscript 斜杠脚本（ST 1.20.1）"
+summary: "内置 {{宏}} 速查、自动补全与 ST 脚本设置、STscript 管道/闭包/变量/流程控制语法，以及分域斜杠命令速查（含 /custom-css 与 /openrouter-providers）。"
+keywords: ["宏", "斜杠命令", "stscript", "user", "char", "/setvar", "/custom-css", "/openrouter-providers", "自动补全", "变量"]
+---
+
 # 14：ST 1.20.1 宏系统与 STscript 斜杠脚本（ST 1.20.1）
 
 > **定位与职责**：本篇唯一承载 SillyTavern `1.20.1` 的内置 `{{宏}}` 系统、`自动补全设置` 与 `ST脚本设置`、STscript 脚本语法核心（管道 `|`、闭包 `{: ... :}`、作用域变量 `/let`/`/var`、流程控制 `/if`/`/while`/`/times`/`/break`/`/return`、`/breakpoint` 断点调试）及真实已注册分域 `/斜杠命令` 速查。正则表达式详见 [12-regex.md](12-regex.md)，快速回复按钮详见 [13-quick-replies.md](13-quick-replies.md)。

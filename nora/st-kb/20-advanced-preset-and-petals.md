@@ -1,3 +1,10 @@
+---
+id: "20-advanced-preset-and-petals"
+title: "20：Advanced Preset 与花瓣预设 Petals v7 深度机制（ST 1.20.1）"
+summary: "预装 Advanced Preset 与内置花瓣预设 Petals v7：Freesia/Petals 与四大互斥组、10 套推荐配置档、写作三模式与防抢话、6 套文风、状态栏与选项框、5 个快捷按钮与 MVU 协同。"
+keywords: ["花瓣", "花瓣预设", "petals", "ap预设", "ap · petals", "advanced preset", "小苍兰", "freesia", "互斥组", "显式置", "carrier", "默认预设", "顶部状态栏", "双状态栏", "两条状态栏", "两个状态栏", "花瓣状态栏", "行动选项", "status-bar", "options", "复述我的话", "复述我说的话", "重复我的话", "扩写", "续写", "扩写后续写", "防抢话", "抢台词", "抢我台词", "替我说话", "允许抢话", "mode-expansion", "mode-continuation", "narrative-boundaries", "张爱玲", "kryos", "kardia", "aisthesis", "antheia", "melos", "eros", "轻小说文风", "冰山理论", "防油腻", "去ai腔", "控制节奏", "推进剧情", "思维签名", "thoughtsignature", "sendthoughtsignature", "assumetoolsupport", "deepseek-tool", "deepseek-prefill", "claude-4-6-5", "claude-5-5-plus", "gemini-aistudio", "gemini-other", "skip-thought", "antifiltering", "原生推理", "claude-fable", "fable", "opus 4.7", "opus 4.8", "五个快捷按钮", "5个快捷按钮", "快捷图标", "一排图标", "羽毛笔", "卷轴", "代写", "@freesia", "元指令", "支线", "故事线", "#if", "#@", "#!", "冻结变量", "freezevariables", "行内批注", "虚线下划线", "小苍兰评论", "省token", "省 token", "tokensaving", "事件摘要", "synopsis", "粘性缓存", "我的模组", "usermodules", "插入锚点", "多模型", "multimodel", "字数策略", "叙述视角", "自定义禁词", "updatevariable", "jsonpatch", "变量不更新", "票数不更新", "plaintext", "output-structure"]
+---
+
 # 20：Advanced Preset 与花瓣预设 Petals v7 深度机制（ST 1.20.1）
 
 > **定位与职责**：本篇唯一承载云端第 3 个预装保留基线扩展 **`Advanced Preset`（`1.13.0`，MIT）** 与内置 **`花瓣预设 Petals`（`7.13.0`，CC0 1.0）** 的 7 层完整机制事实：Freesia / Petals 双角色内核与载体合并公式（含**四大互斥组显式置 `false` 硬规则**）、10 套推荐配置档与 Gemini / `custom` 反代排障、写作三模式（扩写/续写/扩写后续写）与防抢话、6 套文风与节奏防油腻、写作参数 `params` 与 5 大输出结构开关、4 种工作流与输入框 5 快捷图标/`@Freesia` 记忆/`#支线` 平行故事线与变量冻结、以及省 Token / 粘性缓存 / 我的模组 6 锚点 / 多模型与多模态边界。

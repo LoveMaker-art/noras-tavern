@@ -196,8 +196,16 @@ test('Stage 1.2 contract: tools/list exposes exactly 55 orthogonal 3.0 tools, 0 
   );
   assert.equal(
     byName.get('st.card.public')?.description,
-    'Search curated Chinese Discord cards/presets or English Chub public cards.',
+    'Search login-free public Chub cards or fetch/preflight direct card links.',
   );
+  assert.match(propDesc('st.card.public', 'action'), /st_kb_catalog/);
+  for (const removedProp of ['source', 'kind', 'domain', 'origin', 'compatTier']) {
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(byName.get('st.card.public')?.inputSchema?.properties || {}, removedProp),
+      false,
+      `st.card.public must not expose removed curated_cn param: ${removedProp}`,
+    );
+  }
   assert.match(propDesc('st.card.create', 'userPersona'), /setDefault/i);
 
   // Every tool with non-empty properties must describe at least all non-confirm core properties

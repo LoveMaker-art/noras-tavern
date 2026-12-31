@@ -485,7 +485,27 @@ test('US-002: strict URL, SSRF, DNS-rebinding, unsafe redirect, credential, and 
             },
         );
     }
-    assert.equal(fetchCount, 0, 'blocked URLs/SSRF targets must be rejected prior to any outbound fetch');
+    // Discord links must be rejected zero-network with NORA_DISCORD_MANUAL_DOWNLOAD_REQUIRED
+    for (const discordUrl of [
+        'https://discord.com/channels/1380075940285124724/1535059157714079825',
+        'https://discordapp.com/channels/1134557553011998840/1475468066640105514',
+    ]) {
+        assert.throws(
+            () => parsePublicCardInput(discordUrl),
+            { code: 'NORA_DISCORD_MANUAL_DOWNLOAD_REQUIRED' },
+            `parsePublicCardInput must reject Discord URL zero-network: ${discordUrl}`,
+        );
+        await assert.rejects(
+            fetchPublicCardToStaging(config, { urlOrPath: discordUrl }, {
+                fetchImpl: neverFetch,
+                dnsLookup: publicDnsStub,
+                preflightFn: (fp) => plane.preflightCard(fp),
+            }),
+            { code: 'NORA_DISCORD_MANUAL_DOWNLOAD_REQUIRED' },
+            `fetchPublicCardToStaging must reject Discord URL zero-network: ${discordUrl}`,
+        );
+    }
+    assert.equal(fetchCount, 0, 'blocked URLs/SSRF/Discord targets must be rejected prior to any outbound fetch');
 
     // DNS rebinding to metadata IP
     await assert.rejects(
@@ -588,6 +608,25 @@ test('Stdio st-mcp exposes st.card.search_public & st.card.fetch_public, blocks 
     const { tools } = await client.listTools();
     const names = tools.map(item => item.name);
     assert.ok(names.includes('st.card.public'), 'st.card.public must be exposed');
+    const publicTool = tools.find(item => item.name === 'st.card.public');
+    const publicProps = publicTool?.inputSchema?.properties || {};
+    for (const removedProp of ['source', 'kind', 'domain', 'origin', 'compatTier']) {
+        assert.equal(
+            Object.prototype.hasOwnProperty.call(publicProps, removedProp),
+            false,
+            `st.card.public must not expose removed curated_cn param: ${removedProp}`,
+        );
+    }
+
+    // Discord URL blocked zero-network over real stdio MCP call
+    const discordRes = await client.callTool({
+        name: 'st.card.public',
+        arguments: { action: 'fetch', urlOrPath: 'https://discord.com/channels/1380075940285124724/1535059157714079825' },
+    });
+    assert.equal(discordRes.isError, true);
+    const discordBody = JSON.parse(discordRes.content[0].text);
+    assert.equal(discordBody.ok, false);
+    assert.equal(discordBody.code, 'NORA_DISCORD_MANUAL_DOWNLOAD_REQUIRED');
 
     // SSRF blocked over real stdio MCP call (no confirm required)
     const ssrfRes = await client.callTool({
@@ -599,12 +638,15 @@ test('Stdio st-mcp exposes st.card.search_public & st.card.fetch_public, blocks 
     assert.equal(ssrfBody.ok, false);
     assert.match(ssrfBody.code, /URL_INVALID|SSRF_BLOCKED/);
 
-    // Verify audit log recorded the tool invocation cleanly
+    // Verify audit log recorded both blocked invocations cleanly
     const auditLog = await fs.readFile(path.join(logsDir, 'nora-mcp-ops.jsonl'), 'utf8');
     const entries = auditLog.trim().split('\n').map(line => JSON.parse(line));
-    const entry = entries.find(e => e.tool === 'st.card.public');
-    assert.ok(entry, 'audit log must record st.card.public');
-    assert.equal(entry.action, 'fetch');
-    assert.equal(entry.ok, false);
-    assert.match(String(entry.errorCode), /URL_INVALID|SSRF_BLOCKED/);
+    const discordEntry = entries.find(e => e.tool === 'st.card.public' && e.errorCode === 'NORA_DISCORD_MANUAL_DOWNLOAD_REQUIRED');
+    assert.ok(discordEntry, 'audit log must record Discord zero-network rejection');
+    assert.equal(discordEntry.action, 'fetch');
+    assert.equal(discordEntry.ok, false);
+    const ssrfEntry = entries.find(e => e.tool === 'st.card.public' && /URL_INVALID|SSRF_BLOCKED/.test(String(e.errorCode)));
+    assert.ok(ssrfEntry, 'audit log must record st.card.public SSRF rejection');
+    assert.equal(ssrfEntry.action, 'fetch');
+    assert.equal(ssrfEntry.ok, false);
 });
