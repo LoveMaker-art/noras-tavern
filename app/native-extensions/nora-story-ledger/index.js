@@ -852,6 +852,20 @@ export function formatLedgerSceneTitle(coveredEndFloor) {
   return "前情收束场景";
 }
 
+export function formatLedgerWandLabel(data, target = null) {
+  const cfg = data?.config && typeof data.config === "object" ? data.config : {};
+  const globalEnabled = cfg.enabled !== false;
+  const cardOverride = target?.characterId ? cfg.characterOverrides?.[target.characterId] : null;
+  const cardEnabled = !(cardOverride && cardOverride.enabled === false);
+  if (data?.phase === "disabled" || (data?.ok === true && (!globalEnabled || !cardEnabled))) {
+    return "诺拉剧情账本（已关闭）";
+  }
+  if (data?.autoYielded === true || data?.phase === "auto_yielded") {
+    return "诺拉剧情账本（已避让）";
+  }
+  return "诺拉剧情账本";
+}
+
 export function buildLedgerStatusView(data, target) {
   const empty = {
     phase: "unavailable",
@@ -1219,6 +1233,7 @@ export function mountBrowserUi() {
   }
 
   let currentConfig = null;
+  let wandLabel = null;
 
   async function refreshPanel() {
     const ctx = defaultGetContext();
@@ -1238,8 +1253,11 @@ export function mountBrowserUi() {
     }
     if (!data || !data.ok) {
       statusBox.textContent = "剧情账本服务暂不可用（当前不影响正常聊天）。";
+      if (wandLabel) wandLabel.textContent = formatLedgerWandLabel(null, target);
       return;
     }
+
+    if (wandLabel) wandLabel.textContent = formatLedgerWandLabel(data, target);
 
     currentConfig = data.config || {};
     globalCheck.checked = currentConfig.enabled !== false;
@@ -1452,7 +1470,8 @@ export function mountBrowserUi() {
     wandItem.id = "nora-story-ledger-wand-btn";
     wandItem.tabIndex = 0;
     const wandIcon = el("i", "fa-solid fa-book-open");
-    const wandLabel = el("span", "", "诺拉剧情账本");
+    wandLabel = el("span", "", "诺拉剧情账本");
+    wandLabel.id = "nora-story-ledger-wand-label";
     wandItem.append(wandIcon, wandLabel);
     wandItem.addEventListener("click", () => {
       openLedgerPanelFromWand({
@@ -1465,6 +1484,17 @@ export function mountBrowserUi() {
       });
     });
     wandMenu.append(wandItem);
+  }
+
+  const wandButton = document.getElementById("extensionsMenuButton");
+  if (wandButton && typeof wandButton.addEventListener === "function") {
+    let lastWandClickRefreshMs = 0;
+    wandButton.addEventListener("click", () => {
+      const nowMs = Date.now();
+      if (nowMs - lastWandClickRefreshMs < 800) return;
+      lastWandClickRefreshMs = nowMs;
+      void refreshPanel();
+    });
   }
 
   registerLedgerEvents({ onRefresh: () => { void refreshPanel(); } });

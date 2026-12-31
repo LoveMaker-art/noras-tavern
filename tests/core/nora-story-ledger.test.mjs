@@ -2102,9 +2102,9 @@ test("store.mjs readStChatJsonlStreamReadOnly streams >20MB chat.jsonl discardin
   }
 });
 
-test("nora-story-ledger/index.js clears extension prompt on type==='quiet', CHAT_COMPLETION_SETTINGS_READY, TEXT_COMPLETION_SETTINGS_READY, GENERATION_STOPPED, and bumps manifest to 1.0.6", async () => {
+test("nora-story-ledger/index.js clears extension prompt on type==='quiet', CHAT_COMPLETION_SETTINGS_READY, TEXT_COMPLETION_SETTINGS_READY, GENERATION_STOPPED, and bumps manifest to 1.0.7", async () => {
   const manifest = JSON.parse(fs.readFileSync(path.resolve("app/native-extensions/nora-story-ledger/manifest.json"), "utf8"));
-  assert.equal(manifest.version, "1.0.6");
+  assert.equal(manifest.version, "1.0.7");
 
   const mod = await import("../../app/native-extensions/nora-story-ledger/index.js");
   const promptCalls = [];
@@ -4497,9 +4497,9 @@ test("US-003 createLedgerInterceptor excludes last floor with readOnly:true on s
   }
 });
 
-test("US-003 panel renders accurate 8-state status copy, catchup/skip-history buttons, manifest 1.0.6, and 前情收束场景 renaming in promptBlock & UI", async () => {
+test("US-003 panel renders accurate 8-state status copy, catchup/skip-history buttons, manifest 1.0.7, and 前情收束场景 renaming in promptBlock & UI", async () => {
   const manifest = JSON.parse(fs.readFileSync(path.resolve("app/native-extensions/nora-story-ledger/manifest.json"), "utf8"));
-  assert.equal(manifest.version, "1.0.6", "manifest.json version must be bumped to 1.0.6");
+  assert.equal(manifest.version, "1.0.7", "manifest.json version must be bumped to 1.0.7");
 
   const mod = await import("../../app/native-extensions/nora-story-ledger/index.js");
   assert.equal(typeof mod.buildLedgerStatusView, "function", "index.js must export buildLedgerStatusView");
@@ -5340,13 +5340,13 @@ test("Hardening 4: unified single queue scheduler keeps queued state during cool
   }
 });
 
-test("Hardening 5: extension style.css button rules, manifest 1.0.6, WeakMap digest cache + MAX_DIGEST_FLOORS=5000 + floorRoles, regenerate non-slicing, and WORLDINFO_ENTRIES_LOADED deferred trim", async () => {
+test("Hardening 5: extension style.css button rules, manifest 1.0.7, WeakMap digest cache + MAX_DIGEST_FLOORS=5000 + floorRoles, regenerate non-slicing, and WORLDINFO_ENTRIES_LOADED deferred trim", async () => {
   const css = fs.readFileSync(path.resolve("app/native-extensions/nora-story-ledger/style.css"), "utf8");
   assert.match(css, /#nora-story-ledger-settings\s+\.menu_button\s*\{[^}]*width:\s*fit-content;[^}]*white-space:\s*nowrap;[^}]*padding:\s*4px 10px;/s);
   assert.match(css, /#nora-story-ledger-settings\s+\.nora-ledger-hidden\s*\{[^}]*display:\s*none\s*!important;/s);
 
   const manifest = JSON.parse(fs.readFileSync(path.resolve("app/native-extensions/nora-story-ledger/manifest.json"), "utf8"));
-  assert.equal(manifest.version, "1.0.6");
+  assert.equal(manifest.version, "1.0.7");
 
   const mod = await import("../../app/native-extensions/nora-story-ledger/index.js");
   assert.equal(mod.MAX_DIGEST_FLOORS, 5000);
@@ -5509,9 +5509,9 @@ test("Hardening 5: extension style.css button rules, manifest 1.0.6, WeakMap dig
   assert.equal(lastPrompt.depth, 10, "setExtensionPrompt depth must equal kept tail length (10)");
 });
 
-test("v3.2.1 anti-patch: nora-story-ledger bumps manifest to 1.0.6 and removes per-plugin CSS band-aid (style.css & manifest.json as SSOT)", async () => {
+test("v3.2.1 anti-patch: nora-story-ledger bumps manifest to 1.0.7 and removes per-plugin CSS band-aid (style.css & manifest.json as SSOT)", async () => {
   const manifest = JSON.parse(fs.readFileSync(path.resolve("app/native-extensions/nora-story-ledger/manifest.json"), "utf8"));
-  assert.equal(manifest.version, "1.0.6");
+  assert.equal(manifest.version, "1.0.7");
 
   const indexSource = fs.readFileSync(path.resolve("app/native-extensions/nora-story-ledger/index.js"), "utf8");
   for (const removedSymbol of [
@@ -6118,9 +6118,9 @@ test("US-002 store.getCharacterOverride + 3-plane active memory conflict detecti
   }
 });
 
-test("US-002 nora-story-ledger v1.0.6 UI handles auto_yielded status copy, hides catchup, suppresses duplicate warnBox, and unchecks cardCheck for 1-click takeover", async () => {
+test("US-002 nora-story-ledger v1.0.7 UI handles auto_yielded status copy, hides catchup, suppresses duplicate warnBox, and unchecks cardCheck for 1-click takeover", async () => {
   const manifest = JSON.parse(fs.readFileSync(path.resolve("app/native-extensions/nora-story-ledger/manifest.json"), "utf8"));
-  assert.equal(manifest.version, "1.0.6", "manifest.json version must be bumped to 1.0.6");
+  assert.equal(manifest.version, "1.0.7", "manifest.json version must be bumped to 1.0.7");
 
   const mod = await import("../../app/native-extensions/nora-story-ledger/index.js");
   const target = { characterId: "linlang.png", characterName: "琳琅", chatId: "story-1" };
@@ -6266,6 +6266,244 @@ test("US-002 nora-story-ledger v1.0.6 UI handles auto_yielded status copy, hides
     assert.equal(savedPatches.length, 1);
     assert.deepEqual(savedPatches[0], { characterOverrides: { "linlang.png": { enabled: true } } });
   } finally {
+    if (origDoc === undefined) delete globalThis.document; else globalThis.document = origDoc;
+    if (origWin === undefined) delete globalThis.window; else globalThis.window = origWin;
+    if (origSt === undefined) delete globalThis.SillyTavern; else globalThis.SillyTavern = origSt;
+    if (origFetch === undefined) delete globalThis.fetch; else globalThis.fetch = origFetch;
+  }
+});
+
+test("v1.0.7 wand menu label suffix: formatLedgerWandLabel branches, mountBrowserUi live sync on takeover & #extensionsMenuButton click (800ms throttle), zero toastr/setInterval", async () => {
+  const manifest = JSON.parse(fs.readFileSync(path.resolve("app/native-extensions/nora-story-ledger/manifest.json"), "utf8"));
+  assert.equal(manifest.version, "1.0.7");
+
+  const indexSrc = fs.readFileSync(path.resolve("app/native-extensions/nora-story-ledger/index.js"), "utf8");
+  assert.equal(/\btoastr\b/.test(indexSrc), false, "index.js must contain zero toastr references");
+  assert.equal(/\bsetInterval\b/.test(indexSrc), false, "index.js must contain zero setInterval polling");
+
+  const mod = await import("../../app/native-extensions/nora-story-ledger/index.js");
+  assert.equal(typeof mod.formatLedgerWandLabel, "function", "index.js must export formatLedgerWandLabel");
+
+  const target = { characterId: "linlang.png", characterName: "琳琅", chatId: "story-1" };
+
+  // 1. formatLedgerWandLabel pure branches
+  assert.equal(mod.formatLedgerWandLabel(null, target), "诺拉剧情账本");
+  assert.equal(mod.formatLedgerWandLabel(undefined, null), "诺拉剧情账本");
+  assert.equal(mod.formatLedgerWandLabel({ ok: false }, target), "诺拉剧情账本");
+  assert.equal(
+    mod.formatLedgerWandLabel({ ok: true, phase: "disabled", autoYielded: true, config: { enabled: true } }, target),
+    "诺拉剧情账本（已关闭）",
+    "phase=disabled must take priority over autoYielded",
+  );
+  assert.equal(
+    mod.formatLedgerWandLabel({ ok: true, phase: "auto_yielded", autoYielded: true, config: { enabled: false } }, target),
+    "诺拉剧情账本（已关闭）",
+    "global disabled must take priority over auto_yielded",
+  );
+  assert.equal(
+    mod.formatLedgerWandLabel(
+      {
+        ok: true,
+        phase: "auto_yielded",
+        autoYielded: true,
+        config: { enabled: true, characterOverrides: { "linlang.png": { enabled: false } } },
+      },
+      target,
+    ),
+    "诺拉剧情账本（已关闭）",
+    "per-card disabled override must take priority over auto_yielded",
+  );
+  assert.equal(
+    mod.formatLedgerWandLabel({ ok: true, phase: "auto_yielded", autoYielded: true, config: { enabled: true } }, target),
+    "诺拉剧情账本（已避让）",
+  );
+  assert.equal(
+    mod.formatLedgerWandLabel({ ok: true, autoYielded: true, config: { enabled: true } }, target),
+    "诺拉剧情账本（已避让）",
+  );
+  assert.equal(
+    mod.formatLedgerWandLabel({ ok: true, phase: "auto_yielded", config: { enabled: true } }, target),
+    "诺拉剧情账本（已避让）",
+  );
+  for (const activePhase of ["ready", "short_chat", "pending_catchup", "in_flight", "queued", "paused", "error"]) {
+    assert.equal(
+      mod.formatLedgerWandLabel({ ok: true, phase: activePhase, autoYielded: false, config: { enabled: true } }, target),
+      "诺拉剧情账本",
+      `active phase ${activePhase} must keep base label`,
+    );
+  }
+
+  // 2. mountBrowserUi live sync: initial auto_yielded -> card takeover -> #extensionsMenuButton click refresh & 800ms throttle -> error fallback
+  const elementsById = new Map();
+  const makeNode = (tag) => {
+    const classes = new Set();
+    const listeners = new Map();
+    const node = {
+      tagName: tag.toUpperCase(),
+      _id: "",
+      get id() { return this._id; },
+      set id(v) { this._id = v; if (v) elementsById.set(v, this); },
+      className: "",
+      textContent: "",
+      value: "",
+      checked: false,
+      disabled: false,
+      children: [],
+      options: [],
+      selectedIndex: 0,
+      dataset: {},
+      style: {},
+      classList: {
+        add: (...cs) => cs.forEach((c) => classes.add(c)),
+        remove: (...cs) => cs.forEach((c) => classes.delete(c)),
+        toggle: (c, force) => {
+          if (force === undefined) {
+            if (classes.has(c)) classes.delete(c); else classes.add(c);
+          } else if (force) classes.add(c);
+          else classes.delete(c);
+        },
+        contains: (c) => classes.has(c),
+      },
+      append: (...kids) => {
+        for (const k of kids) {
+          node.children.push(k);
+          if (tag === "select" && k?.tagName === "OPTION") node.options.push(k);
+        }
+      },
+      get firstChild() { return node.children[0] || null; },
+      removeChild: (c) => { const idx = node.children.indexOf(c); if (idx >= 0) node.children.splice(idx, 1); },
+      addEventListener: (ev, fn) => {
+        const list = listeners.get(ev) || [];
+        list.push(fn);
+        listeners.set(ev, list);
+      },
+      dispatch: (ev) => {
+        for (const fn of listeners.get(ev) || []) fn();
+      },
+    };
+    return node;
+  };
+
+  const container = makeNode("div");
+  container.id = "extensions_settings2";
+  const wandMenu = makeNode("div");
+  wandMenu.id = "extensionsMenu";
+  const wandButton = makeNode("div");
+  wandButton.id = "extensionsMenuButton";
+
+  let currentStateResponse = {
+    ok: true,
+    config: { enabled: true, keepRecentTurns: 10, chunkTurns: 8, characterOverrides: {} },
+    phase: "auto_yielded",
+    autoYielded: true,
+    chatState: null,
+  };
+  let stateFetchCount = 0;
+
+  const origDoc = globalThis.document;
+  const origWin = globalThis.window;
+  const origSt = globalThis.SillyTavern;
+  const origFetch = globalThis.fetch;
+  const origDateNow = Date.now;
+  let fakeNow = 10000;
+
+  globalThis.document = {
+    readyState: "complete",
+    getElementById: (id) => elementsById.get(id) || null,
+    createElement: (tag) => makeNode(tag),
+    createTextNode: (t) => ({ nodeType: 3, textContent: String(t) }),
+  };
+  globalThis.window = {};
+  globalThis.SillyTavern = {
+    getContext: () => ({
+      characterId: 0,
+      characters: [{ avatar: "linlang.png", name: "琳琅" }],
+      groupId: null,
+      getCurrentChatId: () => "story-1",
+      extensionSettings: {},
+    }),
+  };
+  Date.now = () => fakeNow;
+  globalThis.fetch = async (url, init) => {
+    if (String(url).includes("/__nora_edge/ledger/config") && init?.method === "POST") {
+      const patch = JSON.parse(init.body);
+      if (patch?.characterOverrides?.["linlang.png"]?.enabled === true) {
+        currentStateResponse = {
+          ok: true,
+          config: { enabled: true, keepRecentTurns: 10, chunkTurns: 8, characterOverrides: { "linlang.png": { enabled: true } } },
+          phase: "ready",
+          autoYielded: false,
+          chatState: null,
+        };
+      }
+      return { ok: true, json: async () => ({ ok: true }) };
+    }
+    stateFetchCount += 1;
+    if (currentStateResponse === null) {
+      return { ok: false, json: async () => ({ ok: false }) };
+    }
+    return { ok: true, json: async () => currentStateResponse };
+  };
+
+  try {
+    mod.mountBrowserUi();
+    await new Promise((r) => setTimeout(r, 20));
+    const wandLabel = elementsById.get("nora-story-ledger-wand-label");
+    const cardCheck = elementsById.get("nora-ledger-card-enabled");
+    assert.ok(wandLabel, "#nora-story-ledger-wand-label must be mounted inside #nora-story-ledger-wand-btn");
+    assert.equal(wandLabel.textContent, "诺拉剧情账本（已避让）");
+    assert.equal(stateFetchCount, 1);
+
+    // 2a. Player checks single-card takeover -> label switches to base "诺拉剧情账本"
+    cardCheck.checked = true;
+    cardCheck.dispatch("change");
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(wandLabel.textContent, "诺拉剧情账本");
+    assert.equal(stateFetchCount, 2);
+
+    // 2b. Another memory plugin gets toggled on externally -> FIRST click on #extensionsMenuButton must NOT be blocked by refreshPanel()!
+    currentStateResponse = {
+      ok: true,
+      config: { enabled: true, keepRecentTurns: 10, chunkTurns: 8, characterOverrides: {} },
+      phase: "auto_yielded",
+      autoYielded: true,
+      chatState: null,
+    };
+    wandButton.dispatch("click");
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(stateFetchCount, 3, "first click on #extensionsMenuButton must trigger refreshPanel immediately");
+    assert.equal(wandLabel.textContent, "诺拉剧情账本（已避让）");
+
+    // 2c. Consecutive click within < 800ms is throttled (no extra fetch)
+    fakeNow += 500;
+    currentStateResponse = {
+      ok: true,
+      config: { enabled: false, keepRecentTurns: 10, chunkTurns: 8, characterOverrides: {} },
+      phase: "disabled",
+      autoYielded: false,
+      chatState: null,
+    };
+    wandButton.dispatch("click");
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(stateFetchCount, 3, "clicks within 800ms must be throttled");
+    assert.equal(wandLabel.textContent, "诺拉剧情账本（已避让）");
+
+    // 2d. Click after >= 800ms refreshes and shows （已关闭）
+    fakeNow += 400; // total +900ms
+    wandButton.dispatch("click");
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(stateFetchCount, 4, "click after >=800ms must refresh");
+    assert.equal(wandLabel.textContent, "诺拉剧情账本（已关闭）");
+
+    // 2e. Fetch failure resets label cleanly back to base "诺拉剧情账本"
+    fakeNow += 1000;
+    currentStateResponse = null;
+    wandButton.dispatch("click");
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(stateFetchCount, 5);
+    assert.equal(wandLabel.textContent, "诺拉剧情账本");
+  } finally {
+    Date.now = origDateNow;
     if (origDoc === undefined) delete globalThis.document; else globalThis.document = origDoc;
     if (origWin === undefined) delete globalThis.window; else globalThis.window = origWin;
     if (origSt === undefined) delete globalThis.SillyTavern; else globalThis.SillyTavern = origSt;

@@ -6,7 +6,7 @@
   "js": "index.js",
   "css": "style.css",
   "author": "Nora Tavern",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "auto_update": false,
   "generate_interceptor": "noraStoryLedgerInterceptor",
   "i18n": {}

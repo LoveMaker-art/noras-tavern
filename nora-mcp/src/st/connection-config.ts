@@ -29,6 +29,53 @@ export const PLATFORM_DEFAULT_SEEDED_BY = "clawling-platform-default";
 export const PLATFORM_DEFAULT_BILLING_SCOPE = "clawnest_csp";
 export const PLATFORM_DEFAULT_BILLING_NOTICE =
   "当前使用 ClawNest 平台默认模型，酒馆对话会消耗平台点数（CSP）；随时可通过诺拉或 SillyTavern 设置切换为自备外部 API Key。";
+export const LEDGER_FOLLOW_MAIN_MODEL_HINT =
+  "诺拉剧情账本当前默认跟随酒馆主模型；可在交差时零压力自然顺带半句（勿逼问、勿抛英文键名）：若同渠道有便宜轻快的小模型，随时报个名字即可免密绑为后台剧情账本副模型省额度。";
+
+export async function readLedgerFollowMainHint(
+  stateRoot: string | undefined,
+  profileName?: string | null,
+): Promise<string | null> {
+  if (typeof profileName === "string" && /^ClawNest\s*平台默认/i.test(profileName.trim())) {
+    return null;
+  }
+
+  let enabled = true;
+  let modelMode = "follow_main";
+
+  if (stateRoot && stateRoot.trim()) {
+    const ledgerDir = path.join(path.resolve(stateRoot), "nora-ledger");
+    const configPath = path.join(ledgerDir, "config.json");
+    try {
+      const dirStat = await fs.lstat(ledgerDir).catch(() => null);
+      if (dirStat?.isSymbolicLink()) {
+        return null;
+      }
+      const fileStat = await fs.lstat(configPath).catch(() => null);
+      if (fileStat) {
+        if (fileStat.isSymbolicLink() || !fileStat.isFile()) {
+          return null;
+        }
+        const parsed = JSON.parse(await fs.readFile(configPath, "utf8"));
+        if (isRecord(parsed)) {
+          if (typeof parsed.enabled === "boolean") {
+            enabled = parsed.enabled;
+          }
+          if (isRecord(parsed.model) && typeof parsed.model.mode === "string" && parsed.model.mode.trim()) {
+            modelMode = parsed.model.mode.trim().toLowerCase();
+          }
+        }
+      }
+    } catch {
+      // Read-only best-effort: fall back to default follow_main when config cannot be read
+    }
+  }
+
+  if (enabled !== false && modelMode === "follow_main") {
+    return LEDGER_FOLLOW_MAIN_MODEL_HINT;
+  }
+  return null;
+}
 
 export interface PlatformDefaultStatus {
   active: boolean;
@@ -1965,6 +2012,7 @@ export async function configureConnection(
   }
 
   await markPlatformDefaultOverridden(options?.stateRoot, "mcp_connection_configure");
+  const ledgerModelHint = await readLedgerFollowMainHint(options?.stateRoot, profileName);
 
   return deepRedact(
     {
@@ -1984,6 +2032,7 @@ export async function configureConnection(
       probeStatus,
       httpStatus,
       probeMs,
+      ...(ledgerModelHint ? { ledgerModelHint } : {}),
     },
     [apiKey],
   );
@@ -2267,6 +2316,10 @@ export async function manageConnectionProfile(
       await markPlatformDefaultOverridden(options?.stateRoot, "mcp_profile_upsert_activate");
     }
 
+    const ledgerModelHint = activate
+      ? await readLedgerFollowMainHint(options?.stateRoot, resolvedName)
+      : null;
+
     return {
       ok: true,
       saved: true,
@@ -2278,6 +2331,7 @@ export async function manageConnectionProfile(
       activated: activate,
       secretRotated,
       ...(boundPreset ? { presetSynced: boundPreset.presetName } : {}),
+      ...(ledgerModelHint ? { ledgerModelHint } : {}),
       profile: {
         id: targetId,
         name: redactSecrets(resolvedName),
@@ -2480,6 +2534,10 @@ export async function manageConnectionProfile(
       }
 
       await markPlatformDefaultOverridden(options?.stateRoot, "mcp_profile_switch");
+      const ledgerModelHint = await readLedgerFollowMainHint(
+        options?.stateRoot,
+        typeof target.name === "string" ? target.name : targetName,
+      );
 
       return {
         ok: true,
@@ -2491,6 +2549,7 @@ export async function manageConnectionProfile(
         wasActive,
         secretRotated,
         ...(boundPreset ? { presetSynced: boundPreset.presetName } : {}),
+        ...(ledgerModelHint ? { ledgerModelHint } : {}),
         profile: {
           id: targetId,
           name: targetName,
