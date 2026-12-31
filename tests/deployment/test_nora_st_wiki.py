@@ -1307,6 +1307,147 @@ class NoraStWikiPluginTests(unittest.TestCase):
         write_settings({"extension_settings": {"disabledExtensions": []}})
         self.assertIs(plugin._probe_local_mvu_ready(data_root=data_root), True)
 
+    def test_v322_flat_container_mvu_probe_symlink_chain_yaml_depth_and_malformed_args(self):
+        plugin, _, catalog_tool, _ = self._register_both_tools("test_nora_st_wiki_v322_hardening")
+
+        # 1. Flat container <home>/tavern-state/vanilla-st WITHOUT nora-instance.json
+        #    (a) via HERMES_HOME (Tier 3 fallback)
+        flat_home = self.root / "flat-opt-data"
+        flat_default_user = flat_home / "tavern-state/vanilla-st/default-user"
+        flat_default_user.mkdir(parents=True)
+        (flat_default_user / "settings.json").write_text(
+            json.dumps({
+                "extension_settings": {
+                    "disabledExtensions": [],
+                    "tavern_helper": {
+                        "script": {
+                            "enabled": {"global": True},
+                            "scripts": [{"name": "MVU 变量框架", "enabled": True, "content": "https://testingcf.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate@artifact/bundle.js"}],
+                        }
+                    },
+                }
+            }),
+            encoding="utf-8",
+        )
+        clean_env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("NORA_ST_DATA_ROOT", "ST_MCP_NATIVE_DATA_ROOT", "NORA_MCP_NATIVE_DATA_ROOT", "HERMES_HOME")
+        }
+        with mock.patch.dict(os.environ, {**clean_env, "HERMES_HOME": str(flat_home)}, clear=True):
+            self.assertIs(plugin._probe_local_mvu_ready(), True)
+
+        #    (b) via Tier 2: <home>/tavern-state/vanilla-st-mode.json
+        mode_home = self.root / "mode-json-home"
+        mode_data = self.root / "mode-custom-st-data"
+        (mode_data / "default-user").mkdir(parents=True)
+        (mode_data / "default-user/settings.json").write_text(json.dumps({"extension_settings": {"disabledExtensions": []}}), encoding="utf-8")
+        (mode_home / "tavern-state").mkdir(parents=True)
+        (mode_home / "tavern-state/vanilla-st-mode.json").write_text(
+            json.dumps({"vanillaDataRoot": str(mode_data)}),
+            encoding="utf-8",
+        )
+        with mock.patch.dict(os.environ, {**clean_env, "HERMES_HOME": str(mode_home)}, clear=True):
+            self.assertIs(plugin._probe_local_mvu_ready(), False)
+
+        #    (c) plugin deployed under <home>/plugins/nora-st-wiki/__init__.py with NO HERMES_HOME / session_info
+        deployed_plugin_dir = flat_home / "plugins/nora-st-wiki"
+        deployed_plugin_dir.mkdir(parents=True)
+        deployed_init = deployed_plugin_dir / "__init__.py"
+        shutil.copy2(self.plugin_py, deployed_init)
+        spec = importlib.util.spec_from_file_location("test_deployed_flat_nora_st_wiki", deployed_init)
+        deployed_mod = importlib.util.module_from_spec(spec)
+        sys.modules["test_deployed_flat_nora_st_wiki"] = deployed_mod
+        spec.loader.exec_module(deployed_mod)
+        self.addCleanup(lambda: sys.modules.pop("test_deployed_flat_nora_st_wiki", None))
+        with mock.patch.dict(os.environ, clean_env, clear=True):
+            self.assertIs(deployed_mod._probe_local_mvu_ready(), True)
+            # In source repo (no config.yaml / nora-instance.json / tavern-state), must NOT guess
+            self.assertIsNone(plugin._probe_local_mvu_ready())
+
+        # 2. Per-segment non-symlink guard rejects intermediate symlinks AND top-level symlink kb_dir
+        real_kb = self.root / "real-kb-target"
+        shutil.copytree(self.real_st_kb, real_kb)
+        sym_kb = self.root / "sym-kb"
+        sym_kb.symlink_to(real_kb)
+        with mock.patch.dict(os.environ, {**clean_env, "NORA_ST_WIKI_DIR": str(sym_kb)}, clear=True):
+            sym_overview = json.loads(plugin.query_st_kb_catalog(mode="overview"))
+            self.assertEqual(sym_overview["totalRecommendable"], 0)
+
+        sym_parent = self.root / "sym-parent"
+        sym_parent.symlink_to(real_kb.parent)
+        with mock.patch.dict(os.environ, {**clean_env, "NORA_ST_WIKI_DIR": str(sym_parent / "real-kb-target")}, clear=True):
+            sym_mid_overview = json.loads(plugin.query_st_kb_catalog(mode="overview"))
+            self.assertEqual(sym_mid_overview["totalRecommendable"], 0)
+
+        # Intermediate symlink inside tavern-state/vanilla-st -> _probe_local_mvu_ready returns None
+        sym_state_home = self.root / "sym-state-home"
+        sym_state_home.mkdir()
+        (sym_state_home / "tavern-state").symlink_to(flat_home / "tavern-state")
+        with mock.patch.dict(os.environ, {**clean_env, "HERMES_HOME": str(sym_state_home)}, clear=True):
+            self.assertIsNone(plugin._probe_local_mvu_ready())
+
+        # Symlink default-user inside data_root -> None
+        sym_data_root = self.root / "sym-data-root"
+        sym_data_root.mkdir()
+        (sym_data_root / "default-user").symlink_to(flat_default_user)
+        self.assertIsNone(plugin._probe_local_mvu_ready(data_root=sym_data_root))
+
+        # 3. Deeply nested malformed YAML must raise ValueError (not RecursionError) and be ignored in index build
+        deep_block_yaml = "\n".join(f"{'  ' * i}k{i}:" for i in range(40)) + "\n" + ("  " * 40) + "leaf: 1\n"
+        with self.assertRaises(ValueError):
+            plugin._parse_yaml_subset(deep_block_yaml)
+
+        deep_flow_yaml = "a: " + ("[" * 30) + "1" + ("]" * 30) + "\n"
+        with self.assertRaises(ValueError):
+            plugin._parse_yaml_subset(deep_flow_yaml)
+
+        bad_kb = self.root / "bad-yaml-kb"
+        shutil.copytree(self.real_st_kb, bad_kb)
+        (bad_kb / "catalog/cards/malformed-deep.md").write_text(
+            f"---\n{deep_block_yaml}---\n\nbad body\n",
+            encoding="utf-8",
+        )
+        (bad_kb / "99-malformed-deep.md").write_text(
+            f"---\n{deep_block_yaml}---\n\n# Bad\nbody\n",
+            encoding="utf-8",
+        )
+        cat_res = json.loads(plugin.query_st_kb_catalog(mode="overview", kb_dir=bad_kb))
+        self.assertGreater(cat_res["totalRecommendable"], 0)
+        wiki_res = plugin.search_st_wiki(query="世界书", kb_dir=bad_kb)
+        self.assertIsInstance(wiki_res, str)
+        self.assertGreater(len(wiki_res), 0)
+
+        # 4. Malformed non-string parameters in query_st_kb_catalog produce 0 uncaught exceptions
+        with mock.patch.dict(os.environ, {"NORA_ST_WIKI_DIR": str(self.real_st_kb)}):
+            res_int_mode = json.loads(catalog_tool["handler"]({"mode": 123, "nameOrIp": 12345}))
+            self.assertEqual(res_int_mode["mode"], "lookup")
+            self.assertEqual(res_int_mode["status"], "not_in_curated_catalog")
+
+            res_str_ids = json.loads(catalog_tool["handler"]({"ids": "shujuku"}))
+            self.assertEqual(res_str_ids["mode"], "detail")
+            self.assertEqual(res_str_ids["totalReturned"], 1)
+            self.assertEqual(res_str_ids["details"][0]["id"], "shujuku")
+
+            res_mixed_ids = json.loads(catalog_tool["handler"]({"mode": "detail", "ids": ["shujuku", 999, None, {"bad": True}]}))
+            self.assertEqual(res_mixed_ids["mode"], "detail")
+            self.assertEqual(res_mixed_ids["totalReturned"], 1)
+            self.assertIn("999", res_mixed_ids.get("notFoundIds", []))
+
+            res_junk_params = json.loads(catalog_tool["handler"]({
+                "mode": {"bad": 1},
+                "kind": ["card"],
+                "contentRating": 123,
+                "origin": False,
+                "domain": {"x": 1},
+                "focus": [],
+                "compat": True,
+                "sort": 999,
+                "offset": True,
+                "limit": {"bad": 1},
+            }))
+            self.assertIn("mode", res_junk_params)
+
 
 class NoraStWikiDeploymentIntegrationTests(unittest.TestCase):
     def setUp(self):

@@ -66,7 +66,7 @@ Pick the suite that matches your change (see [deployment test navigation](tests/
 | Entry | Coverage | Output |
 | --- | --- | --- |
 | `npm test` | Core ownership, fixed-input, skill, edge-proxy, default API, telemetry, and documentation contracts | Console |
-| `npm --prefix nora-mcp test` | `st-mcp` TypeScript build and unit suites (53 orthogonal tools, 12 domains, guardrails, telemetry, pre-write snapshots) | Console |
+| `npm --prefix nora-mcp test` | `st-mcp` TypeScript build and unit suites (55 orthogonal tools, 12 domains, guardrails, telemetry, pre-write snapshots) | Console |
 | `npm --prefix nora-mcp run test:integration` | `st-mcp` stdio→loopback-HTTP integration tests against isolated fixtures | Console |
 | `node tooling/checks/verify-core.mjs` | Deployment `.test.cjs`/`.test.mjs` and Python consumer suites on one projected source view | `.cache/core-source-result.json` |
 | `node tooling/checks/core-source-gate.mjs` | Full core source qualification: backup safety, core & delivery tests, deployment consumers, MCP unit/integration, Story Profile, and spec/doc checks | `.cache/core-qualification.json` |

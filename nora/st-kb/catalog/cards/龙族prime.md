@@ -45,7 +45,7 @@ communityHint: "Discord 主流答题制中文酒馆创作社区（现行主服�
 ## 避坑与运行注意
 - 内容彻底空壳化：`description`、`personality`、`scenario`、`system_prompt`、`post_history_instructions` 全部为 0 字，内嵌世界书条目 为 **0 条**（仅在 `extensions.world` 写了一个未随卡打包的外部世界书名 `"龙族Prime"`）；卡内看不到任何《龙族》角色、世界观、规则或文风文本，无法独立归档或直接开玩。
 - 8 字全盲开场且零兜底：首条开场白 仅 8 字（`"<开局创建角色>"`），`swipes=1` 无任何纯文本引子或降级说明，未开启酒馆助手或无网络时界面只有一行裸标签。
-- 100% 远端代码强依赖与供应链风险（ 核心硬伤）：全部 9 个功能模块（`floor.js`/`zod.js`/`story-window.js`/`opening.js`/`workshop.js`/`status-bar.js`/`tianji.js`/`core-qianchenhuixiang.js`/`gf-moguijiaoyiting.js`）加 `mvu` 均通过外部 GitHub 仓库 `1798547983tt/longzu-prime-scripts` 与 jsDelivr 动态拉取并执行；卡内既无离线保底源码也无内联样式（`visuals/` 无任何可渲染界面），一旦断网、CDN 受限、仓库删改或玩家漏导配套外置世界书，整张卡即刻沦为无法启动的死壳。
+- 100% 远端代码强依赖与供应链风险（核心硬伤）：全部 9 个功能模块（`floor.js`/`zod.js`/`story-window.js`/`opening.js`/`workshop.js`/`status-bar.js`/`tianji.js`/`core-qianchenhuixiang.js`/`gf-moguijiaoyiting.js`）加 `mvu` 均通过外部 GitHub 仓库 `1798547983tt/longzu-prime-scripts` 与 jsDelivr 动态拉取并执行；卡内既无离线保底源码也无内联样式（`visuals/` 无任何可渲染界面），一旦断网、CDN 受限、仓库删改或玩家漏导配套外置世界书，整张卡即刻沦为无法启动的死壳。
 
 - **运行提示**：内容残缺或体验存在严重硬伤
 - **运行提示**：0 内嵌世界书的纯云端加载器空壳，强依赖外网且需另配外部包

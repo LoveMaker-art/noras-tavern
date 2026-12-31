@@ -1795,6 +1795,8 @@ export class StChatGroupBgConnPlane {
     return configureStConnection(this.http, request, {
       ...this.connectionOptions,
       stateRoot: this.config.stateRoot,
+      userDataRoot: this.config.userDataRoot,
+      hermesHome: this.config.hermesHome,
     });
   }
 
@@ -1816,6 +1818,7 @@ export class StChatGroupBgConnPlane {
       ...this.connectionOptions,
       stateRoot: this.config.stateRoot,
       userDataRoot: this.config.userDataRoot,
+      hermesHome: this.config.hermesHome,
     });
   }
 

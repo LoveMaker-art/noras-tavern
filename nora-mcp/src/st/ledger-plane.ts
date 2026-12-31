@@ -39,6 +39,8 @@ export const LEDGER_CHAT_SCHEMA = "nora-story-ledger-chat/1";
 export const LEDGER_SECRETS_SCHEMA = "nora-story-ledger-secrets/1";
 export const SLOW_MAIN_MODEL_THRESHOLD_MS = 25_000;
 export const MAX_CHAT_JSONL_BYTES = 256 * 1024 * 1024;
+export const LEDGER_FOLLOW_MAIN_MODEL_HINT =
+  "诺拉剧情账本当前默认跟随酒馆主模型；可在交差时零压力自然顺带半句（勿逼问、勿抛英文键名）：若同渠道有便宜轻快的小模型，随时报个名字即可免密绑为后台剧情账本副模型省额度。";
 
 const DEFAULT_READ_MAX_CHARS = 10_000;
 
@@ -450,6 +452,8 @@ export function normalizeLedgerConfig(raw: unknown): LedgerConfig {
     updatedAt: typeof src.updatedAt === "string" ? src.updatedAt : null,
   };
 }
+
+const DEFAULT_LEDGER_CONFIG: LedgerConfig = normalizeLedgerConfig(null);
 
 export function getCharacterLedgerOverride(cfg: LedgerConfig, characterId: string | null): boolean | null {
   if (!characterId) return null;
@@ -987,7 +991,11 @@ async function assertNoSymlinkChain(rootDir: string, targetPath: string): Promis
   }
 }
 
-async function readLedgerJsonFile(ledgerRoot: string, filePath: string): Promise<Record<string, unknown> | null> {
+async function readLedgerJsonFile(
+  ledgerRoot: string,
+  filePath: string,
+  options: { strict?: boolean } = {},
+): Promise<Record<string, unknown> | null> {
   await assertNoSymlinkChain(ledgerRoot, filePath);
   const st = await fs.lstat(filePath).catch((e: NodeJS.ErrnoException) => (e.code === "ENOENT" ? null : Promise.reject(e)));
   if (!st) return null;
@@ -996,8 +1004,13 @@ async function readLedgerJsonFile(ledgerRoot: string, filePath: string): Promise
   }
   try {
     const parsed = JSON.parse(await fs.readFile(filePath, "utf8"));
-    return isRecord(parsed) ? parsed : null;
-  } catch {
+    if (isRecord(parsed)) return parsed;
+    if (options.strict) {
+      throw new NoraRequestError("Ledger JSON file must be an object.", "NORA_INVALID_STATE");
+    }
+    return null;
+  } catch (err) {
+    if (options.strict) throw err;
     return null;
   }
 }
@@ -1079,11 +1092,16 @@ async function readStSettingsObject(
   return readLocalSettingsFallback(userDataRoot);
 }
 
-async function readLedgerConfigAndSecretStatus(ledgerRoot: string): Promise<{
+async function readLedgerConfigAndSecretStatus(
+  ledgerRoot: string,
+  options: { strictConfig?: boolean } = {},
+): Promise<{
   config: LedgerConfig;
   hasCustomApiKey: boolean;
 }> {
-  const rawCfg = await readLedgerJsonFile(ledgerRoot, path.join(ledgerRoot, "config.json")).catch(() => null);
+  const rawCfg = options.strictConfig
+    ? await readLedgerJsonFile(ledgerRoot, path.join(ledgerRoot, "config.json"), { strict: true })
+    : await readLedgerJsonFile(ledgerRoot, path.join(ledgerRoot, "config.json")).catch(() => null);
   const config = normalizeLedgerConfig(rawCfg);
   let hasCustomApiKey = false;
   try {
@@ -1093,6 +1111,44 @@ async function readLedgerConfigAndSecretStatus(ledgerRoot: string): Promise<{
     hasCustomApiKey = false;
   }
   return { config, hasCustomApiKey };
+}
+
+export async function evaluateLedgerFollowMainModelHint(params: {
+  stateRoot?: string;
+  userDataRoot?: string;
+  hermesHome?: string | null;
+  settings?: Record<string, unknown> | null;
+  http?: HttpSubset;
+  profileName?: string | null;
+}): Promise<string | null> {
+  if (typeof params.profileName === "string" && /^ClawNest\s*平台默认/i.test(params.profileName.trim())) {
+    return null;
+  }
+
+  let cfg: LedgerConfig;
+  if ((params.stateRoot && params.stateRoot.trim()) || (params.userDataRoot && params.userDataRoot.trim())) {
+    try {
+      const ledgerRoot = getLedgerRoot({ stateRoot: params.stateRoot, userDataRoot: params.userDataRoot });
+      const loaded = await readLedgerConfigAndSecretStatus(ledgerRoot, { strictConfig: true });
+      cfg = loaded.config;
+    } catch {
+      return null;
+    }
+  } else {
+    cfg = DEFAULT_LEDGER_CONFIG;
+  }
+
+  const detectedConflict = await detectActiveMemoryConflict({
+    userDataRoot: params.userDataRoot,
+    settings: params.settings ?? null,
+    http: params.http,
+    hermesHome: params.hermesHome,
+  });
+  const effective = evaluateEffectiveLedgerState(cfg, null, detectedConflict);
+  if (effective.enabled === true && !effective.autoYielded && cfg.model.mode === "follow_main") {
+    return LEDGER_FOLLOW_MAIN_MODEL_HINT;
+  }
+  return null;
 }
 
 async function findChatLedgerState(

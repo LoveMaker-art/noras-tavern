@@ -1123,3 +1123,82 @@ test('US-001: install/set_enabled/uninstall routes MagVarUpdate via tavern_helpe
     assert.equal(cloneCalls.length, 1);
     assert.equal(cloneCalls[0].branch, 'test');
 });
+
+test('v3.2.2 updateExtensionSettings enforces whole-payload secret guard on scriptPatch and redacts allowed writes', async (t) => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'nora-ext-scriptpatch-secret-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const userDataRoot = path.join(root, 'default-user');
+    await fs.mkdir(userDataRoot, { recursive: true });
+
+    let savedSettings = {
+        extension_settings: {
+            tavern_helper: {
+                script: {
+                    enabled: { global: true },
+                    scripts: [
+                        {
+                            id: 'script-1',
+                            name: 'Test Helper Script',
+                            enabled: true,
+                            content: '// safe initial content',
+                            info: 'initial info',
+                        },
+                    ],
+                },
+            },
+        },
+    };
+
+    const http = {
+        async post(endpoint, body) {
+            if (endpoint === '/api/settings/get') {
+                return { settings: JSON.stringify(savedSettings) };
+            }
+            if (endpoint === '/api/settings/save') {
+                savedSettings = structuredClone(body);
+                return { ok: true };
+            }
+            throw new Error(`Unexpected endpoint: ${endpoint}`);
+        },
+    };
+
+    const extPlane = new StExtensionPersonaPlane(
+        { stateRoot: root, stRoot: root, userDataRoot, gitTimeoutMs: 60000 },
+        http,
+    );
+
+    const leakedKey = 'sk-live-secret9876543210abcdef';
+
+    // 1. Plaintext secret in scriptPatch[].content without allowSecretWrite -> NORA_SENSITIVE_FIELD_DENIED
+    await assert.rejects(
+        () => extPlane.updateExtensionSettings({
+            extensionKey: 'tavern_helper',
+            scriptPatch: [{ id: 'script-1', content: `const key = "${leakedKey}";` }],
+            confirm: true,
+        }),
+        (err) => err?.code === 'NORA_SENSITIVE_FIELD_DENIED',
+        'scriptPatch[].content with plaintext sk-live-... must be rejected without allowSecretWrite',
+    );
+
+    // 2. Plaintext secret in scriptPatch[].info without allowSecretWrite -> NORA_SENSITIVE_FIELD_DENIED
+    await assert.rejects(
+        () => extPlane.updateExtensionSettings({
+            extensionKey: 'tavern_helper',
+            scriptPatch: [{ id: 'script-1', info: `token=${leakedKey}` }],
+            confirm: true,
+        }),
+        (err) => err?.code === 'NORA_SENSITIVE_FIELD_DENIED',
+        'scriptPatch[].info with plaintext sk-live-... must be rejected without allowSecretWrite',
+    );
+
+    // 3. With allowSecretWrite: true -> succeeds AND receipt redacts plaintext secret completely
+    const allowedRes = await extPlane.updateExtensionSettings({
+        extensionKey: 'tavern_helper',
+        scriptPatch: [{ id: 'script-1', content: `const key = "${leakedKey}";`, info: `note ${leakedKey}` }],
+        allowSecretWrite: true,
+        confirm: true,
+    });
+    assert.equal(allowedRes.ok, true);
+    assert.equal(allowedRes.saved, true);
+    assert.equal(JSON.stringify(allowedRes).includes(leakedKey), false, 'receipt must redact plaintext secret from scriptPatch');
+});

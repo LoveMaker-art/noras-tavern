@@ -2102,9 +2102,9 @@ test("store.mjs readStChatJsonlStreamReadOnly streams >20MB chat.jsonl discardin
   }
 });
 
-test("nora-story-ledger/index.js clears extension prompt on type==='quiet', CHAT_COMPLETION_SETTINGS_READY, TEXT_COMPLETION_SETTINGS_READY, GENERATION_STOPPED, and bumps manifest to 1.0.7", async () => {
+test("nora-story-ledger/index.js clears extension prompt on type==='quiet', CHAT_COMPLETION_SETTINGS_READY, TEXT_COMPLETION_SETTINGS_READY, GENERATION_STOPPED, and bumps manifest to 1.0.8", async () => {
   const manifest = JSON.parse(fs.readFileSync(path.resolve("app/native-extensions/nora-story-ledger/manifest.json"), "utf8"));
-  assert.equal(manifest.version, "1.0.7");
+  assert.equal(manifest.version, "1.0.8");
 
   const mod = await import("../../app/native-extensions/nora-story-ledger/index.js");
   const promptCalls = [];
@@ -4497,9 +4497,9 @@ test("US-003 createLedgerInterceptor excludes last floor with readOnly:true on s
   }
 });
 
-test("US-003 panel renders accurate 8-state status copy, catchup/skip-history buttons, manifest 1.0.7, and 前情收束场景 renaming in promptBlock & UI", async () => {
+test("US-003 panel renders accurate 8-state status copy, catchup/skip-history buttons, manifest 1.0.8, and 前情收束场景 renaming in promptBlock & UI", async () => {
   const manifest = JSON.parse(fs.readFileSync(path.resolve("app/native-extensions/nora-story-ledger/manifest.json"), "utf8"));
-  assert.equal(manifest.version, "1.0.7", "manifest.json version must be bumped to 1.0.7");
+  assert.equal(manifest.version, "1.0.8", "manifest.json version must be bumped to 1.0.8");
 
   const mod = await import("../../app/native-extensions/nora-story-ledger/index.js");
   assert.equal(typeof mod.buildLedgerStatusView, "function", "index.js must export buildLedgerStatusView");
@@ -5340,13 +5340,13 @@ test("Hardening 4: unified single queue scheduler keeps queued state during cool
   }
 });
 
-test("Hardening 5: extension style.css button rules, manifest 1.0.7, WeakMap digest cache + MAX_DIGEST_FLOORS=5000 + floorRoles, regenerate non-slicing, and WORLDINFO_ENTRIES_LOADED deferred trim", async () => {
+test("Hardening 5: extension style.css button rules, manifest 1.0.8, WeakMap digest cache + MAX_DIGEST_FLOORS=5000 + floorRoles, regenerate non-slicing, and WORLDINFO_ENTRIES_LOADED deferred trim", async () => {
   const css = fs.readFileSync(path.resolve("app/native-extensions/nora-story-ledger/style.css"), "utf8");
   assert.match(css, /#nora-story-ledger-settings\s+\.menu_button\s*\{[^}]*width:\s*fit-content;[^}]*white-space:\s*nowrap;[^}]*padding:\s*4px 10px;/s);
   assert.match(css, /#nora-story-ledger-settings\s+\.nora-ledger-hidden\s*\{[^}]*display:\s*none\s*!important;/s);
 
   const manifest = JSON.parse(fs.readFileSync(path.resolve("app/native-extensions/nora-story-ledger/manifest.json"), "utf8"));
-  assert.equal(manifest.version, "1.0.7");
+  assert.equal(manifest.version, "1.0.8");
 
   const mod = await import("../../app/native-extensions/nora-story-ledger/index.js");
   assert.equal(mod.MAX_DIGEST_FLOORS, 5000);
@@ -5509,9 +5509,9 @@ test("Hardening 5: extension style.css button rules, manifest 1.0.7, WeakMap dig
   assert.equal(lastPrompt.depth, 10, "setExtensionPrompt depth must equal kept tail length (10)");
 });
 
-test("v3.2.1 anti-patch: nora-story-ledger bumps manifest to 1.0.7 and removes per-plugin CSS band-aid (style.css & manifest.json as SSOT)", async () => {
+test("v3.2.1 anti-patch: nora-story-ledger bumps manifest to 1.0.8 and removes per-plugin CSS band-aid (style.css & manifest.json as SSOT)", async () => {
   const manifest = JSON.parse(fs.readFileSync(path.resolve("app/native-extensions/nora-story-ledger/manifest.json"), "utf8"));
-  assert.equal(manifest.version, "1.0.7");
+  assert.equal(manifest.version, "1.0.8");
 
   const indexSource = fs.readFileSync(path.resolve("app/native-extensions/nora-story-ledger/index.js"), "utf8");
   for (const removedSymbol of [
@@ -6118,9 +6118,9 @@ test("US-002 store.getCharacterOverride + 3-plane active memory conflict detecti
   }
 });
 
-test("US-002 nora-story-ledger v1.0.7 UI handles auto_yielded status copy, hides catchup, suppresses duplicate warnBox, and unchecks cardCheck for 1-click takeover", async () => {
+test("US-002 nora-story-ledger v1.0.8 UI handles auto_yielded status copy, hides catchup, suppresses duplicate warnBox, and unchecks cardCheck for 1-click takeover", async () => {
   const manifest = JSON.parse(fs.readFileSync(path.resolve("app/native-extensions/nora-story-ledger/manifest.json"), "utf8"));
-  assert.equal(manifest.version, "1.0.7", "manifest.json version must be bumped to 1.0.7");
+  assert.equal(manifest.version, "1.0.8", "manifest.json version must be bumped to 1.0.8");
 
   const mod = await import("../../app/native-extensions/nora-story-ledger/index.js");
   const target = { characterId: "linlang.png", characterName: "琳琅", chatId: "story-1" };
@@ -6273,9 +6273,9 @@ test("US-002 nora-story-ledger v1.0.7 UI handles auto_yielded status copy, hides
   }
 });
 
-test("v1.0.7 wand menu label suffix: formatLedgerWandLabel branches, mountBrowserUi live sync on takeover & #extensionsMenuButton click (800ms throttle), zero toastr/setInterval", async () => {
+test("v1.0.8 wand menu label suffix: formatLedgerWandLabel branches, mountBrowserUi live sync on takeover & #extensionsMenuButton click (800ms throttle), zero toastr/setInterval", async () => {
   const manifest = JSON.parse(fs.readFileSync(path.resolve("app/native-extensions/nora-story-ledger/manifest.json"), "utf8"));
-  assert.equal(manifest.version, "1.0.7");
+  assert.equal(manifest.version, "1.0.8");
 
   const indexSrc = fs.readFileSync(path.resolve("app/native-extensions/nora-story-ledger/index.js"), "utf8");
   assert.equal(/\btoastr\b/.test(indexSrc), false, "index.js must contain zero toastr references");
@@ -6508,5 +6508,195 @@ test("v1.0.7 wand menu label suffix: formatLedgerWandLabel branches, mountBrowse
     if (origWin === undefined) delete globalThis.window; else globalThis.window = origWin;
     if (origSt === undefined) delete globalThis.SillyTavern; else globalThis.SillyTavern = origSt;
     if (origFetch === undefined) delete globalThis.fetch; else globalThis.fetch = origFetch;
+  }
+});
+
+test("v1.0.8 SSOT explicitCharacterOverride, stem characterOverrides parity (checkbox + wand label + status view), and scriptName/wrapper name fallback in core.mjs", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "nora-ledger-v108-ssot-"));
+  try {
+    const stateRoot = path.join(tmpDir, "state");
+    const dataRoot = path.join(tmpDir, "st-data");
+    const userRoot = path.join(dataRoot, "default-user");
+    fs.mkdirSync(userRoot, { recursive: true });
+    // Script with empty scriptObj.name, relying on scriptName or wrapper item.name
+    fs.writeFileSync(
+      path.join(userRoot, "settings.json"),
+      JSON.stringify({
+        extension_settings: {
+          disabledExtensions: [],
+          tavern_helper: {
+            script: {
+              enabled: { global: true },
+              scripts: [
+                {
+                  type: "script",
+                  name: "wrapper-fallback-name",
+                  value: {
+                    name: "   ",
+                    scriptName: "st-memory-enhancement",
+                    enabled: true,
+                    content: "// memory script without url",
+                  },
+                },
+              ],
+            },
+          },
+        },
+      }),
+    );
+
+    const engine = createStoryLedgerEngine({ stateRoot, dataRoot, stBaseUrl: "http://127.0.0.1:1" });
+    try {
+      // 1. core.mjs detects memory script via scriptName fallback -> auto_yielded + explicitCharacterOverride: null
+      const stYielded = engine.getState({ characterId: "linlang.png", chatId: "c1" });
+      assert.equal(stYielded.enabled, false);
+      assert.equal(stYielded.autoYielded, true);
+      assert.equal(stYielded.explicitCharacterOverride, null);
+
+      // 2. Stem override without .png -> explicitCharacterOverride: false, enabled: false
+      engine.updateConfig({ characterOverrides: { linlang: { enabled: false } } });
+      const stDisabled = engine.getState({ characterId: "linlang.png", chatId: "c1" });
+      assert.equal(stDisabled.enabled, false);
+      assert.equal(stDisabled.explicitCharacterOverride, false);
+
+      // 3. Stem override true -> explicitCharacterOverride: true, enabled: true (explicit takeover)
+      engine.updateConfig({ characterOverrides: { linlang: { enabled: true } } });
+      const stTakeover = engine.getState({ characterId: "linlang.png", chatId: "c1" });
+      assert.equal(stTakeover.enabled, true);
+      assert.equal(stTakeover.autoYielded, false);
+      assert.equal(stTakeover.explicitCharacterOverride, true);
+    } finally {
+      engine.shutdown();
+    }
+
+    // 4. Frontend index.js resolveCardOverrideEnabled parity across wand label, status view, and mountBrowserUi cardCheck
+    const mod = await import("../../app/native-extensions/nora-story-ledger/index.js");
+    assert.equal(typeof mod.resolveCardOverrideEnabled, "function", "index.js must export resolveCardOverrideEnabled");
+
+    const target = { characterId: "linlang.png", characterName: "琳琅", chatId: "story-1" };
+
+    // 4a. Stem key without .png ({ linlang: { enabled: false } }) -> disabled across all 3 consumers
+    const stemObjData = {
+      ok: true,
+      config: { enabled: true, characterOverrides: { linlang: { enabled: false } } },
+      autoYielded: false,
+      chatState: null,
+    };
+    assert.equal(mod.resolveCardOverrideEnabled(stemObjData, target), false);
+    assert.equal(mod.formatLedgerWandLabel(stemObjData, target), "诺拉剧情账本（已关闭）");
+    assert.equal(mod.buildLedgerStatusView(stemObjData, target).phase, "disabled");
+
+    // 4b. Bare boolean stem key ({ linlang: false })
+    const stemBoolData = {
+      ok: true,
+      config: { enabled: true, characterOverrides: { linlang: false } },
+      autoYielded: false,
+      chatState: null,
+    };
+    assert.equal(mod.resolveCardOverrideEnabled(stemBoolData, target), false);
+    assert.equal(mod.formatLedgerWandLabel(stemBoolData, target), "诺拉剧情账本（已关闭）");
+    assert.equal(mod.buildLedgerStatusView(stemBoolData, target).phase, "disabled");
+
+    // 4c. Server truth explicitCharacterOverride takes precedence directly
+    const serverTruthData = {
+      ok: true,
+      explicitCharacterOverride: false,
+      config: { enabled: true, characterOverrides: {} },
+      autoYielded: false,
+      chatState: null,
+    };
+    assert.equal(mod.resolveCardOverrideEnabled(serverTruthData, target), false);
+    assert.equal(mod.formatLedgerWandLabel(serverTruthData, target), "诺拉剧情账本（已关闭）");
+    assert.equal(mod.buildLedgerStatusView(serverTruthData, target).phase, "disabled");
+
+    // 4d. mountBrowserUi cardCheck.checked matches wand label for stem-only override without .png
+    const elementsById = new Map();
+    const makeNode = (tag) => {
+      const classes = new Set();
+      const listeners = new Map();
+      const node = {
+        tagName: tag.toUpperCase(),
+        _id: "",
+        get id() { return this._id; },
+        set id(v) { this._id = v; if (v) elementsById.set(v, this); },
+        className: "",
+        textContent: "",
+        value: "",
+        checked: false,
+        disabled: false,
+        children: [],
+        options: [],
+        selectedIndex: 0,
+        dataset: {},
+        style: {},
+        classList: {
+          add: (...cs) => cs.forEach((c) => classes.add(c)),
+          remove: (...cs) => cs.forEach((c) => classes.delete(c)),
+          toggle: (c, force) => {
+            if (force === undefined) {
+              if (classes.has(c)) classes.delete(c); else classes.add(c);
+            } else if (force) classes.add(c);
+            else classes.delete(c);
+          },
+          contains: (c) => classes.has(c),
+        },
+        append: (...kids) => {
+          for (const k of kids) {
+            node.children.push(k);
+            if (tag === "select" && k?.tagName === "OPTION") node.options.push(k);
+          }
+        },
+        get firstChild() { return node.children[0] || null; },
+        removeChild: (c) => { const idx = node.children.indexOf(c); if (idx >= 0) node.children.splice(idx, 1); },
+        addEventListener: (ev, fn) => {
+          const list = listeners.get(ev) || [];
+          list.push(fn);
+          listeners.set(ev, list);
+        },
+      };
+      return node;
+    };
+    const container = makeNode("div");
+    container.id = "extensions_settings2";
+    const wandMenu = makeNode("div");
+    wandMenu.id = "extensionsMenu";
+
+    const origDoc = globalThis.document;
+    const origWin = globalThis.window;
+    const origSt = globalThis.SillyTavern;
+    const origFetch = globalThis.fetch;
+    globalThis.document = {
+      readyState: "complete",
+      getElementById: (id) => elementsById.get(id) || null,
+      createElement: (tag) => makeNode(tag),
+      createTextNode: (t) => ({ nodeType: 3, textContent: String(t) }),
+    };
+    globalThis.window = {};
+    globalThis.SillyTavern = {
+      getContext: () => ({
+        characterId: 0,
+        characters: [{ avatar: "linlang.png", name: "琳琅" }],
+        groupId: null,
+        getCurrentChatId: () => "story-1",
+        extensionSettings: {},
+      }),
+    };
+    globalThis.fetch = async () => ({
+      ok: true,
+      json: async () => stemObjData,
+    });
+    try {
+      mod.mountBrowserUi();
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(elementsById.get("nora-ledger-card-enabled").checked, false, "cardCheck must be unchecked for stem-key override without .png");
+      assert.equal(elementsById.get("nora-story-ledger-wand-label").textContent, "诺拉剧情账本（已关闭）", "wand label must match unchecked cardCheck");
+    } finally {
+      if (origDoc === undefined) delete globalThis.document; else globalThis.document = origDoc;
+      if (origWin === undefined) delete globalThis.window; else globalThis.window = origWin;
+      if (origSt === undefined) delete globalThis.SillyTavern; else globalThis.SillyTavern = origSt;
+      if (origFetch === undefined) delete globalThis.fetch; else globalThis.fetch = origFetch;
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

@@ -11,7 +11,7 @@
 | `story-profile/` | Story Profile 唯一手写源码与测试（v3.0 灰度期停用旧网页与后台静默复盘，源码留存待 Wave 2 独立回归）；详见 [story-profile/README.md](../story-profile/README.md) |
 | `tooling/` | 固定外部输入消费（`maintenance-input.lock.json`、`vanilla-st-upstream.lock.json`）、`source-layout.json` 源码投影、构建发版与核心门禁；详见 [tooling/README.md](../tooling/README.md) |
 | `tests/` | 核心合同、MCP、部署消费者、数据保护与发布流程测试；详见 [测试导航](../tests/deployment/README-nora-acceptance.md) |
-| `docs/` | 运维／架构指南、ADR（0001–0030）与历史主题索引 |
+| `docs/` | 运维／架构指南、ADR（0001–0031）与历史主题索引 |
 
 <a id="shared-implementation-boundaries"></a>
 ## 实现归属

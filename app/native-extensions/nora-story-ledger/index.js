@@ -852,11 +852,47 @@ export function formatLedgerSceneTitle(coveredEndFloor) {
   return "前情收束场景";
 }
 
+export function resolveCardOverrideEnabled(data, target = null) {
+  if (typeof data?.explicitCharacterOverride === "boolean") {
+    return data.explicitCharacterOverride;
+  }
+  const raw = typeof target?.characterId === "string" ? target.characterId.trim() : "";
+  if (!raw) return null;
+  const cfg = data?.config && typeof data.config === "object" ? data.config : null;
+  const overrides = cfg?.characterOverrides && typeof cfg.characterOverrides === "object"
+    ? cfg.characterOverrides
+    : null;
+  if (!overrides) return null;
+  const rawStem = raw.replace(/\.(?:png|webp|jpe?g|gif)$/i, "");
+  const rawLower = raw.toLowerCase();
+  const rawStemLower = rawStem.toLowerCase();
+  const readEntry = (val) => {
+    if (typeof val === "boolean") return val;
+    if (val && typeof val === "object" && typeof val.enabled === "boolean") return val.enabled;
+    return null;
+  };
+  for (const candidate of [raw, rawStem, rawLower, rawStemLower]) {
+    if (!candidate) continue;
+    if (Object.prototype.hasOwnProperty.call(overrides, candidate)) {
+      const resolved = readEntry(overrides[candidate]);
+      if (resolved !== null) return resolved;
+    }
+  }
+  for (const [k, v] of Object.entries(overrides)) {
+    const kl = k.trim().toLowerCase();
+    if (kl === rawLower || (rawStemLower && kl === rawStemLower)) {
+      const resolved = readEntry(v);
+      if (resolved !== null) return resolved;
+    }
+  }
+  return null;
+}
+
 export function formatLedgerWandLabel(data, target = null) {
   const cfg = data?.config && typeof data.config === "object" ? data.config : {};
   const globalEnabled = cfg.enabled !== false;
-  const cardOverride = target?.characterId ? cfg.characterOverrides?.[target.characterId] : null;
-  const cardEnabled = !(cardOverride && cardOverride.enabled === false);
+  const cardOverride = resolveCardOverrideEnabled(data, target);
+  const cardEnabled = cardOverride !== false;
   if (data?.phase === "disabled" || (data?.ok === true && (!globalEnabled || !cardEnabled))) {
     return "诺拉剧情账本（已关闭）";
   }
@@ -904,8 +940,8 @@ export function buildLedgerStatusView(data, target) {
   const lastError = cs?.modelMeta?.lastError ? String(cs.modelMeta.lastError).trim() : "";
 
   const globalEnabled = cfg.enabled !== false;
-  const cardOverride = cfg.characterOverrides?.[target.characterId];
-  const cardEnabled = !(cardOverride && cardOverride.enabled === false);
+  const cardOverride = resolveCardOverrideEnabled(data, target);
+  const cardEnabled = cardOverride !== false;
 
   let phase = typeof data.phase === "string" && data.phase ? data.phase : null;
   if (!phase) {
@@ -1265,9 +1301,8 @@ export function mountBrowserUi() {
     const isAutoYielded = data.autoYielded === true || data.phase === "auto_yielded";
     if (target) {
       cardCheck.disabled = false;
-      const overrides = currentConfig.characterOverrides || {};
-      const ov = overrides[target.characterId];
-      cardCheck.checked = isAutoYielded ? false : !(ov && ov.enabled === false);
+      const cardOverride = resolveCardOverrideEnabled(data, target);
+      cardCheck.checked = isAutoYielded ? false : cardOverride !== false;
     } else {
       cardCheck.disabled = true;
       cardCheck.checked = !isAutoYielded;
