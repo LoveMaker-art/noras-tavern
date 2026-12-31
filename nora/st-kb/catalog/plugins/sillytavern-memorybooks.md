@@ -16,6 +16,7 @@ pluginCategory: "summary_memory"
 compat: "ledger_overlap_choose_one"
 compatLabel: "与诺拉剧情账本同属长记忆层（建议二选一，重绑表卡单卡关账本）"
 repoUrl: "https://github.com/aikohanasaki/SillyTavern-MemoryBooks"
+runtimeCarrier: "st_extension"
 ---
 
 # 记忆书 / 世界书记忆库（SillyTavern-MemoryBooks (Memory Books)）

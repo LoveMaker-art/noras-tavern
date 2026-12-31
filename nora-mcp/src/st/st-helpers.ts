@@ -4,6 +4,7 @@ import path from "node:path";
 import { NoraRequestError } from "../errors.js";
 import type { NoraHttpClient } from "../http.js";
 import { assertSafeRelativeSegment, resolveInsideRoot } from "./path-guard.js";
+import { MVU_BUNDLE_URL_RE, MVU_SCRIPT_IDENTITY_RE } from "./plugin-catalog.js";
 import { redactSecrets } from "./redact.js";
 
 export type HttpSubset = Pick<NoraHttpClient, "get" | "post" | "download">;
@@ -562,6 +563,9 @@ export interface TavernHelperScriptItemPatch {
   id?: string;
   name?: string;
   enabled?: boolean;
+  upsert?: boolean;
+  content?: string;
+  info?: string;
   buttonEnabled?: boolean;
   buttons?: TavernHelperScriptButtonPatch[];
 }
@@ -577,6 +581,8 @@ export interface TavernHelperScriptPatchChange {
   name: string;
   beforeEnabled: boolean;
   afterEnabled: boolean;
+  created?: boolean;
+  contentUpdated?: boolean;
   beforeButtonEnabled?: boolean;
   afterButtonEnabled?: boolean;
   buttonChanges?: TavernHelperScriptButtonChange[];
@@ -978,6 +984,7 @@ function collectTavernHelperNodes(
   out: TavernHelperScriptInfo[],
   folder?: string,
   depth = 0,
+  parentEnabled = true,
 ): void {
   if (!Array.isArray(items) || depth > 16) return;
   for (const item of items) {
@@ -988,14 +995,20 @@ function collectTavernHelperNodes(
         ? item.name.trim()
         : (typeof item.title === "string" && item.title.trim() ? item.title.trim() : "folder");
       const nextFolder = folder ? `${folder}/${seg}` : seg;
-      collectTavernHelperNodes(item.scripts, sourceKey, out, nextFolder, depth + 1);
-      collectTavernHelperNodes(item.value, sourceKey, out, nextFolder, depth + 1);
+      const folderSelfEnabled = item.disabled === true
+        ? false
+        : (item.enabled !== undefined ? item.enabled !== false : true);
+      const nextParentEnabled = parentEnabled && folderSelfEnabled;
+      collectTavernHelperNodes(item.scripts, sourceKey, out, nextFolder, depth + 1, nextParentEnabled);
+      collectTavernHelperNodes(item.value, sourceKey, out, nextFolder, depth + 1, nextParentEnabled);
       continue;
     }
 
     let scriptObj: Record<string, unknown> | null = null;
+    let wrapperDisabled = false;
     if (itemType === "script" && isRecord(item.value)) {
       scriptObj = item.value;
+      wrapperDisabled = item.disabled === true || item.enabled === false;
     } else if (itemType === "script" || "content" in item || "enabled" in item || "script" in item) {
       scriptObj = item;
     }
@@ -1015,11 +1028,12 @@ function collectTavernHelperNodes(
         : (typeof scriptObj.scriptName === "string" && scriptObj.scriptName.trim()
           ? scriptObj.scriptName.trim()
           : rawId));
-    const enabled = scriptObj.disabled === true
+    const selfEnabled = scriptObj.disabled === true
       ? false
       : (scriptObj.enabled !== undefined
         ? scriptObj.enabled !== false
         : item.enabled !== false);
+    const enabled = parentEnabled && !wrapperDisabled && selfEnabled;
     const content = typeof scriptObj.content === "string"
       ? scriptObj.content
       : (typeof scriptObj.script === "string" ? scriptObj.script : "");
@@ -1078,8 +1092,56 @@ export function extractGlobalTavernHelperScripts(rawHelper: unknown): TavernHelp
   return extractTavernHelperScripts({ tavern_helper: { scripts: nodes } });
 }
 
-export function validateTavernHelperScriptItemPatches(patches: readonly TavernHelperScriptItemPatch[]): void {
+export function isMvuTavernHelperScript(script: Pick<TavernHelperScriptInfo, "name" | "content">): boolean {
+  return MVU_SCRIPT_IDENTITY_RE.test(script.content || "") || MVU_SCRIPT_IDENTITY_RE.test(script.name || "");
+}
+
+export interface GlobalMvuScriptStatus {
+  found: boolean;
+  enabled: boolean;
+  jsrDisabled: boolean;
+  globalSwitchEnabled: boolean;
+  matchedScripts: TavernHelperScriptInfo[];
+}
+
+export function inspectGlobalMvuScriptStatus(
+  extSettings: Record<string, unknown>,
+  disabledSet: Set<string>,
+): GlobalMvuScriptStatus {
+  const jsrDisabled = disabledSet.has("third-party/js-slash-runner") || disabledSet.has("js-slash-runner");
+  const rawTh = isRecord(extSettings.tavern_helper) ? extSettings.tavern_helper : null;
+  const thScript = rawTh && isRecord(rawTh.script) ? rawTh.script : null;
+  let globalSwitchEnabled = true;
+  if (thScript) {
+    if (thScript.enabled === false) {
+      globalSwitchEnabled = false;
+    } else if (isRecord(thScript.enabled) && thScript.enabled.global === false) {
+      globalSwitchEnabled = false;
+    }
+  }
+  const matchedScripts = extractGlobalTavernHelperScripts(rawTh).filter(isMvuTavernHelperScript);
+  const found = matchedScripts.length > 0;
+  const enabled = found && !jsrDisabled && globalSwitchEnabled && matchedScripts.some((s) => s.enabled);
+  return {
+    found,
+    enabled,
+    jsrDisabled,
+    globalSwitchEnabled,
+    matchedScripts,
+  };
+}
+
+export function validateTavernHelperScriptItemPatches(
+  patches: readonly TavernHelperScriptItemPatch[],
+  options: { allowUpsert?: boolean } = {},
+): void {
   for (const patch of patches) {
+    if (patch.upsert === true && options.allowUpsert === false) {
+      throw new NoraRequestError(
+        "upsert is only supported for global tavern_helper scripts.",
+        "NORA_INVALID_ARGUMENT",
+      );
+    }
     if ((!patch.id || !patch.id.trim()) && (!patch.name || !patch.name.trim())) {
       throw new NoraRequestError(
         "Each script patch entry must provide 'id' or 'name'.",
@@ -1089,11 +1151,20 @@ export function validateTavernHelperScriptItemPatches(patches: readonly TavernHe
     const hasEnabled = patch.enabled !== undefined;
     const hasButtonEnabled = patch.buttonEnabled !== undefined;
     const hasButtons = Array.isArray(patch.buttons) && patch.buttons.length > 0;
-    if (!hasEnabled && !hasButtonEnabled && !hasButtons) {
+    const hasContent = patch.content !== undefined;
+    const hasInfo = patch.info !== undefined;
+    const isUpsert = patch.upsert === true;
+    if (!hasEnabled && !hasButtonEnabled && !hasButtons && !hasContent && !hasInfo && !isUpsert) {
       throw new NoraRequestError(
-        "Each script patch entry must provide at least one of 'enabled', 'buttonEnabled', or non-empty 'buttons'.",
+        "Each script patch entry must provide at least one of 'enabled', 'buttonEnabled', 'buttons', 'content', 'info', or 'upsert'.",
         "NORA_INVALID_ARGUMENT",
       );
+    }
+    if (hasContent && typeof patch.content !== "string") {
+      throw new NoraRequestError("Script patch 'content' must be a string.", "NORA_INVALID_ARGUMENT");
+    }
+    if (hasInfo && typeof patch.info !== "string") {
+      throw new NoraRequestError("Script patch 'info' must be a string.", "NORA_INVALID_ARGUMENT");
     }
     if (Array.isArray(patch.buttons)) {
       for (const btn of patch.buttons) {
@@ -1108,12 +1179,19 @@ export function validateTavernHelperScriptItemPatches(patches: readonly TavernHe
   }
 }
 
+function extractHttpUrlsFromScriptContent(content: string): string[] {
+  const matches = content.match(/https?:\/\/[^\s'"`)]+/gi);
+  if (!matches) return [];
+  return [...new Set(matches.map((u) => u.trim().toLowerCase()))];
+}
+
 function patchTavernHelperNodeList(
   nodes: unknown,
   patch: TavernHelperScriptItemPatch,
-  exactOnly: boolean,
+  matchMode: "exact" | "insensitive" | "bundle",
   changes: TavernHelperScriptPatchChange[],
   depth = 0,
+  parentEnabled = true,
 ): number {
   if (!Array.isArray(nodes) || depth > 16) return 0;
   let hitCount = 0;
@@ -1121,12 +1199,32 @@ function patchTavernHelperNodeList(
   const wantName = patch.name ? patch.name.trim() : "";
   const wantIdLower = wantId.toLowerCase();
   const wantNameLower = wantName.toLowerCase();
+  const wantEnable = patch.enabled === true || (patch.upsert === true && patch.enabled !== false);
+  const patchContent = typeof patch.content === "string" ? patch.content : "";
+  const patchBundleUrls = matchMode === "bundle" && patchContent
+    ? extractHttpUrlsFromScriptContent(patchContent)
+    : [];
+  const patchIsMvuBundle = matchMode === "bundle" && Boolean(
+    (patchContent && MVU_BUNDLE_URL_RE.test(patchContent))
+    || (wantName && MVU_SCRIPT_IDENTITY_RE.test(wantName)),
+  );
 
   for (const item of nodes) {
     if (!isRecord(item)) continue;
     if (item.type === "folder") {
-      hitCount += patchTavernHelperNodeList(item.scripts, patch, exactOnly, changes, depth + 1);
-      hitCount += patchTavernHelperNodeList(item.value, patch, exactOnly, changes, depth + 1);
+      const folderSelfEnabled = item.disabled === true
+        ? false
+        : (item.enabled !== undefined ? item.enabled !== false : true);
+      const nextParentEnabled = parentEnabled && folderSelfEnabled;
+      const folderHits = patchTavernHelperNodeList(item.scripts, patch, matchMode, changes, depth + 1, nextParentEnabled)
+        + patchTavernHelperNodeList(item.value, patch, matchMode, changes, depth + 1, nextParentEnabled);
+      if (folderHits > 0 && wantEnable) {
+        item.enabled = true;
+        if (Object.prototype.hasOwnProperty.call(item, "disabled")) {
+          item.disabled = false;
+        }
+      }
+      hitCount += folderHits;
       continue;
     }
 
@@ -1146,23 +1244,41 @@ function patchTavernHelperNodeList(
     const names = [scriptObj.name, item.name, scriptObj.scriptName]
       .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
       .map((v) => v.trim());
+    const existingContent = typeof scriptObj.content === "string"
+      ? scriptObj.content
+      : (typeof scriptObj.script === "string" ? scriptObj.script : "");
 
-    const idMatches = !wantId || (exactOnly
-      ? ids.includes(wantId)
-      : ids.some((v) => v.toLowerCase() === wantIdLower));
-    const nameMatches = !wantName || (exactOnly
-      ? names.includes(wantName)
-      : names.some((v) => v.toLowerCase() === wantNameLower));
-
-    if (!idMatches || !nameMatches) continue;
+    let matched = false;
+    if (matchMode === "bundle") {
+      const existingLower = existingContent.toLowerCase();
+      const matchedByUrl = patchBundleUrls.some((url) => existingLower.includes(url));
+      const matchedByMvu = patchIsMvuBundle && (
+        MVU_BUNDLE_URL_RE.test(existingContent)
+        || MVU_SCRIPT_IDENTITY_RE.test(existingContent)
+        || names.some((n) => MVU_SCRIPT_IDENTITY_RE.test(n))
+      );
+      matched = matchedByUrl || matchedByMvu;
+    } else {
+      const exactOnly = matchMode === "exact";
+      const idMatches = !wantId || (exactOnly
+        ? ids.includes(wantId)
+        : ids.some((v) => v.toLowerCase() === wantIdLower));
+      const nameMatches = !wantName || (exactOnly
+        ? names.includes(wantName)
+        : names.some((v) => v.toLowerCase() === wantNameLower));
+      matched = idMatches && nameMatches;
+    }
+    if (!matched) continue;
 
     const scriptId = ids[0] || names[0] || "script";
     const scriptName = names[0] || ids[0] || "script";
-    const beforeEnabled = scriptObj.disabled === true
+    const wrapperDisabled = isWrapped && (item.disabled === true || item.enabled === false);
+    const selfBeforeEnabled = scriptObj.disabled === true
       ? false
       : (scriptObj.enabled !== undefined
         ? scriptObj.enabled !== false
         : item.enabled !== false);
+    const beforeEnabled = parentEnabled && !wrapperDisabled && selfBeforeEnabled;
     const beforeBtnMeta = extractScriptButtonsMeta(scriptObj, item);
 
     // Validate & resolve button targets BEFORE mutating
@@ -1179,15 +1295,15 @@ function patchTavernHelperNodeList(
       for (const patchBtn of patch.buttons) {
         const wantBtn = patchBtn.name.trim();
         const wantBtnLower = wantBtn.toLowerCase();
-        let matched = existingButtonsArr.filter(
+        let matchedBtns = existingButtonsArr.filter(
           (b) => typeof b.name === "string" && b.name.trim() === wantBtn,
         );
-        if (matched.length === 0) {
-          matched = existingButtonsArr.filter(
+        if (matchedBtns.length === 0) {
+          matchedBtns = existingButtonsArr.filter(
             (b) => typeof b.name === "string" && b.name.trim().toLowerCase() === wantBtnLower,
           );
         }
-        if (matched.length === 0) {
+        if (matchedBtns.length === 0) {
           throw new NoraRequestError(
             `Script button '${wantBtn}' not found on script '${scriptName}'.`,
             "NORA_SCRIPT_BUTTON_NOT_FOUND",
@@ -1201,24 +1317,41 @@ function patchTavernHelperNodeList(
             },
           );
         }
-        resolvedButtonMatches.push({ targetBtns: matched, patchBtn });
+        resolvedButtonMatches.push({ targetBtns: matchedBtns, patchBtn });
       }
     }
 
     // Apply enabled toggle
-    if (patch.enabled !== undefined) {
-      scriptObj.enabled = patch.enabled;
+    const targetEnabled = patch.enabled !== undefined
+      ? patch.enabled
+      : (patch.upsert === true ? true : undefined);
+    if (targetEnabled !== undefined) {
+      scriptObj.enabled = targetEnabled;
       if (Object.prototype.hasOwnProperty.call(scriptObj, "disabled")) {
-        scriptObj.disabled = !patch.enabled;
+        scriptObj.disabled = !targetEnabled;
       }
       if (isWrapped) {
-        if (Object.prototype.hasOwnProperty.call(item, "enabled")) {
-          item.enabled = patch.enabled;
+        if (Object.prototype.hasOwnProperty.call(item, "enabled") || targetEnabled === true) {
+          item.enabled = targetEnabled;
         }
         if (Object.prototype.hasOwnProperty.call(item, "disabled")) {
-          item.disabled = !patch.enabled;
+          item.disabled = !targetEnabled;
         }
       }
+    }
+
+    // Apply optional content & info updates
+    let contentUpdated = false;
+    if (patch.content !== undefined) {
+      if (Object.prototype.hasOwnProperty.call(scriptObj, "script") && !Object.prototype.hasOwnProperty.call(scriptObj, "content")) {
+        scriptObj.script = patch.content;
+      } else {
+        scriptObj.content = patch.content;
+      }
+      contentUpdated = true;
+    }
+    if (patch.info !== undefined) {
+      scriptObj.info = patch.info;
     }
 
     // Apply button visibility & button.enabled updates in-place
@@ -1248,7 +1381,7 @@ function patchTavernHelperNodeList(
       scriptObj.button.enabled = true;
     }
 
-    const afterEnabled = patch.enabled !== undefined ? patch.enabled : beforeEnabled;
+    const afterEnabled = targetEnabled !== undefined ? targetEnabled : beforeEnabled;
     const afterBtnMeta = extractScriptButtonsMeta(scriptObj, item);
     const touchedButtons = patch.buttonEnabled !== undefined || (Array.isArray(patch.buttons) && patch.buttons.length > 0);
 
@@ -1257,6 +1390,7 @@ function patchTavernHelperNodeList(
       name: scriptName,
       beforeEnabled,
       afterEnabled,
+      ...(contentUpdated ? { contentUpdated: true } : {}),
       ...(touchedButtons
         ? {
           beforeButtonEnabled: beforeBtnMeta.buttonEnabled,
@@ -1285,17 +1419,18 @@ export function patchTavernHelperExtensions(
   changes: TavernHelperScriptPatchChange[];
   touchedKeys: Set<"tavern_helper" | "TavernHelper_scripts">;
 } {
-  validateTavernHelperScriptItemPatches(patches);
+  validateTavernHelperScriptItemPatches(patches, { allowUpsert: false });
   const availableScripts = extractTavernHelperScripts(workingExts);
   const changes: TavernHelperScriptPatchChange[] = [];
   const touchedKeys = new Set<"tavern_helper" | "TavernHelper_scripts">();
 
   const applyOne = (patch: TavernHelperScriptItemPatch, exactOnly: boolean): number => {
+    const mode = exactOnly ? "exact" : "insensitive";
     let hits = 0;
     if (Object.prototype.hasOwnProperty.call(workingExts, "tavern_helper")) {
       const helper = workingExts.tavern_helper;
       if (isRecord(helper) && Array.isArray(helper.scripts)) {
-        const n = patchTavernHelperNodeList(helper.scripts, patch, exactOnly, changes);
+        const n = patchTavernHelperNodeList(helper.scripts, patch, mode, changes);
         if (n > 0) {
           touchedKeys.add("tavern_helper");
           hits += n;
@@ -1303,7 +1438,7 @@ export function patchTavernHelperExtensions(
       } else if (Array.isArray(helper)) {
         for (const entry of helper) {
           if (Array.isArray(entry) && entry.length >= 2 && entry[0] === "scripts" && Array.isArray(entry[1])) {
-            const n = patchTavernHelperNodeList(entry[1], patch, exactOnly, changes);
+            const n = patchTavernHelperNodeList(entry[1], patch, mode, changes);
             if (n > 0) {
               touchedKeys.add("tavern_helper");
               hits += n;
@@ -1313,7 +1448,7 @@ export function patchTavernHelperExtensions(
       }
     }
     if (hits === 0 && Array.isArray(workingExts.TavernHelper_scripts)) {
-      const n = patchTavernHelperNodeList(workingExts.TavernHelper_scripts, patch, exactOnly, changes);
+      const n = patchTavernHelperNodeList(workingExts.TavernHelper_scripts, patch, mode, changes);
       if (n > 0) {
         touchedKeys.add("TavernHelper_scripts");
         hits += n;
@@ -1360,39 +1495,114 @@ export function patchTavernHelperExtensions(
 }
 
 /**
- * Unified lossless in-place patch primitive for global `extension_settings.tavern_helper`
- * scripts (`script.scripts` primary, `scripts` fallback), preserving all other settings & source code.
+ * Unified lossless in-place patch / upsert primitive for global `extension_settings.tavern_helper`
+ * scripts (`script.scripts` primary, `scripts` fallback), preserving all sibling settings
+ * (`render`, `audio`, `macro`, `optimize`, etc.) and emitting upstream JS-Slash-Runner 4.13.2
+ * `NS` Zod-compliant script nodes when `upsert: true` creates a new entry.
  */
 export function patchTavernHelperGlobalScripts(
   rawHelper: Record<string, unknown>,
   patches: readonly TavernHelperScriptItemPatch[],
-  options: { notFoundCode?: string } = {},
+  options: { notFoundCode?: string; ensureGlobalEnabled?: boolean } = {},
 ): {
   nextHelper: Record<string, unknown>;
   changes: TavernHelperScriptPatchChange[];
 } {
-  validateTavernHelperScriptItemPatches(patches);
+  validateTavernHelperScriptItemPatches(patches, { allowUpsert: true });
   const nextHelper = structuredClone(rawHelper);
   const availableScripts = extractGlobalTavernHelperScripts(nextHelper);
   const changes: TavernHelperScriptPatchChange[] = [];
 
+  const ensureScriptContainer = (): unknown[] => {
+    if (isRecord(nextHelper.script)) {
+      if (!Array.isArray(nextHelper.script.scripts)) {
+        nextHelper.script.scripts = [];
+      }
+      return nextHelper.script.scripts as unknown[];
+    }
+    const existingLegacy = Array.isArray(nextHelper.scripts) ? nextHelper.scripts : [];
+    nextHelper.script = {
+      enabled: { global: true },
+      scripts: existingLegacy,
+    };
+    if (Object.prototype.hasOwnProperty.call(nextHelper, "scripts")) {
+      delete nextHelper.scripts;
+    }
+    return (nextHelper.script as Record<string, unknown>).scripts as unknown[];
+  };
+
   const thScript = isRecord(nextHelper.script) ? nextHelper.script : null;
-  const targetNodes = thScript && Array.isArray(thScript.scripts)
+  let targetNodes: unknown[] = thScript && Array.isArray(thScript.scripts)
     ? thScript.scripts
     : (Array.isArray(nextHelper.scripts) ? nextHelper.scripts : []);
 
+  let shouldEnableGlobal = options.ensureGlobalEnabled === true;
   const missing: Array<{ id?: string; name?: string }> = [];
+
   for (const patch of patches) {
-    let hits = patchTavernHelperNodeList(targetNodes, patch, true, changes);
+    let hits = patchTavernHelperNodeList(targetNodes, patch, "exact", changes);
     if (hits === 0) {
-      hits = patchTavernHelperNodeList(targetNodes, patch, false, changes);
+      hits = patchTavernHelperNodeList(targetNodes, patch, "insensitive", changes);
     }
-    if (hits === 0) {
-      missing.push({
-        ...(patch.id ? { id: patch.id } : {}),
-        ...(patch.name ? { name: patch.name } : {}),
+    if (hits === 0 && patch.upsert === true) {
+      hits = patchTavernHelperNodeList(targetNodes, patch, "bundle", changes);
+    }
+
+    if (hits > 0) {
+      if (patch.upsert === true && patch.enabled !== false) {
+        shouldEnableGlobal = true;
+      }
+      continue;
+    }
+
+    if (patch.upsert === true) {
+      if (typeof patch.content !== "string" || !patch.content.trim()) {
+        throw new NoraRequestError(
+          "scriptPatch with upsert=true requires non-empty 'content' when creating a new global script.",
+          "NORA_INVALID_ARGUMENT",
+        );
+      }
+      targetNodes = ensureScriptContainer();
+      const scriptId = patch.id?.trim() || crypto.randomUUID();
+      const scriptName = patch.name?.trim() || scriptId;
+      const effectiveEnabled = patch.enabled ?? true;
+      const newNode: Record<string, unknown> = {
+        type: "script",
+        id: scriptId,
+        name: scriptName,
+        enabled: effectiveEnabled,
+        content: patch.content,
+        info: typeof patch.info === "string" ? patch.info : "",
+        button: {
+          enabled: patch.buttonEnabled ?? true,
+          buttons: Array.isArray(patch.buttons)
+            ? patch.buttons.map((b) => ({ name: b.name.trim(), visible: b.visible }))
+            : [],
+        },
+        data: {},
+        export_with: {
+          data: true,
+          button: true,
+        },
+      };
+      targetNodes.push(newNode);
+      changes.push({
+        id: scriptId,
+        name: scriptName,
+        beforeEnabled: false,
+        afterEnabled: effectiveEnabled,
+        created: true,
       });
+      if (effectiveEnabled !== false) {
+        shouldEnableGlobal = true;
+      }
+      continue;
     }
+
+    missing.push({
+      ...(patch.id ? { id: patch.id } : {}),
+      ...(patch.name ? { name: patch.name } : {}),
+    });
   }
 
   if (missing.length > 0) {
@@ -1414,7 +1624,69 @@ export function patchTavernHelperGlobalScripts(
     );
   }
 
+  if (shouldEnableGlobal) {
+    ensureScriptContainer();
+    const scriptSection = nextHelper.script as Record<string, unknown>;
+    if (isRecord(scriptSection.enabled)) {
+      scriptSection.enabled.global = true;
+    } else {
+      scriptSection.enabled = { global: true };
+    }
+  }
+
   return { nextHelper, changes };
+}
+
+function filterTavernHelperNodeList(
+  nodes: unknown[],
+  predicate: (script: TavernHelperScriptInfo) => boolean,
+  removed: TavernHelperScriptInfo[],
+  folder?: string,
+  depth = 0,
+): unknown[] {
+  if (depth > 16) return nodes;
+  const kept: unknown[] = [];
+  for (const item of nodes) {
+    if (!isRecord(item)) {
+      kept.push(item);
+      continue;
+    }
+    if (item.type === "folder") {
+      const seg = typeof item.name === "string" && item.name.trim() ? item.name.trim() : "folder";
+      const nextFolder = folder ? `${folder}/${seg}` : seg;
+      if (Array.isArray(item.scripts)) {
+        item.scripts = filterTavernHelperNodeList(item.scripts, predicate, removed, nextFolder, depth + 1);
+      }
+      if (Array.isArray(item.value)) {
+        item.value = filterTavernHelperNodeList(item.value, predicate, removed, nextFolder, depth + 1);
+      }
+      kept.push(item);
+      continue;
+    }
+    const probe: TavernHelperScriptInfo[] = [];
+    collectTavernHelperNodes([item], "tavern_helper", probe, folder, depth);
+    if (probe.length > 0 && probe.some(predicate)) {
+      removed.push(...probe);
+      continue;
+    }
+    kept.push(item);
+  }
+  return kept;
+}
+
+export function removeTavernHelperGlobalScripts(
+  rawHelper: Record<string, unknown>,
+  predicate: (script: TavernHelperScriptInfo) => boolean,
+): { nextHelper: Record<string, unknown>; removed: TavernHelperScriptInfo[] } {
+  const nextHelper = structuredClone(rawHelper);
+  const removed: TavernHelperScriptInfo[] = [];
+  if (isRecord(nextHelper.script) && Array.isArray(nextHelper.script.scripts)) {
+    nextHelper.script.scripts = filterTavernHelperNodeList(nextHelper.script.scripts, predicate, removed);
+  }
+  if (Array.isArray(nextHelper.scripts)) {
+    nextHelper.scripts = filterTavernHelperNodeList(nextHelper.scripts, predicate, removed);
+  }
+  return { nextHelper, removed };
 }
 
 export function verifyTavernHelperScriptChanges(

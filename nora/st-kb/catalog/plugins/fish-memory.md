@@ -16,6 +16,7 @@ pluginCategory: "summary_memory"
 compat: "ledger_overlap_choose_one"
 compatLabel: "与诺拉剧情账本同属长记忆层（建议二选一，重绑表卡单卡关账本）"
 repoUrl: "https://github.com/shrink1024/fish-memory"
+runtimeCarrier: "st_extension"
 ---
 
 # 鱼忆｜动态世界书与记忆（fish-memory）

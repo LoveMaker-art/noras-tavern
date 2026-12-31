@@ -16,6 +16,7 @@ pluginCategory: "table_memory"
 compat: "ledger_overlap_choose_one"
 compatLabel: "与诺拉剧情账本同属长记忆层（建议二选一，重绑表卡单卡关账本）"
 repoUrl: "https://github.com/muyoou/st-memory-enhancement"
+runtimeCarrier: "st_extension"
 ---
 
 # 木偶记忆增强表格（st-memory-enhancement）

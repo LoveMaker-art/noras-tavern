@@ -16,6 +16,8 @@ pluginCategory: "table_memory"
 compat: "ledger_overlap_choose_one"
 compatLabel: "与诺拉剧情账本同属长记忆层（建议二选一，重绑表卡单卡关账本）"
 repoUrl: "https://github.com/Melody-0321/NE-Memory"
+runtimeCarrier: "st_extension"
+gitBranch: "test"
 ---
 
 # NE 叙事引擎（NE Memory Engine）
@@ -39,5 +41,5 @@ repoUrl: "https://github.com/Melody-0321/NE-Memory"
 
 ## 诺拉入馆与调优建议
 - **与诺拉剧情账本（`nora-story-ledger`）二选一**：诺拉已出厂预装零侵入、免配置的剧情账本；日常玩普通剧情卡无需额外折腾第三方记忆插件，仅当你正在玩强绑定该表格/记忆格式的社区卡或偏好特定归档形态时再按需安装，并让诺拉对那张卡单独关闭剧情账本，避免重复总结扣费与上下文打架。
-- **安装与启用方式**：确认需要后可直接让诺拉走后台异步安装（默认安装为禁用态，装妥后再由你点头启用），全程保留写前快照可安全回退。
+- **安装与启用方式**：本仓库的 SillyTavern 扩展版（含 `manifest.json`）位于上游 `test` 分支（默认 `main` 分支不含扩展清单）；确认需要后可直接让诺拉走后台异步安装（自动按 `test` 分支拉取，默认安装为禁用态，装妥后再由你点头启用），全程保留写前快照可安全回退。
 - **官方开源仓库**：`https://github.com/Melody-0321/NE-Memory`

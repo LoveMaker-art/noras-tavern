@@ -3,6 +3,13 @@ import path from "node:path";
 import zlib from "node:zlib";
 import YAML from "yaml";
 import { NoraRequestError } from "../errors.js";
+import {
+  findCatalogPluginByRef,
+  loadPluginCatalog,
+  MVU_BUNDLE_URL_RE,
+  type PluginCatalogOptions,
+  type PluginRuntimeCarrier,
+} from "./plugin-catalog.js";
 import { type CardProfileKind, classifyCardProfile, extractTavernHelperScripts } from "./st-helpers.js";
 
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
@@ -16,6 +23,7 @@ const ZIP_LOCAL_SIGNATURE = 0x04034b50;
 
 const LARGE_CARD_MEMORY_RISK_BYTES = 20 * 1024 * 1024;
 const MAG_VAR_UPDATE_REPO_URL = "https://github.com/MagicalAstrogy/MagVarUpdate";
+const MAG_VAR_UPDATE_BUNDLE_URL = "https://testingcf.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate@beta/artifact/bundle.js";
 const PERMANENT_PERSONA_FIELDS = [
   "description",
   "personality",
@@ -50,7 +58,9 @@ export interface DetectedDependency {
   id: string;
   canonicalRef: string;
   reason: string;
+  carrier?: PluginRuntimeCarrier;
   repoUrl?: string;
+  scriptBundleUrl?: string;
   builtinSystem?: boolean;
 }
 
@@ -716,7 +726,10 @@ function detectPackageHealthWarnings(
   return warnings;
 }
 
-export async function parseCardForPreflight(resolvedFilePath: string): Promise<ParsedCardSummary> {
+export async function parseCardForPreflight(
+  resolvedFilePath: string,
+  catalogOptions?: PluginCatalogOptions,
+): Promise<ParsedCardSummary> {
   const { ext, fileSizeBytes, rawCard } = await readCardPayload(resolvedFilePath);
 
   const data = isRecord(rawCard.data) ? rawCard.data : rawCard;
@@ -781,18 +794,27 @@ export async function parseCardForPreflight(resolvedFilePath: string): Promise<P
     || (/\b_\.set\s*\(/.test(fullSignalText) && /\bstat_data\b/i.test(fullSignalText));
   const hasUpdateVariableTag = /<UpdateVariable\b/i.test(fullSignalText);
   const enabledHelperScripts = extractTavernHelperScripts(extensions).filter((script) => script.enabled !== false);
+  const hasSelfContainedMvuBundle = enabledHelperScripts.some((script) => MVU_BUNDLE_URL_RE.test(script.content));
   const hasSelfContainedUpdateVariableParser = enabledHelperScripts.some((script) => /UpdateVariable/i.test(script.content))
     && enabledHelperScripts.every((script) => !/MagVarUpdate|registerMvuSchema|mvu_settings/i.test(script.content));
 
-  const needsExternalMagVarUpdate = hasMvuExtensionKey
-    || hasExplicitMagVarUpdateProtocol
-    || (hasUpdateVariableTag && !hasSelfContainedUpdateVariableParser);
+  const needsExternalMagVarUpdate = !hasSelfContainedMvuBundle
+    && (hasMvuExtensionKey
+      || hasExplicitMagVarUpdateProtocol
+      || (hasUpdateVariableTag && !hasSelfContainedUpdateVariableParser));
 
   if (needsExternalMagVarUpdate) {
+    const catalogEntries = await loadPluginCatalog(catalogOptions);
+    const mvuCatalog = findCatalogPluginByRef(catalogEntries, "MagVarUpdate");
+    const carrier: PluginRuntimeCarrier = mvuCatalog?.runtimeCarrier || "tavern_helper_script";
+    const repoUrl = mvuCatalog?.repoUrl || MAG_VAR_UPDATE_REPO_URL;
+    const scriptBundleUrl = mvuCatalog?.scriptBundleUrl || MAG_VAR_UPDATE_BUNDLE_URL;
     addDep({
       id: "MagVarUpdate",
-      canonicalRef: "third-party/MagVarUpdate",
-      repoUrl: MAG_VAR_UPDATE_REPO_URL,
+      canonicalRef: carrier === "tavern_helper_script" ? "tavern_helper/MagVarUpdate" : "third-party/MagVarUpdate",
+      carrier,
+      repoUrl,
+      scriptBundleUrl,
       reason: "Card uses MagVarUpdate (MVU) variable system (<UpdateVariable>, [InitVar], [mvu_update], mvu_plot, registerMvuSchema, Mvu.*, or _.set/stat_data).",
     });
   }
