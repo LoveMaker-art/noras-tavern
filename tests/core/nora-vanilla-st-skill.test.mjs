@@ -757,3 +757,51 @@ test('Gate 5: dynamic st-kb/catalog Frontmatter & packaging, st_kb_catalog syner
     );
   }
 });
+
+// ---------------------------------------------------------------------------
+// Gate 6: v3.2.2 veteran upgrade 3-touchpoint zero-intrusion ledger awareness
+// ---------------------------------------------------------------------------
+test('Gate 6: v3.2.2 veteran ledger touchpoints in nora-updater §2.3, tavern §5/§6, and st-kb wand suffix facts', () => {
+  // 1. nora-updater/SKILL.md §2.3 post-upgrade 1-sentence ledger status anchor & zero questionnaire
+  const updaterSkill = readText('nora/skills/system/nora-updater/SKILL.md');
+  const updaterSection2 = updaterSkill.split('## 3.')[0];
+  for (const token of [
+    'st.ledger.manage',
+    'action="status"',
+    'autoYielded',
+    '配置问卷',
+    '已自动避让暂停',
+    '已默认就绪',
+  ]) {
+    assert.ok(
+      updaterSection2.includes(token),
+      `nora-updater/SKILL.md §2.3 must include post-upgrade ledger touchpoint token: ${token}`,
+    );
+  }
+
+  // 2. tavern/SKILL.md §5 (API switch follow_main cheap side-model hint) & §6 (pendingCatchupChunks / autoYielded / slowMainModelHint)
+  const tavernSkill = readText('nora/skills/creative/tavern/SKILL.md');
+  const section5 = tavernSkill.split('## 5.')[1]?.split('## 6.')[0] || '';
+  const section6 = tavernSkill.split('## 6.')[1]?.split('## 7.')[0] || '';
+
+  for (const token of ['st.connection.configure', 'st.connection.profile_manage', 'follow_main', '后台剧情账本']) {
+    assert.ok(section5.includes(token), `tavern/SKILL.md §5 must include API-switch ledger hint token: ${token}`);
+  }
+  for (const token of [
+    'pendingCatchupChunks',
+    'autoYielded',
+    'slowMainModelHint',
+    'nativeSummarizeConflict',
+    '最多温和轻提 1 次',
+    'skip_history',
+    'catchup',
+  ]) {
+    assert.ok(section6.includes(token), `tavern/SKILL.md §6 must include on-demand ledger touchpoint token: ${token}`);
+  }
+
+  // 3. st-kb pure facts for wand menu static status suffix
+  for (const rel of ['nora/st-kb/11-memory.md', 'nora/st-kb/18-extensions.md']) {
+    const kb = readText(rel);
+    assert.ok(kb.includes('（已避让）') && kb.includes('（已关闭）'), `${rel} must document wand menu static status suffixes`);
+  }
+});
