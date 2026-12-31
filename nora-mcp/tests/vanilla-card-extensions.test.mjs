@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { VanillaStControlPlane } from '../dist/st/vanilla-control-plane.js';
+import { StExtensionPersonaPlane } from '../dist/st/extension-persona-plane.js';
 
 function crc32(buf) {
     let c = 0xffffffff;
@@ -462,10 +463,23 @@ test('US-002 Scenario 1: st.card.preflight detects MagVarUpdate with repoUrl, 4-
     assert.equal(report.ok, true);
     const mvuMissing = report.missing.find(dep => dep.id === 'MagVarUpdate');
     assert.ok(mvuMissing, 'MagVarUpdate must be detected as missing');
-    assert.equal(mvuMissing.canonicalRef, 'third-party/MagVarUpdate');
+    assert.equal(mvuMissing.canonicalRef, 'tavern_helper/MagVarUpdate');
+    assert.equal(mvuMissing.carrier, 'tavern_helper_script');
     assert.equal(mvuMissing.repoUrl, 'https://github.com/MagicalAstrogy/MagVarUpdate');
-    assert.equal(report.suggestedAction?.repoUrl, 'https://github.com/MagicalAstrogy/MagVarUpdate');
-    assert.equal(report.suggestedAction?.repoUrls?.MagVarUpdate, 'https://github.com/MagicalAstrogy/MagVarUpdate');
+    assert.equal(
+        mvuMissing.scriptBundleUrl,
+        'https://testingcf.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate@beta/artifact/bundle.js',
+    );
+    assert.equal(report.suggestedAction?.tool, 'st.extension.manage');
+    assert.equal(report.suggestedAction?.action, 'settings_update');
+    assert.equal(report.suggestedAction?.extensionKey, 'tavern_helper');
+    assert.equal(report.suggestedAction?.scriptPatch?.[0]?.upsert, true);
+    assert.equal(report.suggestedAction?.scriptPatch?.[0]?.name, 'MVU 变量框架');
+    assert.equal(report.suggestedAction?.scriptPatch?.[0]?.enabled, true);
+    assert.equal(
+        report.suggestedAction?.scriptPatch?.[0]?.content,
+        "import 'https://testingcf.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate@beta/artifact/bundle.js';",
+    );
 
     // Blue-light constant chars only: description(300) + post_history_instructions(59) + blue entry(36000) = 36359
     const expectedChars = card.data.description.length + card.data.post_history_instructions.length + 36000;
@@ -762,4 +776,350 @@ test('US-002 Regression: self-contained tavern_helper offline UpdateVariable car
         mvuApiReport.missing.some(d => d.id === 'MagVarUpdate'),
         'Card calling Mvu.* API must still require external MagVarUpdate',
     );
+});
+
+test('US-001: st.card.preflight accurately detects global tavern_helper MVU scripts (enabled/disabled/nested folder/global-off/JSR-disabled) and self-contained card MVU bundle', async t => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'nora-mvu-preflight-us001-')));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const uploadRoot = path.join(root, 'imports');
+    const userDataRoot = path.join(root, 'vanilla-st', 'default-user');
+    await fs.mkdir(uploadRoot, { recursive: true });
+    await fs.mkdir(path.join(userDataRoot, 'extensions'), { recursive: true });
+
+    const mvuCardPath = path.join(uploadRoot, 'mvu-card.json');
+    await fs.writeFile(mvuCardPath, JSON.stringify({
+        spec: 'chara_card_v2',
+        spec_version: '2.0',
+        data: {
+            name: 'MVU测试卡',
+            description: '常规设定',
+            post_history_instructions: '<UpdateVariable>hp: 100</UpdateVariable>',
+            first_mes: '你好',
+            extensions: {},
+        },
+    }));
+
+    const selfBundledCardPath = path.join(uploadRoot, 'self-bundled-mvu.json');
+    await fs.writeFile(selfBundledCardPath, JSON.stringify({
+        spec: 'chara_card_v2',
+        spec_version: '2.0',
+        data: {
+            name: '自带MVU卡',
+            description: '常规设定',
+            post_history_instructions: '<UpdateVariable>hp: 100</UpdateVariable>',
+            first_mes: '你好',
+            extensions: {
+                tavern_helper: {
+                    scripts: [
+                        {
+                            type: 'script',
+                            id: 'embedded-mvu',
+                            name: '内置MVU',
+                            enabled: true,
+                            content: "import 'https://testingcf.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate@beta/artifact/bundle.js';",
+                        },
+                    ],
+                },
+            },
+        },
+    }));
+
+    let settings = { extension_settings: { disabledExtensions: [] } };
+    const http = {
+        get: async route => {
+            if (route === '/api/extensions/discover') {
+                return [
+                    { type: 'system', name: 'regex' },
+                    { type: 'local', name: 'third-party/JS-Slash-Runner' },
+                ];
+            }
+            throw new Error(`unexpected GET ${route}`);
+        },
+        post: async route => {
+            if (route === '/api/settings/get') return { settings: JSON.stringify(settings) };
+            throw new Error(`unexpected POST ${route}`);
+        },
+    };
+    const plane = new VanillaStControlPlane({
+        stateRoot: root,
+        stRoot: root,
+        userDataRoot,
+        uploadRoot,
+        gitTimeoutMs: 60000,
+    }, http);
+
+    // 1. Card with self-contained enabled MVU bundle.js script -> zero missing MagVarUpdate
+    const selfBundledReport = await plane.preflightCard(selfBundledCardPath);
+    assert.equal(selfBundledReport.missing.some(d => d.id === 'MagVarUpdate'), false);
+    assert.equal(selfBundledReport.dependencies.some(d => d.id === 'MagVarUpdate'), false);
+
+    // 2. Enabled global MVU script -> installedAndEnabled includes MagVarUpdate
+    const mvuGlobalNode = {
+        type: 'script',
+        id: 'global-mvu-1',
+        name: 'MVU 变量框架',
+        enabled: true,
+        content: "import 'https://testingcf.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate@beta/artifact/bundle.js';",
+    };
+    settings = {
+        extension_settings: {
+            disabledExtensions: [],
+            tavern_helper: { script: { enabled: { global: true }, scripts: [mvuGlobalNode] } },
+        },
+    };
+    const readyReport = await plane.preflightCard(mvuCardPath);
+    assert.ok(readyReport.installedAndEnabled.includes('MagVarUpdate'));
+    assert.deepEqual(readyReport.installedButDisabled, []);
+    assert.deepEqual(readyReport.missing, []);
+
+    // 3. Nested disabled folder -> installedButDisabled (NOT missing, NOT enabled)
+    settings = {
+        extension_settings: {
+            disabledExtensions: [],
+            tavern_helper: {
+                script: {
+                    enabled: { global: true },
+                    scripts: [{ type: 'folder', name: '框架文件夹', enabled: false, scripts: [mvuGlobalNode] }],
+                },
+            },
+        },
+    };
+    const folderDisabledReport = await plane.preflightCard(mvuCardPath);
+    assert.ok(folderDisabledReport.installedButDisabled.includes('MagVarUpdate'));
+    assert.equal(folderDisabledReport.missing.some(d => d.id === 'MagVarUpdate'), false);
+    assert.ok(folderDisabledReport.suggestedActions.some(a => a.action === 'settings_update' && a.extensionKey === 'tavern_helper'));
+
+    // 4. script.enabled.global === false -> installedButDisabled
+    settings = {
+        extension_settings: {
+            disabledExtensions: [],
+            tavern_helper: { script: { enabled: { global: false }, scripts: [mvuGlobalNode] } },
+        },
+    };
+    const globalOffReport = await plane.preflightCard(mvuCardPath);
+    assert.ok(globalOffReport.installedButDisabled.includes('MagVarUpdate'));
+    assert.equal(globalOffReport.missing.some(d => d.id === 'MagVarUpdate'), false);
+
+    // 5. JS-Slash-Runner disabled -> installedButDisabled with set_enabled JS-Slash-Runner action
+    settings = {
+        extension_settings: {
+            disabledExtensions: ['third-party/JS-Slash-Runner'],
+            tavern_helper: { script: { enabled: { global: true }, scripts: [mvuGlobalNode] } },
+        },
+    };
+    const jsrOffReport = await plane.preflightCard(mvuCardPath);
+    assert.ok(jsrOffReport.installedButDisabled.includes('MagVarUpdate'));
+    assert.ok(
+        jsrOffReport.suggestedActions.some(a => a.action === 'set_enabled' && Array.isArray(a.extensions) && a.extensions.includes('JS-Slash-Runner')),
+    );
+});
+
+test('US-001: st.extension.manage(settings_update, tavern_helper, scriptPatch upsert) writes NS-compliant node idempotently, preserves siblings, and re-enables disabled folder & global switch', async t => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'nora-th-upsert-us001-')));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const userDataRoot = path.join(root, 'vanilla-st', 'default-user');
+    await fs.mkdir(userDataRoot, { recursive: true });
+
+    let savedSettings = {
+        extension_settings: {
+            disabledExtensions: [],
+            tavern_helper: {
+                render: { enabled: true, depth: 5 },
+                audio: { enabled: true },
+                macro: { enabled: true },
+                optimize: { enabled: false },
+                script: {
+                    enabled: { global: false, characters: ['Alice.png'] },
+                    scripts: [
+                        { type: 'script', id: 'other-1', name: '其他脚本', enabled: true, content: '// keep me' },
+                    ],
+                },
+            },
+        },
+    };
+    const http = {
+        get: async () => [],
+        post: async (route, body) => {
+            if (route === '/api/settings/get') return { settings: JSON.stringify(savedSettings) };
+            if (route === '/api/settings/save') {
+                savedSettings = structuredClone(body);
+                return { result: 'ok' };
+            }
+            throw new Error(`unexpected POST ${route}`);
+        },
+    };
+    const extPlane = new StExtensionPersonaPlane({
+        stateRoot: root,
+        stRoot: root,
+        userDataRoot,
+        gitTimeoutMs: 60000,
+    }, http);
+
+    const bundleImport = "import 'https://testingcf.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate@beta/artifact/bundle.js';";
+    const first = await extPlane.updateExtensionSettings({
+        extensionKey: 'tavern_helper',
+        scriptPatch: [{ upsert: true, name: 'MVU 变量框架', enabled: true, content: bundleImport, info: 'MVU' }],
+    });
+    assert.equal(first.ok, true);
+    assert.equal(first.verified, true);
+    assert.ok(first.preEditSnapshot?.path);
+
+    const thAfter = savedSettings.extension_settings.tavern_helper;
+    assert.deepEqual(thAfter.render, { enabled: true, depth: 5 });
+    assert.deepEqual(thAfter.audio, { enabled: true });
+    assert.deepEqual(thAfter.macro, { enabled: true });
+    assert.deepEqual(thAfter.optimize, { enabled: false });
+    assert.equal(thAfter.script.enabled.global, true);
+    assert.deepEqual(thAfter.script.enabled.characters, ['Alice.png']);
+    assert.equal(thAfter.script.scripts.length, 2);
+
+    const created = thAfter.script.scripts[1];
+    assert.equal(created.type, 'script');
+    assert.equal(typeof created.id, 'string');
+    assert.ok(created.id.length > 0);
+    assert.equal(created.name, 'MVU 变量框架');
+    assert.equal(created.enabled, true);
+    assert.equal(created.content, bundleImport);
+    assert.equal(created.info, 'MVU');
+    assert.deepEqual(created.button, { enabled: true, buttons: [] });
+    assert.deepEqual(created.data, {});
+    assert.deepEqual(created.export_with, { data: true, button: true });
+
+    // Second upsert with different name but same MVU bundle URL updates in-place (zero duplicates!)
+    const second = await extPlane.updateExtensionSettings({
+        extensionKey: 'tavern_helper',
+        scriptPatch: [{ upsert: true, name: 'MagVarUpdate', enabled: true, content: bundleImport }],
+    });
+    assert.equal(second.ok, true);
+    assert.equal(savedSettings.extension_settings.tavern_helper.script.scripts.length, 2);
+
+    // Move MVU script into a disabled parent folder and upsert enabled:true -> folder & script both re-enabled
+    savedSettings.extension_settings.tavern_helper.script.scripts = [
+        savedSettings.extension_settings.tavern_helper.script.scripts[0],
+        {
+            type: 'folder',
+            name: '折叠分组',
+            enabled: false,
+            scripts: [{ ...created, enabled: false }],
+        },
+    ];
+    const third = await extPlane.updateExtensionSettings({
+        extensionKey: 'tavern_helper',
+        scriptPatch: [{ upsert: true, name: 'MVU 变量框架', enabled: true, content: bundleImport }],
+    });
+    assert.equal(third.ok, true);
+    const folderNode = savedSettings.extension_settings.tavern_helper.script.scripts[1];
+    assert.equal(folderNode.enabled, true);
+    assert.equal(folderNode.scripts[0].enabled, true);
+});
+
+test('US-001: install/set_enabled/uninstall routes MagVarUpdate via tavern_helper_script carrier without git clone and auto-injects NE-Memory test branch', async t => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'nora-carrier-route-us001-')));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const userDataRoot = path.join(root, 'vanilla-st', 'default-user');
+    const extRoot = path.join(userDataRoot, 'extensions');
+    await fs.mkdir(extRoot, { recursive: true });
+
+    let savedSettings = {
+        extension_settings: {
+            disabledExtensions: ['third-party/JS-Slash-Runner'],
+            tavern_helper: {
+                render: { enabled: true },
+                script: { enabled: { global: false }, scripts: [] },
+            },
+        },
+    };
+    const http = {
+        get: async route => {
+            if (route === '/api/extensions/discover') {
+                const dirs = await fs.readdir(extRoot);
+                return [
+                    { type: 'local', name: 'third-party/JS-Slash-Runner' },
+                    ...dirs.map(d => ({ type: 'local', name: `third-party/${d}` })),
+                ];
+            }
+            throw new Error(`unexpected GET ${route}`);
+        },
+        post: async (route, body) => {
+            if (route === '/api/settings/get') return { settings: JSON.stringify(savedSettings) };
+            if (route === '/api/settings/save') {
+                savedSettings = structuredClone(body);
+                return { result: 'ok' };
+            }
+            throw new Error(`unexpected POST ${route}`);
+        },
+    };
+
+    const cloneCalls = [];
+    const cloneFn = async (url, targetDir, opts) => {
+        cloneCalls.push({ url, branch: opts.branch });
+        await fs.mkdir(targetDir, { recursive: true });
+        if (url.includes('NE-Memory') && opts.branch !== 'test') {
+            // Simulate upstream NE-Memory main branch lacking manifest.json
+            await fs.writeFile(path.join(targetDir, 'README.md'), 'no manifest on main');
+            return;
+        }
+        await fs.writeFile(
+            path.join(targetDir, 'manifest.json'),
+            JSON.stringify({ display_name: 'NE Memory', version: '8.2.0', js: 'index.js' }),
+        );
+    };
+
+    const vanilla = new VanillaStControlPlane({
+        stateRoot: root,
+        stRoot: root,
+        userDataRoot,
+        uploadRoot: path.join(root, 'imports'),
+        gitTimeoutMs: 60000,
+    }, http, { cloneFn });
+    const extPlane = new StExtensionPersonaPlane({
+        stateRoot: root,
+        stRoot: root,
+        userDataRoot,
+        gitTimeoutMs: 60000,
+    }, http);
+
+    // 1. Install MagVarUpdate -> zero git clone, writes enabled:false global script, returns tavern_helper_script carrier
+    const mvuInstalled = await vanilla.installExtension({ url: 'https://github.com/MagicalAstrogy/MagVarUpdate' });
+    assert.equal(cloneCalls.length, 0, 'MagVarUpdate must NEVER invoke git clone');
+    assert.equal(mvuInstalled.ok, true);
+    assert.equal(mvuInstalled.installed, true);
+    assert.equal(mvuInstalled.enabled, false);
+    assert.equal(mvuInstalled.carrier, 'tavern_helper_script');
+    assert.equal(mvuInstalled.extensionRef, 'tavern_helper/MagVarUpdate');
+    assert.equal(mvuInstalled.requiresSecondaryEnableConfirmation, true);
+    assert.equal(mvuInstalled.reloadRequired, true);
+    assert.equal(savedSettings.extension_settings.tavern_helper.script.scripts.length, 1);
+    assert.equal(savedSettings.extension_settings.tavern_helper.script.scripts[0].enabled, false);
+
+    // 2. setExtensionEnabled('MagVarUpdate', true) enables global script, sets script.enabled.global=true, and un-disables JS-Slash-Runner
+    const mvuEnabled = await vanilla.setExtensionEnabled({ extensionName: 'MagVarUpdate', enabled: true });
+    assert.equal(mvuEnabled.ok, true);
+    assert.equal(mvuEnabled.enabled, true);
+    assert.equal(mvuEnabled.carrier, 'tavern_helper_script');
+    assert.equal(savedSettings.extension_settings.tavern_helper.script.scripts[0].enabled, true);
+    assert.equal(savedSettings.extension_settings.tavern_helper.script.enabled.global, true);
+    assert.equal(savedSettings.extension_settings.disabledExtensions.includes('third-party/JS-Slash-Runner'), false);
+
+    // Disable via third-party/MagVarUpdate alias also works cleanly
+    const mvuDisabled = await vanilla.setExtensionEnabled({ extensionName: 'third-party/MagVarUpdate', enabled: false });
+    assert.equal(mvuDisabled.ok, true);
+    assert.equal(mvuDisabled.enabled, false);
+    assert.equal(savedSettings.extension_settings.tavern_helper.script.scripts[0].enabled, false);
+
+    // 3. uninstallExtension('tavern_helper/MagVarUpdate') removes the global script and captures preEditSnapshot
+    const mvuRemoved = await extPlane.uninstallExtension({ extensionName: 'tavern_helper/MagVarUpdate' });
+    assert.equal(mvuRemoved.ok, true);
+    assert.equal(mvuRemoved.uninstalled, true);
+    assert.equal(mvuRemoved.carrier, 'tavern_helper_script');
+    assert.ok(mvuRemoved.preEditSnapshot?.path);
+    assert.equal(savedSettings.extension_settings.tavern_helper.script.scripts.length, 0);
+
+    // 4. Install NE-Memory without explicit branch -> auto-injects catalog gitBranch 'test'
+    const neInstalled = await vanilla.installExtension({ url: 'https://github.com/Melody-0321/NE-Memory' });
+    assert.equal(neInstalled.ok, true);
+    assert.equal(neInstalled.installed, true);
+    assert.equal(neInstalled.enabled, false);
+    assert.equal(cloneCalls.length, 1);
+    assert.equal(cloneCalls[0].branch, 'test');
 });

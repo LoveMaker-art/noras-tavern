@@ -184,6 +184,10 @@ _DISCREET_COMMUNITY_QUERY_EXPANSION = "中文酒馆创作社区 答题制 复杂
 _INTERNAL_RUBRIC_PARENS_RE = re.compile(r"[（(]\s*PR0[1-9](?:\s*[/、,]\s*PR0[1-9])*\s*[）)]", re.I)
 _INTERNAL_RUBRIC_TOKEN_RE = re.compile(r"\bPR0[1-9]\b", re.I)
 _HONEST_V_TOKEN_RE = re.compile(r"\bhonest-v\d+\b", re.I)
+_MVU_SCRIPT_MATCH_RE = re.compile(
+    r"MagicalAstrogy/MagVarUpdate|artifact/bundle\.js|MagVarUpdate|MVU\s*变量框架",
+    re.I,
+)
 
 _HEADING_RE = re.compile(r"^(#{1,3})\s+(.+?)\s*$")
 _FENCE_RE = re.compile(r"^\s*(?:```|~~~)")
@@ -673,6 +677,9 @@ class _CatalogItem:
     target_models: tuple[str, ...]
     mvu_compatibility: str
     plugin_category: str
+    runtime_carrier: str
+    git_branch: str
+    script_bundle_url: str
     discord_url: str
     repo_url: str
     community_hint: str
@@ -1483,6 +1490,9 @@ def _parse_catalog_item(path: Path, default_kind: str) -> _CatalogItem | None:
     target_models = _as_str_list(fm.get("targetModels"))
     mvu_compat = _as_str(fm.get("mvuCompatibility"))
     plugin_category = _as_str(fm.get("pluginCategory"))
+    runtime_carrier = _as_str(fm.get("runtimeCarrier"))
+    git_branch = _as_str(fm.get("gitBranch"))
+    script_bundle_url = _as_str(fm.get("scriptBundleUrl"))
     discord_url = _as_str(fm.get("discordUrl"))
     repo_url = _as_str(fm.get("repoUrl"))
     community_hint = _sanitize_customer_text(_as_str(fm.get("communityHint")))
@@ -1531,6 +1541,9 @@ def _parse_catalog_item(path: Path, default_kind: str) -> _CatalogItem | None:
         target_models=target_models,
         mvu_compatibility=mvu_compat,
         plugin_category=plugin_category,
+        runtime_carrier=runtime_carrier,
+        git_branch=git_branch,
+        script_bundle_url=script_bundle_url,
         discord_url=discord_url,
         repo_url=repo_url,
         community_hint=community_hint,
@@ -1771,22 +1784,73 @@ def _resolve_st_data_root(
     return candidate if _is_safe_non_symlink_path(candidate) and candidate.is_dir() else None
 
 
-def _probe_local_mvu_ready(
+def _walk_tavern_helper_nodes_for_mvu(
+    items: Any,
     *,
-    data_root: Path | None = None,
-    session_info=None,
-) -> bool | None:
-    resolved_root = _resolve_st_data_root(data_root=data_root, session_info=session_info)
-    if resolved_root is None:
-        return None
+    parent_enabled: bool = True,
+    depth: int = 0,
+) -> bool:
+    if not isinstance(items, list) or depth > 16:
+        return False
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        item_type = item.get("type")
+        if item_type == "folder":
+            folder_self_enabled = (item.get("disabled") is not True) and (item.get("enabled") is not False)
+            next_enabled = parent_enabled and folder_self_enabled
+            if _walk_tavern_helper_nodes_for_mvu(item.get("scripts"), parent_enabled=next_enabled, depth=depth + 1):
+                return True
+            if _walk_tavern_helper_nodes_for_mvu(item.get("value"), parent_enabled=next_enabled, depth=depth + 1):
+                return True
+            continue
 
-    default_user = resolved_root / "default-user"
-    if not _is_safe_non_symlink_path(default_user) or not default_user.is_dir():
-        return None
+        script_obj: dict[str, Any] | None = None
+        wrapper_disabled = False
+        if item_type == "script" and isinstance(item.get("value"), dict):
+            script_obj = item["value"]
+            wrapper_disabled = (item.get("disabled") is True) or (item.get("enabled") is False)
+        elif item_type == "script" or "content" in item or "enabled" in item or "script" in item:
+            script_obj = item
+        if script_obj is None:
+            continue
 
-    # Walk each segment safely without following symlinks.
+        self_enabled = (script_obj.get("disabled") is not True) and (script_obj.get("enabled") is not False)
+        if not (parent_enabled and not wrapper_disabled and self_enabled):
+            continue
+
+        name = _as_str(script_obj.get("name") or item.get("name") or script_obj.get("scriptName"))
+        content = _as_str(script_obj.get("content") or script_obj.get("script"))
+        if (content and _MVU_SCRIPT_MATCH_RE.search(content)) or (name and _MVU_SCRIPT_MATCH_RE.search(name)):
+            return True
+    return False
+
+
+def _has_enabled_mvu_global_script(ext_settings: Mapping[str, Any], disabled_lower: set[str]) -> bool:
+    if "third-party/js-slash-runner" in disabled_lower or "js-slash-runner" in disabled_lower:
+        return False
+    raw_th = ext_settings.get("tavern_helper")
+    if not isinstance(raw_th, dict):
+        return False
+    th_script = raw_th.get("script")
+    if isinstance(th_script, dict):
+        enabled_cfg = th_script.get("enabled")
+        if enabled_cfg is False:
+            return False
+        if isinstance(enabled_cfg, dict) and enabled_cfg.get("global") is False:
+            return False
+        nodes = th_script.get("scripts")
+        if isinstance(nodes, list):
+            return _walk_tavern_helper_nodes_for_mvu(nodes, parent_enabled=True)
+    fallback_nodes = raw_th.get("scripts")
+    if isinstance(fallback_nodes, list):
+        return _walk_tavern_helper_nodes_for_mvu(fallback_nodes, parent_enabled=True)
+    return False
+
+
+def _probe_mvu_extension_manifest(default_user: Path, segments: tuple[str, ...]) -> bool | None:
     current = default_user
-    for seg in ("extensions", "third-party", "MagVarUpdate"):
+    for seg in segments:
         current = current / seg
         try:
             st = os.lstat(current)
@@ -1808,31 +1872,68 @@ def _probe_local_mvu_ready(
         return None
     if stat.S_ISLNK(mst.st_mode) or not stat.S_ISREG(mst.st_mode):
         return None
+    return True
 
+
+def _probe_local_mvu_ready(
+    *,
+    data_root: Path | None = None,
+    session_info=None,
+) -> bool | None:
+    resolved_root = _resolve_st_data_root(data_root=data_root, session_info=session_info)
+    if resolved_root is None:
+        return None
+
+    default_user = resolved_root / "default-user"
+    if not _is_safe_non_symlink_path(default_user) or not default_user.is_dir():
+        return None
+
+    settings: dict[str, Any] = {}
     settings_path = default_user / "settings.json"
     try:
         sst = os.lstat(settings_path)
     except FileNotFoundError:
-        return True
+        sst = None
     except OSError:
         return None
-    if stat.S_ISLNK(sst.st_mode) or not stat.S_ISREG(sst.st_mode):
-        return None
-    try:
-        settings = json.loads(settings_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, TypeError):
-        return None
-    if not isinstance(settings, dict):
-        return None
+    if sst is not None:
+        if stat.S_ISLNK(sst.st_mode) or not stat.S_ISREG(sst.st_mode):
+            return None
+        try:
+            parsed_settings = json.loads(settings_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            return None
+        if not isinstance(parsed_settings, dict):
+            return None
+        settings = parsed_settings
 
-    ext_settings = settings.get("extension_settings")
-    if isinstance(ext_settings, dict):
-        disabled = ext_settings.get("disabledExtensions")
-        if isinstance(disabled, list):
-            disabled_lower = {str(x).strip().lower() for x in disabled if isinstance(x, str)}
+    raw_ext_settings = settings.get("extension_settings")
+    ext_settings: Mapping[str, Any] = raw_ext_settings if isinstance(raw_ext_settings, dict) else {}
+    raw_disabled = ext_settings.get("disabledExtensions")
+    disabled_lower = (
+        {str(x).strip().lower() for x in raw_disabled if isinstance(x, str)}
+        if isinstance(raw_disabled, list)
+        else set()
+    )
+
+    # Carrier 1 (primary): Enabled global tavern_helper script (JS-Slash-Runner)
+    if _has_enabled_mvu_global_script(ext_settings, disabled_lower):
+        return True
+
+    # Carrier 2 (real ST 1.20.1 user extension dir, with compat fallback)
+    for rel_segments in (
+        ("extensions", "MagVarUpdate"),
+        ("extensions", "third-party", "MagVarUpdate"),
+    ):
+        ext_found = _probe_mvu_extension_manifest(default_user, rel_segments)
+        if ext_found is None:
+            return None
+        if ext_found:
             if "third-party/magvarupdate" in disabled_lower or "magvarupdate" in disabled_lower:
                 return False
-    return True
+            return True
+
+    return False
 
 
 def _is_recommendable_active(item: _CatalogItem) -> bool:
@@ -1929,6 +2030,12 @@ def _build_detail_object(
     elif item.kind == "plugin":
         if item.plugin_category:
             detail["pluginCategory"] = item.plugin_category
+        if item.runtime_carrier:
+            detail["runtimeCarrier"] = item.runtime_carrier
+        if item.git_branch:
+            detail["gitBranch"] = item.git_branch
+        if item.script_bundle_url:
+            detail["scriptBundleUrl"] = item.script_bundle_url
 
     if item.discord_url:
         detail["discordUrl"] = item.discord_url

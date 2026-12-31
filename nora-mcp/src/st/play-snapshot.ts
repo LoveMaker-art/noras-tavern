@@ -969,7 +969,7 @@ async function buildMultiCardPlaySnapshot(
  * and stays strictly <= 12,000 chars in < 150ms.
  */
 export async function buildPlaySnapshot(
-  config: Pick<NoraMcpConfig, "userDataRoot"> & Partial<Pick<NoraMcpConfig, "runtimeMode" | "stateRoot">>,
+  config: Pick<NoraMcpConfig, "userDataRoot"> & Partial<Pick<NoraMcpConfig, "runtimeMode" | "stateRoot" | "hermesHome">>,
   http: HttpSubset,
   request: PlaySnapshotRequest = {},
   externalFetchOptions?: ExternalAppFetchOptions,
@@ -1257,7 +1257,7 @@ export async function buildPlaySnapshot(
 
   // 4. Current session, connection & preset layer
   const latestChatFile = typeof latestChat.chatFile === "string" ? latestChat.chatFile : null;
-  const ledgerSummary = await buildLedgerSummaryForPlaySnapshot(config, settings, canonicalAvatar, latestChatFile);
+  const ledgerSummary = await buildLedgerSummaryForPlaySnapshot(config, settings, canonicalAvatar, latestChatFile, card);
 
   const sessionAndPreset: Record<string, unknown> = {
     latestChat,

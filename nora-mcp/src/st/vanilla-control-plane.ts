@@ -25,6 +25,14 @@ import { StExtensionPersonaPlane } from "./extension-persona-plane.js";
 import { parseCardForPreflight, readCardPayload } from "./card-preflight.js";
 import { resolveVerifiedLivewareUrl } from "./liveware-url.js";
 import { assertNotCredentialPath, assertSafeRelativeSegment, buildAllowedImportRoots, resolveInsideAllowedRoots, resolveInsideRoot } from "./path-guard.js";
+import {
+  findCatalogPluginByRef,
+  findCatalogPluginByUrl,
+  getCatalogScriptDisplayName,
+  getCatalogScriptImportContent,
+  loadPluginCatalog,
+  matchesCatalogGlobalScript,
+} from "./plugin-catalog.js";
 import { redactSecrets } from "./redact.js";
 import {
   applyPresetRuntimeAllowlists,
@@ -35,9 +43,12 @@ import {
   classifyCardProfile,
   ensureCardRuntimeAllowed,
   ensureWorldbookScriptsAllowed,
+  extractGlobalTavernHelperScripts,
   fetchCharacterCard,
+  inspectGlobalMvuScriptStatus,
   worldbookHasTavernHelperScripts,
   measureJsonChars,
+  patchTavernHelperGlobalScripts,
   RESERVED_EXTENSION_NAMES,
   resolveSnapshotStateRoot,
   saveStSettings,
@@ -84,7 +95,7 @@ export interface VanillaControlOptions {
 
 type HttpSubset = Pick<NoraHttpClient, "get" | "post">;
 type ConfigSubset = Pick<NoraMcpConfig, "stateRoot" | "stRoot" | "userDataRoot" | "uploadRoot" | "gitTimeoutMs">
-  & Partial<Pick<NoraMcpConfig, "inboundMediaRoots" | "hermesHome">>;
+  & Partial<Pick<NoraMcpConfig, "inboundMediaRoots" | "hermesHome" | "projectRoot">>;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -197,7 +208,10 @@ export class VanillaStControlPlane {
       { rejectSymlinkLeaf: true },
     );
 
-    const parsed = await parseCardForPreflight(resolved);
+    const parsed = await parseCardForPreflight(resolved, {
+      hermesHome: this.config.hermesHome,
+      projectRoot: this.config.projectRoot,
+    });
     const discovered = await this.http.get("/api/extensions/discover");
     if (!Array.isArray(discovered)) {
       throw new NoraRequestError("Extension discovery returned an invalid response.", "NORA_INVALID_RESPONSE");
@@ -217,15 +231,77 @@ export class VanillaStControlPlane {
 
     const installedAndEnabled: string[] = [];
     const installedButDisabled: string[] = [];
-    const missing: Array<{ id: string; canonicalRef: string; reason: string; repoUrl?: string }> = [];
+    const missing: Array<{
+      id: string;
+      canonicalRef: string;
+      carrier?: "st_extension" | "tavern_helper_script";
+      reason: string;
+      repoUrl?: string;
+      scriptBundleUrl?: string;
+    }> = [];
+    const disabledExtensionIds = new Set<string>();
+    const disabledScriptActions: Array<Record<string, unknown>> = [];
 
     for (const dep of parsed.dependencies) {
+      if (dep.carrier === "tavern_helper_script") {
+        const globalMvu = inspectGlobalMvuScriptStatus(extSettings, disabledSet);
+        const extMatchedFull = discoveredNames.get(`third-party/${dep.id}`.toLowerCase())
+          || discoveredNames.get(dep.id.toLowerCase());
+        const extEnabled = Boolean(extMatchedFull)
+          && !disabledSet.has(extMatchedFull!.toLowerCase())
+          && !disabledSet.has(dep.id.toLowerCase())
+          && !disabledSet.has(`third-party/${dep.id}`.toLowerCase());
+
+        if (globalMvu.enabled || extEnabled) {
+          installedAndEnabled.push(dep.id);
+          continue;
+        }
+        if (globalMvu.found || extMatchedFull) {
+          installedButDisabled.push(dep.id);
+          if (globalMvu.found) {
+            if (globalMvu.jsrDisabled) {
+              disabledExtensionIds.add("JS-Slash-Runner");
+            }
+            const targetScript = globalMvu.matchedScripts[0];
+            if (!globalMvu.globalSwitchEnabled || !globalMvu.matchedScripts.some((s) => s.enabled)) {
+              disabledScriptActions.push({
+                tool: "st.extension.manage",
+                action: "settings_update",
+                extensionKey: "tavern_helper",
+                ...(!globalMvu.globalSwitchEnabled ? { patch: { script: { enabled: { global: true } } } } : {}),
+                scriptPatch: [
+                  {
+                    id: targetScript.id,
+                    name: targetScript.name,
+                    enabled: true,
+                    upsert: true,
+                  },
+                ],
+              });
+            }
+          } else {
+            disabledExtensionIds.add(dep.id);
+          }
+          continue;
+        }
+        missing.push({
+          id: dep.id,
+          canonicalRef: dep.canonicalRef,
+          carrier: dep.carrier,
+          reason: dep.reason,
+          ...(dep.repoUrl ? { repoUrl: dep.repoUrl } : {}),
+          ...(dep.scriptBundleUrl ? { scriptBundleUrl: dep.scriptBundleUrl } : {}),
+        });
+        continue;
+      }
+
       const matchedFull = discoveredNames.get(dep.canonicalRef.toLowerCase())
         || discoveredNames.get(dep.id.toLowerCase());
       if (!matchedFull) {
         missing.push({
           id: dep.id,
           canonicalRef: dep.canonicalRef,
+          ...(dep.carrier ? { carrier: dep.carrier } : {}),
           reason: dep.reason,
           ...(dep.repoUrl ? { repoUrl: dep.repoUrl } : {}),
         });
@@ -236,32 +312,67 @@ export class VanillaStControlPlane {
         || disabledSet.has(dep.canonicalRef.toLowerCase());
       if (isDisabled) {
         installedButDisabled.push(dep.id);
+        disabledExtensionIds.add(dep.id);
       } else {
         installedAndEnabled.push(dep.id);
       }
     }
 
     const suggestedActions: Array<Record<string, unknown>> = [];
-    if (missing.length > 0) {
-      const repoEntries = missing
-        .filter((m): m is { id: string; canonicalRef: string; reason: string; repoUrl: string } => typeof m.repoUrl === "string" && m.repoUrl.length > 0);
+    const missingScriptDeps = missing.filter((m) => m.carrier === "tavern_helper_script");
+    const missingExtensionDeps = missing.filter((m) => m.carrier !== "tavern_helper_script");
+
+    if (missingScriptDeps.length > 0) {
+      const scriptPatches = missingScriptDeps.map((dep) => {
+        const bundleUrl = dep.scriptBundleUrl
+          || "https://testingcf.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate@beta/artifact/bundle.js";
+        return {
+          upsert: true,
+          name: dep.id === "MagVarUpdate" ? "MVU 变量框架" : dep.id,
+          enabled: true,
+          content: `import '${bundleUrl}';`,
+        };
+      });
+      suggestedActions.push({
+        tool: "st.extension.manage",
+        action: "settings_update",
+        extensionKey: "tavern_helper",
+        scriptPatch: scriptPatches,
+        missing: missingScriptDeps.map((m) => m.id),
+        ...(missingScriptDeps.length === 1 && missingScriptDeps[0].repoUrl
+          ? { repoUrl: missingScriptDeps[0].repoUrl }
+          : {}),
+        ...(missingScriptDeps.length === 1 && missingScriptDeps[0].scriptBundleUrl
+          ? { scriptBundleUrl: missingScriptDeps[0].scriptBundleUrl }
+          : {}),
+      });
+    }
+
+    if (missingExtensionDeps.length > 0) {
+      const repoEntries = missingExtensionDeps
+        .filter((m): m is typeof m & { repoUrl: string } => typeof m.repoUrl === "string" && m.repoUrl.length > 0);
       suggestedActions.push({
         tool: "st.extension.manage",
         action: "install",
-        missing: missing.map((m) => m.id),
+        missing: missingExtensionDeps.map((m) => m.id),
         ...(repoEntries.length === 1 ? { repoUrl: repoEntries[0].repoUrl } : {}),
         ...(repoEntries.length > 0
           ? { repoUrls: Object.fromEntries(repoEntries.map((m) => [m.id, m.repoUrl])) }
           : {}),
       });
     }
-    if (installedButDisabled.length > 0) {
+
+    if (disabledExtensionIds.size > 0) {
       suggestedActions.push({
         tool: "st.extension.manage",
         action: "set_enabled",
         enabled: true,
-        extensions: installedButDisabled,
+        extensions: [...disabledExtensionIds],
       });
+    }
+
+    for (const scriptAction of disabledScriptActions) {
+      suggestedActions.push(scriptAction);
     }
 
     const oaiSettings = isRecord(settings.oai_settings) ? settings.oai_settings : {};
@@ -326,7 +437,85 @@ export class VanillaStControlPlane {
   async installExtension(request: { url: string; branch?: string; confirm?: boolean }): Promise<Record<string, unknown>> {
     assertConfirmed(request.confirm);
     const { href, folderName } = validateExtensionRepoUrl(request.url);
-    const branch = validateBranch(request.branch);
+    const explicitBranch = validateBranch(request.branch);
+
+    const catalogEntries = await loadPluginCatalog({
+      hermesHome: this.config.hermesHome,
+      projectRoot: this.config.projectRoot,
+    });
+    const catalogEntry = findCatalogPluginByUrl(catalogEntries, href);
+
+    // Defense-in-depth carrier routing: tavern_helper_script plugins (e.g. MagVarUpdate)
+    // write an idempotent disabled-by-default global script node with zero git clone.
+    if (catalogEntry?.runtimeCarrier === "tavern_helper_script") {
+      const importContent = getCatalogScriptImportContent(catalogEntry);
+      if (!importContent) {
+        throw new NoraRequestError(
+          `Catalog plugin '${catalogEntry.id}' declares tavern_helper_script carrier without scriptBundleUrl.`,
+          "NORA_EXTENSION_INVALID_MANIFEST",
+        );
+      }
+      const scriptName = getCatalogScriptDisplayName(catalogEntry);
+      const { settings } = await this.readSettings();
+      const extSettings = isRecord(settings.extension_settings) ? { ...settings.extension_settings } : {};
+      const currentTh = isRecord(extSettings.tavern_helper) ? extSettings.tavern_helper as Record<string, unknown> : {};
+
+      const preEditSnapshot = await capturePreEditSnapshot({
+        stateRoot: resolveSnapshotStateRoot(this.config),
+        domain: "advanced",
+        targetKey: "extension__tavern_helper",
+        operation: "st.extension.manage:install",
+        state: { extensionKey: "tavern_helper", settings: currentTh },
+      });
+
+      const patched = patchTavernHelperGlobalScripts(currentTh, [
+        {
+          upsert: true,
+          name: scriptName,
+          enabled: false,
+          content: importContent,
+        },
+      ]);
+      extSettings.tavern_helper = patched.nextHelper;
+      await this.saveSettings({
+        ...settings,
+        extension_settings: extSettings,
+      });
+
+      const after = await this.readSettings();
+      const afterExt = isRecord(after.settings.extension_settings) ? after.settings.extension_settings : {};
+      const afterScripts = extractGlobalTavernHelperScripts(afterExt.tavern_helper);
+      const targetChange = patched.changes[0];
+      const verified = targetChange
+        ? afterScripts.find((s) => s.id === targetChange.id || s.name === targetChange.name)
+        : undefined;
+      if (!verified || verified.enabled !== false) {
+        throw new NoraRequestError(
+          "Global script installation failed readback verification.",
+          "NORA_SETTINGS_VERIFY_FAILED",
+        );
+      }
+
+      const canonicalFolder = catalogEntry.repoName || folderName;
+      return {
+        ok: true,
+        saved: true,
+        installed: true,
+        enabled: false,
+        carrier: "tavern_helper_script",
+        reloadRequired: true,
+        requiresSecondaryEnableConfirmation: true,
+        extensionRef: `tavern_helper/${canonicalFolder}`,
+        folderName: canonicalFolder,
+        displayName: catalogEntry.name,
+        scriptId: verified.id,
+        scriptName: verified.name,
+        scriptBundleUrl: catalogEntry.scriptBundleUrl || "",
+        preEditSnapshot,
+      };
+    }
+
+    const branch = explicitBranch || (catalogEntry?.gitBranch ? validateBranch(catalogEntry.gitBranch) : undefined);
 
     if (RESERVED_EXTENSION_NAMES.has(folderName.toLowerCase())) {
       throw new NoraRequestError(`Extension name '${folderName}' is reserved for built-in components.`, "NORA_EXTENSION_RESERVED_NAME");
@@ -435,6 +624,87 @@ export class VanillaStControlPlane {
     const rawName = String(request.extensionName || "").trim();
     if (!rawName || rawName.includes("..") || rawName.includes("\\")) {
       throw new NoraRequestError("Invalid extension name.", "NORA_PATH_TRAVERSAL_DENIED");
+    }
+
+    const catalogEntries = await loadPluginCatalog({
+      hermesHome: this.config.hermesHome,
+      projectRoot: this.config.projectRoot,
+    });
+    const catalogEntry = findCatalogPluginByRef(catalogEntries, rawName);
+
+    if (catalogEntry?.runtimeCarrier === "tavern_helper_script") {
+      const { settings } = await this.readSettings();
+      const extSettings = isRecord(settings.extension_settings) ? { ...settings.extension_settings } : {};
+      const currentTh = isRecord(extSettings.tavern_helper) ? extSettings.tavern_helper as Record<string, unknown> : {};
+      const matchedScripts = extractGlobalTavernHelperScripts(currentTh).filter(
+        (script) => matchesCatalogGlobalScript(catalogEntry, script),
+      );
+      if (matchedScripts.length > 0) {
+        const preEditSnapshot = await capturePreEditSnapshot({
+          stateRoot: resolveSnapshotStateRoot(this.config),
+          domain: "advanced",
+          targetKey: "extension__tavern_helper",
+          operation: "st.extension.manage:set_enabled",
+          state: { extensionKey: "tavern_helper", settings: currentTh },
+        });
+        const patches = matchedScripts.map((script) => ({
+          id: script.id,
+          name: script.name,
+          enabled: request.enabled,
+          upsert: true,
+        }));
+        const patched = patchTavernHelperGlobalScripts(currentTh, patches, {
+          ensureGlobalEnabled: request.enabled === true,
+        });
+        extSettings.tavern_helper = patched.nextHelper;
+
+        if (request.enabled === true) {
+          const currentDisabled = asStringArray(extSettings.disabledExtensions);
+          extSettings.disabledExtensions = currentDisabled.filter((item) => {
+            const lower = item.toLowerCase();
+            return lower !== "third-party/js-slash-runner" && lower !== "js-slash-runner";
+          });
+        }
+
+        await this.saveSettings({
+          ...settings,
+          extension_settings: extSettings,
+        });
+
+        const after = await this.readSettings();
+        const afterExt = isRecord(after.settings.extension_settings) ? after.settings.extension_settings : {};
+        const afterTh = isRecord(afterExt.tavern_helper) ? afterExt.tavern_helper : null;
+        const afterThScript = afterTh && isRecord(afterTh.script) ? afterTh.script : null;
+        const afterGlobalEnabled = !(afterThScript && (
+          afterThScript.enabled === false
+          || (isRecord(afterThScript.enabled) && afterThScript.enabled.global === false)
+        ));
+        const afterScripts = extractGlobalTavernHelperScripts(afterExt.tavern_helper).filter(
+          (script) => matchesCatalogGlobalScript(catalogEntry, script),
+        );
+        const afterDisabled = new Set(asStringArray(afterExt.disabledExtensions).map((item) => item.toLowerCase()));
+        const verifiedOk = request.enabled
+          ? afterScripts.some((s) => s.enabled)
+            && afterGlobalEnabled
+            && !afterDisabled.has("third-party/js-slash-runner")
+            && !afterDisabled.has("js-slash-runner")
+          : afterScripts.every((s) => !s.enabled);
+        if (!verifiedOk) {
+          throw new NoraRequestError("Global script state change could not be verified on readback.", "NORA_SETTINGS_VERIFY_FAILED");
+        }
+
+        return {
+          ok: true,
+          saved: true,
+          reloadRequired: true,
+          carrier: "tavern_helper_script",
+          extensionName: `tavern_helper/${catalogEntry.repoName}`,
+          scriptId: matchedScripts[0].id,
+          scriptName: matchedScripts[0].name,
+          enabled: request.enabled,
+          preEditSnapshot,
+        };
+      }
     }
 
     const discovered = await this.http.get("/api/extensions/discover");

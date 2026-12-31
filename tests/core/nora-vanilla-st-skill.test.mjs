@@ -597,7 +597,7 @@ test('Gate 5: dynamic st-kb/catalog Frontmatter & packaging, st_kb_catalog syner
   const taxonomyRel = 'nora/st-kb/catalog/taxonomy.yaml';
   assert.ok(fs.existsSync(path.join(ROOT, taxonomyRel)), `Missing ${taxonomyRel}`);
   const taxonomyRaw = readText(taxonomyRel);
-  for (const key of ['schemaVersion:', 'kinds:', 'compatTiers:', 'domains:']) {
+  for (const key of ['schemaVersion:', 'kinds:', 'compatTiers:', 'runtimeCarriers:', 'domains:']) {
     assert.ok(taxonomyRaw.includes(key), `${taxonomyRel} must declare ${key}`);
   }
 
@@ -628,6 +628,9 @@ test('Gate 5: dynamic st-kb/catalog Frontmatter & packaging, st_kb_catalog syner
       assert.match(fm, new RegExp(`^kind:\\s*["']?${expectedKind}["']?\\s*$`, 'm'), `${rel} kind must be ${expectedKind}`);
       if (expectedKind === 'card') {
         assert.ok(fm.includes('primaryDomainId:') && fm.includes('domains:'), `${rel} card Frontmatter must declare primaryDomainId and domains`);
+      }
+      if (expectedKind === 'plugin') {
+        assert.match(fm, /^runtimeCarrier:\s*["']?(?:st_extension|tavern_helper_script)["']?\s*$/m, `${rel} plugin Frontmatter must declare valid runtimeCarrier`);
       }
     }
   }
@@ -662,6 +665,7 @@ test('Gate 5: dynamic st-kb/catalog Frontmatter & packaging, st_kb_catalog syner
     ...ACTIVE_SKILLS.map(skill => `nora/skills/${skill}/SKILL.md`),
     'docs/adr/0029-curated-chinese-card-radar-and-deep-card-preflight.md',
     'docs/adr/0030-dynamic-frontmatter-kb-and-progressive-catalog.md',
+    'docs/adr/0031-mvu-global-script-carrier-and-ledger-auto-yield.md',
   ];
   for (const rel of customerFacingFiles) {
     const text = readText(rel);
@@ -724,9 +728,23 @@ test('Gate 5: dynamic st-kb/catalog Frontmatter & packaging, st_kb_catalog syner
   for (const token of ['st_kb_catalog', 'nora/st-kb/catalog/', 'taxonomy.yaml', 'st.card.public', 'st.card.preflight', '0029']) {
     assert.ok(adr0030.includes(token), `${adr0030Path} must document ${token}`);
   }
+  const adr0031Path = 'docs/adr/0031-mvu-global-script-carrier-and-ledger-auto-yield.md';
+  assert.ok(fs.existsSync(path.join(ROOT, adr0031Path)), `Missing ${adr0031Path}`);
+  const adr0031 = readText(adr0031Path);
+  for (const token of ['runtimeCarrier', 'tavern_helper_script', 'auto_yielded', 'memoryConflict', '1.0.6', '0028', '0029', '0030']) {
+    assert.ok(adr0031.includes(token), `${adr0031Path} must document ${token}`);
+  }
   const adrReadme = readText('docs/adr/README.md');
   assert.ok(adrReadme.includes('0029-curated-chinese-card-radar-and-deep-card-preflight.md'));
   assert.ok(adrReadme.includes('0030-dynamic-frontmatter-kb-and-progressive-catalog.md'));
+  assert.ok(adrReadme.includes('0031-mvu-global-script-carrier-and-ledger-auto-yield.md'));
+  for (const docPath of ['README.md', 'README.en.md', 'nora-mcp/README.md']) {
+    const docText = readText(docPath);
+    assert.ok(
+      docText.includes('0031-mvu-global-script-carrier-and-ledger-auto-yield.md'),
+      `${docPath} must link ADR 0031`,
+    );
+  }
   for (const docPath of ['README.md', 'README.en.md', 'nora-mcp/README.md', 'docs/REPOSITORY.md', 'deployment/README.md']) {
     const docText = readText(docPath);
     assert.ok(

@@ -1181,6 +1181,9 @@ test("core.mjs runs standalone L2 merge when 6 L1 nodes exist without new full c
     writeMemSettings({ disabledExtensions: [], memory: { source: "webllm", memoryFrozen: false, promptInterval: 0, wordsInterval: 500 } });
     assert.equal(detectNativeSummarizeConflict(dataRoot).conflict, true, "active webllm + wordsInterval>0 must conflict");
 
+    // Reset Summarize state after section 2 so section 3 reaches customUrl validation instead of auto_yielded
+    writeMemSettings({ disabledExtensions: [] });
+
     // 3. customUrl http:/https: protocol validation in updateConfig and buildCompletionRequest
     assert.throws(
       () => engine.updateConfig({ model: { mode: "custom", customUrl: "file:///etc/passwd", customModel: "m1" } }),
@@ -2099,9 +2102,9 @@ test("store.mjs readStChatJsonlStreamReadOnly streams >20MB chat.jsonl discardin
   }
 });
 
-test("nora-story-ledger/index.js clears extension prompt on type==='quiet', CHAT_COMPLETION_SETTINGS_READY, TEXT_COMPLETION_SETTINGS_READY, GENERATION_STOPPED, and bumps manifest to 1.0.5", async () => {
+test("nora-story-ledger/index.js clears extension prompt on type==='quiet', CHAT_COMPLETION_SETTINGS_READY, TEXT_COMPLETION_SETTINGS_READY, GENERATION_STOPPED, and bumps manifest to 1.0.6", async () => {
   const manifest = JSON.parse(fs.readFileSync(path.resolve("app/native-extensions/nora-story-ledger/manifest.json"), "utf8"));
-  assert.equal(manifest.version, "1.0.5");
+  assert.equal(manifest.version, "1.0.6");
 
   const mod = await import("../../app/native-extensions/nora-story-ledger/index.js");
   const promptCalls = [];
@@ -4494,9 +4497,9 @@ test("US-003 createLedgerInterceptor excludes last floor with readOnly:true on s
   }
 });
 
-test("US-003 panel renders accurate 8-state status copy, catchup/skip-history buttons, manifest 1.0.5, and 前情收束场景 renaming in promptBlock & UI", async () => {
+test("US-003 panel renders accurate 8-state status copy, catchup/skip-history buttons, manifest 1.0.6, and 前情收束场景 renaming in promptBlock & UI", async () => {
   const manifest = JSON.parse(fs.readFileSync(path.resolve("app/native-extensions/nora-story-ledger/manifest.json"), "utf8"));
-  assert.equal(manifest.version, "1.0.5", "manifest.json version must be bumped to 1.0.5");
+  assert.equal(manifest.version, "1.0.6", "manifest.json version must be bumped to 1.0.6");
 
   const mod = await import("../../app/native-extensions/nora-story-ledger/index.js");
   assert.equal(typeof mod.buildLedgerStatusView, "function", "index.js must export buildLedgerStatusView");
@@ -5337,13 +5340,13 @@ test("Hardening 4: unified single queue scheduler keeps queued state during cool
   }
 });
 
-test("Hardening 5: extension style.css button rules, manifest 1.0.5, WeakMap digest cache + MAX_DIGEST_FLOORS=5000 + floorRoles, regenerate non-slicing, and WORLDINFO_ENTRIES_LOADED deferred trim", async () => {
+test("Hardening 5: extension style.css button rules, manifest 1.0.6, WeakMap digest cache + MAX_DIGEST_FLOORS=5000 + floorRoles, regenerate non-slicing, and WORLDINFO_ENTRIES_LOADED deferred trim", async () => {
   const css = fs.readFileSync(path.resolve("app/native-extensions/nora-story-ledger/style.css"), "utf8");
   assert.match(css, /#nora-story-ledger-settings\s+\.menu_button\s*\{[^}]*width:\s*fit-content;[^}]*white-space:\s*nowrap;[^}]*padding:\s*4px 10px;/s);
   assert.match(css, /#nora-story-ledger-settings\s+\.nora-ledger-hidden\s*\{[^}]*display:\s*none\s*!important;/s);
 
   const manifest = JSON.parse(fs.readFileSync(path.resolve("app/native-extensions/nora-story-ledger/manifest.json"), "utf8"));
-  assert.equal(manifest.version, "1.0.5");
+  assert.equal(manifest.version, "1.0.6");
 
   const mod = await import("../../app/native-extensions/nora-story-ledger/index.js");
   assert.equal(mod.MAX_DIGEST_FLOORS, 5000);
@@ -5506,9 +5509,9 @@ test("Hardening 5: extension style.css button rules, manifest 1.0.5, WeakMap dig
   assert.equal(lastPrompt.depth, 10, "setExtensionPrompt depth must equal kept tail length (10)");
 });
 
-test("v3.2.1 anti-patch: nora-story-ledger bumps manifest to 1.0.5 and removes per-plugin CSS band-aid (style.css & manifest.json as SSOT)", async () => {
+test("v3.2.1 anti-patch: nora-story-ledger bumps manifest to 1.0.6 and removes per-plugin CSS band-aid (style.css & manifest.json as SSOT)", async () => {
   const manifest = JSON.parse(fs.readFileSync(path.resolve("app/native-extensions/nora-story-ledger/manifest.json"), "utf8"));
-  assert.equal(manifest.version, "1.0.5");
+  assert.equal(manifest.version, "1.0.6");
 
   const indexSource = fs.readFileSync(path.resolve("app/native-extensions/nora-story-ledger/index.js"), "utf8");
   for (const removedSymbol of [
@@ -5770,5 +5773,502 @@ test("v3.2.1 anti-patch: cleaner.mjs removes all speech-verb & narrative-tag enu
   assert.equal(cleanedProseOpts.length, 3, "Prose+options-only container (kvLike===0) must not be deduplicated away");
   for (const e of cleanedProseOpts) {
     assert.ok(e.text.includes("窗外细雨未歇。"), "Prose inside kvLike===0 container must be preserved on every floor");
+  }
+});
+
+// ---------------------------------------------------------------------------
+// US-002 (ADR 0031): 3-plane active overlapping memory detection, auto_yielded state machine & v1.0.6 UI
+// ---------------------------------------------------------------------------
+test("US-002 store.getCharacterOverride + 3-plane active memory conflict detection & 4-branch auto_yielded state machine", async () => {
+  const tmp = makeTempDir("nora-ledger-auto-yield-");
+  try {
+    const { dataRoot, userRoot, stateRoot } = createFakeStTree(tmp);
+    const settingsPath = path.join(userRoot, "settings.json");
+    const extRoot = path.join(userRoot, "extensions");
+    const charsDir = path.join(userRoot, "characters");
+    const worldsDir = path.join(userRoot, "worlds");
+    fs.mkdirSync(extRoot, { recursive: true });
+    fs.mkdirSync(charsDir, { recursive: true });
+    fs.mkdirSync(worldsDir, { recursive: true });
+
+    const writeSettings = (settingsObj) => {
+      fs.writeFileSync(settingsPath, JSON.stringify(settingsObj, null, 2));
+    };
+
+    // Seed a static dirty ACU worldbook + character card with NO active ACU plugin or script
+    fs.writeFileSync(
+      path.join(worldsDir, "DirtyCardLore.json"),
+      JSON.stringify({
+        entries: {
+          0: { uid: 0, comment: "TavernDB-ACU-重要人物", content: "静态测试残留", constant: true, disable: false },
+          1: { uid: 1, comment: "TavernDB-ACU-事件记录", content: "残留条目", constant: true, disable: false },
+        },
+      }),
+    );
+    fs.writeFileSync(
+      path.join(charsDir, "Linlang.json"),
+      JSON.stringify({
+        name: "琳琅",
+        data: {
+          name: "琳琅",
+          extensions: { world: "DirtyCardLore" },
+          character_book: {
+            entries: [{ uid: 0, comment: "TavernDB-ACU-残留", content: "静态世界书残留" }],
+          },
+        },
+      }),
+    );
+
+    let llmCalls = 0;
+    const engine = createStoryLedgerEngine({
+      stateRoot,
+      dataRoot,
+      cooldownMs: 0,
+      fetchImpl: async () => {
+        llmCalls += 1;
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => "application/json" },
+          text: async () => JSON.stringify({
+            choices: [{
+              message: {
+                content: "<title>第一章</title><summary>摘要</summary><scene_brief>场景</scene_brief><facts>- 事实</facts><open_threads></open_threads><resolved_threads></resolved_threads>",
+              },
+            }],
+          }),
+        };
+      },
+    });
+
+    // 0. store.getCharacterOverride 3-state semantics
+    assert.equal(typeof engine.store.getCharacterOverride, "function", "store must expose getCharacterOverride");
+    assert.equal(engine.store.getCharacterOverride(engine.store.readConfig(), "Linlang.png"), null);
+    engine.updateConfig({ characterOverrides: { "Other.png": { enabled: false } } });
+    assert.equal(engine.store.getCharacterOverride(engine.store.readConfig(), "Other.png"), false);
+    assert.equal(engine.store.getCharacterOverride(engine.store.readConfig(), "Linlang.png"), null);
+
+    // 1. Clean instance + static TavernDB-ACU-* worldbook residue + MagVarUpdate (global script & extension) -> ZERO conflict, NOT auto_yielded
+    fs.mkdirSync(path.join(extRoot, "MagVarUpdate"), { recursive: true });
+    fs.writeFileSync(
+      path.join(extRoot, "MagVarUpdate", "manifest.json"),
+      JSON.stringify({ display_name: "MagVarUpdate", version: "1.0.0" }),
+    );
+    writeSettings({
+      main_api: "openai",
+      oai_settings: { chat_completion_source: "custom", custom_url: "https://api.example.com/v1", custom_model: "fast" },
+      extension_settings: {
+        disabledExtensions: [],
+        tavern_helper: {
+          script: {
+            enabled: { global: true, characters: ["Linlang.png"] },
+            scripts: [
+              {
+                type: "script",
+                id: "mvu-global",
+                name: "MVU 变量框架",
+                enabled: true,
+                content: "import 'https://testingcf.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate@beta/artifact/bundle.js';",
+              },
+            ],
+          },
+        },
+      },
+    });
+
+    const stClean = engine.getState({ characterId: "Linlang.png", chatId: "story-1" });
+    assert.equal(stClean.autoYielded, false);
+    assert.equal(stClean.phase, "short_chat");
+    assert.equal(stClean.memoryConflict.conflict, false);
+    assert.equal(stClean.memoryConflict.autoYielded, false);
+    assert.deepEqual(stClean.memoryConflict.sources, []);
+
+    // 2. Plane 2: Install & enable overlapping ST extension (shujuku) -> auto_yielded across getState, /context, /notify, catchup, rebuild
+    fs.mkdirSync(path.join(extRoot, "shujuku"), { recursive: true });
+    fs.writeFileSync(
+      path.join(extRoot, "shujuku", "manifest.json"),
+      JSON.stringify({ display_name: "龙血玄黄·数据库", version: "2.0.0" }),
+    );
+    const chat20 = makeConversation(20);
+
+    const stYield = engine.getState({ characterId: "Linlang.png", chatId: "story-1" });
+    assert.equal(stYield.phase, "auto_yielded");
+    assert.equal(stYield.autoYielded, true);
+    assert.equal(stYield.memoryConflict.conflict, true);
+    assert.equal(stYield.memoryConflict.autoYielded, true);
+    assert.ok(stYield.memoryConflict.sources.some((s) => s.plane === "st_extension" && s.id === "shujuku"));
+
+    const ctxYield = await engine.getContext({ characterId: "Linlang.png", chatId: "story-1", chat: chat20 });
+    assert.equal(ctxYield.ok, true);
+    assert.equal(ctxYield.enabled, false);
+    assert.equal(ctxYield.apply, false);
+    assert.equal(ctxYield.autoYielded, true);
+    assert.equal(ctxYield.trimBeforeFloor, 0);
+    assert.equal(ctxYield.prompt, "");
+    assert.equal(ctxYield.promptBlock, "");
+    assert.equal(ctxYield.memoryConflict.conflict, true);
+
+    const notifyYield = await engine.notify({ characterId: "Linlang.png", chatId: "story-1", chat: chat20 });
+    assert.equal(notifyYield.ok, true);
+    assert.equal(notifyYield.action, "auto_yielded");
+
+    const catchupYield = await engine.catchup({ characterId: "Linlang.png", chatId: "story-1", chat: chat20 });
+    assert.equal(catchupYield.ok, true);
+    assert.equal(catchupYield.action, "auto_yielded");
+
+    const rebuildYield = await engine.rebuild({ characterId: "Linlang.png", chatId: "story-1", chat: chat20 });
+    assert.equal(rebuildYield.ok, true);
+    assert.equal(rebuildYield.action, "auto_yielded");
+    assert.equal(llmCalls, 0, "auto_yielded must make ZERO background LLM calls");
+
+    // 2b. Explicit internal disabled flag in extension_settings[plugin] (enabled: false / is_enabled: false) -> must NOT falsely yield
+    writeSettings({
+      main_api: "openai",
+      oai_settings: { chat_completion_source: "custom", custom_url: "https://api.example.com/v1", custom_model: "fast" },
+      extension_settings: {
+        disabledExtensions: [],
+        shujuku: { enabled: false },
+      },
+    });
+    const stInternalOff = engine.getState({ characterId: "Linlang.png", chatId: "story-1" });
+    assert.equal(stInternalOff.autoYielded, false, "extension_settings.shujuku.enabled===false must not trigger auto_yielded");
+    assert.equal(stInternalOff.memoryConflict.conflict, false);
+
+    // Restore active shujuku (no internal disabled flag)
+    writeSettings({
+      main_api: "openai",
+      oai_settings: { chat_completion_source: "custom", custom_url: "https://api.example.com/v1", custom_model: "fast" },
+      extension_settings: { disabledExtensions: [] },
+    });
+
+    // 3. Branch 1: Explicit character override false or global enabled=false -> phase="disabled", autoYielded=false
+    const stOtherDisabled = engine.getState({ characterId: "Other.png", chatId: "story-other" });
+    assert.equal(stOtherDisabled.phase, "disabled");
+    assert.equal(stOtherDisabled.autoYielded, false);
+    assert.equal(stOtherDisabled.memoryConflict.conflict, true);
+    assert.equal(stOtherDisabled.memoryConflict.autoYielded, false);
+
+    // 4. Branch 3: Explicit per-card override { enabled: true } takes over that card while sibling card stays auto_yielded
+    engine.updateConfig({ characterOverrides: { "Linlang.png": { enabled: true } } });
+    const stTakeover = engine.getState({ characterId: "Linlang.png", chatId: "story-1" });
+    assert.equal(stTakeover.autoYielded, false);
+    assert.notEqual(stTakeover.phase, "auto_yielded");
+    assert.notEqual(stTakeover.phase, "disabled");
+    assert.equal(stTakeover.memoryConflict.conflict, true, "Takeover card keeps memoryConflict.conflict=true for gentle warning");
+    assert.equal(stTakeover.memoryConflict.autoYielded, false);
+
+    const stSiblingStillYield = engine.getState({ characterId: "Sibling.png", chatId: "story-sib" });
+    assert.equal(stSiblingStillYield.phase, "auto_yielded");
+    assert.equal(stSiblingStillYield.autoYielded, true);
+
+    // 5. Disabling third-party extension in disabledExtensions automatically restores Sibling.png to default enabled!
+    writeSettings({
+      main_api: "openai",
+      oai_settings: { chat_completion_source: "custom", custom_url: "https://api.example.com/v1", custom_model: "fast" },
+      extension_settings: { disabledExtensions: ["third-party/shujuku"] },
+    });
+    const stRecovered = engine.getState({ characterId: "Sibling.png", chatId: "story-sib" });
+    assert.equal(stRecovered.autoYielded, false);
+    assert.equal(stRecovered.phase, "short_chat");
+    assert.equal(stRecovered.memoryConflict.conflict, false);
+
+    // 6. Plane 3: Active TavernHelper global script & allowlisted character script (respecting JSR disabled & folder disabled)
+    writeSettings({
+      main_api: "openai",
+      oai_settings: { chat_completion_source: "custom", custom_url: "https://api.example.com/v1", custom_model: "fast" },
+      extension_settings: {
+        disabledExtensions: ["third-party/shujuku"],
+        tavern_helper: {
+          script: {
+            enabled: { global: true, characters: ["ScriptCard.png"] },
+            scripts: [
+              {
+                type: "folder",
+                id: "f-off",
+                name: "已停用文件夹",
+                enabled: false,
+                scripts: [
+                  { type: "script", id: "s-off", name: "龙血玄黄数据库", enabled: true, content: "// TavernDB_ACU" },
+                ],
+              },
+            ],
+          },
+        },
+      },
+    });
+    const stDisabledFolder = engine.getState({ characterId: "Sibling.png", chatId: "story-sib" });
+    assert.equal(stDisabledFolder.autoYielded, false, "Disabled parent folder script must NOT trigger auto_yielded");
+
+    // Enable an active global script for NE-Memory
+    writeSettings({
+      main_api: "openai",
+      oai_settings: { chat_completion_source: "custom", custom_url: "https://api.example.com/v1", custom_model: "fast" },
+      extension_settings: {
+        disabledExtensions: ["third-party/shujuku"],
+        tavern_helper: {
+          script: {
+            enabled: { global: true, characters: [] },
+            scripts: [
+              { type: "script", id: "ne-1", name: "NE-Memory 叙事引擎", enabled: true, content: "// Melody-0321/NE-Memory" },
+            ],
+          },
+        },
+      },
+    });
+    const stGlobalScriptYield = engine.getState({ characterId: "Sibling.png", chatId: "story-sib" });
+    assert.equal(stGlobalScriptYield.phase, "auto_yielded");
+    assert.equal(stGlobalScriptYield.autoYielded, true);
+    assert.ok(stGlobalScriptYield.memoryConflict.sources.some((s) => s.plane === "tavern_helper_global_script" && s.id === "ne-memory"));
+
+    // Disable JS-Slash-Runner -> Plane 3 must NOT yield
+    writeSettings({
+      main_api: "openai",
+      oai_settings: { chat_completion_source: "custom", custom_url: "https://api.example.com/v1", custom_model: "fast" },
+      extension_settings: {
+        disabledExtensions: ["third-party/shujuku", "third-party/JS-Slash-Runner"],
+        tavern_helper: {
+          script: {
+            enabled: { global: true, characters: [] },
+            scripts: [
+              { type: "script", id: "ne-1", name: "NE-Memory 叙事引擎", enabled: true, content: "// Melody-0321/NE-Memory" },
+            ],
+          },
+        },
+      },
+    });
+    const stJsrDisabled = engine.getState({ characterId: "Sibling.png", chatId: "story-sib" });
+    assert.equal(stJsrDisabled.autoYielded, false, "When JS-Slash-Runner is disabled, TavernHelper scripts must NOT trigger auto_yielded");
+
+    // Boolean tavern_helper.script.enabled === false -> Plane 3 must NOT yield
+    writeSettings({
+      main_api: "openai",
+      oai_settings: { chat_completion_source: "custom", custom_url: "https://api.example.com/v1", custom_model: "fast" },
+      extension_settings: {
+        disabledExtensions: ["third-party/shujuku"],
+        tavern_helper: {
+          script: {
+            enabled: false,
+            scripts: [
+              { type: "script", id: "ne-1", name: "NE-Memory 叙事引擎", enabled: true, content: "// Melody-0321/NE-Memory" },
+            ],
+          },
+        },
+      },
+    });
+    const stScriptBoolOff = engine.getState({ characterId: "Sibling.png", chatId: "story-sib" });
+    assert.equal(stScriptBoolOff.autoYielded, false, "Boolean tavern_helper.script.enabled === false must NOT trigger auto_yielded");
+
+    // Character-level TavernHelper memory script (only when characterId is in script.enabled.characters)
+    fs.writeFileSync(
+      path.join(charsDir, "ScriptCard.json"),
+      JSON.stringify({
+        name: "脚本卡",
+        data: {
+          name: "脚本卡",
+          extensions: {
+            tavern_helper: {
+              scripts: [
+                { type: "script", id: "acu-char", name: "TavernDB_ACU 记忆脚本", enabled: true, content: "// AlbusKen/shujuku" },
+              ],
+            },
+          },
+        },
+      }),
+    );
+    writeSettings({
+      main_api: "openai",
+      oai_settings: { chat_completion_source: "custom", custom_url: "https://api.example.com/v1", custom_model: "fast" },
+      extension_settings: {
+        disabledExtensions: ["third-party/shujuku"],
+        tavern_helper: {
+          script: {
+            enabled: { global: true, characters: ["ScriptCard.png"] },
+            scripts: [],
+          },
+        },
+      },
+    });
+    const stCharScriptYield = engine.getState({ characterId: "ScriptCard.png", chatId: "story-sc" });
+    assert.equal(stCharScriptYield.phase, "auto_yielded");
+    assert.equal(stCharScriptYield.autoYielded, true);
+    assert.ok(stCharScriptYield.memoryConflict.sources.some((s) => s.plane === "tavern_helper_character_script" && s.id === "shujuku"));
+
+    // Non-allowlisted character does NOT yield from ScriptCard's character script
+    const stNonAllowlisted = engine.getState({ characterId: "Sibling.png", chatId: "story-sib" });
+    assert.equal(stNonAllowlisted.autoYielded, false);
+
+    // 7. Plane 1: Native Summarize active triggers auto_yielded & preserves nativeSummarizeConflict=true
+    writeSettings({
+      main_api: "openai",
+      oai_settings: { chat_completion_source: "custom", custom_url: "https://api.example.com/v1", custom_model: "fast" },
+      extension_settings: {
+        disabledExtensions: ["third-party/shujuku"],
+        memory: { source: "main", memoryFrozen: false, promptInterval: 10 },
+      },
+    });
+    const stSumYield = engine.getState({ characterId: "Sibling.png", chatId: "story-sib" });
+    assert.equal(stSumYield.phase, "auto_yielded");
+    assert.equal(stSumYield.autoYielded, true);
+    assert.equal(stSumYield.nativeSummarizeConflict, true);
+    assert.ok(stSumYield.memoryConflict.sources.some((s) => s.plane === "native_summarize"));
+
+    engine.shutdown();
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("US-002 nora-story-ledger v1.0.6 UI handles auto_yielded status copy, hides catchup, suppresses duplicate warnBox, and unchecks cardCheck for 1-click takeover", async () => {
+  const manifest = JSON.parse(fs.readFileSync(path.resolve("app/native-extensions/nora-story-ledger/manifest.json"), "utf8"));
+  assert.equal(manifest.version, "1.0.6", "manifest.json version must be bumped to 1.0.6");
+
+  const mod = await import("../../app/native-extensions/nora-story-ledger/index.js");
+  const target = { characterId: "linlang.png", characterName: "琳琅", chatId: "story-1" };
+  const baseConfig = { enabled: true, keepRecentTurns: 10, chunkTurns: 8, autoMaxChunksPerRun: 2, characterOverrides: {} };
+
+  const autoYieldData = {
+    ok: true,
+    config: baseConfig,
+    phase: "auto_yielded",
+    autoYielded: true,
+    pendingCatchupChunks: 3,
+    nativeSummarizeConflict: false,
+    memoryConflict: {
+      conflict: true,
+      autoYielded: true,
+      sources: [{ plane: "st_extension", id: "shujuku", name: "龙血玄黄·数据库（shujuku (TavernDB / ACU)）" }],
+      detail: "检测到在役记忆插件「龙血玄黄·数据库（shujuku (TavernDB / ACU)）」，诺拉剧情账本已自动避让暂停。",
+    },
+    chatState: null,
+  };
+
+  // 1. buildLedgerStatusView: auto_yielded shows plugin name & takeover hint, hides catchup & skip-history
+  const view = mod.buildLedgerStatusView(autoYieldData, target);
+  assert.equal(view.phase, "auto_yielded");
+  assert.ok(view.statusText.includes("龙血玄黄"), `auto_yielded statusText must name detected plugin: ${view.statusText}`);
+  assert.ok(view.statusText.includes("对当前这张卡生效"), `auto_yielded statusText must explain checkbox takeover: ${view.statusText}`);
+  assert.equal(view.showCatchupButton, false);
+  assert.equal(view.showSkipHistoryButton, false);
+
+  // 2. buildLedgerWarningMessages: NO duplicate yellow warning box during auto_yielded
+  const warnYield = mod.buildLedgerWarningMessages({
+    ...autoYieldData,
+    nativeSummarizeConflict: true,
+    nativeSummarizeConflictDetail: "内置总结开启",
+  });
+  assert.deepEqual(warnYield, [], "auto_yielded must not duplicate conflict warning in warnBox");
+
+  // 3. Explicit per-card override + conflict -> gentle coexistence reminder in warnBox
+  const warnTakeover = mod.buildLedgerWarningMessages({
+    ok: true,
+    phase: "ready",
+    autoYielded: false,
+    nativeSummarizeConflict: false,
+    memoryConflict: {
+      conflict: true,
+      autoYielded: false,
+      sources: [{ plane: "st_extension", id: "fish-memory", name: "鱼忆｜动态世界书与记忆（fish-memory）" }],
+      detail: "检测到在役记忆插件（鱼忆｜动态世界书与记忆（fish-memory）），当前角色已手动开启诺拉剧情账本接管。",
+    },
+    chatState: null,
+  });
+  assert.equal(warnTakeover.length, 1);
+  assert.ok(warnTakeover[0].includes("鱼忆"));
+
+  // 4. mountBrowserUi: cardCheck.checked is false during auto_yielded, and toggling submits { characterOverrides: { [char]: { enabled: true } } }
+  const elementsById = new Map();
+  const makeNode = (tag) => {
+    const classes = new Set();
+    const listeners = new Map();
+    const node = {
+      tagName: tag.toUpperCase(),
+      _id: "",
+      get id() { return this._id; },
+      set id(v) { this._id = v; if (v) elementsById.set(v, this); },
+      className: "",
+      textContent: "",
+      value: "",
+      checked: false,
+      disabled: false,
+      children: [],
+      options: [],
+      selectedIndex: 0,
+      dataset: {},
+      style: {},
+      classList: {
+        add: (...cs) => cs.forEach((c) => classes.add(c)),
+        remove: (...cs) => cs.forEach((c) => classes.delete(c)),
+        toggle: (c, force) => { if (force === undefined) { if (classes.has(c)) classes.delete(c); else classes.add(c); } else if (force) classes.add(c); else classes.delete(c); },
+        contains: (c) => classes.has(c),
+      },
+      append: (...kids) => {
+        for (const k of kids) {
+          node.children.push(k);
+          if (tag === "select" && k?.tagName === "OPTION") node.options.push(k);
+        }
+      },
+      get firstChild() { return node.children[0] || null; },
+      removeChild: (c) => { const idx = node.children.indexOf(c); if (idx >= 0) node.children.splice(idx, 1); },
+      addEventListener: (ev, fn) => {
+        const list = listeners.get(ev) || [];
+        list.push(fn);
+        listeners.set(ev, list);
+      },
+      dispatch: (ev) => {
+        for (const fn of listeners.get(ev) || []) fn();
+      },
+    };
+    return node;
+  };
+
+  const container = makeNode("div");
+  container.id = "extensions_settings2";
+  const savedPatches = [];
+  const origDoc = globalThis.document;
+  const origWin = globalThis.window;
+  const origSt = globalThis.SillyTavern;
+  const origFetch = globalThis.fetch;
+
+  globalThis.document = {
+    readyState: "complete",
+    getElementById: (id) => elementsById.get(id) || null,
+    createElement: (tag) => makeNode(tag),
+    createTextNode: (t) => ({ nodeType: 3, textContent: String(t) }),
+  };
+  globalThis.window = {};
+  globalThis.SillyTavern = {
+    getContext: () => ({
+      characterId: 0,
+      characters: [{ avatar: "linlang.png", name: "琳琅" }],
+      groupId: null,
+      getCurrentChatId: () => "story-1",
+      extensionSettings: {},
+    }),
+  };
+  globalThis.fetch = async (url, init) => {
+    if (String(url).includes("/__nora_edge/ledger/config") && init?.method === "POST") {
+      savedPatches.push(JSON.parse(init.body));
+      return { ok: true, json: async () => ({ ok: true }) };
+    }
+    return { ok: true, json: async () => autoYieldData };
+  };
+  try {
+    mod.mountBrowserUi();
+    await new Promise((r) => setTimeout(r, 20));
+    const cardCheck = elementsById.get("nora-ledger-card-enabled");
+    assert.ok(cardCheck, "cardCheck checkbox must be mounted");
+    assert.equal(cardCheck.checked, false, "cardCheck must be unchecked when phase is auto_yielded");
+
+    // Player checks the box -> submits { characterOverrides: { "linlang.png": { enabled: true } } }
+    cardCheck.checked = true;
+    cardCheck.dispatch("change");
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(savedPatches.length, 1);
+    assert.deepEqual(savedPatches[0], { characterOverrides: { "linlang.png": { enabled: true } } });
+  } finally {
+    if (origDoc === undefined) delete globalThis.document; else globalThis.document = origDoc;
+    if (origWin === undefined) delete globalThis.window; else globalThis.window = origWin;
+    if (origSt === undefined) delete globalThis.SillyTavern; else globalThis.SillyTavern = origSt;
+    if (origFetch === undefined) delete globalThis.fetch; else globalThis.fetch = origFetch;
   }
 });

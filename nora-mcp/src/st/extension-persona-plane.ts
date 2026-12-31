@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import type { NoraMcpConfig } from "../config.js";
 import { NoraRequestError } from "../errors.js";
 import { assertNotCredentialPath, assertSafeRelativeSegment, buildAllowedImportRoots, resolveInsideAllowedRoots, resolveInsideRoot } from "./path-guard.js";
+import { findCatalogPluginByRef, loadPluginCatalog, matchesCatalogGlobalScript } from "./plugin-catalog.js";
 import { deepRedact, redactSecrets } from "./redact.js";
 import {
   assertNoUnauthorizedSecrets,
@@ -26,6 +27,7 @@ import {
   measureJsonChars,
   patchTavernHelperGlobalScripts,
   readStSettings,
+  removeTavernHelperGlobalScripts,
   RESERVED_EXTENSION_NAMES,
   resolveSnapshotStateRoot,
   saveStSettings,
@@ -202,7 +204,7 @@ export interface ExtensionPersonaPlaneOptions {
 }
 
 type ConfigSubset = Pick<NoraMcpConfig, "userDataRoot" | "stRoot" | "gitTimeoutMs">
-  & Partial<Pick<NoraMcpConfig, "stateRoot" | "uploadRoot" | "inboundMediaRoots" | "hermesHome">>;
+  & Partial<Pick<NoraMcpConfig, "stateRoot" | "uploadRoot" | "inboundMediaRoots" | "hermesHome" | "projectRoot">>;
 
 function sanitizeRemoteUrl(raw: unknown): string {
   if (typeof raw !== "string" || !raw.trim()) return "";
@@ -318,6 +320,67 @@ export class StExtensionPersonaPlane {
 
   async uninstallExtension(request: { extensionName: string; confirm?: boolean }): Promise<Record<string, unknown>> {
     assertConfirmed(request.confirm);
+    const rawName = String(request.extensionName || "").trim();
+    const isExplicitGlobalScriptRef = /^tavern_helper\//i.test(rawName);
+    const catalogEntries = await loadPluginCatalog({
+      hermesHome: this.config.hermesHome,
+      projectRoot: this.config.projectRoot,
+    });
+    const catalogEntry = findCatalogPluginByRef(catalogEntries, rawName);
+
+    if (catalogEntry?.runtimeCarrier === "tavern_helper_script") {
+      const { settings } = await readStSettings(this.http);
+      const extSettings = isRecord(settings.extension_settings) ? { ...settings.extension_settings } : {};
+      const currentTh = isRecord(extSettings.tavern_helper) ? extSettings.tavern_helper as Record<string, unknown> : {};
+      const { nextHelper, removed } = removeTavernHelperGlobalScripts(
+        currentTh,
+        (script) => matchesCatalogGlobalScript(catalogEntry, script),
+      );
+      if (removed.length > 0) {
+        const snapshotRoot = resolveSafeSnapshotRoot(this.config);
+        const preEditSnapshot = await capturePreEditSnapshot({
+          stateRoot: snapshotRoot,
+          domain: "advanced",
+          targetKey: "extension__tavern_helper",
+          operation: "st.extension.manage:uninstall",
+          state: { extensionKey: "tavern_helper", settings: currentTh },
+        });
+        extSettings.tavern_helper = nextHelper;
+        await saveStSettings(this.http, {
+          ...settings,
+          extension_settings: extSettings,
+        });
+        const after = await readStSettings(this.http);
+        const afterExt = isRecord(after.settings.extension_settings) ? after.settings.extension_settings : {};
+        const remaining = extractGlobalTavernHelperScripts(afterExt.tavern_helper).filter(
+          (script) => matchesCatalogGlobalScript(catalogEntry, script),
+        );
+        if (remaining.length > 0) {
+          throw new NoraRequestError(
+            `Global script '${catalogEntry.repoName}' still exists after uninstall.`,
+            "NORA_EXTENSION_UNINSTALL_FAILED",
+          );
+        }
+        return {
+          ok: true,
+          saved: true,
+          uninstalled: true,
+          reloadRequired: true,
+          carrier: "tavern_helper_script",
+          extensionName: `tavern_helper/${catalogEntry.repoName}`,
+          removedScriptIds: removed.map((s) => s.id),
+          removedScriptNames: removed.map((s) => s.name),
+          preEditSnapshot,
+        };
+      }
+      if (isExplicitGlobalScriptRef) {
+        throw new NoraRequestError(
+          `Global script '${rawName}' is not installed.`,
+          "NORA_EXTENSION_NOT_FOUND",
+        );
+      }
+    }
+
     const folderName = normalizeExtensionFolder(request.extensionName);
 
     if (RESERVED_EXTENSION_NAMES.has(folderName.toLowerCase())) {

@@ -16,6 +16,7 @@ pluginCategory: "rag_vector"
 compat: "ledger_overlap_choose_one"
 compatLabel: "与诺拉剧情账本同属长记忆层（建议二选一，重绑表卡单卡关账本）"
 repoUrl: "https://github.com/zhaoyichan/SillyTavern-Plugin-HCDiary"
+runtimeCarrier: "st_extension"
 ---
 
 # LIWE · RAG 记忆引擎（角色日记）（LIWE RAG Memory Engine (HCDiary)）

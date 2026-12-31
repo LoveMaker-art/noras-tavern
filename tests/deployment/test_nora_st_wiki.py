@@ -803,15 +803,31 @@ class NoraStWikiPluginTests(unittest.TestCase):
         catalog_dir = self.real_st_kb / "catalog"
         self.assertTrue((catalog_dir / "taxonomy.yaml").is_file(), "nora/st-kb/catalog/taxonomy.yaml must exist")
 
-        # Prepare a fake ST dataRoot + hermes_home for MVU readiness tests
+        # Prepare a fake ST dataRoot + hermes_home for MVU readiness tests (real tavern_helper global script carrier)
         fake_hermes = self.root / "catalog-hermes"
         fake_hermes.mkdir()
         fake_data_root = self.root / "vanilla-st-data"
-        mvu_dir = fake_data_root / "default-user/extensions/third-party/MagVarUpdate"
-        mvu_dir.mkdir(parents=True)
-        (mvu_dir / "manifest.json").write_text('{"display_name":"MagVarUpdate"}', encoding="utf-8")
+        (fake_data_root / "default-user").mkdir(parents=True)
         (fake_data_root / "default-user/settings.json").write_text(
-            json.dumps({"extension_settings": {"disabledExtensions": []}}),
+            json.dumps({
+                "extension_settings": {
+                    "disabledExtensions": [],
+                    "tavern_helper": {
+                        "script": {
+                            "enabled": {"global": True},
+                            "scripts": [
+                                {
+                                    "type": "script",
+                                    "id": "mvu-global-1",
+                                    "name": "MVU 变量框架",
+                                    "enabled": True,
+                                    "content": "import 'https://testingcf.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate@beta/artifact/bundle.js';",
+                                }
+                            ],
+                        }
+                    },
+                }
+            }),
             encoding="utf-8",
         )
         (fake_hermes / "nora-instance.json").write_text(
@@ -920,9 +936,27 @@ class NoraStWikiPluginTests(unittest.TestCase):
             self.assertNotIn("qualityBand", by_id["世界计划_pjsk"])
             self.assertNotIn("top_pick", json.dumps(det_ready, ensure_ascii=False))
 
-            # Disable MagVarUpdate in settings.json -> needs_mvu becomes False, out_of_box stays True
+            # Disable global MVU script in settings.json -> needs_mvu becomes False, out_of_box stays True
             (fake_data_root / "default-user/settings.json").write_text(
-                json.dumps({"extension_settings": {"disabledExtensions": ["third-party/MagVarUpdate"]}}),
+                json.dumps({
+                    "extension_settings": {
+                        "disabledExtensions": [],
+                        "tavern_helper": {
+                            "script": {
+                                "enabled": {"global": True},
+                                "scripts": [
+                                    {
+                                        "type": "script",
+                                        "id": "mvu-global-1",
+                                        "name": "MVU 变量框架",
+                                        "enabled": False,
+                                        "content": "import 'https://testingcf.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate@beta/artifact/bundle.js';",
+                                    }
+                                ],
+                            }
+                        },
+                    }
+                }),
                 encoding="utf-8",
             )
             det_disabled = json.loads(catalog_tool["handler"]({"mode": "detail", "ids": ["世界计划_pjsk", "宠物石头"]}))
@@ -1042,8 +1076,8 @@ class NoraStWikiPluginTests(unittest.TestCase):
         sym_hermes.mkdir()
         real_inst = self.root / "real-instance.json"
         real_data = self.root / "real-st-data"
-        (real_data / "default-user/extensions/third-party/MagVarUpdate").mkdir(parents=True)
-        (real_data / "default-user/extensions/third-party/MagVarUpdate/manifest.json").write_text("{}", encoding="utf-8")
+        (real_data / "default-user/extensions/MagVarUpdate").mkdir(parents=True)
+        (real_data / "default-user/extensions/MagVarUpdate/manifest.json").write_text("{}", encoding="utf-8")
         real_inst.write_text(json.dumps({"schema": 1, "vanillaDataRoot": str(real_data)}), encoding="utf-8")
         (sym_hermes / "nora-instance.json").symlink_to(real_inst)
 
@@ -1154,6 +1188,124 @@ class NoraStWikiPluginTests(unittest.TestCase):
             # Unlisted name with kind suffix must still strictly return not_in_curated_catalog (0 false hits)
             unlisted = json.loads(catalog_tool["handler"]({"mode": "lookup", "nameOrIp": "星海幻梦录角色卡"}))
             self.assertEqual(unlisted["status"], "not_in_curated_catalog")
+
+    def test_st_kb_catalog_plugin_carrier_metadata_and_real_mvu_probes(self):
+        plugin, _, catalog_tool, _ = self._register_both_tools("test_nora_st_kb_catalog_mvu_carrier")
+
+        # 1. Detail mode exposes runtimeCarrier, gitBranch, and scriptBundleUrl from plugins/*.md SSOT
+        with mock.patch.dict(os.environ, {"NORA_ST_WIKI_DIR": str(self.real_st_kb)}):
+            det = json.loads(
+                catalog_tool["handler"]({"mode": "detail", "ids": ["magvarupdate", "ne-memory", "shujuku"]})
+            )
+            by_id = {d["id"]: d for d in det["details"]}
+            self.assertEqual(by_id["magvarupdate"]["runtimeCarrier"], "tavern_helper_script")
+            self.assertEqual(
+                by_id["magvarupdate"]["scriptBundleUrl"],
+                "https://testingcf.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate@beta/artifact/bundle.js",
+            )
+            self.assertNotIn("gitBranch", by_id["magvarupdate"])
+
+            self.assertEqual(by_id["ne-memory"]["runtimeCarrier"], "st_extension")
+            self.assertEqual(by_id["ne-memory"]["gitBranch"], "test")
+            self.assertNotIn("scriptBundleUrl", by_id["ne-memory"])
+
+            self.assertEqual(by_id["shujuku"]["runtimeCarrier"], "st_extension")
+            self.assertNotIn("gitBranch", by_id["shujuku"])
+            self.assertNotIn("scriptBundleUrl", by_id["shujuku"])
+
+        # 2. _probe_local_mvu_ready covers global tavern_helper scripts (incl. nested disabled folder,
+        # script.enabled.global=false, JS-Slash-Runner disabled) AND real default-user/extensions/MagVarUpdate
+        data_root = self.root / "mvu-probe-data"
+        default_user = data_root / "default-user"
+        default_user.mkdir(parents=True)
+        settings_path = default_user / "settings.json"
+
+        def write_settings(obj):
+            settings_path.write_text(json.dumps(obj), encoding="utf-8")
+
+        # Blank ST -> False
+        write_settings({"extension_settings": {"disabledExtensions": []}})
+        self.assertIs(plugin._probe_local_mvu_ready(data_root=data_root), False)
+
+        # Enabled top-level global MVU script -> True
+        mvu_script = {
+            "type": "script",
+            "id": "mvu-1",
+            "name": "MVU 变量框架",
+            "enabled": True,
+            "content": "import 'https://testingcf.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate@beta/artifact/bundle.js';",
+        }
+        write_settings({
+            "extension_settings": {
+                "disabledExtensions": [],
+                "tavern_helper": {"script": {"enabled": {"global": True}, "scripts": [mvu_script]}},
+            }
+        })
+        self.assertIs(plugin._probe_local_mvu_ready(data_root=data_root), True)
+
+        # script.enabled.global = False -> False
+        write_settings({
+            "extension_settings": {
+                "disabledExtensions": [],
+                "tavern_helper": {"script": {"enabled": {"global": False}, "scripts": [mvu_script]}},
+            }
+        })
+        self.assertIs(plugin._probe_local_mvu_ready(data_root=data_root), False)
+
+        # JS-Slash-Runner disabled -> False
+        for jsr_ref in ("JS-Slash-Runner", "third-party/JS-Slash-Runner"):
+            write_settings({
+                "extension_settings": {
+                    "disabledExtensions": [jsr_ref],
+                    "tavern_helper": {"script": {"enabled": {"global": True}, "scripts": [mvu_script]}},
+                }
+            })
+            self.assertIs(plugin._probe_local_mvu_ready(data_root=data_root), False, f"Must be False when {jsr_ref} disabled")
+
+        # Nested enabled folder -> True; nested disabled folder -> False
+        write_settings({
+            "extension_settings": {
+                "disabledExtensions": [],
+                "tavern_helper": {
+                    "script": {
+                        "enabled": {"global": True},
+                        "scripts": [{"type": "folder", "name": "变量套件", "enabled": True, "scripts": [mvu_script]}],
+                    }
+                },
+            }
+        })
+        self.assertIs(plugin._probe_local_mvu_ready(data_root=data_root), True)
+
+        write_settings({
+            "extension_settings": {
+                "disabledExtensions": [],
+                "tavern_helper": {
+                    "script": {
+                        "enabled": {"global": True},
+                        "scripts": [{"type": "folder", "name": "变量套件", "enabled": False, "scripts": [mvu_script]}],
+                    }
+                },
+            }
+        })
+        self.assertIs(plugin._probe_local_mvu_ready(data_root=data_root), False)
+
+        # Real ST 1.20.1 user extension dir: default-user/extensions/MagVarUpdate/manifest.json
+        write_settings({"extension_settings": {"disabledExtensions": []}})
+        real_ext_dir = default_user / "extensions/MagVarUpdate"
+        real_ext_dir.mkdir(parents=True)
+        (real_ext_dir / "manifest.json").write_text('{"display_name":"MagVarUpdate"}', encoding="utf-8")
+        self.assertIs(plugin._probe_local_mvu_ready(data_root=data_root), True)
+
+        write_settings({"extension_settings": {"disabledExtensions": ["third-party/MagVarUpdate"]}})
+        self.assertIs(plugin._probe_local_mvu_ready(data_root=data_root), False)
+
+        shutil.rmtree(real_ext_dir)
+        # Compat fallback default-user/extensions/third-party/MagVarUpdate/manifest.json
+        compat_ext_dir = default_user / "extensions/third-party/MagVarUpdate"
+        compat_ext_dir.mkdir(parents=True)
+        (compat_ext_dir / "manifest.json").write_text('{"display_name":"MagVarUpdate"}', encoding="utf-8")
+        write_settings({"extension_settings": {"disabledExtensions": []}})
+        self.assertIs(plugin._probe_local_mvu_ready(data_root=data_root), True)
 
 
 class NoraStWikiDeploymentIntegrationTests(unittest.TestCase):

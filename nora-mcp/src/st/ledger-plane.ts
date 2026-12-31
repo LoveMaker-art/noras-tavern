@@ -3,6 +3,7 @@ import { createReadStream } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import readline from "node:readline";
+import zlib from "node:zlib";
 import type { NoraMcpConfig } from "../config.js";
 import { NoraRequestError } from "../errors.js";
 import { foldBoundedJson } from "./bounded-fold.js";
@@ -16,10 +17,17 @@ import {
   upgradeClawlingHttpUrl,
   validateSafeEndpointUrl,
 } from "./connection-config.js";
+import {
+  type CatalogPluginEntry,
+  loadPluginCatalog,
+  normalizeRepoSlug,
+} from "./plugin-catalog.js";
 import { deepRedact, redactSecrets } from "./redact.js";
 import { capturePreEditSnapshot, resolveSnapshotStateRoot } from "./snapshots.js";
 import {
   atomicWriteTextFile,
+  extractGlobalTavernHelperScripts,
+  extractTavernHelperScripts,
   type HttpSubset,
   isRecord,
   readStSettings,
@@ -59,6 +67,7 @@ export type LedgerPauseReason = "moderation" | "auth_or_quota" | null;
 
 export type LedgerPhase =
   | "disabled"
+  | "auto_yielded"
   | "in_flight"
   | "queued"
   | "paused"
@@ -67,8 +76,24 @@ export type LedgerPhase =
   | "pending_catchup"
   | "ready";
 
+export interface MemoryConflictSource {
+  plane: "native_summarize" | "st_extension" | "tavern_helper_global_script" | "tavern_helper_character_script";
+  id: string;
+  name: string;
+  folder?: string;
+  scriptName?: string;
+}
+
+export interface MemoryConflictInfo {
+  conflict: boolean;
+  autoYielded: boolean;
+  sources: MemoryConflictSource[];
+  detail: string | null;
+}
+
 export interface LedgerSummary {
   enabled: boolean;
+  autoYielded: boolean;
   phase: LedgerPhase;
   coveredEndFloor: number;
   totalFloors: number;
@@ -83,6 +108,7 @@ export interface LedgerSummary {
   modelMode: "follow_main" | "profile" | "custom";
   avgLatencyMs: number | null;
   slowMainModelHint: boolean;
+  memoryConflict: MemoryConflictInfo;
   nativeSummarizeConflict: boolean;
   skippedModerationCount: number;
   moderationPaused: boolean;
@@ -256,6 +282,7 @@ async function readChatFloorsForLedger(
 function computeLedgerProgressAndPhase(params: {
   config: LedgerConfig;
   enabled: boolean;
+  autoYielded?: boolean;
   chatState: Record<string, unknown> | null;
   jsonlFloors: LightChatFloor[] | null;
   moderationPaused: boolean;
@@ -268,7 +295,7 @@ function computeLedgerProgressAndPhase(params: {
   pendingCatchupChunks: number;
   historyFloorOffset: number;
 } {
-  const { config, enabled, chatState, jsonlFloors, moderationPaused, lastError } = params;
+  const { config, enabled, autoYielded = false, chatState, jsonlFloors, moderationPaused, lastError } = params;
   const minTriggerTurns = config.keepRecentTurns + config.chunkTurns;
   const coveredEndFloor = normalizeNonNegInt(chatState?.coveredEndFloor);
   const historyFloorOffset = normalizeNonNegInt(chatState?.historyFloorOffset);
@@ -307,7 +334,9 @@ function computeLedgerProgressAndPhase(params: {
   }
 
   let phase: LedgerPhase;
-  if (!enabled) {
+  if (autoYielded) {
+    phase = "auto_yielded";
+  } else if (!enabled) {
     phase = "disabled";
   } else if (moderationPaused) {
     phase = "paused";
@@ -396,27 +425,514 @@ export function normalizeLedgerConfig(raw: unknown): LedgerConfig {
   };
 }
 
-function isCharacterLedgerEnabled(cfg: LedgerConfig, characterId: string | null): boolean {
-  if (!cfg.enabled) return false;
-  if (!characterId) return true;
+export function getCharacterLedgerOverride(cfg: LedgerConfig, characterId: string | null): boolean | null {
+  if (!characterId) return null;
   const raw = characterId.trim();
+  if (!raw) return null;
   const overrides = cfg.characterOverrides || {};
   if (Object.prototype.hasOwnProperty.call(overrides, raw)) {
-    return overrides[raw].enabled !== false;
+    return overrides[raw].enabled;
   }
   try {
     const safe = normalizeLedgerCharacterKey(raw);
     if (Object.prototype.hasOwnProperty.call(overrides, safe)) {
-      return overrides[safe].enabled !== false;
+      return overrides[safe].enabled;
     }
     const stem = stripImageExt(raw);
     if (stem && Object.prototype.hasOwnProperty.call(overrides, stem)) {
-      return overrides[stem].enabled !== false;
+      return overrides[stem].enabled;
     }
   } catch {
     // ignore invalid key
   }
-  return true;
+  return null;
+}
+
+const OVERLAPPING_MEMORY_COMPAT_SET = new Set([
+  "ledger_overlap_choose_one",
+  "redundant_or_conflict",
+  "needs_server_plugin_unsupported",
+]);
+
+const BASELINE_EXTENSION_FOLDER_SET = new Set([
+  "js-slash-runner",
+  "st-prompt-template",
+  "advanced-preset",
+  "nora-story-ledger",
+]);
+
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const MAX_PNG_CARD_BYTES = 32 * 1024 * 1024;
+const MAX_PNG_METADATA_BYTES = 8 * 1024 * 1024;
+
+function escapeRegExpStr(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function hasCjk(text: string): boolean {
+  return /[\u4e00-\u9fff]/.test(text);
+}
+
+function normalizeIdKey(value: string): string {
+  return value.trim().toLowerCase().replace(/[-\s]+/g, "_");
+}
+
+function matchesAsciiBoundaryToken(haystackLower: string, tokenRaw: string): boolean {
+  const token = tokenRaw.trim().toLowerCase();
+  if (!token) return false;
+  return new RegExp(`(?:^|[^a-z0-9])${escapeRegExpStr(token)}(?:$|[^a-z0-9])`, "i").test(haystackLower);
+}
+
+function isDisabledExt(disabledSetLower: Set<string>, folderName: string): boolean {
+  const lower = folderName.trim().toLowerCase();
+  if (!lower) return false;
+  return disabledSetLower.has(lower) || disabledSetLower.has(`third-party/${lower}`);
+}
+
+function matchInstalledExtensionToCatalog(
+  folderName: string,
+  manifestObj: Record<string, unknown>,
+  overlappingEntries: readonly CatalogPluginEntry[],
+): CatalogPluginEntry | null {
+  const folderLower = folderName.trim().toLowerCase();
+  const folderNorm = normalizeIdKey(folderName);
+  const displayName = typeof manifestObj.display_name === "string" ? manifestObj.display_name.trim() : "";
+  const displayLower = displayName.toLowerCase();
+  const manifestUrl = typeof manifestObj.homePage === "string"
+    ? manifestObj.homePage
+    : (typeof manifestObj.repository === "string" ? manifestObj.repository : "");
+  const manifestUrlSlug = normalizeRepoSlug(manifestUrl);
+
+  for (const entry of overlappingEntries) {
+    if (manifestUrlSlug && entry.repoSlug && manifestUrlSlug === entry.repoSlug) {
+      return entry;
+    }
+    const idLower = entry.id.toLowerCase();
+    const repoLower = entry.repoName.toLowerCase();
+    if (
+      folderLower === idLower
+      || folderLower === repoLower
+      || folderNorm === normalizeIdKey(entry.id)
+      || folderNorm === normalizeIdKey(entry.repoName)
+    ) {
+      return entry;
+    }
+    for (const alias of entry.aliases) {
+      if (folderLower === alias.toLowerCase()) return entry;
+    }
+    if (displayLower) {
+      if (displayLower === idLower || displayLower === repoLower || displayLower === entry.name.toLowerCase()) {
+        return entry;
+      }
+      if (repoLower.length >= 4 && matchesAsciiBoundaryToken(displayLower, repoLower)) {
+        return entry;
+      }
+      for (const alias of entry.aliases) {
+        const aliasTrim = alias.trim();
+        if (!aliasTrim) continue;
+        if (hasCjk(aliasTrim)) {
+          if (aliasTrim.length >= 2 && displayName.includes(aliasTrim)) return entry;
+        } else if (aliasTrim.length >= 4 && matchesAsciiBoundaryToken(displayLower, aliasTrim)) {
+          return entry;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function isExtensionInternallyDisabled(
+  extSettings: Record<string, unknown>,
+  folderName: string,
+  entry: CatalogPluginEntry,
+): boolean {
+  const candidateKeys = new Set<string>([
+    normalizeIdKey(folderName),
+    normalizeIdKey(entry.id),
+    normalizeIdKey(entry.repoName),
+  ]);
+  for (const alias of entry.aliases) {
+    if (!hasCjk(alias) && alias.trim().length >= 3) {
+      candidateKeys.add(normalizeIdKey(alias));
+    }
+  }
+  for (const [k, v] of Object.entries(extSettings)) {
+    if (!isRecord(v)) continue;
+    if (!candidateKeys.has(normalizeIdKey(k))) continue;
+    if (v.enabled === false || v.is_enabled === false) return true;
+  }
+  return false;
+}
+
+function matchScriptToOverlappingCatalog(
+  script: { name: string; content: string },
+  overlappingEntries: readonly CatalogPluginEntry[],
+): CatalogPluginEntry | null {
+  const name = (script.name || "").trim();
+  const nameLower = name.toLowerCase();
+  const content = script.content || "";
+  const contentLower = content.toLowerCase();
+
+  for (const entry of overlappingEntries) {
+    if (entry.scriptBundleUrl && contentLower.includes(entry.scriptBundleUrl.toLowerCase())) {
+      return entry;
+    }
+    if (entry.repoSlug && (contentLower.includes(entry.repoSlug) || nameLower.includes(entry.repoSlug))) {
+      return entry;
+    }
+    if (nameLower) {
+      if (
+        matchesAsciiBoundaryToken(nameLower, entry.id)
+        || matchesAsciiBoundaryToken(nameLower, entry.repoName)
+        || nameLower.includes(entry.name.toLowerCase())
+      ) {
+        return entry;
+      }
+      for (const alias of entry.aliases) {
+        const aliasTrim = alias.trim();
+        if (!aliasTrim) continue;
+        if (hasCjk(aliasTrim)) {
+          if (aliasTrim.length >= 2 && name.includes(aliasTrim)) return entry;
+        } else if (aliasTrim.length >= 3 && matchesAsciiBoundaryToken(nameLower, aliasTrim)) {
+          return entry;
+        }
+      }
+    }
+    if (contentLower) {
+      if (
+        (entry.repoName.length >= 7 || entry.repoName.includes("-"))
+        && matchesAsciiBoundaryToken(contentLower, entry.repoName)
+      ) {
+        return entry;
+      }
+      for (const alias of entry.aliases) {
+        const aliasTrim = alias.trim();
+        if (!aliasTrim) continue;
+        if (hasCjk(aliasTrim)) {
+          if (aliasTrim.length >= 4 && content.includes(aliasTrim)) return entry;
+        } else if ((aliasTrim.length >= 7 || aliasTrim.includes("-")) && matchesAsciiBoundaryToken(contentLower, aliasTrim)) {
+          return entry;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function decodePngTextChunk(type: string, data: Buffer): { keyword: string; value: string } | null {
+  const nullIdx = data.indexOf(0);
+  if (nullIdx <= 0 || nullIdx > 80) return null;
+  const keyword = data.subarray(0, nullIdx).toString("latin1");
+  if (type === "tEXt") {
+    return { keyword, value: data.subarray(nullIdx + 1).toString("latin1") };
+  }
+  if (type === "zTXt") {
+    if (nullIdx + 2 >= data.length || data[nullIdx + 1] !== 0) return null;
+    const inflated = zlib.inflateSync(data.subarray(nullIdx + 2), { maxOutputLength: MAX_PNG_METADATA_BYTES });
+    return { keyword, value: inflated.toString("utf8") };
+  }
+  if (type === "iTXt") {
+    if (nullIdx + 3 > data.length) return null;
+    const compressionFlag = data[nullIdx + 1];
+    const compressionMethod = data[nullIdx + 2];
+    const langEnd = data.indexOf(0, nullIdx + 3);
+    if (langEnd < 0) return null;
+    const translatedEnd = data.indexOf(0, langEnd + 1);
+    if (translatedEnd < 0) return null;
+    const textSlice = data.subarray(translatedEnd + 1);
+    if (compressionFlag === 1) {
+      if (compressionMethod !== 0) return null;
+      const inflated = zlib.inflateSync(textSlice, { maxOutputLength: MAX_PNG_METADATA_BYTES });
+      return { keyword, value: inflated.toString("utf8") };
+    }
+    return { keyword, value: textSlice.toString("utf8") };
+  }
+  return null;
+}
+
+async function readLocalCharacterCardFallback(
+  userDataRoot: string | undefined,
+  characterAvatar: string,
+): Promise<Record<string, unknown> | null> {
+  if (!userDataRoot || !characterAvatar) return null;
+  const raw = characterAvatar.trim();
+  if (!raw || raw === "." || raw === ".." || raw.includes("..") || /[/\\\0\r\n]/.test(raw)) return null;
+  const charsDir = path.join(path.resolve(userDataRoot), "characters");
+  const dirStat = await fs.lstat(charsDir).catch(() => null);
+  if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) return null;
+  const realCharsDir = await fs.realpath(charsDir).catch(() => null);
+  if (!realCharsDir) return null;
+
+  const stem = stripImageExt(raw);
+  const candidates = Array.from(new Set([raw, `${stem}.png`, `${stem}.json`]));
+  for (const name of candidates) {
+    if (!name || name.includes("..") || /[/\\\0]/.test(name)) continue;
+    const candidate = path.resolve(realCharsDir, name);
+    if (!candidate.startsWith(realCharsDir + path.sep)) continue;
+    const st = await fs.lstat(candidate).catch(() => null);
+    if (!st || st.isSymbolicLink() || !st.isFile() || st.size > MAX_PNG_CARD_BYTES) continue;
+    try {
+      if (name.toLowerCase().endsWith(".json")) {
+        const parsed = JSON.parse(await fs.readFile(candidate, "utf8"));
+        if (isRecord(parsed)) return parsed;
+        continue;
+      }
+      const buf = await fs.readFile(candidate);
+      if (buf.length < 24 || !buf.subarray(0, 8).equals(PNG_SIGNATURE)) continue;
+      let ccv3Raw: string | null = null;
+      let charaRaw: string | null = null;
+      let offset = 8;
+      while (offset + 12 <= buf.length) {
+        const length = buf.readUInt32BE(offset);
+        const type = buf.subarray(offset + 4, offset + 8).toString("latin1");
+        const dataStart = offset + 8;
+        const dataEnd = dataStart + length;
+        if (dataEnd + 4 > buf.length) break;
+        if (type === "tEXt" || type === "zTXt" || type === "iTXt") {
+          try {
+            const decoded = decodePngTextChunk(type, buf.subarray(dataStart, dataEnd));
+            if (decoded && decoded.value.length <= MAX_PNG_METADATA_BYTES) {
+              const kw = decoded.keyword.toLowerCase();
+              if (kw === "ccv3") ccv3Raw = decoded.value;
+              else if (kw === "chara" && !charaRaw) charaRaw = decoded.value;
+            }
+          } catch {
+            // ignore malformed chunk
+          }
+        }
+        offset = dataEnd + 4;
+        if (type === "IEND") break;
+      }
+      for (const rawChunk of [ccv3Raw, charaRaw]) {
+        if (!rawChunk) continue;
+        try {
+          const trimmed = rawChunk.trim();
+          const jsonText = trimmed.startsWith("{")
+            ? trimmed
+            : Buffer.from(trimmed, "base64").toString("utf8");
+          const parsed = JSON.parse(jsonText);
+          if (isRecord(parsed)) return parsed;
+        } catch {
+          // try next chunk
+        }
+      }
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
+function buildMemoryConflictDetail(
+  sources: readonly MemoryConflictSource[],
+  options: { autoYielded?: boolean; explicitTakeover?: boolean } = {},
+): string | null {
+  if (sources.length === 0) return null;
+  const names = Array.from(new Set(sources.map((s) => s.name).filter(Boolean)));
+  const label = names.join("、");
+  if (options.autoYielded) {
+    return `检测到在役记忆插件/脚本「${label}」，诺拉剧情账本已自动避让暂停（0 裁剪、0 后台总结）；如需对当前角色使用诺拉账本，可勾选「对当前这张卡生效」手动接管。`;
+  }
+  if (options.explicitTakeover) {
+    return `检测到在役记忆插件/脚本「${label}」同时开启，当前角色已手动开启诺拉剧情账本接管；双开可能导致重复总结与额外 token 消耗，请注意按需取舍。`;
+  }
+  return `检测到在役记忆插件/脚本「${label}」处于开启状态。`;
+}
+
+export async function detectActiveMemoryConflict(params: {
+  userDataRoot?: string;
+  settings: Record<string, unknown> | null;
+  characterAvatar?: string | null;
+  characterCard?: Record<string, unknown> | null;
+  http?: HttpSubset;
+  hermesHome?: string | null;
+}): Promise<{
+  conflict: boolean;
+  sources: MemoryConflictSource[];
+  detail: string | null;
+  nativeSummarizeConflict: boolean;
+  nativeSummarizeConflictDetail: string | null;
+}> {
+  const nativeSummarize = detectNativeSummarizeConflictFromSettings(params.settings);
+  const sources: MemoryConflictSource[] = [];
+  const seen = new Set<string>();
+  const addSource = (src: MemoryConflictSource): void => {
+    const key = `${src.plane}::${src.id}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    sources.push(src);
+  };
+
+  // Plane 1: Built-in ST Summarize
+  if (nativeSummarize.conflict) {
+    addSource({
+      plane: "native_summarize",
+      id: "native_summarize",
+      name: "原版内置总结（Summarize）",
+    });
+  }
+
+  const extSettings = params.settings && isRecord(params.settings.extension_settings)
+    ? params.settings.extension_settings
+    : {};
+  const disabledRaw = Array.isArray(extSettings.disabledExtensions) ? extSettings.disabledExtensions : [];
+  const disabledSetLower = new Set<string>(
+    disabledRaw.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map((x) => x.trim().toLowerCase()),
+  );
+
+  const catalogEntries = await loadPluginCatalog({ hermesHome: params.hermesHome });
+  const overlappingEntries = catalogEntries.filter((entry) => OVERLAPPING_MEMORY_COMPAT_SET.has(entry.compat));
+
+  if (overlappingEntries.length > 0) {
+    // Plane 2: Installed & enabled ST extensions under default-user/extensions/ (and fallback third-party/)
+    if (params.userDataRoot) {
+      const extensionsRoot = path.join(path.resolve(params.userDataRoot), "extensions");
+      const scanExtDir = async (baseDir: string): Promise<void> => {
+        const st = await fs.lstat(baseDir).catch(() => null);
+        if (!st || st.isSymbolicLink() || !st.isDirectory()) return;
+        const dirEntries = await fs.readdir(baseDir, { withFileTypes: true }).catch(() => []);
+        for (const ent of dirEntries) {
+          if (!ent.name || ent.name.startsWith(".") || ent.isSymbolicLink()) continue;
+          const folderPath = path.join(baseDir, ent.name);
+          const fst = await fs.lstat(folderPath).catch(() => null);
+          if (!fst || fst.isSymbolicLink() || !fst.isDirectory()) continue;
+          if (ent.name === "third-party" && baseDir === extensionsRoot) {
+            await scanExtDir(folderPath);
+            continue;
+          }
+          if (BASELINE_EXTENSION_FOLDER_SET.has(ent.name.toLowerCase())) continue;
+          if (isDisabledExt(disabledSetLower, ent.name)) continue;
+
+          const manifestPath = path.join(folderPath, "manifest.json");
+          const mst = await fs.lstat(manifestPath).catch(() => null);
+          if (!mst || mst.isSymbolicLink() || !mst.isFile()) continue;
+          let manifestObj: Record<string, unknown> | null = null;
+          try {
+            const parsed = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+            if (isRecord(parsed)) manifestObj = parsed;
+          } catch {
+            continue;
+          }
+          if (!manifestObj) continue;
+
+          const matched = matchInstalledExtensionToCatalog(ent.name, manifestObj, overlappingEntries);
+          if (!matched) continue;
+          if (isExtensionInternallyDisabled(extSettings, ent.name, matched)) continue;
+
+          addSource({
+            plane: "st_extension",
+            id: matched.id,
+            name: matched.name,
+            folder: ent.name,
+          });
+        }
+      };
+      await scanExtDir(extensionsRoot);
+    }
+
+    // Plane 3: Active TavernHelper global scripts & allowlisted character scripts (when JS-Slash-Runner is enabled)
+    if (!isDisabledExt(disabledSetLower, "JS-Slash-Runner")) {
+      const th = isRecord(extSettings.tavern_helper) ? extSettings.tavern_helper : null;
+      const thScript = th && isRecord(th.script) ? th.script : null;
+      if (thScript?.enabled !== false) {
+        const thEnabled = thScript && isRecord(thScript.enabled) ? thScript.enabled : {};
+
+        if (thEnabled.global !== false && th) {
+          const globalScripts = extractGlobalTavernHelperScripts(th).filter((s) => s.enabled);
+          for (const script of globalScripts) {
+            const matched = matchScriptToOverlappingCatalog(script, overlappingEntries);
+            if (matched) {
+              addSource({
+                plane: "tavern_helper_global_script",
+                id: matched.id,
+                name: matched.name,
+                ...(script.name ? { scriptName: script.name } : {}),
+              });
+            }
+          }
+        }
+
+        if (params.characterAvatar && Array.isArray(thEnabled.characters) && thEnabled.characters.length > 0) {
+          const rawChar = params.characterAvatar.trim();
+          const stem = stripImageExt(rawChar);
+          const allowSet = new Set(
+            thEnabled.characters.filter((c): c is string => typeof c === "string" && c.trim().length > 0).map((c) => c.trim()),
+          );
+          const isCharAllowlisted = allowSet.has(rawChar) || (stem.length > 0 && (allowSet.has(stem) || allowSet.has(`${stem}.png`)));
+          if (isCharAllowlisted) {
+            let cardObj: Record<string, unknown> | null = params.characterCard ?? null;
+            if (!cardObj && params.http) {
+              const fetched = await params.http.post("/api/characters/get", { avatar_url: rawChar }).catch(() => null);
+              if (isRecord(fetched)) cardObj = fetched;
+            }
+            if (!cardObj) {
+              cardObj = await readLocalCharacterCardFallback(params.userDataRoot, rawChar);
+            }
+            if (cardObj) {
+              const cardData = isRecord(cardObj.data) ? cardObj.data : cardObj;
+              const cardExts = isRecord(cardData.extensions)
+                ? cardData.extensions
+                : (isRecord(cardObj.extensions) ? cardObj.extensions : null);
+              if (cardExts) {
+                const charScripts = extractTavernHelperScripts(cardExts).filter((s) => s.enabled);
+                for (const script of charScripts) {
+                  const matched = matchScriptToOverlappingCatalog(script, overlappingEntries);
+                  if (matched) {
+                    addSource({
+                      plane: "tavern_helper_character_script",
+                      id: matched.id,
+                      name: matched.name,
+                      ...(script.name ? { scriptName: script.name } : {}),
+                    });
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    conflict: sources.length > 0,
+    sources,
+    detail: buildMemoryConflictDetail(sources),
+    nativeSummarizeConflict: nativeSummarize.conflict,
+    nativeSummarizeConflictDetail: nativeSummarize.detail,
+  };
+}
+
+function evaluateEffectiveLedgerState(
+  cfg: LedgerConfig,
+  characterAvatar: string | null,
+  detected: Awaited<ReturnType<typeof detectActiveMemoryConflict>>,
+): {
+  enabled: boolean;
+  autoYielded: boolean;
+  explicitOverride: boolean | null;
+  memoryConflict: MemoryConflictInfo;
+  nativeSummarizeConflict: boolean;
+  nativeSummarizeConflictDetail: string | null;
+} {
+  const explicitOverride = getCharacterLedgerOverride(cfg, characterAvatar);
+  const disabledByConfig = !cfg.enabled || explicitOverride === false;
+  const autoYielded = !disabledByConfig && explicitOverride === null && detected.conflict;
+  const enabled = !disabledByConfig && !autoYielded;
+  const explicitTakeover = !disabledByConfig && explicitOverride === true && detected.conflict;
+  return {
+    enabled,
+    autoYielded,
+    explicitOverride,
+    memoryConflict: {
+      conflict: detected.conflict,
+      autoYielded,
+      sources: detected.sources,
+      detail: buildMemoryConflictDetail(detected.sources, { autoYielded, explicitTakeover }),
+    },
+    nativeSummarizeConflict: detected.nativeSummarizeConflict,
+    nativeSummarizeConflictDetail: detected.nativeSummarizeConflictDetail,
+  };
 }
 
 async function assertNoSymlinkChain(rootDir: string, targetPath: string): Promise<void> {
@@ -661,14 +1177,24 @@ function buildSanitizedModelMeta(
  * Lightweight zero-LLM summary attached to single-card `st.play.snapshot`.
  */
 export async function buildLedgerSummaryForPlaySnapshot(
-  config: { stateRoot?: string; userDataRoot?: string },
+  config: { stateRoot?: string; userDataRoot?: string; hermesHome?: string | null },
   settings: Record<string, unknown> | null,
   characterAvatar: string,
   chatFile: string | null,
+  characterCard: Record<string, unknown> | null = null,
 ): Promise<LedgerSummary> {
   const ledgerRoot = getLedgerRoot(config);
-  const { config: ledgerCfg } = await readLedgerConfigAndSecretStatus(ledgerRoot);
-  const conflict = detectNativeSummarizeConflictFromSettings(settings);
+  const [{ config: ledgerCfg }, detectedConflict] = await Promise.all([
+    readLedgerConfigAndSecretStatus(ledgerRoot),
+    detectActiveMemoryConflict({
+      userDataRoot: config.userDataRoot,
+      settings,
+      characterAvatar,
+      characterCard,
+      hermesHome: config.hermesHome,
+    }),
+  ]);
+  const effective = evaluateEffectiveLedgerState(ledgerCfg, characterAvatar, detectedConflict);
   const hasAnyChatOnDisk = chatFile !== null
     || await characterHasAnyChatJsonl(config.userDataRoot, characterAvatar);
   const { chatState, resolvedChatId } = hasAnyChatOnDisk
@@ -677,13 +1203,13 @@ export async function buildLedgerSummaryForPlaySnapshot(
   const effectiveChatFile = chatFile || (resolvedChatId ? `${resolvedChatId}.jsonl` : null);
   const jsonlFloors = await readChatFloorsForLedger(config.userDataRoot, characterAvatar, effectiveChatFile);
 
-  const enabled = isCharacterLedgerEnabled(ledgerCfg, characterAvatar);
   const rawLedger = chatState && isRecord(chatState.ledger) ? chatState.ledger : {};
   const meta = buildSanitizedModelMeta(chatState?.modelMeta, ledgerCfg.model.mode, chatState);
   const rawScene = typeof rawLedger.scene_brief === "string" ? redactSecrets(rawLedger.scene_brief).trim() : "";
   const progress = computeLedgerProgressAndPhase({
     config: ledgerCfg,
-    enabled,
+    enabled: effective.enabled,
+    autoYielded: effective.autoYielded,
     chatState,
     jsonlFloors,
     moderationPaused: meta.moderationPaused === true,
@@ -691,7 +1217,8 @@ export async function buildLedgerSummaryForPlaySnapshot(
   });
 
   return {
-    enabled,
+    enabled: effective.enabled,
+    autoYielded: effective.autoYielded,
     phase: progress.phase,
     coveredEndFloor: normalizeNonNegInt(chatState?.coveredEndFloor),
     totalFloors: progress.totalFloors,
@@ -706,7 +1233,8 @@ export async function buildLedgerSummaryForPlaySnapshot(
     modelMode: ledgerCfg.model.mode,
     avgLatencyMs: typeof meta.avgLatencyMs === "number" ? meta.avgLatencyMs : null,
     slowMainModelHint: meta.slowMainModelHint === true,
-    nativeSummarizeConflict: conflict.conflict,
+    memoryConflict: effective.memoryConflict,
+    nativeSummarizeConflict: effective.nativeSummarizeConflict,
     skippedModerationCount: typeof meta.skippedModerationCount === "number" ? meta.skippedModerationCount : 0,
     moderationPaused: meta.moderationPaused === true,
     pauseReason: normalizePauseReason(meta.pauseReason),
@@ -799,23 +1327,35 @@ export class StLedgerPlane {
       resolveTargetCharacterAndChat(this.config, this.http, request.characterAvatar, request.chatFile),
     ]);
 
-    const conflict = detectNativeSummarizeConflictFromSettings(settings);
+    const detectedConflict = await detectActiveMemoryConflict({
+      userDataRoot: this.config.userDataRoot,
+      settings,
+      characterAvatar: target.characterAvatar,
+      http: this.http,
+      hermesHome: this.config.hermesHome,
+    });
+    const effective = evaluateEffectiveLedgerState(cfgState.config, target.characterAvatar, detectedConflict);
     const publicConfig = { ...cfgState.config, hasCustomApiKey: cfgState.hasCustomApiKey };
 
     if (!target.characterAvatar) {
       const minTriggerTurns = cfgState.config.keepRecentTurns + cfgState.config.chunkTurns;
+      const phase: LedgerPhase = effective.autoYielded
+        ? "auto_yielded"
+        : (effective.enabled ? "short_chat" : "disabled");
       return {
         ok: true,
         readOnly: true,
         status: "no-character",
-        phase: cfgState.config.enabled ? "short_chat" : "disabled",
+        phase,
         characterAvatar: null,
         characterName: null,
         chatFile: null,
-        enabled: cfgState.config.enabled,
+        enabled: effective.enabled,
+        autoYielded: effective.autoYielded,
         config: publicConfig,
-        nativeSummarizeConflict: conflict.conflict,
-        nativeSummarizeConflictDetail: conflict.detail,
+        memoryConflict: effective.memoryConflict,
+        nativeSummarizeConflict: effective.nativeSummarizeConflict,
+        nativeSummarizeConflictDetail: effective.nativeSummarizeConflictDetail,
         coveredEndFloor: 0,
         totalFloors: 0,
         totalTurns: 0,
@@ -839,13 +1379,13 @@ export class StLedgerPlane {
       : { chatState: null, resolvedChatId: null };
     const effectiveChatFile = target.chatFile || (resolvedChatId ? `${resolvedChatId}.jsonl` : null);
     const jsonlFloors = await readChatFloorsForLedger(this.config.userDataRoot, target.characterAvatar, effectiveChatFile);
-    const enabled = isCharacterLedgerEnabled(cfgState.config, target.characterAvatar);
 
     const rawLedger = chatState && isRecord(chatState.ledger) ? chatState.ledger : {};
     const sanitizedMeta = buildSanitizedModelMeta(chatState?.modelMeta, cfgState.config.model.mode, chatState);
     const progress = computeLedgerProgressAndPhase({
       config: cfgState.config,
-      enabled,
+      enabled: effective.enabled,
+      autoYielded: effective.autoYielded,
       chatState,
       jsonlFloors,
       moderationPaused: sanitizedMeta.moderationPaused === true,
@@ -883,10 +1423,12 @@ export class StLedgerPlane {
       characterName: target.characterName,
       chatFile: effectiveChatFile,
       resolvedBy: target.resolvedBy,
-      enabled,
+      enabled: effective.enabled,
+      autoYielded: effective.autoYielded,
       config: publicConfig,
-      nativeSummarizeConflict: conflict.conflict,
-      nativeSummarizeConflictDetail: conflict.detail,
+      memoryConflict: effective.memoryConflict,
+      nativeSummarizeConflict: effective.nativeSummarizeConflict,
+      nativeSummarizeConflictDetail: effective.nativeSummarizeConflictDetail,
       coveredEndFloor: normalizeNonNegInt(chatState?.coveredEndFloor),
       totalFloors: progress.totalFloors,
       totalTurns: progress.totalTurns,
@@ -926,11 +1468,28 @@ export class StLedgerPlane {
     const stateRoot = resolveSnapshotStateRoot(this.config);
 
     if (request.action === "status") {
-      const [settings, cfgState] = await Promise.all([
+      const requestedRawAvatar = typeof request.characterAvatar === "string" && request.characterAvatar.trim()
+        ? request.characterAvatar.trim()
+        : null;
+      const [settings, cfgState, resolvedTarget] = await Promise.all([
         readStSettingsObject(this.http, this.config.userDataRoot),
         readLedgerConfigAndSecretStatus(ledgerRoot),
+        requestedRawAvatar
+          ? resolveTargetCharacterAndChat(this.config, this.http, requestedRawAvatar).catch(() => null)
+          : Promise.resolve(null),
       ]);
-      const conflict = detectNativeSummarizeConflictFromSettings(settings);
+      const resolvedAvatar = resolvedTarget?.characterAvatar || requestedRawAvatar;
+      const detectedConflict = await detectActiveMemoryConflict({
+        userDataRoot: this.config.userDataRoot,
+        settings,
+        characterAvatar: resolvedAvatar,
+        http: this.http,
+        hermesHome: this.config.hermesHome,
+      });
+      const effective = evaluateEffectiveLedgerState(cfgState.config, resolvedAvatar, detectedConflict);
+      const statusPhase = effective.autoYielded
+        ? "auto_yielded"
+        : (effective.enabled ? "enabled" : "disabled");
       const ext = settings && isRecord(settings.extension_settings) ? settings.extension_settings : {};
       const connMgr = isRecord(ext.connectionManager) ? ext.connectionManager : {};
       const profiles = Array.isArray(connMgr.profiles)
@@ -944,9 +1503,26 @@ export class StLedgerPlane {
       return deepRedact({
         ok: true,
         action: "status",
+        ...(resolvedAvatar ? { characterAvatar: resolvedAvatar } : {}),
+        effectiveEnabled: effective.enabled,
+        explicitCharacterOverride: effective.explicitOverride,
+        phase: statusPhase,
+        autoYielded: effective.autoYielded,
+        ...(effective.autoYielded
+          ? {
+            suggestedAction: {
+              tool: "st.ledger.manage",
+              action: "set_enabled",
+              ...(resolvedAvatar ? { characterAvatar: resolvedAvatar } : {}),
+              enabled: true,
+              note: "Enable Nora Story Ledger for this specific card via characterOverrides; check third-party plugin traits via st_kb_catalog(mode='lookup') instead of shell-inspecting extension directories.",
+            },
+          }
+          : {}),
         config: { ...cfgState.config, hasCustomApiKey: cfgState.hasCustomApiKey },
-        nativeSummarizeConflict: conflict.conflict,
-        nativeSummarizeConflictDetail: conflict.detail,
+        memoryConflict: effective.memoryConflict,
+        nativeSummarizeConflict: effective.nativeSummarizeConflict,
+        nativeSummarizeConflictDetail: effective.nativeSummarizeConflictDetail,
         availableProfiles: profiles,
         reloadRequired: false,
       });
@@ -956,7 +1532,10 @@ export class StLedgerPlane {
       if (typeof request.enabled !== "boolean") {
         throw new NoraRequestError("'enabled' boolean is required for action='set_enabled'.", "NORA_INVALID_ARGUMENT");
       }
-      const cfgState = await readLedgerConfigAndSecretStatus(ledgerRoot);
+      const [cfgState, settings] = await Promise.all([
+        readLedgerConfigAndSecretStatus(ledgerRoot),
+        readStSettingsObject(this.http, this.config.userDataRoot),
+      ]);
       const preEditSnapshot = await capturePreEditSnapshot({
         stateRoot,
         domain: "ledger",
@@ -993,12 +1572,23 @@ export class StLedgerPlane {
       next.updatedAt = new Date().toISOString();
       await writeLedgerJsonFile(ledgerRoot, path.join(ledgerRoot, "config.json"), next);
 
+      const detectedConflict = await detectActiveMemoryConflict({
+        userDataRoot: this.config.userDataRoot,
+        settings,
+        characterAvatar: targetCharKey,
+        http: this.http,
+        hermesHome: this.config.hermesHome,
+      });
+      const effective = evaluateEffectiveLedgerState(next, targetCharKey, detectedConflict);
+
       return deepRedact({
         ok: true,
         action: "set_enabled",
         scope,
         ...(targetCharKey ? { characterAvatar: targetCharKey } : {}),
         enabled: request.enabled,
+        effectiveEnabled: effective.enabled,
+        autoYielded: effective.autoYielded,
         config: { ...next, hasCustomApiKey: cfgState.hasCustomApiKey },
         preEditSnapshot,
         reloadRequired: true,
@@ -1173,12 +1763,38 @@ export class StLedgerPlane {
       }
       const hasAnyChatOnDisk = target.chatFile !== null
         || await characterHasAnyChatJsonl(this.config.userDataRoot, target.characterAvatar);
-      const { resolvedChatId } = hasAnyChatOnDisk
-        ? await findChatLedgerState(ledgerRoot, target.characterAvatar, target.chatFile)
-        : { resolvedChatId: null };
+      const [{ resolvedChatId }, settings, cfgState] = await Promise.all([
+        hasAnyChatOnDisk
+          ? findChatLedgerState(ledgerRoot, target.characterAvatar, target.chatFile)
+          : Promise.resolve({ resolvedChatId: null }),
+        readStSettingsObject(this.http, this.config.userDataRoot),
+        readLedgerConfigAndSecretStatus(ledgerRoot),
+      ]);
       const effectiveChatId = resolvedChatId || (target.chatFile ? normalizeLedgerChatKey(target.chatFile) : null);
       if (!effectiveChatId) {
         throw new NoraRequestError("No chat file found for character to catch up story ledger.", "NORA_NOT_FOUND");
+      }
+      const detectedConflict = await detectActiveMemoryConflict({
+        userDataRoot: this.config.userDataRoot,
+        settings,
+        characterAvatar: target.characterAvatar,
+        http: this.http,
+        hermesHome: this.config.hermesHome,
+      });
+      const effective = evaluateEffectiveLedgerState(cfgState.config, target.characterAvatar, detectedConflict);
+      if (effective.autoYielded) {
+        return deepRedact({
+          ok: true,
+          action: "catchup",
+          characterAvatar: target.characterAvatar,
+          chatFile: `${effectiveChatId}.jsonl`,
+          autoYielded: true,
+          edgeTriggered: false,
+          edgeAction: "auto_yielded",
+          memoryConflict: effective.memoryConflict,
+          message: effective.memoryConflict.detail,
+          reloadRequired: false,
+        });
       }
 
       let edgeTriggered = false;
@@ -1339,16 +1955,42 @@ export class StLedgerPlane {
     }
     const hasAnyChatOnDisk = target.chatFile !== null
       || await characterHasAnyChatJsonl(this.config.userDataRoot, target.characterAvatar);
-    const { chatState, resolvedChatId, storageCharKey } = hasAnyChatOnDisk
-      ? await findChatLedgerState(ledgerRoot, target.characterAvatar, target.chatFile)
-      : {
-        chatState: null,
-        resolvedChatId: null,
-        storageCharKey: normalizeLedgerCharacterKey(target.characterAvatar),
-      };
+    const [{ chatState, resolvedChatId, storageCharKey }, settings, cfgState] = await Promise.all([
+      hasAnyChatOnDisk
+        ? findChatLedgerState(ledgerRoot, target.characterAvatar, target.chatFile)
+        : Promise.resolve({
+          chatState: null,
+          resolvedChatId: null,
+          storageCharKey: normalizeLedgerCharacterKey(target.characterAvatar),
+        }),
+      readStSettingsObject(this.http, this.config.userDataRoot),
+      readLedgerConfigAndSecretStatus(ledgerRoot),
+    ]);
     const effectiveChatId = resolvedChatId || (target.chatFile ? normalizeLedgerChatKey(target.chatFile) : null);
     if (!effectiveChatId) {
       throw new NoraRequestError("No chat file found for character to rebuild story ledger.", "NORA_NOT_FOUND");
+    }
+    const detectedConflict = await detectActiveMemoryConflict({
+      userDataRoot: this.config.userDataRoot,
+      settings,
+      characterAvatar: target.characterAvatar,
+      http: this.http,
+      hermesHome: this.config.hermesHome,
+    });
+    const effective = evaluateEffectiveLedgerState(cfgState.config, target.characterAvatar, detectedConflict);
+    if (effective.autoYielded) {
+      return deepRedact({
+        ok: true,
+        action: "rebuild",
+        characterAvatar: target.characterAvatar,
+        chatFile: `${effectiveChatId}.jsonl`,
+        autoYielded: true,
+        edgeTriggered: false,
+        edgeAction: "auto_yielded",
+        memoryConflict: effective.memoryConflict,
+        message: effective.memoryConflict.detail,
+        reloadRequired: false,
+      });
     }
 
     const preEditSnapshot = await capturePreEditSnapshot({

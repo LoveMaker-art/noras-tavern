@@ -16,6 +16,7 @@ pluginCategory: "rag_vector"
 compat: "needs_server_plugin_unsupported"
 compatLabel: "依赖 ST 服务端 Node 插件（云端安全默认关闭，不建议安装）"
 repoUrl: "https://github.com/Ellinav/Anima-Memory-System"
+runtimeCarrier: "st_extension"
 ---
 
 # Anima 记忆插件（Anima-Memory-System）

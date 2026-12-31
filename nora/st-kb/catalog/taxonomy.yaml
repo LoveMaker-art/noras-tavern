@@ -43,6 +43,11 @@ compatTiers:
     kind: "plugin"
     label: "依赖 ST 服务端 Node 插件（云端安全默认关闭，不建议安装）"
     aliases: ["服务端插件", "不支持", "云端不支持"]
+runtimeCarriers:
+  - id: "st_extension"
+    label: "SillyTavern 第三方扩展（Git 仓库含 manifest.json）"
+  - id: "tavern_helper_script"
+    label: "酒馆助手全局脚本（写入 extension_settings.tavern_helper.script.scripts）"
 domains:
   - id: "D01"
     domain: "现代都市"

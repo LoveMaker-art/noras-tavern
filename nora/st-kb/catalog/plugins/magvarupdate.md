@@ -16,6 +16,8 @@ pluginCategory: "variable_engine"
 compat: "preinstalled_or_compatible"
 compatLabel: "与原版 ST 1.20.1 及诺拉剧情账本正交兼容"
 repoUrl: "https://github.com/MagicalAstrogy/MagVarUpdate"
+runtimeCarrier: "tavern_helper_script"
+scriptBundleUrl: "https://testingcf.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate@beta/artifact/bundle.js"
 ---
 
 # MVU 变量更新框架（MagVarUpdate）
@@ -38,6 +40,6 @@ repoUrl: "https://github.com/MagicalAstrogy/MagVarUpdate"
 - **诺拉兼容提示**：建议在扩展配置里避开自带高危越狱模板，优先配合温和归档提示词与副模型
 
 ## 诺拉入馆与调优建议
-- **与预装四基线完美协同**：诺拉酒馆已预装 `JS-Slash-Runner`（酒馆助手）和 `ST-Prompt-Template`（EJS），安装启用本扩展后即可驱动绝大多数中文变量卡；且它只负责数值状态，与内置 `nora-story-ledger`（诺拉剧情账本）完全正交，可以安心同开。
+- **真实运行载体为酒馆助手全局脚本（毫秒级一步写好）**：`MagVarUpdate` 官方并非带 `manifest.json` 的 SillyTavern 第三方扩展，而是挂载在预装 `JS-Slash-Runner`（酒馆助手）`全局脚本` 里的加载脚本（`import 'https://testingcf.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate@beta/artifact/bundle.js';`）。确认需要后可由诺拉一步写入酒馆助手全局脚本并启用，无需后台漫长克隆等待；与预装 `ST-Prompt-Template`（EJS）协同即可驱动绝大多数中文变量卡，且只负责数值状态，与内置 `nora-story-ledger`（诺拉剧情账本）完全正交，可以安心同开。
 - **花瓣预设联动**：游玩 MVU 变量卡且启用内置花瓣预设时，由诺拉顺手切至纯文本结构输出模式，避免变量更新块被吞。
 - **官方开源仓库**：`https://github.com/MagicalAstrogy/MagVarUpdate`

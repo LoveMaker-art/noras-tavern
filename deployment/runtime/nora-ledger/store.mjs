@@ -465,6 +465,33 @@ export function readStChatFloorRolesSync(dataRoot, characterId, chatId) {
   }
 }
 
+export function getCharacterOverride(config, characterId) {
+  if (!config || !characterId) return null;
+  const raw = String(characterId).trim();
+  if (!raw) return null;
+  const overrides = isRecord(config.characterOverrides) ? config.characterOverrides : {};
+  const readEntry = (key) => {
+    if (!key || !Object.prototype.hasOwnProperty.call(overrides, key)) return null;
+    const val = overrides[key];
+    if (isRecord(val) && typeof val.enabled === "boolean") return val.enabled;
+    if (typeof val === "boolean") return val;
+    return null;
+  };
+  const direct = readEntry(raw);
+  if (direct !== null) return direct;
+  try {
+    const safe = normalizeCharacterKey(raw);
+    const bySafe = readEntry(safe);
+    if (bySafe !== null) return bySafe;
+    const noExt = raw.replace(/\.(?:png|webp|jpe?g|gif)$/i, "");
+    const byStem = readEntry(noExt);
+    if (byStem !== null) return byStem;
+  } catch {
+    // ignore invalid key
+  }
+  return null;
+}
+
 export function createLedgerStore({ stateRoot }) {
   if (!stateRoot) {
     throw new Error("createLedgerStore requires stateRoot");
@@ -730,23 +757,8 @@ export function createLedgerStore({ stateRoot }) {
   function isCharacterEnabled(config, characterId) {
     if (!config.enabled) return false;
     if (!characterId) return true;
-    const raw = String(characterId).trim();
-    const overrides = config.characterOverrides || {};
-    if (Object.prototype.hasOwnProperty.call(overrides, raw)) {
-      return overrides[raw].enabled !== false;
-    }
-    try {
-      const safe = normalizeCharacterKey(raw);
-      if (Object.prototype.hasOwnProperty.call(overrides, safe)) {
-        return overrides[safe].enabled !== false;
-      }
-      const noExt = raw.replace(/\.(?:png|webp|jpe?g|gif)$/i, "");
-      if (noExt && Object.prototype.hasOwnProperty.call(overrides, noExt)) {
-        return overrides[noExt].enabled !== false;
-      }
-    } catch {
-      // ignore invalid key
-    }
+    const override = getCharacterOverride(config, characterId);
+    if (override !== null) return override;
     return true;
   }
 
@@ -763,6 +775,7 @@ export function createLedgerStore({ stateRoot }) {
     readChatLedger,
     writeChatLedger,
     listCharLedgers,
+    getCharacterOverride,
     isCharacterEnabled,
   };
 }
