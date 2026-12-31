@@ -502,9 +502,14 @@ export class StExtensionPersonaPlane {
       );
     }
     const allowSecretWrite = request.allowSecretWrite === true;
-    if (hasPatch) {
-      assertNoUnauthorizedSecrets(request.patch, safeKey, { allowSecretWrite });
-    }
+    assertNoUnauthorizedSecrets(
+      {
+        ...(hasPatch ? { patch: request.patch } : {}),
+        ...(hasScriptPatch ? { scriptPatch: request.scriptPatch } : {}),
+      },
+      safeKey,
+      { allowSecretWrite },
+    );
 
     const { settings } = await readStSettings(this.http);
     const extSettings = isRecord(settings.extension_settings) ? { ...settings.extension_settings } : {};
@@ -523,6 +528,9 @@ export class StExtensionPersonaPlane {
         if (!extraSecrets.includes(sec)) extraSecrets.push(sec);
       }
       collectCandidateSecretStrings(resolvedPatch, extraSecrets);
+    }
+    if (allowSecretWrite && hasScriptPatch) {
+      collectCandidateSecretStrings(request.scriptPatch, extraSecrets);
     }
 
     let nextValue: Record<string, unknown> = resolvedPatch

@@ -610,9 +610,13 @@ function collectEnabledTavernHelperScripts(nodes, out, depth = 0, parentEnabled 
     const selfEnabled = !wrapperDisabled
       && (scriptObj.disabled === true ? false : (scriptObj.enabled !== undefined ? scriptObj.enabled !== false : true));
     if (!parentEnabled || !selfEnabled) continue;
-    const name = typeof scriptObj.name === "string"
+    const name = (typeof scriptObj.name === "string" && scriptObj.name.trim())
       ? scriptObj.name.trim()
-      : (typeof scriptObj.title === "string" ? scriptObj.title.trim() : "");
+      : ((typeof scriptObj.scriptName === "string" && scriptObj.scriptName.trim())
+        ? scriptObj.scriptName.trim()
+        : ((typeof item.name === "string" && item.name.trim())
+          ? item.name.trim()
+          : (typeof scriptObj.title === "string" ? scriptObj.title.trim() : "")));
     const content = typeof scriptObj.content === "string"
       ? scriptObj.content
       : (typeof scriptObj.script === "string" ? scriptObj.script : "");
@@ -2742,6 +2746,7 @@ export function createStoryLedgerEngine({
       ok: true,
       enabled,
       autoYielded,
+      explicitCharacterOverride: effective.explicitOverride,
       config,
       inFlight,
       queued,

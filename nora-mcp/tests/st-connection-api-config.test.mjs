@@ -2083,3 +2083,174 @@ test('v3.2.2 1-hop self-describing ledgerModelHint: readLedgerFollowMainHint (de
     assert.equal(cfgAfterProfileMode.ok, true);
     assert.equal(cfgAfterProfileMode.ledgerModelHint, undefined);
 });
+
+test('v3.2.2 SSOT ledgerModelHint via ledger-plane: autoYielded suppresses hint across all 3 conflict planes & userDataRoot-only locates stateRoot/nora-ledger', async (t) => {
+    const connMod = await import('../dist/st/connection-config.js');
+    const ledgerMod = await import('../dist/st/ledger-plane.js');
+    assert.equal(typeof ledgerMod.evaluateLedgerFollowMainModelHint, 'function', 'ledger-plane.ts must export evaluateLedgerFollowMainModelHint');
+
+    const EXPECTED_HINT = '诺拉剧情账本当前默认跟随酒馆主模型；可在交差时零压力自然顺带半句（勿逼问、勿抛英文键名）：若同渠道有便宜轻快的小模型，随时报个名字即可免密绑为后台剧情账本副模型省额度。';
+
+    const stateRoot = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'st-conn-ssot-hint-')));
+    t.after(() => fs.rm(stateRoot, { recursive: true, force: true }));
+    const userDataRoot = path.join(stateRoot, 'vanilla-st', 'default-user');
+    await fs.mkdir(path.join(userDataRoot, 'extensions'), { recursive: true });
+
+    const stub = await startLocalProbeStub(t, (_req, res) => {
+        res.statusCode = 200;
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ data: [{ id: 'claude-opus-4-6' }] }));
+    });
+
+    const makePlane = (settingsOverrides = {}, opts = {}) => {
+        const mock = createStSecretsAndSettingsMock();
+        mock.getSecrets().api_key_custom = [{ id: 'sec-1', label: 'Key1', value: 'sk-existing-1111', active: true }];
+        const mockSettings = mock.getSettings();
+        mockSettings.main_api = 'openai';
+        mockSettings.oai_settings.chat_completion_source = 'custom';
+        mockSettings.oai_settings.custom_url = stub.baseUrl;
+        mockSettings.oai_settings.custom_model = 'old-model';
+        mockSettings.extension_settings = {
+            ...mockSettings.extension_settings,
+            ...settingsOverrides,
+            connectionManager: {
+                selectedProfile: 'prof-platform',
+                profiles: [
+                    { id: 'prof-platform', name: 'ClawNest 平台默认', mode: 'cc', api: 'custom', 'api-url': stub.baseUrl, model: 'default-model', 'secret-id': 'sec-1' },
+                    { id: 'prof-custom', name: '主力中转 Claude', mode: 'cc', api: 'custom', 'api-url': stub.baseUrl, model: 'claude-opus-4-6', 'secret-id': 'sec-1' },
+                ],
+            },
+        };
+        return new StChatGroupBgConnPlane(
+            { stateRoot: opts.omitStateRoot ? undefined : stateRoot, userDataRoot },
+            mock.http,
+            { allowLoopbackForTest: true },
+        );
+    };
+
+    // Plane 1: Built-in ST Summarize enabled -> autoYielded === true -> omit ledgerModelHint on configure, switch, upsert(activate)
+    const planeSummarize = makePlane({
+        memory: { source: 'main', promptInterval: 10 },
+    });
+    const cfgSum = await planeSummarize.configureConnection({
+        source: 'custom',
+        customUrl: stub.baseUrl,
+        apiKey: 'sk-test-sum-1111',
+        model: 'claude-opus-4-6',
+        profileName: '主力中转-总结冲突',
+        confirm: true,
+    });
+    assert.equal(cfgSum.ok, true);
+    assert.equal(cfgSum.ledgerModelHint, undefined, 'configureConnection must omit ledgerModelHint when built-in Summarize is active');
+
+    const swSum = await planeSummarize.manageConnectionProfile({
+        action: 'switch',
+        profileName: '主力中转 Claude',
+        confirm: true,
+    });
+    assert.equal(swSum.ok, true);
+    assert.equal(swSum.ledgerModelHint, undefined, 'manageConnectionProfile(switch) must omit ledgerModelHint when built-in Summarize is active');
+
+    const upSum = await planeSummarize.manageConnectionProfile({
+        action: 'upsert',
+        profileName: '主力激活-总结冲突',
+        source: 'custom',
+        customUrl: stub.baseUrl,
+        model: 'claude-opus-4-6',
+        secretId: 'sec-1',
+        activate: true,
+        confirm: true,
+    });
+    assert.equal(upSum.ok, true);
+    assert.equal(upSum.ledgerModelHint, undefined, 'manageConnectionProfile(upsert activate) must omit ledgerModelHint when built-in Summarize is active');
+
+    // Plane 2: Installed & enabled overlapping ST extension (shujuku) -> autoYielded === true -> omit ledgerModelHint
+    const shujukuDir = path.join(userDataRoot, 'extensions', 'shujuku');
+    await fs.mkdir(shujukuDir, { recursive: true });
+    await fs.writeFile(
+        path.join(shujukuDir, 'manifest.json'),
+        JSON.stringify({ display_name: '记忆表格', version: '1.0.0', homePage: 'https://github.com/muyoou/st-memory-enhancement' }),
+    );
+    const planeExt = makePlane({});
+    const cfgExt = await planeExt.configureConnection({
+        source: 'custom',
+        customUrl: stub.baseUrl,
+        apiKey: 'sk-test-ext-2222',
+        model: 'claude-opus-4-6',
+        profileName: '主力中转-扩展冲突',
+        confirm: true,
+    });
+    assert.equal(cfgExt.ok, true);
+    assert.equal(cfgExt.ledgerModelHint, undefined, 'configureConnection must omit ledgerModelHint when shujuku extension is active');
+    const swExt = await planeExt.manageConnectionProfile({ action: 'switch', profileName: '主力中转 Claude', confirm: true });
+    assert.equal(swExt.ledgerModelHint, undefined, 'switch must omit ledgerModelHint when shujuku extension is active');
+    const upExt = await planeExt.manageConnectionProfile({
+        action: 'upsert',
+        profileName: '主力激活-扩展冲突',
+        source: 'custom',
+        customUrl: stub.baseUrl,
+        model: 'claude-opus-4-6',
+        secretId: 'sec-1',
+        activate: true,
+        confirm: true,
+    });
+    assert.equal(upExt.ledgerModelHint, undefined, 'upsert(activate) must omit ledgerModelHint when shujuku extension is active');
+    await fs.rm(shujukuDir, { recursive: true, force: true });
+
+    // Plane 3: Active global tavern_helper overlapping memory script -> autoYielded === true -> omit ledgerModelHint
+    const planeScript = makePlane({
+        tavern_helper: {
+            script: {
+                enabled: { global: true },
+                scripts: [
+                    {
+                        id: 'mem-1',
+                        name: 'st-memory-enhancement',
+                        enabled: true,
+                        content: '// https://github.com/muyoou/st-memory-enhancement',
+                    },
+                ],
+            },
+        },
+    });
+    const cfgScript = await planeScript.configureConnection({
+        source: 'custom',
+        customUrl: stub.baseUrl,
+        apiKey: 'sk-test-script-3333',
+        model: 'claude-opus-4-6',
+        profileName: '主力中转-脚本冲突',
+        confirm: true,
+    });
+    assert.equal(cfgScript.ok, true);
+    assert.equal(cfgScript.ledgerModelHint, undefined, 'configureConnection must omit ledgerModelHint when global tavern_helper memory script is active');
+    const swScript = await planeScript.manageConnectionProfile({ action: 'switch', profileName: '主力中转 Claude', confirm: true });
+    assert.equal(swScript.ledgerModelHint, undefined, 'switch must omit ledgerModelHint when global tavern_helper memory script is active');
+    const upScript = await planeScript.manageConnectionProfile({
+        action: 'upsert',
+        profileName: '主力激活-脚本冲突',
+        source: 'custom',
+        customUrl: stub.baseUrl,
+        model: 'claude-opus-4-6',
+        secretId: 'sec-1',
+        activate: true,
+        confirm: true,
+    });
+    assert.equal(upScript.ledgerModelHint, undefined, 'upsert(activate) must omit ledgerModelHint when global tavern_helper memory script is active');
+
+    // userDataRoot-only (without stateRoot) locates <stateRoot>/nora-ledger/config.json accurately
+    const ledgerDir = path.join(stateRoot, 'nora-ledger');
+    await fs.mkdir(ledgerDir, { recursive: true });
+    const cfgPath = path.join(ledgerDir, 'config.json');
+    await fs.writeFile(cfgPath, JSON.stringify({ enabled: true, model: { mode: 'follow_main' } }));
+    assert.equal(
+        await connMod.readLedgerFollowMainHint(undefined, '我的主力 Claude', { userDataRoot }),
+        EXPECTED_HINT,
+        'userDataRoot-only with follow_main config must return hint',
+    );
+    await fs.writeFile(cfgPath, JSON.stringify({ enabled: true, model: { mode: 'custom' } }));
+    assert.equal(
+        await connMod.readLedgerFollowMainHint(undefined, '我的主力 Claude', { userDataRoot }),
+        null,
+        'userDataRoot-only must read <stateRoot>/nora-ledger/config.json and return null for custom mode',
+    );
+});

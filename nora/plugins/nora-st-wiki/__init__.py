@@ -85,6 +85,7 @@ _DEFAULT_BROWSE_LIMIT = 35
 _MAX_BROWSE_LIMIT = 50
 _MAX_DETAIL_IDS = 5
 _AUTO_INLINE_THRESHOLD = 5
+_MAX_YAML_DEPTH = 16
 
 _CATALOG_TOOL_DESCRIPTION = (
     "渐进式检索诺拉本地多品类品鉴图鉴（st-kb/catalog/，覆盖中文角色卡、社区预设与记忆/变量扩展插件）。"
@@ -311,11 +312,43 @@ def _split_flow_items(inner: str) -> list[str]:
     return items
 
 
-def _parse_yaml_scalar(raw: str) -> Any:
+def _check_flow_bracket_depth(text: str, base_depth: int) -> None:
+    in_single = False
+    in_double = False
+    escaped = False
+    cur = base_depth
+    for ch in text:
+        if in_double:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_double = False
+        elif in_single:
+            if ch == "'":
+                in_single = False
+        else:
+            if ch == '"':
+                in_double = True
+            elif ch == "'":
+                in_single = True
+            elif ch in "[{":
+                cur += 1
+                if cur > _MAX_YAML_DEPTH:
+                    raise ValueError("YAML nesting depth exceeded")
+            elif ch in "]}":
+                cur = max(base_depth, cur - 1)
+
+
+def _parse_yaml_scalar(raw: str, depth: int = 0) -> Any:
+    if depth > _MAX_YAML_DEPTH:
+        raise ValueError("YAML nesting depth exceeded")
     val = _strip_yaml_comment(raw).strip()
     if not val:
         return ""
     if val.startswith("[") and val.endswith("]"):
+        _check_flow_bracket_depth(val, depth)
         try:
             parsed = json.loads(val)
             if isinstance(parsed, list):
@@ -325,8 +358,9 @@ def _parse_yaml_scalar(raw: str) -> Any:
         inner = val[1:-1].strip()
         if not inner:
             return []
-        return [_parse_yaml_scalar(part) for part in _split_flow_items(inner)]
+        return [_parse_yaml_scalar(part, depth + 1) for part in _split_flow_items(inner)]
     if val.startswith("{") and val.endswith("}"):
+        _check_flow_bracket_depth(val, depth)
         try:
             parsed = json.loads(val)
             if isinstance(parsed, dict):
@@ -411,18 +445,32 @@ def _tokenize_yaml_lines(text: str) -> list[tuple[int, str]]:
     return out
 
 
-def _parse_yaml_block(lines: list[tuple[int, str]], pos: int, min_indent: int) -> tuple[Any, int]:
+def _parse_yaml_block(
+    lines: list[tuple[int, str]],
+    pos: int,
+    min_indent: int,
+    depth: int = 0,
+) -> tuple[Any, int]:
+    if depth > _MAX_YAML_DEPTH:
+        raise ValueError("YAML nesting depth exceeded")
     if pos >= len(lines):
         return {}, pos
     indent, first = lines[pos]
     if indent < min_indent:
         return {}, pos
     if first == "-" or first.startswith("- "):
-        return _parse_yaml_list(lines, pos, indent)
-    return _parse_yaml_dict(lines, pos, indent)
+        return _parse_yaml_list(lines, pos, indent, depth)
+    return _parse_yaml_dict(lines, pos, indent, depth)
 
 
-def _parse_yaml_list(lines: list[tuple[int, str]], pos: int, base_indent: int) -> tuple[list[Any], int]:
+def _parse_yaml_list(
+    lines: list[tuple[int, str]],
+    pos: int,
+    base_indent: int,
+    depth: int = 0,
+) -> tuple[list[Any], int]:
+    if depth > _MAX_YAML_DEPTH:
+        raise ValueError("YAML nesting depth exceeded")
     result: list[Any] = []
     total = len(lines)
     while pos < total:
@@ -435,7 +483,7 @@ def _parse_yaml_list(lines: list[tuple[int, str]], pos: int, base_indent: int) -
         pos += 1
         if not after_dash:
             if pos < total and lines[pos][0] > base_indent:
-                child, pos = _parse_yaml_block(lines, pos, lines[pos][0])
+                child, pos = _parse_yaml_block(lines, pos, lines[pos][0], depth + 1)
                 result.append(child)
             else:
                 result.append(None)
@@ -447,14 +495,14 @@ def _parse_yaml_list(lines: list[tuple[int, str]], pos: int, base_indent: int) -
             item_dict: dict[str, Any] = {}
             item_indent = base_indent + 2
             if val_str:
-                item_dict[key] = _parse_yaml_scalar(val_str)
+                item_dict[key] = _parse_yaml_scalar(val_str, depth + 1)
             elif pos < total and lines[pos][0] > item_indent:
-                child, pos = _parse_yaml_block(lines, pos, lines[pos][0])
+                child, pos = _parse_yaml_block(lines, pos, lines[pos][0], depth + 1)
                 item_dict[key] = child
             elif pos < total and lines[pos][0] > base_indent and (
                 lines[pos][1] == "-" or lines[pos][1].startswith("- ")
             ):
-                child, pos = _parse_yaml_block(lines, pos, lines[pos][0])
+                child, pos = _parse_yaml_block(lines, pos, lines[pos][0], depth + 1)
                 item_dict[key] = child
             else:
                 item_dict[key] = ""
@@ -462,15 +510,22 @@ def _parse_yaml_list(lines: list[tuple[int, str]], pos: int, base_indent: int) -
             if pos < total and lines[pos][0] > base_indent:
                 sibling_indent = lines[pos][0]
                 if not (lines[pos][1] == "-" or lines[pos][1].startswith("- ")):
-                    extra, pos = _parse_yaml_dict(lines, pos, sibling_indent)
+                    extra, pos = _parse_yaml_dict(lines, pos, sibling_indent, depth + 1)
                     item_dict.update(extra)
             result.append(item_dict)
         else:
-            result.append(_parse_yaml_scalar(after_dash))
+            result.append(_parse_yaml_scalar(after_dash, depth + 1))
     return result, pos
 
 
-def _parse_yaml_dict(lines: list[tuple[int, str]], pos: int, base_indent: int) -> tuple[dict[str, Any], int]:
+def _parse_yaml_dict(
+    lines: list[tuple[int, str]],
+    pos: int,
+    base_indent: int,
+    depth: int = 0,
+) -> tuple[dict[str, Any], int]:
+    if depth > _MAX_YAML_DEPTH:
+        raise ValueError("YAML nesting depth exceeded")
     result: dict[str, Any] = {}
     total = len(lines)
     while pos < total:
@@ -488,14 +543,14 @@ def _parse_yaml_dict(lines: list[tuple[int, str]], pos: int, base_indent: int) -
         key, val_str = kv
         pos += 1
         if val_str:
-            result[key] = _parse_yaml_scalar(val_str)
+            result[key] = _parse_yaml_scalar(val_str, depth + 1)
         elif pos < total and lines[pos][0] > base_indent:
-            child, pos = _parse_yaml_block(lines, pos, lines[pos][0])
+            child, pos = _parse_yaml_block(lines, pos, lines[pos][0], depth + 1)
             result[key] = child
         elif pos < total and lines[pos][0] == base_indent and (
             lines[pos][1] == "-" or lines[pos][1].startswith("- ")
         ):
-            child, pos = _parse_yaml_list(lines, pos, base_indent)
+            child, pos = _parse_yaml_list(lines, pos, base_indent, depth + 1)
             result[key] = child
         else:
             result[key] = ""
@@ -506,7 +561,7 @@ def _parse_yaml_subset(text: str) -> Any:
     lines = _tokenize_yaml_lines(text)
     if not lines:
         return {}
-    parsed, _ = _parse_yaml_block(lines, 0, lines[0][0])
+    parsed, _ = _parse_yaml_block(lines, 0, lines[0][0], 0)
     return parsed
 
 
@@ -900,23 +955,93 @@ def _slice_markdown_file(filename: str, raw_text: str) -> tuple[str, str, str, s
     return fm_id, doc_title, summary, doc_intro, fm_keywords, cards
 
 
-def _build_index(kb_dir: Path) -> _WikiIndex:
+def _inspect_non_symlink_chain(
+    path: Path,
+    *,
+    anchor: Path | None = None,
+) -> tuple[str, os.stat_result | None]:
+    """Run os.lstat on every existing path component from anchor (or root) down to path.
+
+    Returns:
+      ("ok", leaf_stat)  - every segment exists and none is a symlink
+      ("missing", None)  - all existing prefixes are safe non-symlinks, but a tail segment is missing
+      ("unsafe", None)   - path escapes anchor, hits a symlink at any segment, or lstat errors
+    """
+    target = Path(os.path.abspath(os.path.expanduser(str(path))))
+    if anchor is not None:
+        base = Path(os.path.abspath(os.path.expanduser(str(anchor))))
+        try:
+            rel = target.relative_to(base)
+        except ValueError:
+            return "unsafe", None
+        current = base
+        try:
+            st = os.lstat(current)
+        except FileNotFoundError:
+            return "missing", None
+        except OSError:
+            return "unsafe", None
+        if stat.S_ISLNK(st.st_mode):
+            return "unsafe", None
+        parts = rel.parts
+    else:
+        current = Path(target.anchor)
+        try:
+            st = os.lstat(current)
+        except FileNotFoundError:
+            return "missing", None
+        except OSError:
+            return "unsafe", None
+        if stat.S_ISLNK(st.st_mode):
+            return "unsafe", None
+        parts = target.parts[1:] if target.anchor else target.parts
+
+    last_st: os.stat_result = st
+    for part in parts:
+        if not part or part in (".", ".."):
+            return "unsafe", None
+        current = current / part
+        try:
+            st = os.lstat(current)
+        except FileNotFoundError:
+            return "missing", None
+        except OSError:
+            return "unsafe", None
+        if stat.S_ISLNK(st.st_mode):
+            return "unsafe", None
+        last_st = st
+    return "ok", last_st
+
+
+def _is_safe_non_symlink_path(
+    path: Path,
+    *,
+    anchor: Path | None = None,
+    must_exist: bool = True,
+) -> bool:
+    status, _ = _inspect_non_symlink_chain(path, anchor=anchor)
+    if must_exist:
+        return status == "ok"
+    return status in ("ok", "missing")
+
+
+def _build_index(kb_dir: Path | None) -> _WikiIndex:
     cards: list[_SectionCard] = []
     docs: dict[str, _DocMeta] = {}
     readme_text = ""
-    if kb_dir.is_dir():
+    if kb_dir is not None and _is_safe_non_symlink_path(kb_dir) and kb_dir.is_dir():
         # Strictly scan ONLY top-level *.md files (never recurse into catalog/).
         for path in sorted(kb_dir.glob("*.md"), key=lambda p: p.name):
             if path.is_symlink() or not path.is_file():
                 continue
             try:
                 text = path.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
+                if path.name.lower() == "readme.md":
+                    readme_text = text.strip()
+                    continue
+                doc_id, doc_title, summary, doc_intro, keywords, doc_cards = _slice_markdown_file(path.name, text)
+            except (OSError, UnicodeDecodeError, ValueError):
                 continue
-            if path.name.lower() == "readme.md":
-                readme_text = text.strip()
-                continue
-            doc_id, doc_title, summary, doc_intro, keywords, doc_cards = _slice_markdown_file(path.name, text)
             cards.extend(doc_cards)
             docs[path.name] = _DocMeta(
                 filename=path.name,
@@ -972,8 +1097,8 @@ def _build_index(kb_dir: Path) -> _WikiIndex:
     )
 
 
-def _dir_fingerprint(kb_dir: Path) -> tuple[tuple[str, int, int], ...]:
-    if not kb_dir.is_dir():
+def _dir_fingerprint(kb_dir: Path | None) -> tuple[tuple[str, int, int], ...]:
+    if kb_dir is None or not _is_safe_non_symlink_path(kb_dir) or not kb_dir.is_dir():
         return ()
     entries: list[tuple[str, int, int]] = []
     for path in sorted(kb_dir.glob("*.md"), key=lambda p: p.name):
@@ -987,7 +1112,9 @@ def _dir_fingerprint(kb_dir: Path) -> tuple[tuple[str, int, int], ...]:
     return tuple(entries)
 
 
-def _get_index(kb_dir: Path) -> _WikiIndex:
+def _get_index(kb_dir: Path | None) -> _WikiIndex:
+    if kb_dir is None or not _is_safe_non_symlink_path(kb_dir):
+        return _build_index(None)
     resolved = str(kb_dir.resolve()) if kb_dir.exists() else str(kb_dir)
     fp = _dir_fingerprint(kb_dir)
     key = (resolved, fp)
@@ -1006,13 +1133,21 @@ def _get_index(kb_dir: Path) -> _WikiIndex:
 
 
 def _has_markdown_files(directory: Path) -> bool:
-    return directory.is_dir() and any(directory.glob("*.md"))
+    return (
+        _is_safe_non_symlink_path(directory)
+        and directory.is_dir()
+        and any(not p.is_symlink() and p.is_file() for p in directory.glob("*.md"))
+    )
 
 
-def _resolve_kb_dir(session_info=None) -> Path:
+def _resolve_kb_dir(session_info=None) -> Path | None:
     env_dir = (os.environ.get("NORA_ST_WIKI_DIR") or "").strip()
     if env_dir:
-        return Path(env_dir).expanduser()
+        candidate = Path(env_dir).expanduser()
+        status, _ = _inspect_non_symlink_chain(candidate)
+        if status == "unsafe":
+            return None
+        return candidate
 
     hermes_home = (
         session_info.get("hermes_home")
@@ -1028,7 +1163,10 @@ def _resolve_kb_dir(session_info=None) -> Path:
     if _has_markdown_files(relative_candidate):
         return relative_candidate
 
-    return Path.home() / ".hermes" / _ST_KB_REL
+    fallback_candidate = Path.home() / ".hermes" / _ST_KB_REL
+    if not _is_safe_non_symlink_path(fallback_candidate, must_exist=False):
+        return None
+    return fallback_candidate
 
 
 def _is_broad_overview_query(query: str) -> bool:
@@ -1417,8 +1555,8 @@ def _norm_taxonomy_key(text: str) -> str:
     return re.sub(r"\s+", "", (text or "")).strip().lower()
 
 
-def _catalog_fingerprint(catalog_dir: Path) -> tuple[tuple[str, int, int], ...]:
-    if not catalog_dir.is_dir() or catalog_dir.is_symlink():
+def _catalog_fingerprint(catalog_dir: Path | None) -> tuple[tuple[str, int, int], ...]:
+    if catalog_dir is None or not _is_safe_non_symlink_path(catalog_dir) or not catalog_dir.is_dir():
         return ()
     entries: list[tuple[str, int, int]] = []
     tax_path = catalog_dir / "taxonomy.yaml"
@@ -1445,9 +1583,9 @@ def _catalog_fingerprint(catalog_dir: Path) -> tuple[tuple[str, int, int], ...]:
 def _parse_catalog_item(path: Path, default_kind: str) -> _CatalogItem | None:
     try:
         raw = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        fm, body = _split_frontmatter(raw)
+    except (OSError, UnicodeDecodeError, ValueError):
         return None
-    fm, body = _split_frontmatter(raw)
     if not fm:
         return None
 
@@ -1553,16 +1691,18 @@ def _parse_catalog_item(path: Path, default_kind: str) -> _CatalogItem | None:
     )
 
 
-def _build_catalog_index(catalog_dir: Path) -> _CatalogIndex:
+def _build_catalog_index(catalog_dir: Path | None) -> _CatalogIndex:
     tax_data: dict[str, Any] = {}
-    tax_path = catalog_dir / "taxonomy.yaml"
-    if not tax_path.is_symlink() and tax_path.is_file():
-        try:
-            parsed = _parse_yaml_subset(tax_path.read_text(encoding="utf-8"))
-            if isinstance(parsed, dict):
-                tax_data = parsed
-        except (OSError, UnicodeDecodeError):
-            tax_data = {}
+    safe_dir = catalog_dir is not None and _is_safe_non_symlink_path(catalog_dir) and catalog_dir.is_dir()
+    if safe_dir:
+        tax_path = catalog_dir / "taxonomy.yaml"
+        if not tax_path.is_symlink() and tax_path.is_file():
+            try:
+                parsed = _parse_yaml_subset(tax_path.read_text(encoding="utf-8"))
+                if isinstance(parsed, dict):
+                    tax_data = parsed
+            except (OSError, UnicodeDecodeError, ValueError):
+                tax_data = {}
 
     schema_version = _as_str(tax_data.get("schemaVersion")) or "nora-kb-catalog-v1"
     updated_at = _as_str(tax_data.get("updatedAt"))
@@ -1670,21 +1810,22 @@ def _build_catalog_index(catalog_dir: Path) -> _CatalogIndex:
     items: list[_CatalogItem] = []
     items_by_id: dict[str, _CatalogItem] = {}
     items_by_norm_id: dict[str, _CatalogItem] = {}
-    for kspec in kinds:
-        subdir = catalog_dir / kspec.directory
-        if subdir.is_symlink() or not subdir.is_dir():
-            continue
-        for md in sorted(subdir.glob("*.md"), key=lambda p: p.name):
-            if md.is_symlink() or not md.is_file():
+    if safe_dir and catalog_dir is not None:
+        for kspec in kinds:
+            subdir = catalog_dir / kspec.directory
+            if subdir.is_symlink() or not subdir.is_dir():
                 continue
-            item = _parse_catalog_item(md, kspec.kind_id)
-            if item is None:
-                continue
-            items.append(item)
-            items_by_id[item.item_id] = item
-            norm_id = _norm_identity(item.item_id)
-            if norm_id:
-                items_by_norm_id[norm_id] = item
+            for md in sorted(subdir.glob("*.md"), key=lambda p: p.name):
+                if md.is_symlink() or not md.is_file():
+                    continue
+                item = _parse_catalog_item(md, kspec.kind_id)
+                if item is None:
+                    continue
+                items.append(item)
+                items_by_id[item.item_id] = item
+                norm_id = _norm_identity(item.item_id)
+                if norm_id:
+                    items_by_norm_id[norm_id] = item
 
     return _CatalogIndex(
         schema_version=schema_version,
@@ -1707,8 +1848,12 @@ def _build_catalog_index(catalog_dir: Path) -> _CatalogIndex:
     )
 
 
-def _get_catalog_index(kb_dir: Path) -> _CatalogIndex:
+def _get_catalog_index(kb_dir: Path | None) -> _CatalogIndex:
+    if kb_dir is None or not _is_safe_non_symlink_path(kb_dir):
+        return _build_catalog_index(None)
     catalog_dir = kb_dir / _CATALOG_REL
+    if not _is_safe_non_symlink_path(catalog_dir, anchor=kb_dir):
+        return _build_catalog_index(None)
     resolved = str(catalog_dir.resolve()) if catalog_dir.exists() else str(catalog_dir)
     fp = _catalog_fingerprint(catalog_dir)
     key = (resolved, fp)
@@ -1724,14 +1869,6 @@ def _get_catalog_index(kb_dir: Path) -> _CatalogIndex:
             _CATALOG_CACHE.pop(next(iter(_CATALOG_CACHE)))
         _CATALOG_CACHE[key] = index
         return index
-
-
-def _is_safe_non_symlink_path(path: Path) -> bool:
-    try:
-        st = os.lstat(path)
-    except OSError:
-        return False
-    return not stat.S_ISLNK(st.st_mode)
 
 
 def _resolve_st_data_root(
@@ -1754,34 +1891,79 @@ def _resolve_st_data_root(
         if isinstance(session_info, Mapping)
         else None
     ) or os.environ.get("HERMES_HOME")
-    if not hermes_home:
-        return None
 
-    home_path = Path(str(hermes_home)).expanduser()
-    if not _is_safe_non_symlink_path(home_path) or not home_path.is_dir():
-        return None
-
-    instance_file = home_path / "nora-instance.json"
-    if not _is_safe_non_symlink_path(instance_file) or not instance_file.is_file():
-        return None
-    try:
-        record = json.loads(instance_file.read_text(encoding="utf-8"))
-    except (OSError, ValueError, TypeError):
-        return None
-    if not isinstance(record, dict):
-        return None
-
-    raw_data_root = record.get("vanillaDataRoot") or record.get("dataRoot")
-    if isinstance(raw_data_root, str) and raw_data_root.strip():
-        candidate = Path(raw_data_root.strip()).expanduser()
-    elif isinstance(record.get("stateRoot"), str) and record["stateRoot"].strip():
-        candidate = Path(record["stateRoot"].strip()).expanduser() / "vanilla-st"
-    elif isinstance(record.get("installRoot"), str) and record["installRoot"].strip():
-        candidate = Path(record["installRoot"].strip()).expanduser() / "tavern-state" / "vanilla-st"
+    home_path: Path | None = None
+    if isinstance(hermes_home, str) and hermes_home.strip():
+        home_path = Path(hermes_home.strip()).expanduser()
     else:
+        plugin_file = Path(__file__).resolve()
+        if len(plugin_file.parents) >= 3 and plugin_file.parents[1].name == "plugins":
+            inferred_home = plugin_file.parents[2]
+            if _is_safe_non_symlink_path(inferred_home) and inferred_home.is_dir():
+                cfg_status, cfg_st = _inspect_non_symlink_chain(inferred_home / "config.yaml", anchor=inferred_home)
+                inst_status, inst_st = _inspect_non_symlink_chain(inferred_home / "nora-instance.json", anchor=inferred_home)
+                state_status, state_st = _inspect_non_symlink_chain(inferred_home / "tavern-state", anchor=inferred_home)
+                has_marker = (
+                    (cfg_status == "ok" and cfg_st is not None and stat.S_ISREG(cfg_st.st_mode))
+                    or (inst_status == "ok" and inst_st is not None and stat.S_ISREG(inst_st.st_mode))
+                    or (state_status == "ok" and state_st is not None and stat.S_ISDIR(state_st.st_mode))
+                )
+                if has_marker:
+                    home_path = inferred_home
+
+    if home_path is None or not _is_safe_non_symlink_path(home_path) or not home_path.is_dir():
         return None
 
-    return candidate if _is_safe_non_symlink_path(candidate) and candidate.is_dir() else None
+    # Tier 1: <home_path>/nora-instance.json
+    instance_file = home_path / "nora-instance.json"
+    inst_status, inst_st = _inspect_non_symlink_chain(instance_file, anchor=home_path)
+    if inst_status == "unsafe":
+        return None
+    if inst_status == "ok":
+        if inst_st is None or not stat.S_ISREG(inst_st.st_mode):
+            return None
+        try:
+            record = json.loads(instance_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            return None
+        if not isinstance(record, dict):
+            return None
+        raw_data_root = record.get("vanillaDataRoot") or record.get("dataRoot")
+        if isinstance(raw_data_root, str) and raw_data_root.strip():
+            candidate = Path(raw_data_root.strip()).expanduser()
+        elif isinstance(record.get("stateRoot"), str) and record["stateRoot"].strip():
+            candidate = Path(record["stateRoot"].strip()).expanduser() / "vanilla-st"
+        elif isinstance(record.get("installRoot"), str) and record["installRoot"].strip():
+            candidate = Path(record["installRoot"].strip()).expanduser() / "tavern-state" / "vanilla-st"
+        else:
+            return None
+        return candidate if _is_safe_non_symlink_path(candidate) and candidate.is_dir() else None
+
+    # Tier 2: <home_path>/tavern-state/vanilla-st-mode.json
+    mode_file = home_path / "tavern-state" / "vanilla-st-mode.json"
+    mode_status, mode_st = _inspect_non_symlink_chain(mode_file, anchor=home_path)
+    if mode_status == "unsafe":
+        return None
+    if mode_status == "ok":
+        if mode_st is None or not stat.S_ISREG(mode_st.st_mode):
+            return None
+        try:
+            mode_record = json.loads(mode_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            mode_record = None
+        if isinstance(mode_record, dict):
+            raw_mode_root = mode_record.get("vanillaDataRoot") or mode_record.get("dataRoot")
+            if isinstance(raw_mode_root, str) and raw_mode_root.strip():
+                candidate = Path(raw_mode_root.strip()).expanduser()
+                return candidate if _is_safe_non_symlink_path(candidate) and candidate.is_dir() else None
+
+    # Tier 3: legacy flat /opt/data container fallback <home_path>/tavern-state/vanilla-st/default-user
+    fallback_root = home_path / "tavern-state" / "vanilla-st"
+    fallback_default_user = fallback_root / "default-user"
+    fb_status, fb_st = _inspect_non_symlink_chain(fallback_default_user, anchor=home_path)
+    if fb_status == "ok" and fb_st is not None and stat.S_ISDIR(fb_st.st_mode):
+        return fallback_root
+    return None
 
 
 def _walk_tavern_helper_nodes_for_mvu(
@@ -1849,28 +2031,13 @@ def _has_enabled_mvu_global_script(ext_settings: Mapping[str, Any], disabled_low
 
 
 def _probe_mvu_extension_manifest(default_user: Path, segments: tuple[str, ...]) -> bool | None:
-    current = default_user
-    for seg in segments:
-        current = current / seg
-        try:
-            st = os.lstat(current)
-        except FileNotFoundError:
-            return False
-        except OSError:
-            return None
-        if stat.S_ISLNK(st.st_mode):
-            return None
-        if not stat.S_ISDIR(st.st_mode):
-            return False
-
-    manifest = current / "manifest.json"
-    try:
-        mst = os.lstat(manifest)
-    except FileNotFoundError:
-        return False
-    except OSError:
+    manifest = default_user.joinpath(*segments, "manifest.json")
+    status, mst = _inspect_non_symlink_chain(manifest, anchor=default_user)
+    if status == "unsafe":
         return None
-    if stat.S_ISLNK(mst.st_mode) or not stat.S_ISREG(mst.st_mode):
+    if status == "missing":
+        return False
+    if mst is None or not stat.S_ISREG(mst.st_mode):
         return None
     return True
 
@@ -1885,19 +2052,17 @@ def _probe_local_mvu_ready(
         return None
 
     default_user = resolved_root / "default-user"
-    if not _is_safe_non_symlink_path(default_user) or not default_user.is_dir():
+    du_status, du_st = _inspect_non_symlink_chain(default_user, anchor=resolved_root)
+    if du_status != "ok" or du_st is None or not stat.S_ISDIR(du_st.st_mode):
         return None
 
     settings: dict[str, Any] = {}
     settings_path = default_user / "settings.json"
-    try:
-        sst = os.lstat(settings_path)
-    except FileNotFoundError:
-        sst = None
-    except OSError:
+    st_status, sst = _inspect_non_symlink_chain(settings_path, anchor=resolved_root)
+    if st_status == "unsafe":
         return None
-    if sst is not None:
-        if stat.S_ISLNK(sst.st_mode) or not stat.S_ISREG(sst.st_mode):
+    if st_status == "ok":
+        if sst is None or not stat.S_ISREG(sst.st_mode):
             return None
         try:
             parsed_settings = json.loads(settings_path.read_text(encoding="utf-8"))
@@ -2570,20 +2735,51 @@ def _build_detail_response(
     return _serialize_json(payload)
 
 
+def _coerce_optional_str(value: Any) -> str | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        stripped = value.strip()
+        return stripped if stripped else None
+    if isinstance(value, (int, float)):
+        text = str(value).strip()
+        return text if text else None
+    return None
+
+
+def _coerce_id_list(value: Any) -> list[str]:
+    if value is None or isinstance(value, bool):
+        return []
+    if isinstance(value, str):
+        stripped = value.strip()
+        return [stripped] if stripped else []
+    if isinstance(value, (int, float)):
+        text = str(value).strip()
+        return [text] if text else []
+    if isinstance(value, (list, tuple)):
+        out: list[str] = []
+        for item in value:
+            coerced = _coerce_optional_str(item)
+            if coerced:
+                out.append(coerced)
+        return out
+    return []
+
+
 def query_st_kb_catalog(
     *,
-    mode: str | None = None,
-    kind: str | None = None,
-    contentRating: str | None = None,
-    origin: str | None = None,
-    domain: str | None = None,
-    focus: str | None = None,
-    compat: str | None = None,
-    sort: str = "curated",
-    nameOrIp: str | None = None,
-    ids: list[str] | None = None,
-    offset: int = 0,
-    limit: int = _DEFAULT_BROWSE_LIMIT,
+    mode: Any = None,
+    kind: Any = None,
+    contentRating: Any = None,
+    origin: Any = None,
+    domain: Any = None,
+    focus: Any = None,
+    compat: Any = None,
+    sort: Any = "curated",
+    nameOrIp: Any = None,
+    ids: Any = None,
+    offset: Any = 0,
+    limit: Any = _DEFAULT_BROWSE_LIMIT,
     kb_dir: Path | None = None,
     data_root: Path | None = None,
     session_info=None,
@@ -2591,14 +2787,25 @@ def query_st_kb_catalog(
     target_kb = kb_dir if kb_dir is not None else _resolve_kb_dir(session_info=session_info)
     index = _get_catalog_index(target_kb)
 
-    has_ids = isinstance(ids, (list, tuple)) and any(isinstance(x, str) and x.strip() for x in ids)
-    has_name = isinstance(nameOrIp, str) and bool(nameOrIp.strip())
+    norm_mode = _coerce_optional_str(mode)
+    norm_kind = _coerce_optional_str(kind)
+    norm_content_rating = _coerce_optional_str(contentRating)
+    norm_origin = _coerce_optional_str(origin)
+    norm_domain = _coerce_optional_str(domain)
+    norm_focus = _coerce_optional_str(focus)
+    norm_compat = _coerce_optional_str(compat)
+    norm_name = _coerce_optional_str(nameOrIp)
+    norm_sort = _coerce_optional_str(sort) or "curated"
+    norm_ids = _coerce_id_list(ids)
+
+    has_ids = bool(norm_ids)
+    has_name = bool(norm_name)
     has_filter = any(
-        val is not None and (not isinstance(val, str) or bool(val.strip()))
-        for val in (kind, contentRating, origin, domain, focus, compat)
+        val is not None
+        for val in (norm_kind, norm_content_rating, norm_origin, norm_domain, norm_focus, norm_compat)
     )
 
-    resolved_mode = (mode or "").strip().lower()
+    resolved_mode = (norm_mode or "").lower()
     if resolved_mode not in ("overview", "browse", "lookup", "detail"):
         if has_ids:
             resolved_mode = "detail"
@@ -2610,27 +2817,26 @@ def query_st_kb_catalog(
             resolved_mode = "overview"
 
     explicit_kind: str | None = None
-    if isinstance(kind, str) and kind.strip():
-        k_norm = _norm_taxonomy_key(kind)
+    if norm_kind:
+        k_norm = _norm_taxonomy_key(norm_kind)
         explicit_kind = index.kind_lookup.get(k_norm)
         if explicit_kind is None:
             valid = ", ".join(k.kind_id for k in index.kinds)
             return _serialize_json(
                 {
                     "mode": resolved_mode,
-                    "error": f"未识别品类 kind={kind!r}，当前 taxonomy.yaml 支持：{valid}",
+                    "error": f"未识别品类 kind={norm_kind!r}，当前 taxonomy.yaml 支持：{valid}",
                 }
             )
     effective_kind = explicit_kind or (index.kinds[0].kind_id if index.kinds else "card")
 
     if resolved_mode == "detail":
-        id_list = list(ids) if isinstance(ids, (list, tuple)) else []
-        return _build_detail_response(index, ids=id_list, data_root=data_root, session_info=session_info)
+        return _build_detail_response(index, ids=norm_ids, data_root=data_root, session_info=session_info)
 
     if resolved_mode == "lookup":
         return _build_lookup_response(
             index,
-            name_or_ip=nameOrIp or "",
+            name_or_ip=norm_name or "",
             explicit_kind=explicit_kind,
             data_root=data_root,
             session_info=session_info,
@@ -2640,32 +2846,38 @@ def query_st_kb_catalog(
         return _build_overview_response(
             index,
             kind=effective_kind,
-            content_rating=contentRating if isinstance(contentRating, str) and contentRating.strip() else None,
-            origin=origin if isinstance(origin, str) and origin.strip() else None,
-            domain=domain if isinstance(domain, str) and domain.strip() else None,
-            focus=focus if isinstance(focus, str) and focus.strip() else None,
-            compat=compat if isinstance(compat, str) and compat.strip() else None,
+            content_rating=norm_content_rating,
+            origin=norm_origin,
+            domain=norm_domain,
+            focus=norm_focus,
+            compat=norm_compat,
         )
 
     # browse
-    try:
-        safe_offset = max(0, int(offset))
-    except (TypeError, ValueError):
+    if isinstance(offset, bool):
         safe_offset = 0
-    try:
-        safe_limit = max(1, min(_MAX_BROWSE_LIMIT, int(limit)))
-    except (TypeError, ValueError):
+    else:
+        try:
+            safe_offset = max(0, int(offset))
+        except (TypeError, ValueError):
+            safe_offset = 0
+    if isinstance(limit, bool):
         safe_limit = _DEFAULT_BROWSE_LIMIT
-    safe_sort = "recent" if (isinstance(sort, str) and sort.strip().lower() == "recent") else "curated"
+    else:
+        try:
+            safe_limit = max(1, min(_MAX_BROWSE_LIMIT, int(limit)))
+        except (TypeError, ValueError):
+            safe_limit = _DEFAULT_BROWSE_LIMIT
+    safe_sort = "recent" if norm_sort.lower() == "recent" else "curated"
 
     return _build_browse_response(
         index,
         kind=effective_kind,
-        content_rating=contentRating if isinstance(contentRating, str) and contentRating.strip() else None,
-        origin=origin if isinstance(origin, str) and origin.strip() else None,
-        domain=domain if isinstance(domain, str) and domain.strip() else None,
-        focus=focus if isinstance(focus, str) and focus.strip() else None,
-        compat=compat if isinstance(compat, str) and compat.strip() else None,
+        content_rating=norm_content_rating,
+        origin=norm_origin,
+        domain=norm_domain,
+        focus=norm_focus,
+        compat=norm_compat,
         sort_mode=safe_sort,
         offset=safe_offset,
         limit=safe_limit,

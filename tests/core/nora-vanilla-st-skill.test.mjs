@@ -644,6 +644,10 @@ test('Gate 5: dynamic st-kb/catalog Frontmatter & packaging, st_kb_catalog syner
     /honest-v\d+/i,
     /\bPR0[1-5]\b/i,
     /[（(]\s*PR0[1-5]/i,
+    /[（(]\s*=\s*\d/,
+    /[（(]\s+|\s+[）)]/,
+    /:\s+[）)]/,
+    /P[012]/,
   ];
   for (const rel of [taxonomyRel, ...allCatalogMdFiles]) {
     const raw = readText(rel);
