@@ -460,20 +460,38 @@ export function getCharacterLedgerOverride(cfg: LedgerConfig, characterId: strin
   const raw = characterId.trim();
   if (!raw) return null;
   const overrides = cfg.characterOverrides || {};
-  if (Object.prototype.hasOwnProperty.call(overrides, raw)) {
-    return overrides[raw].enabled;
-  }
+  const readEntry = (val: unknown): boolean | null => {
+    if (typeof val === "boolean") return val;
+    if (isRecord(val) && typeof val.enabled === "boolean") return val.enabled;
+    return null;
+  };
+  let safe = "";
   try {
-    const safe = normalizeLedgerCharacterKey(raw);
-    if (Object.prototype.hasOwnProperty.call(overrides, safe)) {
-      return overrides[safe].enabled;
-    }
-    const stem = stripImageExt(raw);
-    if (stem && Object.prototype.hasOwnProperty.call(overrides, stem)) {
-      return overrides[stem].enabled;
-    }
+    safe = normalizeLedgerCharacterKey(raw);
   } catch {
-    // ignore invalid key
+    safe = "";
+  }
+  const stem = stripImageExt(raw);
+  const stemPng = stem ? `${stem}.png` : "";
+
+  for (const candidate of [raw, safe, stem, stemPng]) {
+    if (!candidate) continue;
+    if (Object.prototype.hasOwnProperty.call(overrides, candidate)) {
+      const resolved = readEntry(overrides[candidate]);
+      if (resolved !== null) return resolved;
+    }
+  }
+
+  const lowerTargets = new Set<string>();
+  for (const candidate of [raw, safe, stem, stemPng]) {
+    if (candidate) lowerTargets.add(candidate.toLowerCase());
+  }
+  for (const [k, v] of Object.entries(overrides)) {
+    const kl = k.trim().toLowerCase();
+    if (lowerTargets.has(kl)) {
+      const resolved = readEntry(v);
+      if (resolved !== null) return resolved;
+    }
   }
   return null;
 }
@@ -1080,16 +1098,18 @@ async function readLocalSettingsFallback(userDataRoot: string): Promise<Record<s
 }
 
 async function readStSettingsObject(
-  http: HttpSubset,
-  userDataRoot: string,
+  http: HttpSubset | undefined,
+  userDataRoot: string | undefined,
 ): Promise<Record<string, unknown> | null> {
-  try {
-    const res = await readStSettings(http);
-    if (res && isRecord(res.settings)) return res.settings;
-  } catch {
-    // fallback to disk
+  if (http) {
+    try {
+      const res = await readStSettings(http);
+      if (res && isRecord(res.settings)) return res.settings;
+    } catch {
+      // fallback to disk
+    }
   }
-  return readLocalSettingsFallback(userDataRoot);
+  return userDataRoot ? readLocalSettingsFallback(userDataRoot) : null;
 }
 
 async function readLedgerConfigAndSecretStatus(
@@ -1138,9 +1158,15 @@ export async function evaluateLedgerFollowMainModelHint(params: {
     cfg = DEFAULT_LEDGER_CONFIG;
   }
 
+  const resolvedSettings = params.settings !== undefined
+    ? params.settings
+    : ((params.http || params.userDataRoot)
+      ? await readStSettingsObject(params.http, params.userDataRoot)
+      : null);
+
   const detectedConflict = await detectActiveMemoryConflict({
     userDataRoot: params.userDataRoot,
-    settings: params.settings ?? null,
+    settings: resolvedSettings,
     http: params.http,
     hermesHome: params.hermesHome,
   });

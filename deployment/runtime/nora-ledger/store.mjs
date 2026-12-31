@@ -470,24 +470,38 @@ export function getCharacterOverride(config, characterId) {
   const raw = String(characterId).trim();
   if (!raw) return null;
   const overrides = isRecord(config.characterOverrides) ? config.characterOverrides : {};
-  const readEntry = (key) => {
-    if (!key || !Object.prototype.hasOwnProperty.call(overrides, key)) return null;
-    const val = overrides[key];
+  const readVal = (val) => {
     if (isRecord(val) && typeof val.enabled === "boolean") return val.enabled;
     if (typeof val === "boolean") return val;
     return null;
   };
-  const direct = readEntry(raw);
-  if (direct !== null) return direct;
+  let safe = "";
   try {
-    const safe = normalizeCharacterKey(raw);
-    const bySafe = readEntry(safe);
-    if (bySafe !== null) return bySafe;
-    const noExt = raw.replace(/\.(?:png|webp|jpe?g|gif)$/i, "");
-    const byStem = readEntry(noExt);
-    if (byStem !== null) return byStem;
+    safe = normalizeCharacterKey(raw);
   } catch {
-    // ignore invalid key
+    safe = "";
+  }
+  const stem = raw.replace(/\.(?:png|webp|jpe?g|gif)$/i, "");
+  const stemPng = stem ? `${stem}.png` : "";
+
+  for (const candidate of [raw, safe, stem, stemPng]) {
+    if (!candidate) continue;
+    if (Object.prototype.hasOwnProperty.call(overrides, candidate)) {
+      const resolved = readVal(overrides[candidate]);
+      if (resolved !== null) return resolved;
+    }
+  }
+
+  const lowerTargets = new Set();
+  for (const candidate of [raw, safe, stem, stemPng]) {
+    if (candidate) lowerTargets.add(candidate.toLowerCase());
+  }
+  for (const [k, v] of Object.entries(overrides)) {
+    const kl = k.trim().toLowerCase();
+    if (lowerTargets.has(kl)) {
+      const resolved = readVal(v);
+      if (resolved !== null) return resolved;
+    }
   }
   return null;
 }

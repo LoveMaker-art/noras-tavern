@@ -11,10 +11,10 @@ reviewedVersion: "8971577"
 updatedAt: "2026-12-31"
 l1Tagline: "世界书驱动的多阶合卷记忆引擎，支持分支世界书自动克隆与删楼级联回滚"
 styleTags: ["分层摘要", "长剧情压缩"]
-cautionFlags: ["与诺拉剧情账本同属长记忆层，建议单卡二选一", "遇到内容风控与限流时的自动退避保护相对薄弱"]
+cautionFlags: ["与诺拉剧情账本同属长记忆层，启用本插件后诺拉剧情账本默认已自动避让暂停防冲突双扣费；若其他普通卡单独开启「对当前这张卡生效」交由诺拉接管，注意在本插件面板按卡停用避免双开", "遇到内容风控与限流时的自动退避保护相对薄弱"]
 pluginCategory: "summary_memory"
 compat: "ledger_overlap_choose_one"
-compatLabel: "与诺拉剧情账本同属长记忆层（建议二选一，重绑表卡单卡关账本）"
+compatLabel: "与诺拉剧情账本同属长记忆层（启用后诺拉账本默认自动避让，普通卡按需单卡接管）"
 repoUrl: "https://github.com/aikohanasaki/SillyTavern-MemoryBooks"
 runtimeCarrier: "st_extension"
 ---
@@ -35,7 +35,7 @@ runtimeCarrier: "st_extension"
 - 无 429 指数退避与 Retry-After 解析，固定 2s 间隔在大批量追赶时易持续撞限流
 - 无内置重前端/状态栏/MVU 去噪且不调用 ST promptOnly 正则引擎，全靠用户手工配正则
 
-- **诺拉兼容提示**：与诺拉剧情账本同属长记忆层，建议单卡二选一
+- **诺拉兼容提示**：与诺拉剧情账本同属长记忆层，启用本插件后诺拉剧情账本默认已自动避让暂停防冲突双扣费；若其他普通卡单独开启「对当前这张卡生效」交由诺拉接管，注意在本插件面板按卡停用避免双开
 - **诺拉兼容提示**：遇到内容风控与限流时的自动退避保护相对薄弱
 
 ## 诺拉入馆与调优建议

@@ -529,8 +529,21 @@ export class StExtensionPersonaPlane {
       }
       collectCandidateSecretStrings(resolvedPatch, extraSecrets);
     }
-    if (allowSecretWrite && hasScriptPatch) {
-      collectCandidateSecretStrings(request.scriptPatch, extraSecrets);
+    let resolvedScriptPatch: TavernHelperScriptItemPatch[] | undefined;
+    if (hasScriptPatch) {
+      const scriptPlaceholderRes = await resolveConnectionPlaceholdersInMemory(request.scriptPatch, settings, {
+        userDataRoot: this.config.userDataRoot,
+        stateRoot: snapshotRoot,
+      });
+      resolvedScriptPatch = Array.isArray(scriptPlaceholderRes.resolved)
+        ? (scriptPlaceholderRes.resolved as TavernHelperScriptItemPatch[])
+        : request.scriptPatch;
+      for (const sec of scriptPlaceholderRes.resolvedSecrets) {
+        if (!extraSecrets.includes(sec)) extraSecrets.push(sec);
+      }
+      if (allowSecretWrite || scriptPlaceholderRes.usedPlaceholders) {
+        collectCandidateSecretStrings(resolvedScriptPatch, extraSecrets);
+      }
     }
 
     let nextValue: Record<string, unknown> = resolvedPatch
@@ -542,8 +555,8 @@ export class StExtensionPersonaPlane {
     }
 
     let scriptChanges: TavernHelperScriptPatchChange[] = [];
-    if (hasScriptPatch) {
-      const patchedGlobal = patchTavernHelperGlobalScripts(nextValue, request.scriptPatch!, {
+    if (hasScriptPatch && resolvedScriptPatch) {
+      const patchedGlobal = patchTavernHelperGlobalScripts(nextValue, resolvedScriptPatch, {
         notFoundCode: "NORA_GLOBAL_SCRIPT_NOT_FOUND",
       });
       nextValue = patchedGlobal.nextHelper;

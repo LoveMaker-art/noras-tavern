@@ -11,10 +11,10 @@ reviewedVersion: "v5.5"
 updatedAt: "2026-12-31"
 l1Tagline: "轻量级多层递归金字塔摘要标杆，支持删楼/改词/分支全自动自愈与缓存友好触发"
 styleTags: ["分层摘要", "长剧情压缩"]
-cautionFlags: ["与诺拉剧情账本同属长记忆层，建议按习惯单卡二选一（开启本插件时对该卡关闭剧情账本）"]
+cautionFlags: ["与诺拉剧情账本同属长记忆层，启用本插件后诺拉剧情账本默认已自动避让暂停防冲突双扣费；若其他普通卡单独开启「对当前这张卡生效」交由诺拉接管，注意在本插件面板按卡停用避免双开"]
 pluginCategory: "summary_memory"
 compat: "ledger_overlap_choose_one"
-compatLabel: "与诺拉剧情账本同属长记忆层（建议二选一，重绑表卡单卡关账本）"
+compatLabel: "与诺拉剧情账本同属长记忆层（启用后诺拉账本默认自动避让，普通卡按需单卡接管）"
 repoUrl: "https://github.com/Lodactio/Extension-Summaryception"
 runtimeCarrier: "st_extension"
 ---
@@ -35,7 +35,7 @@ runtimeCarrier: "st_extension"
 - cleanSummarizerOutput 清洗思考链后变空抛出普通 Error，被 isRetryableError 误判为不可重试（与注释相反）
 - summaryceptionGenerateInterceptor 未过滤 type==='quiet'，可能波及 MVU 等静默副请求
 
-- **诺拉兼容提示**：与诺拉剧情账本同属长记忆层，建议按习惯单卡二选一（开启本插件时对该卡关闭剧情账本）
+- **诺拉兼容提示**：与诺拉剧情账本同属长记忆层，启用本插件后诺拉剧情账本默认已自动避让暂停防冲突双扣费；若其他普通卡单独开启「对当前这张卡生效」交由诺拉接管，注意在本插件面板按卡停用避免双开
 
 ## 诺拉入馆与调优建议
 - **与诺拉剧情账本（`nora-story-ledger`）协同与自动避让**：诺拉已出厂预装零侵入、免配置的剧情账本；日常玩普通剧情卡无需额外折腾第三方记忆插件，仅当你正在玩强绑定该表格/记忆格式的社区卡或偏好特定归档形态时再按需安装。启用该插件后，诺拉剧情账本默认已自动避让暂停以防冲突与双扣费；其他普通卡如果想改由诺拉接管，按卡开启「对当前这张卡生效」即可。

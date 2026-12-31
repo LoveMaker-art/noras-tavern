@@ -955,51 +955,90 @@ def _slice_markdown_file(filename: str, raw_text: str) -> tuple[str, str, str, s
     return fm_id, doc_title, summary, doc_intro, fm_keywords, cards
 
 
+def _inspect_anchor_leaf(abs_path: Path) -> tuple[str, os.stat_result | None, Path]:
+    """Normalize host OS parent mount prefixes and lstat only the managed root leaf itself."""
+    if abs_path == abs_path.parent:
+        probe = abs_path
+    else:
+        try:
+            parent_exists = abs_path.parent.exists()
+        except OSError:
+            return "unsafe", None, abs_path
+        if parent_exists:
+            try:
+                probe = abs_path.parent.resolve() / abs_path.name
+            except OSError:
+                return "unsafe", None, abs_path
+        else:
+            probe = abs_path
+    try:
+        st = os.lstat(probe)
+    except FileNotFoundError:
+        return "missing", None, probe
+    except OSError:
+        return "unsafe", None, probe
+    if stat.S_ISLNK(st.st_mode):
+        return "unsafe", None, probe
+    return "ok", st, probe
+
+
 def _inspect_non_symlink_chain(
     path: Path,
     *,
     anchor: Path | None = None,
 ) -> tuple[str, os.stat_result | None]:
-    """Run os.lstat on every existing path component from anchor (or root) down to path.
+    """Anchor-scoped non-symlink guard (aligned with store.mjs::assertNoSymlinkChain).
+
+    - When anchor is None: validates only the managed root leaf itself after resolving
+      host OS parent mount prefixes (never lstats /, /var, /tmp, /opt, or UNC roots).
+    - When anchor is provided: validates anchor leaf itself, verifies target stays inside
+      anchor with no '..' traversal, then lstats every segment from canonical_anchor down.
 
     Returns:
-      ("ok", leaf_stat)  - every segment exists and none is a symlink
-      ("missing", None)  - all existing prefixes are safe non-symlinks, but a tail segment is missing
-      ("unsafe", None)   - path escapes anchor, hits a symlink at any segment, or lstat errors
+      ("ok", leaf_stat)  - target (and every segment under anchor) exists and is not a symlink
+      ("missing", None)  - all existing checked segments are safe non-symlinks, tail is missing
+      ("unsafe", None)   - path escapes anchor, hits a symlink, or lstat errors
     """
-    target = Path(os.path.abspath(os.path.expanduser(str(path))))
-    if anchor is not None:
-        base = Path(os.path.abspath(os.path.expanduser(str(anchor))))
-        try:
-            rel = target.relative_to(base)
-        except ValueError:
-            return "unsafe", None
-        current = base
-        try:
-            st = os.lstat(current)
-        except FileNotFoundError:
-            return "missing", None
-        except OSError:
-            return "unsafe", None
-        if stat.S_ISLNK(st.st_mode):
-            return "unsafe", None
-        parts = rel.parts
-    else:
-        current = Path(target.anchor)
-        try:
-            st = os.lstat(current)
-        except FileNotFoundError:
-            return "missing", None
-        except OSError:
-            return "unsafe", None
-        if stat.S_ISLNK(st.st_mode):
-            return "unsafe", None
-        parts = target.parts[1:] if target.anchor else target.parts
+    raw_target = Path(os.path.expanduser(str(path)))
+    abs_target = Path(os.path.abspath(str(raw_target)))
 
-    last_st: os.stat_result = st
-    for part in parts:
+    if anchor is None:
+        status, st, _ = _inspect_anchor_leaf(abs_target)
+        return status, st
+
+    raw_anchor = Path(os.path.expanduser(str(anchor)))
+    abs_anchor = Path(os.path.abspath(str(raw_anchor)))
+    anchor_status, anchor_st, canonical_anchor = _inspect_anchor_leaf(abs_anchor)
+    if anchor_status == "unsafe":
+        return "unsafe", None
+
+    if (
+        len(raw_target.parts) >= len(raw_anchor.parts)
+        and raw_target.parts[: len(raw_anchor.parts)] == raw_anchor.parts
+        and ".." in raw_target.parts[len(raw_anchor.parts) :]
+    ):
+        return "unsafe", None
+
+    rel: Path | None = None
+    for base in (abs_anchor, canonical_anchor):
+        try:
+            rel = abs_target.relative_to(base)
+            break
+        except ValueError:
+            continue
+    if rel is None:
+        return "unsafe", None
+
+    for part in rel.parts:
         if not part or part in (".", ".."):
             return "unsafe", None
+
+    if anchor_status == "missing" or anchor_st is None:
+        return "missing", None
+
+    current = canonical_anchor
+    last_st: os.stat_result = anchor_st
+    for part in rel.parts:
         current = current / part
         try:
             st = os.lstat(current)
@@ -1032,7 +1071,8 @@ def _build_index(kb_dir: Path | None) -> _WikiIndex:
     if kb_dir is not None and _is_safe_non_symlink_path(kb_dir) and kb_dir.is_dir():
         # Strictly scan ONLY top-level *.md files (never recurse into catalog/).
         for path in sorted(kb_dir.glob("*.md"), key=lambda p: p.name):
-            if path.is_symlink() or not path.is_file():
+            status, st = _inspect_non_symlink_chain(path, anchor=kb_dir)
+            if status != "ok" or st is None or not stat.S_ISREG(st.st_mode):
                 continue
             try:
                 text = path.read_text(encoding="utf-8")
@@ -1102,11 +1142,8 @@ def _dir_fingerprint(kb_dir: Path | None) -> tuple[tuple[str, int, int], ...]:
         return ()
     entries: list[tuple[str, int, int]] = []
     for path in sorted(kb_dir.glob("*.md"), key=lambda p: p.name):
-        if path.is_symlink():
-            continue
-        try:
-            st = path.stat()
-        except OSError:
+        status, st = _inspect_non_symlink_chain(path, anchor=kb_dir)
+        if status != "ok" or st is None or not stat.S_ISREG(st.st_mode):
             continue
         entries.append((path.name, st.st_mtime_ns, st.st_size))
     return tuple(entries)
@@ -1132,12 +1169,15 @@ def _get_index(kb_dir: Path | None) -> _WikiIndex:
         return index
 
 
-def _has_markdown_files(directory: Path) -> bool:
-    return (
-        _is_safe_non_symlink_path(directory)
-        and directory.is_dir()
-        and any(not p.is_symlink() and p.is_file() for p in directory.glob("*.md"))
-    )
+def _has_markdown_files(directory: Path, *, anchor: Path | None = None) -> bool:
+    dir_status, dir_st = _inspect_non_symlink_chain(directory, anchor=anchor)
+    if dir_status != "ok" or dir_st is None or not stat.S_ISDIR(dir_st.st_mode):
+        return False
+    for path in directory.glob("*.md"):
+        file_status, file_st = _inspect_non_symlink_chain(path, anchor=directory)
+        if file_status == "ok" and file_st is not None and stat.S_ISREG(file_st.st_mode):
+            return True
+    return False
 
 
 def _resolve_kb_dir(session_info=None) -> Path | None:
@@ -1155,16 +1195,28 @@ def _resolve_kb_dir(session_info=None) -> Path | None:
         else None
     ) or os.environ.get("HERMES_HOME")
     if hermes_home:
-        candidate = Path(str(hermes_home)).expanduser() / _ST_KB_REL
-        if _has_markdown_files(candidate):
-            return candidate
+        home_path = Path(str(hermes_home)).expanduser()
+        home_status, home_st = _inspect_non_symlink_chain(home_path)
+        if home_status == "unsafe":
+            return None
+        if home_status == "ok" and home_st is not None and stat.S_ISDIR(home_st.st_mode):
+            candidate = home_path / _ST_KB_REL
+            cand_status, _ = _inspect_non_symlink_chain(candidate, anchor=home_path)
+            if cand_status == "unsafe":
+                return None
+            if cand_status == "ok" and _has_markdown_files(candidate, anchor=home_path):
+                return candidate
 
-    relative_candidate = Path(__file__).resolve().parents[2] / _ST_KB_REL
-    if _has_markdown_files(relative_candidate):
+    relative_home = Path(__file__).resolve().parents[2]
+    relative_candidate = relative_home / _ST_KB_REL
+    if _has_markdown_files(relative_candidate, anchor=relative_home):
         return relative_candidate
 
-    fallback_candidate = Path.home() / ".hermes" / _ST_KB_REL
-    if not _is_safe_non_symlink_path(fallback_candidate, must_exist=False):
+    fallback_home = Path.home() / ".hermes"
+    fallback_candidate = fallback_home / _ST_KB_REL
+    if not _is_safe_non_symlink_path(fallback_home, must_exist=False):
+        return None
+    if not _is_safe_non_symlink_path(fallback_candidate, anchor=fallback_home, must_exist=False):
         return None
     return fallback_candidate
 
@@ -1469,10 +1521,13 @@ def search_st_wiki(
     if isinstance(doc, str) and doc.strip():
         return _read_l2_doc(index, doc, section if isinstance(section, str) else None)
 
-    try:
-        k = int(top_k)
-    except (TypeError, ValueError):
+    if isinstance(top_k, bool):
         k = _DEFAULT_TOP_K
+    else:
+        try:
+            k = int(top_k)
+        except (TypeError, ValueError):
+            k = _DEFAULT_TOP_K
     k = max(_MIN_TOP_K, min(_MAX_TOP_K, k))
 
     raw_queries: list[str] = []
@@ -1555,28 +1610,27 @@ def _norm_taxonomy_key(text: str) -> str:
     return re.sub(r"\s+", "", (text or "")).strip().lower()
 
 
-def _catalog_fingerprint(catalog_dir: Path | None) -> tuple[tuple[str, int, int], ...]:
-    if catalog_dir is None or not _is_safe_non_symlink_path(catalog_dir) or not catalog_dir.is_dir():
+def _catalog_fingerprint(
+    catalog_dir: Path | None,
+    *,
+    anchor: Path | None = None,
+) -> tuple[tuple[str, int, int], ...]:
+    if catalog_dir is None or not _is_safe_non_symlink_path(catalog_dir, anchor=anchor) or not catalog_dir.is_dir():
         return ()
     entries: list[tuple[str, int, int]] = []
     tax_path = catalog_dir / "taxonomy.yaml"
-    if not tax_path.is_symlink() and tax_path.is_file():
-        try:
-            st = tax_path.stat()
-            entries.append(("taxonomy.yaml", st.st_mtime_ns, st.st_size))
-        except OSError:
-            pass
+    tax_status, tax_st = _inspect_non_symlink_chain(tax_path, anchor=catalog_dir)
+    if tax_status == "ok" and tax_st is not None and stat.S_ISREG(tax_st.st_mode):
+        entries.append(("taxonomy.yaml", tax_st.st_mtime_ns, tax_st.st_size))
     for sub in sorted(catalog_dir.iterdir(), key=lambda p: p.name):
-        if sub.is_symlink() or not sub.is_dir():
+        sub_status, sub_st = _inspect_non_symlink_chain(sub, anchor=catalog_dir)
+        if sub_status != "ok" or sub_st is None or not stat.S_ISDIR(sub_st.st_mode):
             continue
         for md in sorted(sub.glob("*.md"), key=lambda p: p.name):
-            if md.is_symlink() or not md.is_file():
+            md_status, md_st = _inspect_non_symlink_chain(md, anchor=catalog_dir)
+            if md_status != "ok" or md_st is None or not stat.S_ISREG(md_st.st_mode):
                 continue
-            try:
-                st = md.stat()
-            except OSError:
-                continue
-            entries.append((f"{sub.name}/{md.name}", st.st_mtime_ns, st.st_size))
+            entries.append((f"{sub.name}/{md.name}", md_st.st_mtime_ns, md_st.st_size))
     return tuple(entries)
 
 
@@ -1691,12 +1745,21 @@ def _parse_catalog_item(path: Path, default_kind: str) -> _CatalogItem | None:
     )
 
 
-def _build_catalog_index(catalog_dir: Path | None) -> _CatalogIndex:
+def _build_catalog_index(
+    catalog_dir: Path | None,
+    *,
+    anchor: Path | None = None,
+) -> _CatalogIndex:
     tax_data: dict[str, Any] = {}
-    safe_dir = catalog_dir is not None and _is_safe_non_symlink_path(catalog_dir) and catalog_dir.is_dir()
-    if safe_dir:
+    safe_dir = (
+        catalog_dir is not None
+        and _is_safe_non_symlink_path(catalog_dir, anchor=anchor)
+        and catalog_dir.is_dir()
+    )
+    if safe_dir and catalog_dir is not None:
         tax_path = catalog_dir / "taxonomy.yaml"
-        if not tax_path.is_symlink() and tax_path.is_file():
+        tax_status, tax_st = _inspect_non_symlink_chain(tax_path, anchor=catalog_dir)
+        if tax_status == "ok" and tax_st is not None and stat.S_ISREG(tax_st.st_mode):
             try:
                 parsed = _parse_yaml_subset(tax_path.read_text(encoding="utf-8"))
                 if isinstance(parsed, dict):
@@ -1813,10 +1876,12 @@ def _build_catalog_index(catalog_dir: Path | None) -> _CatalogIndex:
     if safe_dir and catalog_dir is not None:
         for kspec in kinds:
             subdir = catalog_dir / kspec.directory
-            if subdir.is_symlink() or not subdir.is_dir():
+            sub_status, sub_st = _inspect_non_symlink_chain(subdir, anchor=catalog_dir)
+            if sub_status != "ok" or sub_st is None or not stat.S_ISDIR(sub_st.st_mode):
                 continue
             for md in sorted(subdir.glob("*.md"), key=lambda p: p.name):
-                if md.is_symlink() or not md.is_file():
+                md_status, md_st = _inspect_non_symlink_chain(md, anchor=catalog_dir)
+                if md_status != "ok" or md_st is None or not stat.S_ISREG(md_st.st_mode):
                     continue
                 item = _parse_catalog_item(md, kspec.kind_id)
                 if item is None:
@@ -1855,13 +1920,13 @@ def _get_catalog_index(kb_dir: Path | None) -> _CatalogIndex:
     if not _is_safe_non_symlink_path(catalog_dir, anchor=kb_dir):
         return _build_catalog_index(None)
     resolved = str(catalog_dir.resolve()) if catalog_dir.exists() else str(catalog_dir)
-    fp = _catalog_fingerprint(catalog_dir)
+    fp = _catalog_fingerprint(catalog_dir, anchor=kb_dir)
     key = (resolved, fp)
     with _CACHE_LOCK:
         cached = _CATALOG_CACHE.get(key)
         if cached is not None:
             return cached
-        index = _build_catalog_index(catalog_dir)
+        index = _build_catalog_index(catalog_dir, anchor=kb_dir)
         stale = [k for k in _CATALOG_CACHE if k[0] == resolved]
         for k in stale:
             _CATALOG_CACHE.pop(k, None)
@@ -1931,13 +1996,20 @@ def _resolve_st_data_root(
         raw_data_root = record.get("vanillaDataRoot") or record.get("dataRoot")
         if isinstance(raw_data_root, str) and raw_data_root.strip():
             candidate = Path(raw_data_root.strip()).expanduser()
-        elif isinstance(record.get("stateRoot"), str) and record["stateRoot"].strip():
-            candidate = Path(record["stateRoot"].strip()).expanduser() / "vanilla-st"
-        elif isinstance(record.get("installRoot"), str) and record["installRoot"].strip():
-            candidate = Path(record["installRoot"].strip()).expanduser() / "tavern-state" / "vanilla-st"
-        else:
-            return None
-        return candidate if _is_safe_non_symlink_path(candidate) and candidate.is_dir() else None
+            return candidate if _is_safe_non_symlink_path(candidate) and candidate.is_dir() else None
+        if isinstance(record.get("stateRoot"), str) and record["stateRoot"].strip():
+            state_root = Path(record["stateRoot"].strip()).expanduser()
+            if not _is_safe_non_symlink_path(state_root) or not state_root.is_dir():
+                return None
+            candidate = state_root / "vanilla-st"
+            return candidate if _is_safe_non_symlink_path(candidate, anchor=state_root) and candidate.is_dir() else None
+        if isinstance(record.get("installRoot"), str) and record["installRoot"].strip():
+            install_root = Path(record["installRoot"].strip()).expanduser()
+            if not _is_safe_non_symlink_path(install_root) or not install_root.is_dir():
+                return None
+            candidate = install_root / "tavern-state" / "vanilla-st"
+            return candidate if _is_safe_non_symlink_path(candidate, anchor=install_root) and candidate.is_dir() else None
+        # Valid minimal record with no path keys: fall through to Tier 2 / Tier 3.
 
     # Tier 2: <home_path>/tavern-state/vanilla-st-mode.json
     mode_file = home_path / "tavern-state" / "vanilla-st-mode.json"

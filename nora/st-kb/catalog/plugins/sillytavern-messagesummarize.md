@@ -11,10 +11,10 @@ reviewedVersion: "e364641"
 updatedAt: "2026-12-31"
 l1Tagline: "经典的逐楼行内摘要与内存非破坏性裁剪轻量插件，原生支持 Swipe 镜像绑定"
 styleTags: ["分层摘要", "长剧情压缩"]
-cautionFlags: ["与诺拉剧情账本同属长记忆层（同走非破坏性内存裁剪），两者勿同时开启以免互相打架", "缺少多级合卷机制，数百楼超长存档后摘要总长度仍会持续膨胀"]
+cautionFlags: ["与诺拉剧情账本同属长记忆层，启用本插件后诺拉剧情账本默认已自动避让暂停防冲突双扣费；若其他普通卡单独开启「对当前这张卡生效」交由诺拉接管，注意在本插件面板按卡停用避免双开", "缺少多级合卷机制，数百楼超长存档后摘要总长度仍会持续膨胀"]
 pluginCategory: "summary_memory"
 compat: "ledger_overlap_choose_one"
-compatLabel: "与诺拉剧情账本同属长记忆层（建议二选一，重绑表卡单卡关账本）"
+compatLabel: "与诺拉剧情账本同属长记忆层（启用后诺拉账本默认自动避让，普通卡按需单卡接管）"
 repoUrl: "https://github.com/qvink/SillyTavern-MessageSummarize"
 runtimeCarrier: "st_extension"
 ---
@@ -35,7 +35,7 @@ runtimeCarrier: "st_extension"
 - block_chat 与 auto_summarize_block_generation 默认开启，总结期间锁死前台发送按钮
 - generate_interceptor 与 before_message 未过滤 type==='quiet'，易干扰 MVU 等副请求插件
 
-- **诺拉兼容提示**：与诺拉剧情账本同属长记忆层（同走非破坏性内存裁剪），两者勿同时开启以免互相打架
+- **诺拉兼容提示**：与诺拉剧情账本同属长记忆层，启用本插件后诺拉剧情账本默认已自动避让暂停防冲突双扣费；若其他普通卡单独开启「对当前这张卡生效」交由诺拉接管，注意在本插件面板按卡停用避免双开
 - **诺拉兼容提示**：缺少多级合卷机制，数百楼超长存档后摘要总长度仍会持续膨胀
 
 ## 诺拉入馆与调优建议

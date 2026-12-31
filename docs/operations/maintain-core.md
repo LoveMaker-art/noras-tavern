@@ -263,6 +263,6 @@ curl -fsSL https://github.com/LoveMaker-art/noras-tavern/releases/latest/downloa
 
 - 运行时 `AGENTS.md` 由项目全文维护（请勿在其中存放长期私人规则，更新前自动保留 `AGENTS.md.bak`）；
 - `SOUL.md` 与 `greeting.md` 仅在规范化 SHA-256 严格命中已知旧官方未改稿或上游默认时备份（`SOUL.md.bak`）后升级，用户改 1 字即 100% 保留并在旁侧写入参考稿（见 [ADR 0017](../adr/0017-hermes-native-context-hygiene-and-lossless-soul-upgrade.md)）；
-- `config.yaml` 经 `hermes_context_hygiene.py` 幂等收敛并注册 `nora-voice-echo` 与 `nora-st-wiki`（保留用户模型、密钥、第三方插件及显式 `plugins.disabled` 选择），同时同步 20 篇纯事实酒馆百科至 `$HERMES_HOME/st-kb/`；
+- `config.yaml` 经 `hermes_context_hygiene.py` 幂等收敛并注册 `nora-voice-echo` 与 `nora-st-wiki`（保留用户模型、密钥、第三方插件及显式 `plugins.disabled` 选择），同时同步双分区动态知识库 `st-kb/`（20 篇操作百科 + `catalog/` 多品类品鉴图鉴）至 `$HERMES_HOME/st-kb/`；
 - `telemetry-config.json`（`source: "user"`）跨升级永久保留用户关闭遥测的选择；
 - 目录职责见 [仓库地图](../REPOSITORY.md)；遇到异常可提交 [脱敏反馈](https://github.com/LoveMaker-art/noras-tavern/issues)。

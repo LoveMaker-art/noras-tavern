@@ -2253,4 +2253,63 @@ test('v3.2.2 SSOT ledgerModelHint via ledger-plane: autoYielded suppresses hint 
         null,
         'userDataRoot-only must read <stateRoot>/nora-ledger/config.json and return null for custom mode',
     );
+
+    // Symmetry check 1: evaluateLedgerFollowMainModelHint auto-reads settings when settings === undefined
+    await fs.writeFile(cfgPath, JSON.stringify({ enabled: true, model: { mode: 'follow_main' } }));
+    await fs.writeFile(
+        path.join(userDataRoot, 'settings.json'),
+        JSON.stringify({ extension_settings: { memory: { source: 'main', promptInterval: 10 } } }),
+    );
+    assert.equal(
+        await ledgerMod.evaluateLedgerFollowMainModelHint({ stateRoot, userDataRoot, profileName: '主力 Claude' }),
+        null,
+        'evaluateLedgerFollowMainModelHint with settings===undefined must auto-read settings.json and suppress hint on active Summarize',
+    );
+
+    // Explicit settings: null performs zero extra HTTP I/O
+    let httpCalls = 0;
+    const countingHttp = {
+        async post() {
+            httpCalls += 1;
+            return { settings: JSON.stringify({ extension_settings: { memory: { source: 'main', promptInterval: 10 } } }) };
+        },
+    };
+    assert.equal(
+        await ledgerMod.evaluateLedgerFollowMainModelHint({
+            stateRoot,
+            userDataRoot,
+            settings: null,
+            http: countingHttp,
+            profileName: '主力 Claude',
+        }),
+        EXPECTED_HINT,
+        'explicit settings: null must skip auto-read and perform zero extra I/O',
+    );
+    assert.equal(httpCalls, 0, 'explicit settings: null must not call http.post');
+
+    // settings===undefined with http auto-reads from http first
+    assert.equal(
+        await ledgerMod.evaluateLedgerFollowMainModelHint({
+            stateRoot,
+            http: countingHttp,
+            profileName: '主力 Claude',
+        }),
+        null,
+        'settings===undefined with http must fetch settings via http and detect Summarize conflict',
+    );
+    assert.equal(httpCalls, 1, 'settings===undefined with http must invoke http.post once');
+
+    // Symmetry check 2: getCharacterLedgerOverride supports ${stem}.png & case-insensitive fallback
+    const overrideCfg = ledgerMod.normalizeLedgerConfig({
+        enabled: true,
+        characterOverrides: {
+            'Linlang.png': { enabled: true },
+            HeroCard: { enabled: false },
+        },
+    });
+    assert.equal(ledgerMod.getCharacterLedgerOverride(overrideCfg, 'Linlang'), true, 'stem must match ${stem}.png override');
+    assert.equal(ledgerMod.getCharacterLedgerOverride(overrideCfg, 'linlang.png'), true, 'case-insensitive avatar must match');
+    assert.equal(ledgerMod.getCharacterLedgerOverride(overrideCfg, 'LINLANG'), true, 'case-insensitive stem must match ${stem}.png');
+    assert.equal(ledgerMod.getCharacterLedgerOverride(overrideCfg, 'herocard.png'), false, 'case-insensitive avatar must match bare stem override');
+    assert.equal(ledgerMod.getCharacterLedgerOverride(overrideCfg, 'Unknown.png'), null);
 });

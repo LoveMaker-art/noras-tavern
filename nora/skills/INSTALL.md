@@ -1,6 +1,6 @@
 # Hermes skill installation
 
-A full core release directly replaces these 4 active official skill directories (and syncs the standalone `st-kb/` encyclopedia to `$HERMES_HOME/st-kb/`):
+A full core release directly replaces these 4 active official skill directories (and syncs the dual-partition dynamic `st-kb/` knowledge base — 20 operational wiki docs + `catalog/` multi-category curation catalog — to `$HERMES_HOME/st-kb/`):
 
 | Source | Target below HERMES_HOME |
 | --- | --- |
