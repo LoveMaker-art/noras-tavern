@@ -6039,6 +6039,25 @@ test("US-002 store.getCharacterOverride + 3-plane active memory conflict detecti
     const stJsrDisabled = engine.getState({ characterId: "Sibling.png", chatId: "story-sib" });
     assert.equal(stJsrDisabled.autoYielded, false, "When JS-Slash-Runner is disabled, TavernHelper scripts must NOT trigger auto_yielded");
 
+    // Boolean tavern_helper.script.enabled === false -> Plane 3 must NOT yield
+    writeSettings({
+      main_api: "openai",
+      oai_settings: { chat_completion_source: "custom", custom_url: "https://api.example.com/v1", custom_model: "fast" },
+      extension_settings: {
+        disabledExtensions: ["third-party/shujuku"],
+        tavern_helper: {
+          script: {
+            enabled: false,
+            scripts: [
+              { type: "script", id: "ne-1", name: "NE-Memory 叙事引擎", enabled: true, content: "// Melody-0321/NE-Memory" },
+            ],
+          },
+        },
+      },
+    });
+    const stScriptBoolOff = engine.getState({ characterId: "Sibling.png", chatId: "story-sib" });
+    assert.equal(stScriptBoolOff.autoYielded, false, "Boolean tavern_helper.script.enabled === false must NOT trigger auto_yielded");
+
     // Character-level TavernHelper memory script (only when characterId is in script.enabled.characters)
     fs.writeFileSync(
       path.join(charsDir, "ScriptCard.json"),

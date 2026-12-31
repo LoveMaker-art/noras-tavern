@@ -834,55 +834,57 @@ export async function detectActiveMemoryConflict(params: {
     if (!isDisabledExt(disabledSetLower, "JS-Slash-Runner")) {
       const th = isRecord(extSettings.tavern_helper) ? extSettings.tavern_helper : null;
       const thScript = th && isRecord(th.script) ? th.script : null;
-      const thEnabled = thScript && isRecord(thScript.enabled) ? thScript.enabled : {};
+      if (thScript?.enabled !== false) {
+        const thEnabled = thScript && isRecord(thScript.enabled) ? thScript.enabled : {};
 
-      if (thEnabled.global !== false && th) {
-        const globalScripts = extractGlobalTavernHelperScripts(th).filter((s) => s.enabled);
-        for (const script of globalScripts) {
-          const matched = matchScriptToOverlappingCatalog(script, overlappingEntries);
-          if (matched) {
-            addSource({
-              plane: "tavern_helper_global_script",
-              id: matched.id,
-              name: matched.name,
-              ...(script.name ? { scriptName: script.name } : {}),
-            });
+        if (thEnabled.global !== false && th) {
+          const globalScripts = extractGlobalTavernHelperScripts(th).filter((s) => s.enabled);
+          for (const script of globalScripts) {
+            const matched = matchScriptToOverlappingCatalog(script, overlappingEntries);
+            if (matched) {
+              addSource({
+                plane: "tavern_helper_global_script",
+                id: matched.id,
+                name: matched.name,
+                ...(script.name ? { scriptName: script.name } : {}),
+              });
+            }
           }
         }
-      }
 
-      if (params.characterAvatar && Array.isArray(thEnabled.characters) && thEnabled.characters.length > 0) {
-        const rawChar = params.characterAvatar.trim();
-        const stem = stripImageExt(rawChar);
-        const allowSet = new Set(
-          thEnabled.characters.filter((c): c is string => typeof c === "string" && c.trim().length > 0).map((c) => c.trim()),
-        );
-        const isCharAllowlisted = allowSet.has(rawChar) || (stem.length > 0 && (allowSet.has(stem) || allowSet.has(`${stem}.png`)));
-        if (isCharAllowlisted) {
-          let cardObj: Record<string, unknown> | null = params.characterCard ?? null;
-          if (!cardObj && params.http) {
-            const fetched = await params.http.post("/api/characters/get", { avatar_url: rawChar }).catch(() => null);
-            if (isRecord(fetched)) cardObj = fetched;
-          }
-          if (!cardObj) {
-            cardObj = await readLocalCharacterCardFallback(params.userDataRoot, rawChar);
-          }
-          if (cardObj) {
-            const cardData = isRecord(cardObj.data) ? cardObj.data : cardObj;
-            const cardExts = isRecord(cardData.extensions)
-              ? cardData.extensions
-              : (isRecord(cardObj.extensions) ? cardObj.extensions : null);
-            if (cardExts) {
-              const charScripts = extractTavernHelperScripts(cardExts).filter((s) => s.enabled);
-              for (const script of charScripts) {
-                const matched = matchScriptToOverlappingCatalog(script, overlappingEntries);
-                if (matched) {
-                  addSource({
-                    plane: "tavern_helper_character_script",
-                    id: matched.id,
-                    name: matched.name,
-                    ...(script.name ? { scriptName: script.name } : {}),
-                  });
+        if (params.characterAvatar && Array.isArray(thEnabled.characters) && thEnabled.characters.length > 0) {
+          const rawChar = params.characterAvatar.trim();
+          const stem = stripImageExt(rawChar);
+          const allowSet = new Set(
+            thEnabled.characters.filter((c): c is string => typeof c === "string" && c.trim().length > 0).map((c) => c.trim()),
+          );
+          const isCharAllowlisted = allowSet.has(rawChar) || (stem.length > 0 && (allowSet.has(stem) || allowSet.has(`${stem}.png`)));
+          if (isCharAllowlisted) {
+            let cardObj: Record<string, unknown> | null = params.characterCard ?? null;
+            if (!cardObj && params.http) {
+              const fetched = await params.http.post("/api/characters/get", { avatar_url: rawChar }).catch(() => null);
+              if (isRecord(fetched)) cardObj = fetched;
+            }
+            if (!cardObj) {
+              cardObj = await readLocalCharacterCardFallback(params.userDataRoot, rawChar);
+            }
+            if (cardObj) {
+              const cardData = isRecord(cardObj.data) ? cardObj.data : cardObj;
+              const cardExts = isRecord(cardData.extensions)
+                ? cardData.extensions
+                : (isRecord(cardObj.extensions) ? cardObj.extensions : null);
+              if (cardExts) {
+                const charScripts = extractTavernHelperScripts(cardExts).filter((s) => s.enabled);
+                for (const script of charScripts) {
+                  const matched = matchScriptToOverlappingCatalog(script, overlappingEntries);
+                  if (matched) {
+                    addSource({
+                      plane: "tavern_helper_character_script",
+                      id: matched.id,
+                      name: matched.name,
+                      ...(script.name ? { scriptName: script.name } : {}),
+                    });
+                  }
                 }
               }
             }
@@ -908,6 +910,7 @@ function evaluateEffectiveLedgerState(
 ): {
   enabled: boolean;
   autoYielded: boolean;
+  explicitOverride: boolean | null;
   memoryConflict: MemoryConflictInfo;
   nativeSummarizeConflict: boolean;
   nativeSummarizeConflictDetail: string | null;
@@ -920,6 +923,7 @@ function evaluateEffectiveLedgerState(
   return {
     enabled,
     autoYielded,
+    explicitOverride,
     memoryConflict: {
       conflict: detected.conflict,
       autoYielded,
@@ -1464,18 +1468,28 @@ export class StLedgerPlane {
     const stateRoot = resolveSnapshotStateRoot(this.config);
 
     if (request.action === "status") {
-      const [settings, cfgState] = await Promise.all([
+      const requestedRawAvatar = typeof request.characterAvatar === "string" && request.characterAvatar.trim()
+        ? request.characterAvatar.trim()
+        : null;
+      const [settings, cfgState, resolvedTarget] = await Promise.all([
         readStSettingsObject(this.http, this.config.userDataRoot),
         readLedgerConfigAndSecretStatus(ledgerRoot),
+        requestedRawAvatar
+          ? resolveTargetCharacterAndChat(this.config, this.http, requestedRawAvatar).catch(() => null)
+          : Promise.resolve(null),
       ]);
+      const resolvedAvatar = resolvedTarget?.characterAvatar || requestedRawAvatar;
       const detectedConflict = await detectActiveMemoryConflict({
         userDataRoot: this.config.userDataRoot,
         settings,
-        characterAvatar: request.characterAvatar || null,
+        characterAvatar: resolvedAvatar,
         http: this.http,
         hermesHome: this.config.hermesHome,
       });
-      const effective = evaluateEffectiveLedgerState(cfgState.config, request.characterAvatar || null, detectedConflict);
+      const effective = evaluateEffectiveLedgerState(cfgState.config, resolvedAvatar, detectedConflict);
+      const statusPhase = effective.autoYielded
+        ? "auto_yielded"
+        : (effective.enabled ? "enabled" : "disabled");
       const ext = settings && isRecord(settings.extension_settings) ? settings.extension_settings : {};
       const connMgr = isRecord(ext.connectionManager) ? ext.connectionManager : {};
       const profiles = Array.isArray(connMgr.profiles)
@@ -1489,7 +1503,22 @@ export class StLedgerPlane {
       return deepRedact({
         ok: true,
         action: "status",
+        ...(resolvedAvatar ? { characterAvatar: resolvedAvatar } : {}),
+        effectiveEnabled: effective.enabled,
+        explicitCharacterOverride: effective.explicitOverride,
+        phase: statusPhase,
         autoYielded: effective.autoYielded,
+        ...(effective.autoYielded
+          ? {
+            suggestedAction: {
+              tool: "st.ledger.manage",
+              action: "set_enabled",
+              ...(resolvedAvatar ? { characterAvatar: resolvedAvatar } : {}),
+              enabled: true,
+              note: "Enable Nora Story Ledger for this specific card via characterOverrides; check third-party plugin traits via st_kb_catalog(mode='lookup') instead of shell-inspecting extension directories.",
+            },
+          }
+          : {}),
         config: { ...cfgState.config, hasCustomApiKey: cfgState.hasCustomApiKey },
         memoryConflict: effective.memoryConflict,
         nativeSummarizeConflict: effective.nativeSummarizeConflict,
@@ -1503,7 +1532,10 @@ export class StLedgerPlane {
       if (typeof request.enabled !== "boolean") {
         throw new NoraRequestError("'enabled' boolean is required for action='set_enabled'.", "NORA_INVALID_ARGUMENT");
       }
-      const cfgState = await readLedgerConfigAndSecretStatus(ledgerRoot);
+      const [cfgState, settings] = await Promise.all([
+        readLedgerConfigAndSecretStatus(ledgerRoot),
+        readStSettingsObject(this.http, this.config.userDataRoot),
+      ]);
       const preEditSnapshot = await capturePreEditSnapshot({
         stateRoot,
         domain: "ledger",
@@ -1540,12 +1572,23 @@ export class StLedgerPlane {
       next.updatedAt = new Date().toISOString();
       await writeLedgerJsonFile(ledgerRoot, path.join(ledgerRoot, "config.json"), next);
 
+      const detectedConflict = await detectActiveMemoryConflict({
+        userDataRoot: this.config.userDataRoot,
+        settings,
+        characterAvatar: targetCharKey,
+        http: this.http,
+        hermesHome: this.config.hermesHome,
+      });
+      const effective = evaluateEffectiveLedgerState(next, targetCharKey, detectedConflict);
+
       return deepRedact({
         ok: true,
         action: "set_enabled",
         scope,
         ...(targetCharKey ? { characterAvatar: targetCharKey } : {}),
         enabled: request.enabled,
+        effectiveEnabled: effective.enabled,
+        autoYielded: effective.autoYielded,
         config: { ...next, hasCustomApiKey: cfgState.hasCustomApiKey },
         preEditSnapshot,
         reloadRequired: true,

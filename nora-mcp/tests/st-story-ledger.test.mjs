@@ -1548,4 +1548,161 @@ test('US-002 detectActiveMemoryConflict covers extension_settings internal disab
   });
   assert.equal(charScriptRes.conflict, true);
   assert.ok(charScriptRes.sources.some((s) => s.plane === 'tavern_helper_character_script' && s.id === 'ne-memory'));
+
+  // Boolean tavern_helper.script.enabled === false disables all Plane 3 script detection
+  const scriptBoolOffRes = await ledgerPlane.detectActiveMemoryConflict({
+    userDataRoot,
+    settings: {
+      extension_settings: {
+        disabledExtensions: ['third-party/shujuku'],
+        tavern_helper: {
+          script: {
+            enabled: false,
+            scripts: [{ type: 'script', id: 's1', name: 'TavernDB_ACU 记忆', enabled: true, content: '// AlbusKen/shujuku' }],
+          },
+        },
+      },
+    },
+    characterAvatar: 'CharA.png',
+    characterCard: charCard,
+  });
+  assert.equal(scriptBoolOffRes.conflict, false, 'boolean tavern_helper.script.enabled === false must suppress Plane 3 conflicts');
+});
+
+test('Rework R2: st.ledger.manage(action="status") resolves bare character name to canonical avatar, returns effectiveEnabled/explicitCharacterOverride/phase/suggestedAction, and set_enabled self-confirms effectiveEnabled & autoYielded', async (t) => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'st-mcp-ledger-status-r2-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+
+  const characters = [
+    {
+      avatar: '尘世与青霄.png',
+      name: '尘世与青霄',
+      data: { name: '尘世与青霄', extensions: {} },
+    },
+    {
+      avatar: '玄净.png',
+      name: '玄净',
+      data: { name: '玄净', extensions: {} },
+    },
+  ];
+  const settings = {
+    main_api: 'openai',
+    oai_settings: { chat_completion_source: 'custom', custom_url: 'https://api.example.com/v1', custom_model: 'fast-model' },
+    extension_settings: { disabledExtensions: [] },
+  };
+  const fx = await seedFixture(root, { settings, characters });
+
+  // Install & enable NE-Memory overlapping extension
+  await fs.mkdir(path.join(fx.userDataRoot, 'extensions', 'NE-Memory'), { recursive: true });
+  await fs.writeFile(
+    path.join(fx.userDataRoot, 'extensions', 'NE-Memory', 'manifest.json'),
+    JSON.stringify({ display_name: 'NE Memory Engine', version: '8.2.0' }),
+  );
+
+  const stub = makeStubStServer(settings, characters);
+  await new Promise((r) => stub.server.listen(0, '127.0.0.1', r));
+  t.after(() => stub.server.close());
+  const port = stub.server.address().port;
+  await fs.writeFile(fx.configPath, `port: ${port}\ndataRoot: ${JSON.stringify(fx.dataRoot)}\nlisten: false\n`);
+
+  const client = new Client({ name: 'ledger-status-r2-test', version: '1.0.0' });
+  await client.connect(new StdioClientTransport({
+    command: process.execPath,
+    args: [path.join(mcpRoot, 'dist', 'server.js')],
+    env: {
+      PATH: process.env.PATH || '',
+      ST_MCP_MODE: 'operator',
+      ST_MCP_STATE_ROOT: root,
+      ST_MCP_ST_ROOT: fx.stRoot,
+      ST_MCP_NATIVE_DATA_ROOT: fx.dataRoot,
+      ST_MCP_USER_DATA_ROOT: fx.userDataRoot,
+      ST_MCP_CONFIG_PATH: fx.configPath,
+      ST_MCP_BASE_URL: `http://127.0.0.1:${port}`,
+      ST_MCP_LOG_DIRS: fx.logsDir,
+    },
+    stderr: 'pipe',
+  }));
+  t.after(() => client.close().catch(() => {}));
+
+  const call = async (name, args = {}) => {
+    const res = await client.callTool({ name, arguments: args });
+    return { isError: res.isError === true, data: JSON.parse(res.content[0].text) };
+  };
+
+  // 1. status with bare character name "玄净" resolves "玄净.png" and returns self-describing auto_yielded + suggestedAction
+  const stBefore = await call('st.ledger.manage', { action: 'status', characterAvatar: '玄净' });
+  assert.equal(stBefore.isError, false, JSON.stringify(stBefore.data));
+  assert.equal(stBefore.data.characterAvatar, '玄净.png');
+  assert.equal(stBefore.data.effectiveEnabled, false);
+  assert.equal(stBefore.data.explicitCharacterOverride, null);
+  assert.equal(stBefore.data.phase, 'auto_yielded');
+  assert.equal(stBefore.data.autoYielded, true);
+  assert.deepEqual(stBefore.data.suggestedAction, {
+    tool: 'st.ledger.manage',
+    action: 'set_enabled',
+    characterAvatar: '玄净.png',
+    enabled: true,
+    note: "Enable Nora Story Ledger for this specific card via characterOverrides; check third-party plugin traits via st_kb_catalog(mode='lookup') instead of shell-inspecting extension directories.",
+  });
+
+  // 2. set_enabled for "玄净" self-confirms effectiveEnabled=true, autoYielded=false
+  const setRes = await call('st.ledger.manage', { action: 'set_enabled', characterAvatar: '玄净', enabled: true });
+  assert.equal(setRes.isError, false, JSON.stringify(setRes.data));
+  assert.equal(setRes.data.characterAvatar, '玄净.png');
+  assert.equal(setRes.data.effectiveEnabled, true);
+  assert.equal(setRes.data.autoYielded, false);
+
+  // 3. status now differentiates "玄净" (enabled, override=true, no suggestedAction) vs "尘世与青霄" (auto_yielded, override=null)
+  const stXuanjing = await call('st.ledger.manage', { action: 'status', characterAvatar: '玄净' });
+  assert.equal(stXuanjing.data.characterAvatar, '玄净.png');
+  assert.equal(stXuanjing.data.effectiveEnabled, true);
+  assert.equal(stXuanjing.data.explicitCharacterOverride, true);
+  assert.equal(stXuanjing.data.phase, 'enabled');
+  assert.equal(stXuanjing.data.autoYielded, false);
+  assert.equal(stXuanjing.data.suggestedAction, undefined);
+
+  const stChenshi = await call('st.ledger.manage', { action: 'status', characterAvatar: '尘世与青霄' });
+  assert.equal(stChenshi.data.characterAvatar, '尘世与青霄.png');
+  assert.equal(stChenshi.data.effectiveEnabled, false);
+  assert.equal(stChenshi.data.explicitCharacterOverride, null);
+  assert.equal(stChenshi.data.phase, 'auto_yielded');
+  assert.equal(stChenshi.data.autoYielded, true);
+  assert.equal(stChenshi.data.suggestedAction?.characterAvatar, '尘世与青霄.png');
+});
+
+test('Rework R2: plugin-catalog.ts resolves cloud deployment fallback layouts (tavern-ops/st-kb and ../st-kb)', async (t) => {
+  const catalogSrc = await fs.readFile(path.join(mcpRoot, 'src', 'st', 'plugin-catalog.ts'), 'utf8');
+  assert.ok(
+    catalogSrc.includes('"tavern-ops", "st-kb", "catalog", "plugins"'),
+    'plugin-catalog.ts must include tavern-ops/st-kb/catalog/plugins cloud deployment fallback',
+  );
+  assert.ok(
+    catalogSrc.includes('"..", "st-kb", "catalog", "plugins"'),
+    'plugin-catalog.ts must include ../st-kb/catalog/plugins cloud deployment fallback',
+  );
+
+  const { loadPluginCatalog } = await import(path.join(mcpRoot, 'dist', 'st', 'plugin-catalog.js'));
+  const tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'plugin-catalog-cloud-')));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+
+  const tavernOpsPlugins = path.join(tmp, 'tavern-ops', 'st-kb', 'catalog', 'plugins');
+  await fs.mkdir(tavernOpsPlugins, { recursive: true });
+  await fs.writeFile(
+    path.join(tavernOpsPlugins, 'demo-cloud-mem.md'),
+    '---\nid: "demo-cloud-mem"\nkind: "plugin"\nname: "CloudMem"\ncompat: "ledger_overlap_choose_one"\nrepoUrl: "https://github.com/example/CloudMem"\nruntimeCarrier: "st_extension"\n---\nBody\n',
+  );
+  const origHermes = process.env.HERMES_HOME;
+  const origStHermes = process.env.ST_MCP_HERMES_HOME;
+  const origNoraHermes = process.env.NORA_MCP_HERMES_HOME;
+  delete process.env.HERMES_HOME;
+  delete process.env.ST_MCP_HERMES_HOME;
+  delete process.env.NORA_MCP_HERMES_HOME;
+  try {
+    const entries = await loadPluginCatalog({ hermesHome: null, projectRoot: tmp });
+    assert.ok(entries.some((e) => e.id === 'demo-cloud-mem'), 'loadPluginCatalog must resolve <projectRoot>/tavern-ops/st-kb/catalog/plugins');
+  } finally {
+    if (origHermes !== undefined) process.env.HERMES_HOME = origHermes;
+    if (origStHermes !== undefined) process.env.ST_MCP_HERMES_HOME = origStHermes;
+    if (origNoraHermes !== undefined) process.env.NORA_MCP_HERMES_HOME = origNoraHermes;
+  }
 });

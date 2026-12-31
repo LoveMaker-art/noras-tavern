@@ -117,7 +117,11 @@ async function resolvePluginCatalogDir(options: PluginCatalogOptions = {}): Prom
   for (const root of roots) {
     candidates.push(path.join(root, "ops", "st-kb", "catalog", "plugins"));
     candidates.push(path.join(root, "nora", "st-kb", "catalog", "plugins"));
+    candidates.push(path.resolve(root, "tavern-ops", "st-kb", "catalog", "plugins"));
+    candidates.push(path.resolve(root, "..", "st-kb", "catalog", "plugins"));
   }
+  candidates.push(path.resolve(FALLBACK_REPO_ROOT, "tavern-ops", "st-kb", "catalog", "plugins"));
+  candidates.push(path.resolve(FALLBACK_REPO_ROOT, "..", "st-kb", "catalog", "plugins"));
 
   for (const dir of candidates) {
     if (await isSafeRegularDir(dir)) {

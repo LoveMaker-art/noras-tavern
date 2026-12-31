@@ -925,46 +925,48 @@ export function detectActiveMemoryConflict(
     if (!isDisabledInSt(disabledSetLower, "JS-Slash-Runner")) {
       const th = isRecord(extSettings.tavern_helper) ? extSettings.tavern_helper : null;
       const thScript = isRecord(th?.script) ? th.script : null;
-      const thEnabled = isRecord(thScript?.enabled) ? thScript.enabled : {};
+      if (thScript?.enabled !== false) {
+        const thEnabled = isRecord(thScript?.enabled) ? thScript.enabled : {};
 
-      if (thEnabled.global !== false) {
-        const globalNodes = Array.isArray(thScript?.scripts)
-          ? thScript.scripts
-          : (Array.isArray(th?.scripts) ? th.scripts : []);
-        const enabledGlobalScripts = [];
-        collectEnabledTavernHelperScripts(globalNodes, enabledGlobalScripts);
-        for (const script of enabledGlobalScripts) {
-          const matched = matchScriptToOverlappingCatalog(script, overlappingEntries);
-          if (matched) {
-            addSource({
-              plane: "tavern_helper_global_script",
-              id: matched.id,
-              name: matched.name,
-              ...(script.name ? { scriptName: script.name } : {}),
-            });
-          }
-        }
-      }
-
-      if (characterId && Array.isArray(thEnabled.characters) && thEnabled.characters.length > 0) {
-        const rawChar = String(characterId).trim();
-        const charStem = rawChar.replace(/\.(?:png|webp|jpe?g|gif)$/i, "");
-        const allowSet = new Set(
-          thEnabled.characters.filter((c) => typeof c === "string" && c.trim()).map((c) => c.trim()),
-        );
-        const isCharAllowlisted = allowSet.has(rawChar)
-          || (charStem && (allowSet.has(charStem) || allowSet.has(`${charStem}.png`)));
-        if (isCharAllowlisted) {
-          const charScripts = readCharacterCardHelperScriptsCachedSync(userRoot, rawChar);
-          for (const script of charScripts) {
+        if (thEnabled.global !== false) {
+          const globalNodes = Array.isArray(thScript?.scripts)
+            ? thScript.scripts
+            : (Array.isArray(th?.scripts) ? th.scripts : []);
+          const enabledGlobalScripts = [];
+          collectEnabledTavernHelperScripts(globalNodes, enabledGlobalScripts);
+          for (const script of enabledGlobalScripts) {
             const matched = matchScriptToOverlappingCatalog(script, overlappingEntries);
             if (matched) {
               addSource({
-                plane: "tavern_helper_character_script",
+                plane: "tavern_helper_global_script",
                 id: matched.id,
                 name: matched.name,
                 ...(script.name ? { scriptName: script.name } : {}),
               });
+            }
+          }
+        }
+
+        if (characterId && Array.isArray(thEnabled.characters) && thEnabled.characters.length > 0) {
+          const rawChar = String(characterId).trim();
+          const charStem = rawChar.replace(/\.(?:png|webp|jpe?g|gif)$/i, "");
+          const allowSet = new Set(
+            thEnabled.characters.filter((c) => typeof c === "string" && c.trim()).map((c) => c.trim()),
+          );
+          const isCharAllowlisted = allowSet.has(rawChar)
+            || (charStem && (allowSet.has(charStem) || allowSet.has(`${charStem}.png`)));
+          if (isCharAllowlisted) {
+            const charScripts = readCharacterCardHelperScriptsCachedSync(userRoot, rawChar);
+            for (const script of charScripts) {
+              const matched = matchScriptToOverlappingCatalog(script, overlappingEntries);
+              if (matched) {
+                addSource({
+                  plane: "tavern_helper_character_script",
+                  id: matched.id,
+                  name: matched.name,
+                  ...(script.name ? { scriptName: script.name } : {}),
+                });
+              }
             }
           }
         }
