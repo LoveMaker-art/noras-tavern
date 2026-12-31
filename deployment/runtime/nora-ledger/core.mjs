@@ -13,6 +13,8 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import zlib from "node:zlib";
 import {
   cleanChapterFloorsForSummary,
   loadSafePromptOnlyRegexScripts,
@@ -46,6 +48,26 @@ const DEFAULT_COOLDOWN_MS = 2500;
 const SLOW_MAIN_MODEL_THRESHOLD_MS = 25_000;
 const MAX_CONSECUTIVE_MODERATION_SKIPS = 3;
 const MAX_INLINE_STATS_ENTRIES = 64;
+const MAX_CATALOG_CACHE_ENTRIES = 8;
+const MAX_CARD_SCRIPT_CACHE_ENTRIES = 32;
+const MAX_PNG_CARD_BYTES = 32 * 1024 * 1024;
+const MAX_PNG_METADATA_BYTES = 8 * 1024 * 1024;
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const CORE_MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
+const CORE_FALLBACK_ROOT = path.resolve(CORE_MODULE_DIR, "..", "..", "..");
+const OVERLAPPING_MEMORY_COMPAT_SET = new Set([
+  "ledger_overlap_choose_one",
+  "redundant_or_conflict",
+  "needs_server_plugin_unsupported",
+]);
+const BASELINE_EXTENSION_FOLDER_SET = new Set([
+  "js-slash-runner",
+  "st-prompt-template",
+  "advanced-preset",
+  "nora-story-ledger",
+]);
+const pluginCatalogCache = new Map();
+const cardScriptCache = new Map();
 
 export const L1_SYSTEM_PROMPT = [
   "<ledger_archivist_protocol>",
@@ -213,42 +235,750 @@ function buildDegradedLocalL2Summary(batch, startFloor, endFloor) {
   return truncateBounded(parts.join("；"), LEDGER_LIMITS.l2SummaryMaxChars);
 }
 
-export function detectNativeSummarizeConflict(dataRoot) {
-  if (!dataRoot) return { conflict: false, detail: null };
+function detectNativeSummarizeConflictFromSettingsObj(parsed) {
+  const ext = isRecord(parsed?.extension_settings) ? parsed.extension_settings : null;
+  const disabledExts = Array.isArray(ext?.disabledExtensions) ? ext.disabledExtensions : [];
+  if (disabledExts.includes("memory")) return { conflict: false, detail: null };
+  const mem = isRecord(ext?.memory) ? ext.memory : null;
+  if (!mem) return { conflict: false, detail: null };
+  const frozen = mem.memoryFrozen === true || mem.memory_frozen === true;
+  if (frozen) return { conflict: false, detail: null };
+  const source = typeof mem.source === "string" ? mem.source.trim().toLowerCase() : "";
+  if (source !== "main" && source !== "webllm") return { conflict: false, detail: null };
+  const hasExplicitInterval =
+    mem.promptInterval !== undefined
+    || mem.wordsInterval !== undefined
+    || mem.promptForceWords !== undefined;
+  const promptInterval = mem.promptInterval !== undefined
+    ? Number(mem.promptInterval)
+    : (hasExplicitInterval ? 0 : 10);
+  const wordsInterval = Number(mem.wordsInterval ?? mem.promptForceWords ?? 0);
+  const active = (Number.isFinite(promptInterval) && promptInterval > 0)
+    || (Number.isFinite(wordsInterval) && wordsInterval > 0);
+  if (active) {
+    return {
+      conflict: true,
+      detail: "检测到原版 SillyTavern 内置「总结（Summarize）」也处于开启状态，双开可能导致重复总结与额外 token 消耗。",
+    };
+  }
+  return { conflict: false, detail: null };
+}
+
+function readUserSettingsSync(dataRoot) {
+  if (!dataRoot) return null;
   const settingsPath = path.join(path.resolve(dataRoot), "default-user", "settings.json");
   try {
     const st = fs.lstatSync(settingsPath);
-    if (st.isSymbolicLink() || !st.isFile()) return { conflict: false, detail: null };
+    if (st.isSymbolicLink() || !st.isFile()) return null;
     const parsed = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
-    const ext = isRecord(parsed?.extension_settings) ? parsed.extension_settings : null;
-    const disabledExts = Array.isArray(ext?.disabledExtensions) ? ext.disabledExtensions : [];
-    if (disabledExts.includes("memory")) return { conflict: false, detail: null };
-    const mem = isRecord(ext?.memory) ? ext.memory : null;
-    if (!mem) return { conflict: false, detail: null };
-    const frozen = mem.memoryFrozen === true || mem.memory_frozen === true;
-    if (frozen) return { conflict: false, detail: null };
-    const source = typeof mem.source === "string" ? mem.source.trim().toLowerCase() : "";
-    if (source !== "main" && source !== "webllm") return { conflict: false, detail: null };
-    const hasExplicitInterval =
-      mem.promptInterval !== undefined
-      || mem.wordsInterval !== undefined
-      || mem.promptForceWords !== undefined;
-    const promptInterval = mem.promptInterval !== undefined
-      ? Number(mem.promptInterval)
-      : (hasExplicitInterval ? 0 : 10);
-    const wordsInterval = Number(mem.wordsInterval ?? mem.promptForceWords ?? 0);
-    const active = (Number.isFinite(promptInterval) && promptInterval > 0)
-      || (Number.isFinite(wordsInterval) && wordsInterval > 0);
-    if (active) {
-      return {
-        conflict: true,
-        detail: "检测到原版 SillyTavern 内置「总结（Summarize）」也处于开启状态，双开可能导致重复总结与额外 token 消耗。",
-      };
-    }
-    return { conflict: false, detail: null };
+    return isRecord(parsed) ? parsed : null;
   } catch {
-    return { conflict: false, detail: null };
+    return null;
   }
+}
+
+export function detectNativeSummarizeConflict(dataRoot) {
+  return detectNativeSummarizeConflictFromSettingsObj(readUserSettingsSync(dataRoot));
+}
+
+function normalizeRepoSlugFromUrl(rawUrl) {
+  const trimmed = String(rawUrl ?? "").trim();
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed);
+    const segs = parsed.pathname.split("/").filter(Boolean);
+    if (segs.length >= 2) {
+      return `${segs[0].toLowerCase()}/${segs[1].replace(/\.git$/i, "").toLowerCase()}`;
+    }
+    if (segs.length === 1) {
+      return segs[0].replace(/\.git$/i, "").toLowerCase();
+    }
+    return "";
+  } catch {
+    return trimmed.replace(/\.git$/i, "").replace(/^\/+|\/+$/g, "").toLowerCase();
+  }
+}
+
+function extractRepoNameFromUrl(rawUrl) {
+  const trimmed = String(rawUrl ?? "").trim();
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed);
+    const segs = parsed.pathname.split("/").filter(Boolean);
+    const last = segs[segs.length - 1] || "";
+    return last.replace(/\.git$/i, "");
+  } catch {
+    return "";
+  }
+}
+
+function unquoteYamlScalar(raw) {
+  const s = String(raw ?? "").trim();
+  if (!s) return "";
+  if ((s.startsWith("\"") && s.endsWith("\"")) || (s.startsWith("'") && s.endsWith("'"))) {
+    if (s.startsWith("\"")) {
+      try {
+        return JSON.parse(s);
+      } catch {
+        return s.slice(1, -1);
+      }
+    }
+    return s.slice(1, -1);
+  }
+  return s;
+}
+
+function parseSimpleYamlArray(raw) {
+  const s = String(raw ?? "").trim();
+  if (!s.startsWith("[") || !s.endsWith("]")) return [];
+  try {
+    const parsed = JSON.parse(s);
+    if (Array.isArray(parsed)) return parsed.map((v) => String(v ?? "").trim()).filter(Boolean);
+  } catch {
+    // fallback split
+  }
+  const inner = s.slice(1, -1).trim();
+  if (!inner) return [];
+  return inner.split(",").map((part) => unquoteYamlScalar(part)).filter(Boolean);
+}
+
+function parsePluginCatalogFrontmatterSync(filePath, raw) {
+  const normalized = String(raw ?? "").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
+  if (!normalized.startsWith("---\n")) return null;
+  const endIdx = normalized.indexOf("\n---\n", 4);
+  const fmBlock = endIdx >= 0
+    ? normalized.slice(4, endIdx)
+    : (normalized.endsWith("\n---") ? normalized.slice(4, -4) : null);
+  if (fmBlock === null) return null;
+
+  const fields = {};
+  const lines = fmBlock.split("\n");
+  let currentListKey = null;
+  for (const line of lines) {
+    if (!line.trim() || line.trim().startsWith("#")) continue;
+    const listMatch = line.match(/^\s*-\s+(.+)$/);
+    if (listMatch && currentListKey) {
+      if (!Array.isArray(fields[currentListKey])) fields[currentListKey] = [];
+      const item = unquoteYamlScalar(listMatch[1]);
+      if (item) fields[currentListKey].push(item);
+      continue;
+    }
+    currentListKey = null;
+    const kvMatch = line.match(/^([A-Za-z0-9_]+)\s*:\s*(.*)$/);
+    if (!kvMatch) continue;
+    const key = kvMatch[1];
+    const valRaw = kvMatch[2].trim();
+    if (!valRaw) {
+      currentListKey = key;
+      fields[key] = [];
+    } else if (valRaw.startsWith("[")) {
+      fields[key] = parseSimpleYamlArray(valRaw);
+    } else {
+      fields[key] = unquoteYamlScalar(valRaw);
+    }
+  }
+
+  if (fields.kind && fields.kind !== "plugin") return null;
+  const id = String(fields.id || path.basename(filePath, ".md")).trim();
+  const repoUrl = String(fields.repoUrl || "").trim();
+  return {
+    id,
+    name: String(fields.name || id).trim(),
+    aliases: Array.isArray(fields.aliases) ? fields.aliases : [],
+    compat: String(fields.compat || "").trim(),
+    repoUrl,
+    repoSlug: normalizeRepoSlugFromUrl(repoUrl),
+    repoName: extractRepoNameFromUrl(repoUrl) || id,
+    runtimeCarrier: fields.runtimeCarrier === "tavern_helper_script" ? "tavern_helper_script" : "st_extension",
+    scriptBundleUrl: typeof fields.scriptBundleUrl === "string" ? fields.scriptBundleUrl.trim() : "",
+  };
+}
+
+function isSafeRegularDirSync(dirPath) {
+  try {
+    const st = fs.lstatSync(dirPath);
+    return !st.isSymbolicLink() && st.isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function resolvePluginCatalogDirSync({ hermesHome = null, projectRoot = null } = {}) {
+  const candidates = [];
+  const envHermes = process.env.ST_MCP_HERMES_HOME || process.env.NORA_MCP_HERMES_HOME || process.env.HERMES_HOME || "";
+  const resolvedHermes = (typeof hermesHome === "string" && hermesHome.trim()) || envHermes.trim();
+  if (resolvedHermes) {
+    candidates.push(path.resolve(resolvedHermes, "st-kb", "catalog", "plugins"));
+  }
+  const roots = [];
+  if (typeof projectRoot === "string" && projectRoot.trim()) {
+    roots.push(path.resolve(projectRoot));
+  }
+  if (!roots.includes(CORE_FALLBACK_ROOT)) {
+    roots.push(CORE_FALLBACK_ROOT);
+  }
+  for (const root of roots) {
+    candidates.push(path.join(root, "ops", "st-kb", "catalog", "plugins"));
+  }
+  // Deployed layout: ops/scripts/nora-ledger/core.mjs -> ops/st-kb/catalog/plugins
+  candidates.push(path.resolve(CORE_MODULE_DIR, "..", "..", "st-kb", "catalog", "plugins"));
+  for (const root of roots) {
+    candidates.push(path.join(root, "nora", "st-kb", "catalog", "plugins"));
+  }
+
+  for (const dir of candidates) {
+    if (isSafeRegularDirSync(dir)) return dir;
+  }
+  return null;
+}
+
+function loadOverlappingCatalogPluginsSync(options = {}) {
+  const dir = resolvePluginCatalogDirSync(options);
+  if (!dir) return [];
+
+  let dirStat;
+  try {
+    dirStat = fs.lstatSync(dir);
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return [];
+  } catch {
+    return [];
+  }
+
+  let fileNames;
+  try {
+    fileNames = fs.readdirSync(dir).filter((name) => name.endsWith(".md")).sort();
+  } catch {
+    return [];
+  }
+
+  const regularFiles = [];
+  const fpParts = [`dir:${dirStat.mtimeMs}:${dirStat.size}`];
+  for (const name of fileNames) {
+    const fullPath = path.join(dir, name);
+    try {
+      const st = fs.lstatSync(fullPath);
+      if (st.isSymbolicLink() || !st.isFile()) continue;
+      regularFiles.push({ fullPath, name });
+      fpParts.push(`${name}:${st.mtimeMs}:${st.size}`);
+    } catch {
+      continue;
+    }
+  }
+
+  const fingerprint = fpParts.join("|");
+  const cached = pluginCatalogCache.get(dir);
+  if (cached && cached.fingerprint === fingerprint) {
+    return cached.overlappingEntries;
+  }
+
+  const overlappingEntries = [];
+  for (const file of regularFiles) {
+    try {
+      const raw = fs.readFileSync(file.fullPath, "utf8");
+      const entry = parsePluginCatalogFrontmatterSync(file.fullPath, raw);
+      if (entry && OVERLAPPING_MEMORY_COMPAT_SET.has(entry.compat)) {
+        overlappingEntries.push(entry);
+      }
+    } catch {
+      continue;
+    }
+  }
+
+  if (pluginCatalogCache.size >= MAX_CATALOG_CACHE_ENTRIES && !pluginCatalogCache.has(dir)) {
+    const oldest = pluginCatalogCache.keys().next().value;
+    if (oldest !== undefined) pluginCatalogCache.delete(oldest);
+  }
+  pluginCatalogCache.set(dir, { fingerprint, overlappingEntries });
+  return overlappingEntries;
+}
+
+function escapeRegExp(text) {
+  return String(text ?? "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function hasCjkChars(text) {
+  return /[\u4e00-\u9fff]/.test(text);
+}
+
+function normalizeIdentifierKey(value) {
+  return String(value ?? "").trim().toLowerCase().replace(/[-\s]+/g, "_");
+}
+
+function matchesAsciiToken(haystackLower, tokenRaw) {
+  const token = String(tokenRaw ?? "").trim().toLowerCase();
+  if (!token) return false;
+  const re = new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(token)}(?:$|[^a-z0-9])`, "i");
+  return re.test(haystackLower);
+}
+
+function isDisabledInSt(disabledSetLower, folderName) {
+  const lower = String(folderName ?? "").trim().toLowerCase();
+  if (!lower) return false;
+  return disabledSetLower.has(lower) || disabledSetLower.has(`third-party/${lower}`);
+}
+
+function matchInstalledExtensionToCatalog(folderName, manifestObj, overlappingEntries) {
+  const folderLower = folderName.trim().toLowerCase();
+  const folderNorm = normalizeIdentifierKey(folderName);
+  const displayName = typeof manifestObj?.display_name === "string" ? manifestObj.display_name.trim() : "";
+  const displayLower = displayName.toLowerCase();
+  const manifestUrlSlug = normalizeRepoSlugFromUrl(manifestObj?.homePage || manifestObj?.repository || "");
+
+  for (const entry of overlappingEntries) {
+    if (manifestUrlSlug && entry.repoSlug && manifestUrlSlug === entry.repoSlug) {
+      return entry;
+    }
+    const idLower = entry.id.toLowerCase();
+    const repoLower = entry.repoName.toLowerCase();
+    if (
+      folderLower === idLower
+      || folderLower === repoLower
+      || folderNorm === normalizeIdentifierKey(entry.id)
+      || folderNorm === normalizeIdentifierKey(entry.repoName)
+    ) {
+      return entry;
+    }
+    for (const alias of entry.aliases) {
+      const aliasLower = alias.toLowerCase();
+      if (folderLower === aliasLower) return entry;
+    }
+    if (displayLower) {
+      if (displayLower === idLower || displayLower === repoLower || displayLower === entry.name.toLowerCase()) {
+        return entry;
+      }
+      if (repoLower.length >= 4 && matchesAsciiToken(displayLower, repoLower)) {
+        return entry;
+      }
+      for (const alias of entry.aliases) {
+        const aliasTrim = alias.trim();
+        if (!aliasTrim) continue;
+        if (hasCjkChars(aliasTrim)) {
+          if (aliasTrim.length >= 2 && displayName.includes(aliasTrim)) return entry;
+        } else if (aliasTrim.length >= 4 && matchesAsciiToken(displayLower, aliasTrim)) {
+          return entry;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function isExtensionInternallyDisabled(extSettings, folderName, entry) {
+  if (!isRecord(extSettings)) return false;
+  const candidateKeys = new Set([
+    normalizeIdentifierKey(folderName),
+    normalizeIdentifierKey(entry.id),
+    normalizeIdentifierKey(entry.repoName),
+  ]);
+  for (const alias of entry.aliases) {
+    if (!hasCjkChars(alias) && alias.trim().length >= 3) {
+      candidateKeys.add(normalizeIdentifierKey(alias));
+    }
+  }
+  for (const [k, v] of Object.entries(extSettings)) {
+    if (!isRecord(v)) continue;
+    if (!candidateKeys.has(normalizeIdentifierKey(k))) continue;
+    if (v.enabled === false || v.is_enabled === false) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function collectEnabledTavernHelperScripts(nodes, out, depth = 0, parentEnabled = true) {
+  if (!Array.isArray(nodes) || depth > 16) return;
+  for (const item of nodes) {
+    if (!isRecord(item)) continue;
+    if (item.type === "folder") {
+      const folderSelfEnabled = item.disabled === true
+        ? false
+        : (item.enabled !== undefined ? item.enabled !== false : true);
+      const nextParentEnabled = parentEnabled && folderSelfEnabled;
+      collectEnabledTavernHelperScripts(item.scripts, out, depth + 1, nextParentEnabled);
+      collectEnabledTavernHelperScripts(item.value, out, depth + 1, nextParentEnabled);
+      continue;
+    }
+    let scriptObj = null;
+    let wrapperDisabled = false;
+    if (item.type === "script" && isRecord(item.value)) {
+      scriptObj = item.value;
+      wrapperDisabled = item.disabled === true || item.enabled === false;
+    } else if (item.type === "script" || "content" in item || "enabled" in item || "script" in item) {
+      scriptObj = item;
+    }
+    if (!scriptObj) continue;
+    const selfEnabled = !wrapperDisabled
+      && (scriptObj.disabled === true ? false : (scriptObj.enabled !== undefined ? scriptObj.enabled !== false : true));
+    if (!parentEnabled || !selfEnabled) continue;
+    const name = typeof scriptObj.name === "string"
+      ? scriptObj.name.trim()
+      : (typeof scriptObj.title === "string" ? scriptObj.title.trim() : "");
+    const content = typeof scriptObj.content === "string"
+      ? scriptObj.content
+      : (typeof scriptObj.script === "string" ? scriptObj.script : "");
+    out.push({ name, content });
+  }
+}
+
+function extractEnabledCharacterHelperScriptsFromCard(card) {
+  if (!isRecord(card)) return [];
+  const cardData = isRecord(card.data) ? card.data : card;
+  const exts = isRecord(cardData.extensions)
+    ? cardData.extensions
+    : (isRecord(card.extensions) ? card.extensions : null);
+  if (!exts) return [];
+  const out = [];
+  if (Object.prototype.hasOwnProperty.call(exts, "tavern_helper")) {
+    const helper = exts.tavern_helper;
+    if (isRecord(helper)) {
+      collectEnabledTavernHelperScripts(helper.scripts, out);
+    } else if (Array.isArray(helper)) {
+      for (const entry of helper) {
+        if (Array.isArray(entry) && entry.length >= 2 && entry[0] === "scripts") {
+          collectEnabledTavernHelperScripts(entry[1], out);
+        }
+      }
+    }
+  }
+  if (out.length === 0 && Array.isArray(exts.TavernHelper_scripts)) {
+    collectEnabledTavernHelperScripts(exts.TavernHelper_scripts, out);
+  }
+  return out;
+}
+
+function decodePngTextChunkSimple(type, data) {
+  const nullIdx = data.indexOf(0);
+  if (nullIdx <= 0 || nullIdx > 80) return null;
+  const keyword = data.subarray(0, nullIdx).toString("latin1");
+  if (type === "tEXt") {
+    return { keyword, value: data.subarray(nullIdx + 1).toString("latin1") };
+  }
+  if (type === "zTXt") {
+    if (nullIdx + 2 >= data.length || data[nullIdx + 1] !== 0) return null;
+    const inflated = zlib.inflateSync(data.subarray(nullIdx + 2), { maxOutputLength: MAX_PNG_METADATA_BYTES });
+    return { keyword, value: inflated.toString("utf8") };
+  }
+  if (type === "iTXt") {
+    if (nullIdx + 3 > data.length) return null;
+    const compressionFlag = data[nullIdx + 1];
+    const compressionMethod = data[nullIdx + 2];
+    const langEnd = data.indexOf(0, nullIdx + 3);
+    if (langEnd < 0) return null;
+    const translatedEnd = data.indexOf(0, langEnd + 1);
+    if (translatedEnd < 0) return null;
+    const textSlice = data.subarray(translatedEnd + 1);
+    if (compressionFlag === 1) {
+      if (compressionMethod !== 0) return null;
+      const inflated = zlib.inflateSync(textSlice, { maxOutputLength: MAX_PNG_METADATA_BYTES });
+      return { keyword, value: inflated.toString("utf8") };
+    }
+    return { keyword, value: textSlice.toString("utf8") };
+  }
+  return null;
+}
+
+function readCharacterCardHelperScriptsCachedSync(userRoot, characterId) {
+  const raw = String(characterId ?? "").trim();
+  if (!raw || raw === "." || raw === ".." || raw.includes("..") || /[/\\\0\r\n]/.test(raw)) {
+    return [];
+  }
+  const charsDir = path.join(userRoot, "characters");
+  let realCharsDir;
+  try {
+    const st = fs.lstatSync(charsDir);
+    if (st.isSymbolicLink() || !st.isDirectory()) return [];
+    realCharsDir = fs.realpathSync(charsDir);
+  } catch {
+    return [];
+  }
+
+  const base = raw.replace(/\.(?:png|webp|jpe?g|gif|json)$/i, "");
+  const candidates = Array.from(new Set([raw, `${base}.png`, `${base}.json`]));
+  for (const name of candidates) {
+    if (!name || name.includes("..") || /[/\\\0]/.test(name)) continue;
+    const candidate = path.resolve(realCharsDir, name);
+    if (!candidate.startsWith(realCharsDir + path.sep)) continue;
+    try {
+      const st = fs.lstatSync(candidate);
+      if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_PNG_CARD_BYTES) continue;
+      const cacheKey = `${candidate}`;
+      const cached = cardScriptCache.get(cacheKey);
+      if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+        return cached.scripts;
+      }
+      let parsedCard = null;
+      if (name.toLowerCase().endsWith(".json")) {
+        const parsed = JSON.parse(fs.readFileSync(candidate, "utf8"));
+        if (isRecord(parsed)) parsedCard = parsed;
+      } else {
+        const buf = fs.readFileSync(candidate);
+        if (buf.length >= 24 && buf.subarray(0, 8).equals(PNG_SIGNATURE)) {
+          let ccv3Raw = null;
+          let charaRaw = null;
+          let offset = 8;
+          while (offset + 12 <= buf.length) {
+            const length = buf.readUInt32BE(offset);
+            const type = buf.subarray(offset + 4, offset + 8).toString("latin1");
+            const dataStart = offset + 8;
+            const dataEnd = dataStart + length;
+            if (dataEnd + 4 > buf.length) break;
+            if (type === "tEXt" || type === "zTXt" || type === "iTXt") {
+              try {
+                const decoded = decodePngTextChunkSimple(type, buf.subarray(dataStart, dataEnd));
+                if (decoded && decoded.value.length <= MAX_PNG_METADATA_BYTES) {
+                  const kw = decoded.keyword.toLowerCase();
+                  if (kw === "ccv3") ccv3Raw = decoded.value;
+                  else if (kw === "chara" && !charaRaw) charaRaw = decoded.value;
+                }
+              } catch {
+                // ignore malformed chunk
+              }
+            }
+            offset = dataEnd + 4;
+            if (type === "IEND") break;
+          }
+          for (const rawChunk of [ccv3Raw, charaRaw]) {
+            if (!rawChunk) continue;
+            try {
+              const trimmed = rawChunk.trim();
+              const jsonText = trimmed.startsWith("{")
+                ? trimmed
+                : Buffer.from(trimmed, "base64").toString("utf8");
+              const parsed = JSON.parse(jsonText);
+              if (isRecord(parsed)) {
+                parsedCard = parsed;
+                break;
+              }
+            } catch {
+              // try next chunk
+            }
+          }
+        }
+      }
+      const scripts = parsedCard ? extractEnabledCharacterHelperScriptsFromCard(parsedCard) : [];
+      if (cardScriptCache.size >= MAX_CARD_SCRIPT_CACHE_ENTRIES && !cardScriptCache.has(cacheKey)) {
+        const oldest = cardScriptCache.keys().next().value;
+        if (oldest !== undefined) cardScriptCache.delete(oldest);
+      }
+      cardScriptCache.set(cacheKey, { mtimeMs: st.mtimeMs, size: st.size, scripts });
+      return scripts;
+    } catch {
+      continue;
+    }
+  }
+  return [];
+}
+
+function matchScriptToOverlappingCatalog(script, overlappingEntries) {
+  const name = String(script?.name || "").trim();
+  const nameLower = name.toLowerCase();
+  const content = String(script?.content || "");
+  const contentLower = content.toLowerCase();
+
+  for (const entry of overlappingEntries) {
+    if (entry.scriptBundleUrl && contentLower.includes(entry.scriptBundleUrl.toLowerCase())) {
+      return entry;
+    }
+    if (entry.repoSlug && (contentLower.includes(entry.repoSlug) || nameLower.includes(entry.repoSlug))) {
+      return entry;
+    }
+    if (nameLower) {
+      if (
+        matchesAsciiToken(nameLower, entry.id)
+        || matchesAsciiToken(nameLower, entry.repoName)
+        || nameLower.includes(entry.name.toLowerCase())
+      ) {
+        return entry;
+      }
+      for (const alias of entry.aliases) {
+        const aliasTrim = alias.trim();
+        if (!aliasTrim) continue;
+        if (hasCjkChars(aliasTrim)) {
+          if (aliasTrim.length >= 2 && name.includes(aliasTrim)) return entry;
+        } else if (aliasTrim.length >= 3 && matchesAsciiToken(nameLower, aliasTrim)) {
+          return entry;
+        }
+      }
+    }
+    if (contentLower) {
+      if (
+        (entry.repoName.length >= 7 || entry.repoName.includes("-"))
+        && matchesAsciiToken(contentLower, entry.repoName)
+      ) {
+        return entry;
+      }
+      for (const alias of entry.aliases) {
+        const aliasTrim = alias.trim();
+        if (!aliasTrim) continue;
+        if (hasCjkChars(aliasTrim)) {
+          if (aliasTrim.length >= 4 && content.includes(aliasTrim)) return entry;
+        } else if ((aliasTrim.length >= 7 || aliasTrim.includes("-")) && matchesAsciiToken(contentLower, aliasTrim)) {
+          return entry;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function buildMemoryConflictDetail(sources, { autoYielded = false, explicitTakeover = false } = {}) {
+  if (!Array.isArray(sources) || sources.length === 0) return null;
+  const names = Array.from(new Set(sources.map((s) => s.name).filter(Boolean)));
+  const label = names.join("、");
+  if (autoYielded) {
+    return `检测到在役记忆插件/脚本「${label}」，诺拉剧情账本已自动避让暂停（0 裁剪、0 后台总结）；如需对当前角色使用诺拉账本，可勾选「对当前这张卡生效」手动接管。`;
+  }
+  if (explicitTakeover) {
+    return `检测到在役记忆插件/脚本「${label}」同时开启，当前角色已手动开启诺拉剧情账本接管；双开可能导致重复总结与额外 token 消耗，请注意按需取舍。`;
+  }
+  return `检测到在役记忆插件/脚本「${label}」处于开启状态。`;
+}
+
+export function detectActiveMemoryConflict(
+  dataRoot,
+  { characterId = null, hermesHome = null, projectRoot = null } = {},
+) {
+  const settings = readUserSettingsSync(dataRoot);
+  const nativeSummarize = detectNativeSummarizeConflictFromSettingsObj(settings);
+  const sources = [];
+  const seen = new Set();
+  const addSource = (src) => {
+    const dedupKey = `${src.plane}::${src.id}`;
+    if (seen.has(dedupKey)) return;
+    seen.add(dedupKey);
+    sources.push(src);
+  };
+
+  // Plane 1: Built-in ST Summarize
+  if (nativeSummarize.conflict) {
+    addSource({
+      plane: "native_summarize",
+      id: "native_summarize",
+      name: "原版内置总结（Summarize）",
+    });
+  }
+
+  const extSettings = isRecord(settings?.extension_settings) ? settings.extension_settings : {};
+  const disabledRaw = Array.isArray(extSettings.disabledExtensions) ? extSettings.disabledExtensions : [];
+  const disabledSetLower = new Set(
+    disabledRaw.filter((x) => typeof x === "string" && x.trim()).map((x) => x.trim().toLowerCase()),
+  );
+
+  const overlappingEntries = loadOverlappingCatalogPluginsSync({ hermesHome, projectRoot });
+
+  if (dataRoot && overlappingEntries.length > 0) {
+    const userRoot = path.join(path.resolve(dataRoot), "default-user");
+    const extensionsRoot = path.join(userRoot, "extensions");
+
+    // Plane 2: Installed & enabled ST extensions under default-user/extensions/ (and fallback third-party/)
+    const scanExtDir = (baseDir) => {
+      if (!isSafeRegularDirSync(baseDir)) return;
+      let entries;
+      try {
+        entries = fs.readdirSync(baseDir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const ent of entries) {
+        if (!ent.name || ent.name.startsWith(".") || ent.isSymbolicLink()) continue;
+        const folderPath = path.join(baseDir, ent.name);
+        try {
+          const st = fs.lstatSync(folderPath);
+          if (st.isSymbolicLink() || !st.isDirectory()) continue;
+        } catch {
+          continue;
+        }
+        if (ent.name === "third-party" && baseDir === extensionsRoot) {
+          scanExtDir(folderPath);
+          continue;
+        }
+        if (BASELINE_EXTENSION_FOLDER_SET.has(ent.name.toLowerCase())) continue;
+        if (isDisabledInSt(disabledSetLower, ent.name)) continue;
+
+        const manifestPath = path.join(folderPath, "manifest.json");
+        let manifestObj = null;
+        try {
+          const mst = fs.lstatSync(manifestPath);
+          if (mst.isSymbolicLink() || !mst.isFile()) continue;
+          const parsed = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+          if (!isRecord(parsed)) continue;
+          manifestObj = parsed;
+        } catch {
+          continue;
+        }
+
+        const matched = matchInstalledExtensionToCatalog(ent.name, manifestObj, overlappingEntries);
+        if (!matched) continue;
+        if (isExtensionInternallyDisabled(extSettings, ent.name, matched)) continue;
+
+        addSource({
+          plane: "st_extension",
+          id: matched.id,
+          name: matched.name,
+          folder: ent.name,
+        });
+      }
+    };
+    scanExtDir(extensionsRoot);
+
+    // Plane 3: Active TavernHelper global scripts & allowlisted character scripts (when JS-Slash-Runner is enabled)
+    if (!isDisabledInSt(disabledSetLower, "JS-Slash-Runner")) {
+      const th = isRecord(extSettings.tavern_helper) ? extSettings.tavern_helper : null;
+      const thScript = isRecord(th?.script) ? th.script : null;
+      const thEnabled = isRecord(thScript?.enabled) ? thScript.enabled : {};
+
+      if (thEnabled.global !== false) {
+        const globalNodes = Array.isArray(thScript?.scripts)
+          ? thScript.scripts
+          : (Array.isArray(th?.scripts) ? th.scripts : []);
+        const enabledGlobalScripts = [];
+        collectEnabledTavernHelperScripts(globalNodes, enabledGlobalScripts);
+        for (const script of enabledGlobalScripts) {
+          const matched = matchScriptToOverlappingCatalog(script, overlappingEntries);
+          if (matched) {
+            addSource({
+              plane: "tavern_helper_global_script",
+              id: matched.id,
+              name: matched.name,
+              ...(script.name ? { scriptName: script.name } : {}),
+            });
+          }
+        }
+      }
+
+      if (characterId && Array.isArray(thEnabled.characters) && thEnabled.characters.length > 0) {
+        const rawChar = String(characterId).trim();
+        const charStem = rawChar.replace(/\.(?:png|webp|jpe?g|gif)$/i, "");
+        const allowSet = new Set(
+          thEnabled.characters.filter((c) => typeof c === "string" && c.trim()).map((c) => c.trim()),
+        );
+        const isCharAllowlisted = allowSet.has(rawChar)
+          || (charStem && (allowSet.has(charStem) || allowSet.has(`${charStem}.png`)));
+        if (isCharAllowlisted) {
+          const charScripts = readCharacterCardHelperScriptsCachedSync(userRoot, rawChar);
+          for (const script of charScripts) {
+            const matched = matchScriptToOverlappingCatalog(script, overlappingEntries);
+            if (matched) {
+              addSource({
+                plane: "tavern_helper_character_script",
+                id: matched.id,
+                name: matched.name,
+                ...(script.name ? { scriptName: script.name } : {}),
+              });
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    conflict: sources.length > 0,
+    sources,
+    detail: buildMemoryConflictDetail(sources),
+    nativeSummarizeConflict: nativeSummarize.conflict,
+    nativeSummarizeConflictDetail: nativeSummarize.detail,
+  };
 }
 
 export function createStoryLedgerEngine({
@@ -261,6 +991,8 @@ export function createStoryLedgerEngine({
   getActiveGenerationCount = () => 0,
   llmTimeoutMs = undefined,
   retryBaseDelayMs = undefined,
+  hermesHome = null,
+  projectRoot = null,
 } = {}) {
   const store = createLedgerStore({ stateRoot });
   // Global single-concurrency worker queue (maxGlobalConcurrency = 1, LIFO latest-active priority)
@@ -272,6 +1004,34 @@ export function createStoryLedgerEngine({
   let queueResumeTimer = null;
   let lastForegroundEndMs = 0;
   let closed = false;
+
+  function evaluateEffectiveLedgerState(config, characterId) {
+    const explicitOverride = store.getCharacterOverride(config, characterId);
+    const detected = detectActiveMemoryConflict(dataRoot, { characterId, hermesHome, projectRoot });
+    // Exact 4-branch state machine:
+    // 1. !config.enabled || explicitOverride === false -> disabled (autoYielded = false)
+    // 2. config.enabled && explicitOverride === null && detected.conflict -> auto_yielded (autoYielded = true)
+    // 3. config.enabled && explicitOverride === true -> enabled (autoYielded = false, keep conflict info)
+    // 4. config.enabled && !detected.conflict -> enabled (autoYielded = false)
+    const disabledByConfig = !config.enabled || explicitOverride === false;
+    const autoYielded = !disabledByConfig && explicitOverride === null && detected.conflict;
+    const enabled = !disabledByConfig && !autoYielded;
+    const explicitTakeover = !disabledByConfig && explicitOverride === true && detected.conflict;
+    const memoryConflict = {
+      conflict: detected.conflict,
+      autoYielded,
+      sources: detected.sources,
+      detail: buildMemoryConflictDetail(detected.sources, { autoYielded, explicitTakeover }),
+    };
+    return {
+      enabled,
+      autoYielded,
+      explicitOverride,
+      memoryConflict,
+      nativeSummarizeConflict: detected.nativeSummarizeConflict,
+      nativeSummarizeConflictDetail: detected.nativeSummarizeConflictDetail,
+    };
+  }
 
   function lockKeyFor(characterId, chatId) {
     return `${normalizeCharacterKey(characterId)}::${normalizeChatKey(chatId)}`;
@@ -402,6 +1162,7 @@ export function createStoryLedgerEngine({
 
   function computeLedgerPhase({
     enabled,
+    autoYielded = false,
     inFlight,
     queued,
     moderationPaused,
@@ -412,6 +1173,7 @@ export function createStoryLedgerEngine({
     hasSummaries,
     historyFloorOffset,
   }) {
+    if (autoYielded) return "auto_yielded";
     if (!enabled) return "disabled";
     if (inFlight) return "in_flight";
     if (queued) return "queued";
@@ -627,7 +1389,23 @@ export function createStoryLedgerEngine({
 
   function getContext({ characterId, chatId, chat = null, floorDigests = null, floorRoles = null, readOnly = false }) {
     const config = store.readConfig();
-    if (!store.isCharacterEnabled(config, characterId)) {
+    const effective = evaluateEffectiveLedgerState(config, characterId);
+    if (effective.autoYielded) {
+      return {
+        ok: true,
+        apply: false,
+        enabled: false,
+        autoYielded: true,
+        reason: "auto_yielded",
+        memoryConflict: effective.memoryConflict,
+        coveredEndFloor: 0,
+        trimBeforeFloor: 0,
+        keepRecentTurns: config.keepRecentTurns,
+        promptBlock: "",
+        prompt: "",
+      };
+    }
+    if (!effective.enabled) {
       return {
         apply: false,
         reason: "disabled",
@@ -743,7 +1521,20 @@ export function createStoryLedgerEngine({
         }
 
         const config = store.readConfig();
-        if (!store.isCharacterEnabled(config, characterId)) {
+        const effective = evaluateEffectiveLedgerState(config, characterId);
+        if (effective.autoYielded) {
+          return {
+            ok: true,
+            skipped: true,
+            action: "auto_yielded",
+            reason: "auto_yielded",
+            autoYielded: true,
+            memoryConflict: effective.memoryConflict,
+            compressedChunks: 0,
+            mergedL2Count: 0,
+          };
+        }
+        if (!effective.enabled) {
           return { ok: true, skipped: true, reason: "disabled", compressedChunks: 0, mergedL2Count: 0 };
         }
 
@@ -1429,7 +2220,20 @@ export function createStoryLedgerEngine({
     }
 
     const config = store.readConfig();
-    if (!store.isCharacterEnabled(config, characterId)) {
+    const effective = evaluateEffectiveLedgerState(config, characterId);
+    if (effective.autoYielded) {
+      return Promise.resolve({
+        ok: true,
+        skipped: true,
+        action: "auto_yielded",
+        reason: "auto_yielded",
+        autoYielded: true,
+        memoryConflict: effective.memoryConflict,
+        compressedChunks: 0,
+        mergedL2Count: 0,
+      });
+    }
+    if (!effective.enabled) {
       return Promise.resolve({ ok: true, skipped: true, reason: "disabled", compressedChunks: 0, mergedL2Count: 0 });
     }
 
@@ -1622,7 +2426,16 @@ export function createStoryLedgerEngine({
     }
 
     const config = store.readConfig();
-    if (!store.isCharacterEnabled(config, characterId)) {
+    const effective = evaluateEffectiveLedgerState(config, characterId);
+    if (effective.autoYielded) {
+      return {
+        ok: true,
+        action: "auto_yielded",
+        autoYielded: true,
+        memoryConflict: effective.memoryConflict,
+      };
+    }
+    if (!effective.enabled) {
       return { ok: true, action: "disabled" };
     }
 
@@ -1638,7 +2451,17 @@ export function createStoryLedgerEngine({
   function catchup({ characterId, chatId, chat = null, deferIfCooldown = true }) {
     if (closed) return { ok: false, action: "closed" };
     const config = store.readConfig();
-    if (!store.isCharacterEnabled(config, characterId)) {
+    const effective = evaluateEffectiveLedgerState(config, characterId);
+    if (effective.autoYielded) {
+      return {
+        ok: true,
+        action: "auto_yielded",
+        autoYielded: true,
+        memoryConflict: effective.memoryConflict,
+        message: effective.memoryConflict.detail,
+      };
+    }
+    if (!effective.enabled) {
       return { ok: true, action: "disabled" };
     }
 
@@ -1798,6 +2621,17 @@ export function createStoryLedgerEngine({
 
   function rebuild({ characterId, chatId, chat = null }) {
     if (closed) return { ok: false, action: "closed" };
+    const config = store.readConfig();
+    const effective = evaluateEffectiveLedgerState(config, characterId);
+    if (effective.autoYielded) {
+      return {
+        ok: true,
+        action: "auto_yielded",
+        autoYielded: true,
+        memoryConflict: effective.memoryConflict,
+        message: effective.memoryConflict.detail,
+      };
+    }
     const key = lockKeyFor(characterId, chatId);
     const myEpoch = bumpEpoch(key);
     removeQueuedKey(key, { ok: true, aborted: true, compressedChunks: 0, mergedL2Count: 0 });
@@ -1825,13 +2659,14 @@ export function createStoryLedgerEngine({
 
   function getState({ characterId = null, chatId = null } = {}) {
     const config = store.getPublicConfig();
-    const nativeSummarize = detectNativeSummarizeConflict(dataRoot);
+    const effective = evaluateEffectiveLedgerState(config, characterId);
     let chatState = null;
     if (characterId && chatId) {
       chatState = store.readChatLedger(characterId, chatId);
     }
 
-    const enabled = store.isCharacterEnabled(config, characterId);
+    const enabled = effective.enabled;
+    const autoYielded = effective.autoYielded;
     const targetKey = characterId && chatId ? lockKeyFor(characterId, chatId) : null;
     const inFlight = targetKey ? Boolean(activeWorker && activeWorker.key === targetKey) : Boolean(activeWorker);
     const queued = targetKey ? isKeyQueued(targetKey) : pendingQueue.length > 0;
@@ -1857,6 +2692,7 @@ export function createStoryLedgerEngine({
 
     const phase = computeLedgerPhase({
       enabled,
+      autoYielded,
       inFlight,
       queued,
       moderationPaused,
@@ -1875,6 +2711,7 @@ export function createStoryLedgerEngine({
         characterId: chatState.characterId,
         chatId: chatState.chatId,
         phase,
+        autoYielded,
         coveredEndFloor: chatState.coveredEndFloor || 0,
         historyFloorOffset: metrics.historyFloorOffset,
         totalFloors: metrics.totalFloors,
@@ -1901,6 +2738,8 @@ export function createStoryLedgerEngine({
     }
     return {
       ok: true,
+      enabled,
+      autoYielded,
       config,
       inFlight,
       queued,
@@ -1910,8 +2749,9 @@ export function createStoryLedgerEngine({
       minTriggerTurns: metrics.minTriggerTurns,
       pendingCatchupChunks: metrics.pendingCatchupChunks,
       historyFloorOffset: metrics.historyFloorOffset,
-      nativeSummarizeConflict: nativeSummarize.conflict,
-      nativeSummarizeConflictDetail: nativeSummarize.detail,
+      memoryConflict: effective.memoryConflict,
+      nativeSummarizeConflict: effective.nativeSummarizeConflict,
+      nativeSummarizeConflictDetail: effective.nativeSummarizeConflictDetail,
       chatState: normalizedChatState,
     };
   }

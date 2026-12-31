@@ -1278,3 +1278,274 @@ test('Hardening 3: st-mcp ledger-plane streams chat.jsonl line-by-line and ignor
   assert.equal(snapSummary.l1Count, 0);
   assert.equal(snapSummary.sceneBrief, '');
 });
+
+test('US-002 st.ledger.read, st.ledger.manage, and st.play.snapshot detect 3-plane active overlapping memory plugins, auto_yield, and honor per-card takeover', async (t) => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'st-mcp-ledger-auto-yield-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+
+  const characters = [
+    {
+      avatar: 'Linlang.png',
+      name: '琳琅',
+      description: '旧宗门剑修',
+      first_mes: '月色洒在青石阶上，她回头望向你。',
+      data: {
+        name: '琳琅',
+        first_mes: '月色洒在青石阶上，她回头望向你。',
+        extensions: { world: 'DirtyAcuLore' },
+        character_book: {
+          entries: [{ uid: 0, comment: 'TavernDB-ACU-残留条目', content: '静态世界书残留，绝不误避让' }],
+        },
+      },
+    },
+    {
+      avatar: 'Sibling.png',
+      name: '师妹',
+      description: '同门师妹',
+      first_mes: '晨光微亮。',
+      data: { name: '师妹', first_mes: '晨光微亮。', extensions: {} },
+    },
+  ];
+  let liveSettings = {
+    main_api: 'openai',
+    oai_settings: { chat_completion_source: 'custom', custom_url: 'https://api.example.com/v1', custom_model: 'fast-model' },
+    extension_settings: {
+      disabledExtensions: [],
+      tavern_helper: {
+        script: {
+          enabled: { global: true, characters: ['Linlang.png'] },
+          scripts: [
+            {
+              type: 'script',
+              id: 'mvu-global',
+              name: 'MVU 变量框架',
+              enabled: true,
+              content: "import 'https://testingcf.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate@beta/artifact/bundle.js';",
+            },
+          ],
+        },
+      },
+    },
+  };
+  const chatLines = [
+    { user_name: '主角', character_name: '琳琅', chat_metadata: {} },
+    { name: '琳琅', is_user: false, mes: '序章开场' },
+    { name: '主角', is_user: true, mes: '第1轮提问' },
+    { name: '琳琅', is_user: false, mes: '第1轮回应' },
+  ];
+
+  const fx = await seedFixture(root, { settings: liveSettings, characters, chatLines });
+  // Install MagVarUpdate (compatible variable engine) -> must NOT trigger auto_yielded
+  await fs.mkdir(path.join(fx.userDataRoot, 'extensions', 'MagVarUpdate'), { recursive: true });
+  await fs.writeFile(
+    path.join(fx.userDataRoot, 'extensions', 'MagVarUpdate', 'manifest.json'),
+    JSON.stringify({ display_name: 'MagVarUpdate', version: '1.0.0' }),
+  );
+
+  const stub = makeStubStServer(liveSettings, characters);
+  // Replace /api/settings/get handler dynamically by writing settings through stub
+  await new Promise((r) => stub.server.listen(0, '127.0.0.1', r));
+  t.after(() => stub.server.close());
+  const port = stub.server.address().port;
+  await fs.writeFile(fx.configPath, `port: ${port}\ndataRoot: ${JSON.stringify(fx.dataRoot)}\nlisten: false\n`);
+
+  const client = new Client({ name: 'ledger-auto-yield-test', version: '1.0.0' });
+  await client.connect(new StdioClientTransport({
+    command: process.execPath,
+    args: [path.join(mcpRoot, 'dist', 'server.js')],
+    env: {
+      PATH: process.env.PATH || '',
+      ST_MCP_MODE: 'operator',
+      ST_MCP_STATE_ROOT: root,
+      ST_MCP_ST_ROOT: fx.stRoot,
+      ST_MCP_NATIVE_DATA_ROOT: fx.dataRoot,
+      ST_MCP_USER_DATA_ROOT: fx.userDataRoot,
+      ST_MCP_CONFIG_PATH: fx.configPath,
+      ST_MCP_BASE_URL: `http://127.0.0.1:${port}`,
+      ST_MCP_LOG_DIRS: fx.logsDir,
+    },
+    stderr: 'pipe',
+  }));
+  t.after(() => client.close().catch(() => {}));
+
+  const call = async (name, args = {}) => {
+    const res = await client.callTool({ name, arguments: args });
+    return { isError: res.isError === true, data: JSON.parse(res.content[0].text), rawText: res.content[0].text };
+  };
+
+  // 1. Clean + MagVarUpdate + static TavernDB-ACU-* worldbook residue -> NOT auto_yielded
+  const readClean = await call('st.ledger.read', { characterAvatar: 'Linlang.png' });
+  assert.equal(readClean.isError, false, JSON.stringify(readClean.data));
+  assert.equal(readClean.data.autoYielded, false);
+  assert.equal(readClean.data.phase, 'short_chat');
+  assert.equal(readClean.data.memoryConflict.conflict, false);
+
+  const snapClean = await call('st.play.snapshot', { avatar: 'Linlang.png' });
+  assert.equal(snapClean.isError, false);
+  assert.equal(snapClean.data.ledgerSummary.autoYielded, false);
+  assert.equal(snapClean.data.ledgerSummary.memoryConflict.conflict, false);
+
+  // 2. Install enabled overlapping memory extension (fish-memory) -> auto_yielded in read, snapshot, catchup, rebuild
+  await fs.mkdir(path.join(fx.userDataRoot, 'extensions', 'fish-memory'), { recursive: true });
+  await fs.writeFile(
+    path.join(fx.userDataRoot, 'extensions', 'fish-memory', 'manifest.json'),
+    JSON.stringify({ display_name: '鱼忆', version: '1.0.0' }),
+  );
+
+  const readYield = await call('st.ledger.read', { characterAvatar: 'Linlang.png' });
+  assert.equal(readYield.isError, false);
+  assert.equal(readYield.data.phase, 'auto_yielded');
+  assert.equal(readYield.data.autoYielded, true);
+  assert.equal(readYield.data.enabled, false);
+  assert.equal(readYield.data.memoryConflict.conflict, true);
+  assert.equal(readYield.data.memoryConflict.autoYielded, true);
+  assert.ok(readYield.data.memoryConflict.sources.some((s) => s.plane === 'st_extension' && s.id === 'fish-memory'));
+
+  const snapYield = await call('st.play.snapshot', { avatar: 'Linlang.png' });
+  assert.equal(snapYield.isError, false);
+  assert.equal(snapYield.data.ledgerSummary.phase, 'auto_yielded');
+  assert.equal(snapYield.data.ledgerSummary.autoYielded, true);
+  assert.equal(snapYield.data.ledgerSummary.memoryConflict.conflict, true);
+
+  const catchupYield = await call('st.ledger.manage', { action: 'catchup', characterAvatar: 'Linlang.png' });
+  assert.equal(catchupYield.isError, false);
+  assert.equal(catchupYield.data.autoYielded, true);
+  assert.equal(catchupYield.data.edgeAction, 'auto_yielded');
+
+  const rebuildYield = await call('st.ledger.manage', { action: 'rebuild', characterAvatar: 'Linlang.png' });
+  assert.equal(rebuildYield.isError, false);
+  assert.equal(rebuildYield.data.autoYielded, true);
+  assert.equal(rebuildYield.data.edgeAction, 'auto_yielded');
+
+  // 3. Per-card takeover via st.ledger.manage(set_enabled, characterAvatar, enabled: true)
+  const takeover = await call('st.ledger.manage', { action: 'set_enabled', characterAvatar: 'Linlang.png', enabled: true });
+  assert.equal(takeover.isError, false);
+
+  const readTakeover = await call('st.ledger.read', { characterAvatar: 'Linlang.png' });
+  assert.equal(readTakeover.isError, false);
+  assert.equal(readTakeover.data.autoYielded, false);
+  assert.equal(readTakeover.data.enabled, true);
+  assert.equal(readTakeover.data.phase, 'short_chat');
+  assert.equal(readTakeover.data.memoryConflict.conflict, true);
+  assert.equal(readTakeover.data.memoryConflict.autoYielded, false);
+
+  // Sibling card without explicit override remains auto_yielded
+  const readSibling = await call('st.ledger.read', { characterAvatar: 'Sibling.png' });
+  assert.equal(readSibling.isError, false);
+  assert.equal(readSibling.data.phase, 'auto_yielded');
+  assert.equal(readSibling.data.autoYielded, true);
+
+  // 4. Remove fish-memory -> Sibling card automatically recovers to default enabled
+  await fs.rm(path.join(fx.userDataRoot, 'extensions', 'fish-memory'), { recursive: true, force: true });
+  const readRecovered = await call('st.ledger.read', { characterAvatar: 'Sibling.png' });
+  assert.equal(readRecovered.isError, false);
+  assert.equal(readRecovered.data.autoYielded, false);
+  assert.equal(readRecovered.data.phase, 'short_chat');
+  assert.equal(readRecovered.data.memoryConflict.conflict, false);
+});
+
+test('US-002 detectActiveMemoryConflict covers extension_settings internal disabled flag and Plane 3 global/character TavernHelper memory scripts', async (t) => {
+  const ledgerPlane = await import(path.join(mcpRoot, 'dist', 'st', 'ledger-plane.js'));
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'st-mcp-mem-conflict-planes-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+
+  const userDataRoot = path.join(root, 'default-user');
+  await fs.mkdir(path.join(userDataRoot, 'extensions', 'shujuku'), { recursive: true });
+  await fs.writeFile(
+    path.join(userDataRoot, 'extensions', 'shujuku', 'manifest.json'),
+    JSON.stringify({ display_name: '龙血玄黄·数据库', version: '2.0.0' }),
+  );
+
+  // Internal enabled:false / is_enabled:false prevents false auto_yield
+  const internalOff = await ledgerPlane.detectActiveMemoryConflict({
+    userDataRoot,
+    settings: { extension_settings: { disabledExtensions: [], shujuku: { is_enabled: false } } },
+  });
+  assert.equal(internalOff.conflict, false);
+
+  // Global TavernHelper overlapping script (disabled folder ignored; enabled script triggers)
+  const disabledFolderRes = await ledgerPlane.detectActiveMemoryConflict({
+    userDataRoot,
+    settings: {
+      extension_settings: {
+        disabledExtensions: ['third-party/shujuku'],
+        tavern_helper: {
+          script: {
+            enabled: { global: true, characters: [] },
+            scripts: [
+              {
+                type: 'folder',
+                id: 'f1',
+                name: 'disabled',
+                enabled: false,
+                scripts: [{ type: 'script', id: 's1', name: 'TavernDB_ACU', enabled: true, content: '// AlbusKen/shujuku' }],
+              },
+            ],
+          },
+        },
+      },
+    },
+  });
+  assert.equal(disabledFolderRes.conflict, false);
+
+  const activeGlobalScriptRes = await ledgerPlane.detectActiveMemoryConflict({
+    userDataRoot,
+    settings: {
+      extension_settings: {
+        disabledExtensions: ['third-party/shujuku'],
+        tavern_helper: {
+          script: {
+            enabled: { global: true, characters: [] },
+            scripts: [{ type: 'script', id: 's1', name: 'TavernDB_ACU 记忆', enabled: true, content: '// AlbusKen/shujuku' }],
+          },
+        },
+      },
+    },
+  });
+  assert.equal(activeGlobalScriptRes.conflict, true);
+  assert.ok(activeGlobalScriptRes.sources.some((s) => s.plane === 'tavern_helper_global_script' && s.id === 'shujuku'));
+
+  // Disabled JS-Slash-Runner suppresses Plane 3
+  const jsrOffRes = await ledgerPlane.detectActiveMemoryConflict({
+    userDataRoot,
+    settings: {
+      extension_settings: {
+        disabledExtensions: ['third-party/shujuku', 'third-party/JS-Slash-Runner'],
+        tavern_helper: {
+          script: {
+            enabled: { global: true, characters: ['CharA.png'] },
+            scripts: [{ type: 'script', id: 's1', name: 'TavernDB_ACU 记忆', enabled: true, content: '// AlbusKen/shujuku' }],
+          },
+        },
+      },
+    },
+  });
+  assert.equal(jsrOffRes.conflict, false);
+
+  // Allowlisted character card TavernHelper memory script triggers Plane 3
+  const charCard = {
+    avatar: 'CharA.png',
+    data: {
+      extensions: {
+        tavern_helper: {
+          scripts: [{ type: 'script', id: 'ne-char', name: 'NE-Memory 叙事引擎', enabled: true, content: '// Melody-0321/NE-Memory' }],
+        },
+      },
+    },
+  };
+  const charScriptRes = await ledgerPlane.detectActiveMemoryConflict({
+    userDataRoot,
+    settings: {
+      extension_settings: {
+        disabledExtensions: ['third-party/shujuku'],
+        tavern_helper: {
+          script: { enabled: { global: true, characters: ['CharA.png'] }, scripts: [] },
+        },
+      },
+    },
+    characterAvatar: 'CharA.png',
+    characterCard: charCard,
+  });
+  assert.equal(charScriptRes.conflict, true);
+  assert.ok(charScriptRes.sources.some((s) => s.plane === 'tavern_helper_character_script' && s.id === 'ne-memory'));
+});

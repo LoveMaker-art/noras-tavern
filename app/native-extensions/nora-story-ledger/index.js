@@ -896,6 +896,7 @@ export function buildLedgerStatusView(data, target) {
   let phase = typeof data.phase === "string" && data.phase ? data.phase : null;
   if (!phase) {
     if (!globalEnabled || !cardEnabled) phase = "disabled";
+    else if (data.autoYielded === true) phase = "auto_yielded";
     else if (data.inFlight) phase = "in_flight";
     else if (data.queued) phase = "queued";
     else if (cs?.moderationPaused || cs?.modelMeta?.moderationPaused) phase = "paused";
@@ -910,6 +911,18 @@ export function buildLedgerStatusView(data, target) {
     case "disabled":
       statusText = `当前角色「${target.characterName}」已暂停剧情账本，聊天按原生全文发送。`;
       break;
+    case "auto_yielded": {
+      const conflictSources = Array.isArray(data.memoryConflict?.sources)
+        ? data.memoryConflict.sources
+            .map((s) => (s && typeof s.name === "string" ? s.name.trim() : ""))
+            .filter(Boolean)
+        : [];
+      const sourceLabel = conflictSources.length > 0
+        ? conflictSources.join("、")
+        : (data.nativeSummarizeConflict ? "原版内置总结（Summarize）" : "其他在役记忆插件");
+      statusText = `检测到在役记忆插件「${sourceLabel}」，诺拉剧情账本已自动避让暂停（0 裁剪、0 后台总结）。如需让诺拉接管「${target.characterName}」，请勾选上方「对当前这张卡生效」。`;
+      break;
+    }
     case "in_flight":
       statusText = `正在后台静默整理「${target.characterName}」的前文章节（你随时可发消息，会自动让路）…`;
       break;
@@ -948,7 +961,11 @@ export function buildLedgerStatusView(data, target) {
       break;
   }
 
-  const canActCatchup = phase !== "disabled" && phase !== "in_flight" && phase !== "queued" && pendingCatchupChunks > 0;
+  const canActCatchup = phase !== "disabled"
+    && phase !== "auto_yielded"
+    && phase !== "in_flight"
+    && phase !== "queued"
+    && pendingCatchupChunks > 0;
   const showCatchupButton = canActCatchup;
   const catchupButtonText = showCatchupButton ? `立即追平前文（剩余 ${pendingCatchupChunks} 章）` : "";
   const showSkipHistoryButton = canActCatchup && coveredEndFloor === 0 && historyFloorOffset === 0;
@@ -965,10 +982,27 @@ export function buildLedgerStatusView(data, target) {
 
 export function buildLedgerWarningMessages(data) {
   const warnings = [];
-  if (data?.nativeSummarizeConflict) {
-    warnings.push(
-      data.nativeSummarizeConflictDetail || "检测到内置「总结」同时开启，建议只保留一套以免重复消耗。",
-    );
+  const isAutoYielded = data?.autoYielded === true || data?.phase === "auto_yielded";
+  if (!isAutoYielded) {
+    if (data?.memoryConflict && data.memoryConflict.conflict === true) {
+      const conflictSources = Array.isArray(data.memoryConflict.sources)
+        ? data.memoryConflict.sources
+            .map((s) => (s && typeof s.name === "string" ? s.name.trim() : ""))
+            .filter(Boolean)
+        : [];
+      const fallbackMsg = conflictSources.length > 0
+        ? `检测到在役记忆插件「${conflictSources.join("、")}」同时开启，当前角色已手动开启诺拉剧情账本接管；双开可能导致重复总结与额外 token 消耗，请注意按需取舍。`
+        : "检测到其他记忆插件同时开启，双开可能导致重复总结与额外 token 消耗，建议按需只保留一套。";
+      warnings.push(
+        (typeof data.memoryConflict.detail === "string" && data.memoryConflict.detail.trim())
+          ? data.memoryConflict.detail.trim()
+          : fallbackMsg,
+      );
+    } else if (data?.nativeSummarizeConflict) {
+      warnings.push(
+        data.nativeSummarizeConflictDetail || "检测到内置「总结」同时开启，建议只保留一套以免重复消耗。",
+      );
+    }
   }
   const cs = data?.chatState && typeof data.chatState === "object" ? data.chatState : null;
   const meta = cs?.modelMeta && typeof cs.modelMeta === "object" ? cs.modelMeta : null;
@@ -1210,14 +1244,15 @@ export function mountBrowserUi() {
     currentConfig = data.config || {};
     globalCheck.checked = currentConfig.enabled !== false;
 
+    const isAutoYielded = data.autoYielded === true || data.phase === "auto_yielded";
     if (target) {
       cardCheck.disabled = false;
       const overrides = currentConfig.characterOverrides || {};
       const ov = overrides[target.characterId];
-      cardCheck.checked = !(ov && ov.enabled === false);
+      cardCheck.checked = isAutoYielded ? false : !(ov && ov.enabled === false);
     } else {
       cardCheck.disabled = true;
-      cardCheck.checked = true;
+      cardCheck.checked = !isAutoYielded;
     }
 
     const warnings = buildLedgerWarningMessages(data);
