@@ -308,19 +308,37 @@ test('Gate 3: st-mcp registers exact 55 orthogonal tools with <=80 char summarie
 });
 
 // ---------------------------------------------------------------------------
-// Gate 4: Standalone 20-doc nora/st-kb, zero-middleware nora-st-wiki, 4 flat skills & hygiene
+// Gate 4: Standalone dynamic Frontmatter nora/st-kb, zero-middleware dual-tool wiki, 4 flat skills & hygiene
 // ---------------------------------------------------------------------------
-test('Gate 4: standalone 20-doc nora/st-kb, 4 orthogonal flat skills, zero-middleware wiki, and host hygiene disables', () => {
+test('Gate 4: standalone dynamic Frontmatter nora/st-kb, 4 orthogonal flat skills, zero-middleware dual-tool wiki, and host hygiene disables', () => {
   const stKbDir = path.join(ROOT, 'nora/st-kb');
   assert.ok(fs.existsSync(stKbDir), 'nora/st-kb/ must exist at top level');
   const kbFiles = fs.readdirSync(stKbDir).filter(name => name.endsWith('.md')).sort();
-  assert.equal(kbFiles.length, 21, `nora/st-kb/ must have 20 numbered docs + README.md, got ${kbFiles.length}`);
-  assert.ok(kbFiles.includes('README.md'));
-  assert.ok(kbFiles.includes('19-nora-cloud-and-play.md'));
-  assert.ok(kbFiles.includes('20-advanced-preset-and-petals.md'));
+  const coreKbBaseline = [
+    'README.md',
+    '01-ui.md',
+    '08-presets.md',
+    '11-memory.md',
+    '18-extensions.md',
+    '19-nora-cloud-and-play.md',
+    '20-advanced-preset-and-petals.md',
+  ];
+  for (const requiredDoc of coreKbBaseline) {
+    assert.ok(kbFiles.includes(requiredDoc), `nora/st-kb/ must include core baseline doc: ${requiredDoc}`);
+  }
+  const numberedKbFiles = kbFiles.filter(name => name !== 'README.md');
+  assert.ok(numberedKbFiles.length >= 1, 'nora/st-kb/ must contain at least one topic doc');
 
   for (const name of kbFiles) {
     const content = fs.readFileSync(path.join(stKbDir, name), 'utf8');
+    if (name !== 'README.md') {
+      const fmMatch = content.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]+)$/);
+      assert.ok(fmMatch, `nora/st-kb/${name} must start with YAML Frontmatter followed by Markdown body`);
+      const fm = fmMatch[1];
+      for (const field of ['id:', 'title:', 'summary:', 'keywords:']) {
+        assert.ok(fm.includes(field), `nora/st-kb/${name} Frontmatter must declare ${field}`);
+      }
+    }
     for (const forbidden of [
       '已接收（不回显）',
       'confirm: true',
@@ -337,6 +355,7 @@ test('Gate 4: standalone 20-doc nora/st-kb, 4 orthogonal flat skills, zero-middl
   assert.ok(!wikiSrc.includes('tool_execution'), 'nora-st-wiki must not hook tool_execution');
   assert.ok(!wikiSrc.includes('llm_request'), 'nora-st-wiki must not hook llm_request');
   assert.ok(wikiSrc.includes('"doc"') && wikiSrc.includes('"section"'), 'st_wiki_search must expose L2 doc/section params');
+  assert.ok(wikiSrc.includes('"st_kb_catalog"'), 'nora-st-wiki must register st_kb_catalog');
 
   // Verify exact 4 active skills under nora/skills/
   const discoveredSkills = [];
@@ -549,20 +568,101 @@ test('Gate 4: standalone 20-doc nora/st-kb, 4 orthogonal flat skills, zero-middl
 });
 
 // ---------------------------------------------------------------------------
-// Gate 5: Curated CN card radar, deep preflight synergy & discreet community wording (ADR 0029)
+// Gate 5: Dynamic st-kb/catalog Frontmatter & packaging, st_kb_catalog synergy, zero leakage, and ADR 0030
 // ---------------------------------------------------------------------------
-test('Gate 5: zero explicit low-profile community names in customer-facing KB/skills/catalog, catalog packaging, and ADR 0029 docs', () => {
+test('Gate 5: dynamic st-kb/catalog Frontmatter & packaging, st_kb_catalog synergy, zero community/score leakage, and ADR 0030 docs', () => {
   const explicitCommunityRe = /类脑|odysseia|[oοΟ][δΔ][υΥ][σΣ][σΣ][εΕ][ιΙ][αΑ]/i;
 
-  const customerFacingFiles = [
-    ...fs.readdirSync(path.join(ROOT, 'nora/st-kb'))
-      .filter(name => name.endsWith('.md'))
-      .sort()
-      .map(name => `nora/st-kb/${name}`),
-    ...ACTIVE_SKILLS.map(skill => `nora/skills/${skill}/SKILL.md`),
+  // Retired monolithic JSON catalog and st-mcp data/ whitelist exception must be physically removed
+  for (const deletedPath of [
+    'nora-mcp/src/st/curated-catalog.ts',
     'nora-mcp/data/nora-catalog.json',
-  ];
+    'nora-mcp/data',
+    'nora-mcp/tests/st-curated-cn-catalog.test.mjs',
+  ]) {
+    assert.ok(!fs.existsSync(path.join(ROOT, deletedPath)), `Retired curated-catalog path must be deleted: ${deletedPath}`);
+  }
+  assert.throws(
+    () => assertSafeReleasePath('nora-mcp/data/nora-catalog.json'),
+    /Private\/runtime file is forbidden/,
+    'release-source.mjs must enforce strict parts.includes("data") ban without nora-catalog.json exception',
+  );
+  const releaseSourceSrc = readText('tooling/release/release-source.mjs');
+  assert.ok(
+    !releaseSourceSrc.includes('nora-catalog.json'),
+    'tooling/release/release-source.mjs must not keep any nora-catalog.json whitelist exception',
+  );
 
+  // Catalog taxonomy.yaml & dynamic per-kind Markdown Frontmatter validation (zero hardcoded counts)
+  const taxonomyRel = 'nora/st-kb/catalog/taxonomy.yaml';
+  assert.ok(fs.existsSync(path.join(ROOT, taxonomyRel)), `Missing ${taxonomyRel}`);
+  const taxonomyRaw = readText(taxonomyRel);
+  for (const key of ['schemaVersion:', 'kinds:', 'compatTiers:', 'domains:']) {
+    assert.ok(taxonomyRaw.includes(key), `${taxonomyRel} must declare ${key}`);
+  }
+
+  const catalogRoot = path.join(ROOT, 'nora/st-kb/catalog');
+  const expectedKindDirs = [
+    ['card', 'cards'],
+    ['preset', 'presets'],
+    ['plugin', 'plugins'],
+  ];
+  const allCatalogMdFiles = [];
+  for (const [expectedKind, subDir] of expectedKindDirs) {
+    const dirPath = path.join(catalogRoot, subDir);
+    assert.ok(fs.existsSync(dirPath), `nora/st-kb/catalog/${subDir}/ must exist`);
+    const mdFiles = fs.readdirSync(dirPath).filter(name => name.endsWith('.md')).sort();
+    assert.ok(mdFiles.length >= 1, `nora/st-kb/catalog/${subDir}/ must contain at least one .md entry`);
+    for (const fileName of mdFiles) {
+      const rel = `nora/st-kb/catalog/${subDir}/${fileName}`;
+      allCatalogMdFiles.push(rel);
+      const raw = readText(rel);
+      const fmMatch = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]+)$/);
+      assert.ok(fmMatch, `${rel} must start with YAML Frontmatter followed by non-empty Markdown body`);
+      const fm = fmMatch[1];
+      const body = fmMatch[2].trim();
+      assert.ok(body.length > 0, `${rel} must have non-empty Markdown review body`);
+      for (const field of ['id:', 'kind:', 'name:', 'recommendable:', 'lifecycleStatus:', 'compat:', 'l1Tagline:']) {
+        assert.ok(fm.includes(field), `${rel} Frontmatter must declare ${field}`);
+      }
+      assert.match(fm, new RegExp(`^kind:\\s*["']?${expectedKind}["']?\\s*$`, 'm'), `${rel} kind must be ${expectedKind}`);
+      if (expectedKind === 'card') {
+        assert.ok(fm.includes('primaryDomainId:') && fm.includes('domains:'), `${rel} card Frontmatter must declare primaryDomainId and domains`);
+      }
+    }
+  }
+
+  // Zero decimal score / internal grading jargon across all catalog files
+  const forbiddenScorePatterns = [
+    /^\s*(?:score|qualityRank|archetype)\s*:/m,
+    /"score"\s*:/,
+    /"qualityRank"\s*:/,
+    /"archetype"\s*:/,
+    /honest-v\d+/i,
+    /\bPR0[1-5]\b/i,
+    /[（(]\s*PR0[1-5]/i,
+  ];
+  for (const rel of [taxonomyRel, ...allCatalogMdFiles]) {
+    const raw = readText(rel);
+    for (const forbidden of forbiddenScorePatterns) {
+      assert.equal(
+        raw.match(forbidden),
+        null,
+        `${rel} must not contain internal score/tier code matching ${forbidden}`,
+      );
+    }
+  }
+
+  // Full-tree customer-facing zero explicit community name audit
+  const allStKbFiles = walkFiles(path.join(ROOT, 'nora/st-kb'))
+    .filter(f => /\.(?:md|ya?ml)$/.test(f))
+    .map(f => path.relative(ROOT, f));
+  const customerFacingFiles = [
+    ...allStKbFiles,
+    ...ACTIVE_SKILLS.map(skill => `nora/skills/${skill}/SKILL.md`),
+    'docs/adr/0029-curated-chinese-card-radar-and-deep-card-preflight.md',
+    'docs/adr/0030-dynamic-frontmatter-kb-and-progressive-catalog.md',
+  ];
   for (const rel of customerFacingFiles) {
     const text = readText(rel);
     const match = text.match(explicitCommunityRe);
@@ -573,30 +673,34 @@ test('Gate 5: zero explicit low-profile community names in customer-facing KB/sk
     );
   }
 
-  const catalogRaw = readText('nora-mcp/data/nora-catalog.json');
-  for (const forbidden of [/"score"\s*:/, /"archetype"\s*:/, /honest-v\d+/i, /\bPR0[1-5]\b/i, /[（(]\s*PR0[1-5]/i]) {
-    assert.equal(
-      catalogRaw.match(forbidden),
-      null,
-      `nora-mcp/data/nora-catalog.json on disk must not match ${forbidden}`,
-    );
-  }
-
-  // Packaging contract: nora-mcp/data/nora-catalog.json ships inside the nora-mcp release module
-  assert.doesNotThrow(() => assertSafeReleasePath('nora-mcp/data/nora-catalog.json'));
-  assert.equal(releaseModuleFor('nora-mcp/data/nora-catalog.json'), 'nora-mcp');
-  const releaseSourceSrc = readText('tooling/release/release-source.mjs');
+  // Packaging contract: ops/st-kb/catalog/** passes safety checks and ships in the same module as ops/st-kb/
+  assert.doesNotThrow(() => assertSafeReleasePath('ops/st-kb/catalog/taxonomy.yaml'));
+  assert.doesNotThrow(() => assertSafeReleasePath(`ops/st-kb/catalog/cards/${path.basename(allCatalogMdFiles[0])}`));
+  assert.equal(
+    releaseModuleFor('ops/st-kb/catalog/taxonomy.yaml'),
+    releaseModuleFor('ops/st-kb/README.md'),
+    'ops/st-kb/catalog/taxonomy.yaml must ship in the same release module as ops/st-kb/',
+  );
+  assert.equal(releaseModuleFor('ops/st-kb/catalog/taxonomy.yaml'), 'operations');
   assert.ok(
-    releaseSourceSrc.includes("'nora-mcp/data/nora-catalog.json'"),
-    'tooling/release/release-source.mjs must include nora-mcp/data/nora-catalog.json in collectRuntimeFiles',
+    releaseSourceSrc.includes("file.startsWith('ops/st-kb/')"),
+    'tooling/release/release-source.mjs must include full ops/st-kb/ tree (including catalog/)',
   );
 
-  // tavern/SKILL.md synergy for curated_cn radar & st.card.preflight 5-dimension checks
+  // tavern/SKILL.md synergy for st_kb_catalog progressive curation & st.card.preflight 5-dimension checks
   const tavernSkill = readText('nora/skills/creative/tavern/SKILL.md');
+  assert.ok(!tavernSkill.includes('curated_cn'), 'nora/skills/creative/tavern/SKILL.md must not reference retired curated_cn');
   for (const token of [
-    'curated_cn',
-    'cautionMatches',
+    'st_kb_catalog',
+    'overview',
+    'browse',
+    'lookup',
+    'detail',
+    'nameOrIp',
+    'caution_match',
+    'not_in_curated_catalog',
     'discordUrl',
+    'repoUrl',
     'mvuReadyOnInstance',
     'MagVarUpdate',
     'contextLoad',
@@ -607,31 +711,31 @@ test('Gate 5: zero explicit low-profile community names in customer-facing KB/sk
     'empty_cloud_shell',
     'non_standard_client_bundle',
     '绝不镜像复读社区名',
-    'no_match',
-    'exactTitleOrAliasMatch',
-    'related_only',
   ]) {
-    assert.ok(tavernSkill.includes(token), `nora/skills/creative/tavern/SKILL.md must document ADR 0029 contract token: ${token}`);
+    assert.ok(tavernSkill.includes(token), `nora/skills/creative/tavern/SKILL.md must document ADR 0030/0029 contract token: ${token}`);
   }
 
-  // ADR 0029 & public documentation sync
+  // ADR 0029 preserved + ADR 0030 & public documentation sync
   const adr0029Path = 'docs/adr/0029-curated-chinese-card-radar-and-deep-card-preflight.md';
   assert.ok(fs.existsSync(path.join(ROOT, adr0029Path)), `Missing ${adr0029Path}`);
-  const adr0029 = readText(adr0029Path);
-  for (const token of ['curated_cn', 'st.card.public', 'st.card.preflight', 'MagVarUpdate', 'contextLoad', 'petalsSyncHints', 'packageHealthWarnings']) {
-    assert.ok(adr0029.includes(token), `${adr0029Path} must document ${token}`);
+  const adr0030Path = 'docs/adr/0030-dynamic-frontmatter-kb-and-progressive-catalog.md';
+  assert.ok(fs.existsSync(path.join(ROOT, adr0030Path)), `Missing ${adr0030Path}`);
+  const adr0030 = readText(adr0030Path);
+  for (const token of ['st_kb_catalog', 'nora/st-kb/catalog/', 'taxonomy.yaml', 'st.card.public', 'st.card.preflight', '0029']) {
+    assert.ok(adr0030.includes(token), `${adr0030Path} must document ${token}`);
   }
-  assert.equal(
-    adr0029.match(explicitCommunityRe),
-    null,
-    `${adr0029Path} must keep discreet community wording`,
-  );
-  assert.ok(readText('docs/adr/README.md').includes('0029-curated-chinese-card-radar-and-deep-card-preflight.md'));
-  for (const docPath of ['nora-mcp/README.md', 'README.md', 'README.en.md']) {
+  const adrReadme = readText('docs/adr/README.md');
+  assert.ok(adrReadme.includes('0029-curated-chinese-card-radar-and-deep-card-preflight.md'));
+  assert.ok(adrReadme.includes('0030-dynamic-frontmatter-kb-and-progressive-catalog.md'));
+  for (const docPath of ['README.md', 'README.en.md', 'nora-mcp/README.md', 'docs/REPOSITORY.md', 'deployment/README.md']) {
     const docText = readText(docPath);
     assert.ok(
-      docText.includes('0029-curated-chinese-card-radar-and-deep-card-preflight.md'),
-      `${docPath} must link ADR 0029`,
+      docText.includes('0030-dynamic-frontmatter-kb-and-progressive-catalog.md'),
+      `${docPath} must link ADR 0030`,
+    );
+    assert.ok(
+      !docText.includes('source="curated_cn"') && !docText.includes('nora-catalog.json'),
+      `${docPath} must not reference retired st.card.public(source="curated_cn") or nora-catalog.json`,
     );
   }
 });

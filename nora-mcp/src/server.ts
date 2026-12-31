@@ -11,7 +11,6 @@ import { StAdvancedModulesPlane } from "./st/advanced-modules-plane.js";
 import { StCharacterWorldbookPlane } from "./st/character-worldbook-plane.js";
 import { StChatGroupBgConnPlane } from "./st/chat-group-bg-conn-plane.js";
 import { readRecentVanillaChat, searchVanillaChat } from "./st/chat-reader.js";
-import { resolvePublicSearchSource, searchCuratedCnCatalog } from "./st/curated-catalog.js";
 import { StExtensionPersonaPlane } from "./st/extension-persona-plane.js";
 import { fetchPublicCardToStaging, searchPublicCards } from "./st/external-cards.js";
 import { StInspectionPlane } from "./st/inspection-plane.js";
@@ -424,38 +423,19 @@ server.tool(
 
 server.tool(
   "st.card.public",
-  "Search curated Chinese Discord cards/presets or English Chub public cards.",
+  "Search login-free public Chub cards or fetch/preflight direct card links.",
   {
-    action: z.enum(["search", "fetch"]).describe("Operation: 'search' queries the local curated Chinese Discord card/preset catalog (source='curated_cn') or login-free English-primary api.chub.ai (source='chub') — call ONLY when the player explicitly asks to browse/search/evaluate public cards or presets (never blind-call on a new player's 'no card yet' icebreaker); 'fetch' downloads Chub/direct HTTPS .png/.json into uploadRoot/public-cards/ and runs preflight (rejects Discord links zero-network)."),
-    source: z.enum(["curated_cn", "chub"]).optional().describe("Catalog source for action='search': 'curated_cn' (local curated Chinese Discord cards/presets) or 'chub' (English-primary api.chub.ai). Defaults to 'curated_cn' when curated filters or CJK query/tags are present, otherwise 'chub'."),
-    kind: z.enum(["card", "preset", "all"]).optional().describe("Entry kind for curated_cn search: 'card' (default), 'preset', or 'all'."),
-    domain: z.string().trim().max(80).optional().describe("Genre/domain filter for curated_cn cards (e.g. '仙侠', '西幻', '现代都市', '校园', '末世科幻', '规则怪谈', '历史')."),
-    origin: z.enum(["原创", "同人"]).optional().describe("Origin filter for curated_cn cards ('原创' or '同人')."),
-    compatTier: z.enum(["out_of_box", "needs_mvu_and_petals_sync"]).optional().describe("Runtime compatibility tier filter for curated_cn cards ('out_of_box' or 'needs_mvu_and_petals_sync')."),
-    query: z.string().trim().max(200).optional().describe("Search keywords, work title, or alias for action='search' (for curated_cn supports natural Chinese queries & aliases; for chub provide non-empty query or tags)."),
-    tags: z.array(z.string().trim().min(1).max(60)).max(15).optional().describe("Required tags for action='search'."),
-    excludeTags: z.array(z.string().trim().min(1).max(60)).max(15).optional().describe("Excluded tags for action='search'."),
-    nsfw: z.boolean().optional().describe("NSFW filter for action='search' (for curated_cn: omitted returns both SFW & NSFW, false=SFW only, true=NSFW only; for chub: default false)."),
+    action: z.enum(["search", "fetch"]).describe("Operation: 'search' queries login-free English-primary overseas api.chub.ai — call ONLY when the player explicitly asks to browse overseas Chub public cards (for Chinese community character cards, presets, or plugins curation/caution checks, call st_kb_catalog instead; never blind-call on a new player's 'no card yet' icebreaker); 'fetch' downloads Chub/direct HTTPS .png/.json into uploadRoot/public-cards/ and runs preflight (rejects Discord links zero-network)."),
+    query: z.string().trim().max(200).optional().describe("Search keywords for Chub action='search' (provide non-empty query or tags; use st_kb_catalog for Chinese curated cards/presets/plugins)."),
+    tags: z.array(z.string().trim().min(1).max(60)).max(15).optional().describe("Required Chub topic tags for action='search'."),
+    excludeTags: z.array(z.string().trim().min(1).max(60)).max(15).optional().describe("Excluded Chub topic tags for action='search'."),
+    nsfw: z.boolean().optional().describe("Include NSFW results in Chub action='search' (default false)."),
     sort: z.enum(["default", "star_count", "download_count", "last_activity_at", "created_at", "rating", "n_tokens", "trending"]).optional().describe("Sort order for Chub action='search'."),
-    limit: z.number().int().min(1).max(10).optional().describe("Max search results (1..10)."),
+    limit: z.number().int().min(1).max(10).optional().describe("Max Chub search results (1..10)."),
     urlOrPath: z.string().trim().min(1).max(2048).optional().describe("Chub fullPath/URL or direct HTTPS .png/.json URL (required for action='fetch'; Discord URLs require manual user download)."),
   },
   async (request) => {
     if (request.action === "search") {
-      const resolvedSource = resolvePublicSearchSource(request);
-      if (resolvedSource === "curated_cn") {
-        return textResult(await searchCuratedCnCatalog({
-          query: request.query,
-          tags: request.tags,
-          excludeTags: request.excludeTags,
-          nsfw: request.nsfw,
-          limit: request.limit,
-          kind: request.kind,
-          domain: request.domain,
-          origin: request.origin,
-          compatTier: request.compatTier,
-        }, { http }));
-      }
       return textResult(await searchPublicCards({
         query: request.query,
         tags: request.tags,

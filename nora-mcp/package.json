@@ -16,7 +16,7 @@
     "test": "npm run build && node --test tests/*.test.mjs",
     "test:integration": "npm run build && node --test tests/integration/*.test.mjs"
   },
-  "files": ["dist", "data", "README.md", "npm-shrinkwrap.json"],
+  "files": ["dist", "README.md", "npm-shrinkwrap.json"],
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.30.0",
     "yaml": "2.9.0",

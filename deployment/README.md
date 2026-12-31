@@ -11,7 +11,7 @@
 | `AGENTS.md` | `shared/managed_context.py::install_agents` | 拒绝空文档／旧片段；变化前原子写 `.bak` |
 | `SOUL.md` / `greeting.md` | `shared/managed_context.py::prepare_soul`、`prepare_greeting` | 规范化 SHA-256 精确命中已知官方稿或上游默认才备份升级；用户改 1 字即 100% 保留并落旁侧参考稿 |
 | `config.yaml` 上下文瘦身、`.ignore` 隔离与官方技能锁 | `shared/hermes_context_hygiene.py::apply_hermes_context_hygiene` | 幂等关编程纪律、6 工具集（禁用云端必崩 `browser`，放行受控单层 `delegation` 且缺省补齐 `max_spawn_depth: 1`/`inherit_mcp_toolsets: true`）与 62 项无关/退役技能（含 `clawchat-liveware`、`clawchat-set-greeting` 与退役技能名，保留 4 个在役 Nora 技能与 `clawchat-core`），关闭 `memory.memory_enabled` 切断 `MEMORY.md` 后台自学习中毒同时保留 `memory.user_profile_enabled: true`（`USER.md`）与条件关 `holographic`（`facts==0`），注册 `nora-voice-echo` 与零中间件 `nora-st-wiki`（独立尊重 `plugins.disabled`），默认收敛 `web.backend: "exa"` 免密钥免费搜索环，幂等维护受管 `HERMES_HOME/.ignore` 12 项排除目录（含 `installs/` 与 `cardforge-projects/`，拒软链逃逸且保留用户行），并经 `.usage.json.lock` 原子将 4 个官方技能在 `skills/.usage.json` 置 `locked: true`（见 [ADR 0026](../docs/adr/0026-cross-plane-st-state-radar-and-graceful-gateway-drain.md)） |
-| 独立酒馆百科 `st-kb/` | `install/first_install.py::install_st_kb`、`update/update.py::prepare_st_kb_swap` | 从 `ops/st-kb/` 同步 20 篇百科至 `$HERMES_HOME/st-kb/`，并在 `update/recovery.py` 登记 `st-kb` 受管目标支持事务回滚 |
+| 双分区动态知识库 `st-kb/` | `install/first_install.py::install_st_kb`、`update/update.py::prepare_st_kb_swap` | 从 `ops/st-kb/` 整树同步操作百科 `*.md` 与多品类品鉴图鉴 `catalog/{taxonomy.yaml,cards,presets,plugins}` 至 `$HERMES_HOME/st-kb/`，并在 `update/recovery.py` 登记 `st-kb` 受管目标支持事务回滚（见 [ADR 0030](../docs/adr/0030-dynamic-frontmatter-kb-and-progressive-catalog.md)） |
 | 云端空白 ST 默认 API | `runtime/vanilla-st-default-api.mjs::ensureDefaultVanillaStApi` | 启动 ST 前同步预接 `providers.clawling`；老用户 100% 跳过，改配即永久 `userOverridden: true` |
 
 ## 脚本状态清册（按源码核对）

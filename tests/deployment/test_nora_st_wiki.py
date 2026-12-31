@@ -289,7 +289,7 @@ class NoraStWikiPluginTests(unittest.TestCase):
             "904830926",
             "闲鱼",
             "答题制中文酒馆创作社区",
-            "curated_cn",
+            "st_kb_catalog",
             "Prism//棱镜",
             "旅程",
             "Discord",
