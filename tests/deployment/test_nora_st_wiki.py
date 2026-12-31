@@ -1365,7 +1365,7 @@ class NoraStWikiPluginTests(unittest.TestCase):
             # In source repo (no config.yaml / nora-instance.json / tavern-state), must NOT guess
             self.assertIsNone(plugin._probe_local_mvu_ready())
 
-        # 2. Per-segment non-symlink guard rejects intermediate symlinks AND top-level symlink kb_dir
+        # 2. Anchor-scoped non-symlink guard rejects managed-root leaf symlink AND internal intermediate symlinks
         real_kb = self.root / "real-kb-target"
         shutil.copytree(self.real_st_kb, real_kb)
         sym_kb = self.root / "sym-kb"
@@ -1374,9 +1374,11 @@ class NoraStWikiPluginTests(unittest.TestCase):
             sym_overview = json.loads(plugin.query_st_kb_catalog(mode="overview"))
             self.assertEqual(sym_overview["totalRecommendable"], 0)
 
-        sym_parent = self.root / "sym-parent"
-        sym_parent.symlink_to(real_kb.parent)
-        with mock.patch.dict(os.environ, {**clean_env, "NORA_ST_WIKI_DIR": str(sym_parent / "real-kb-target")}, clear=True):
+        kb_with_sym_catalog = self.root / "kb-with-sym-catalog"
+        kb_with_sym_catalog.mkdir()
+        shutil.copy2(self.real_st_kb / "01-ui.md", kb_with_sym_catalog / "01-ui.md")
+        (kb_with_sym_catalog / "catalog").symlink_to(real_kb / "catalog")
+        with mock.patch.dict(os.environ, {**clean_env, "NORA_ST_WIKI_DIR": str(kb_with_sym_catalog)}, clear=True):
             sym_mid_overview = json.loads(plugin.query_st_kb_catalog(mode="overview"))
             self.assertEqual(sym_mid_overview["totalRecommendable"], 0)
 
@@ -1447,6 +1449,201 @@ class NoraStWikiPluginTests(unittest.TestCase):
                 "limit": {"bad": 1},
             }))
             self.assertIn("mode", res_junk_params)
+
+    def test_v322_anchor_scoped_symlink_guard_host_mounts_bool_top_k_and_minimal_instance_fallback(self):
+        plugin, wiki_tool, catalog_tool, _ = self._register_both_tools("test_nora_st_wiki_anchor_guard")
+        clean_env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in (
+                "NORA_ST_WIKI_DIR",
+                "NORA_ST_DATA_ROOT",
+                "ST_MCP_NATIVE_DATA_ROOT",
+                "NORA_MCP_NATIVE_DATA_ROOT",
+                "HERMES_HOME",
+            )
+        }
+        mvu_settings = {
+            "extension_settings": {
+                "disabledExtensions": [],
+                "tavern_helper": {
+                    "script": {
+                        "enabled": {"global": True},
+                        "scripts": [
+                            {
+                                "type": "script",
+                                "id": "mvu-global-anchor",
+                                "name": "MVU 变量框架",
+                                "enabled": True,
+                                "content": "import 'https://testingcf.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate@beta/artifact/bundle.js';",
+                            }
+                        ],
+                    }
+                },
+            }
+        }
+
+        # 1. Unresolved raw tempfile.TemporaryDirectory() path (macOS /var/folders/... without .resolve())
+        with tempfile.TemporaryDirectory(prefix="nora-raw-tmp-") as raw_tmp_str:
+            raw_tmp = Path(raw_tmp_str)  # deliberately NOT .resolve()'d
+            raw_kb = raw_tmp / "st-kb"
+            shutil.copytree(self.real_st_kb, raw_kb)
+            raw_data_root = raw_tmp / "tavern-state" / "vanilla-st"
+            (raw_data_root / "default-user").mkdir(parents=True)
+            (raw_data_root / "default-user" / "settings.json").write_text(
+                json.dumps(mvu_settings),
+                encoding="utf-8",
+            )
+
+            with mock.patch.dict(os.environ, {**clean_env, "HERMES_HOME": str(raw_tmp)}, clear=True):
+                wiki_out = wiki_tool["handler"]({"query": "世界书"})
+                self.assertIn("st-kb/10-world-info.md", wiki_out)
+                ov = json.loads(catalog_tool["handler"]({"mode": "overview"}))
+                self.assertEqual(ov["totalRecommendable"], 88)
+                self.assertIs(plugin._probe_local_mvu_ready(), True)
+
+            with mock.patch.dict(
+                os.environ,
+                {
+                    **clean_env,
+                    "NORA_ST_WIKI_DIR": str(raw_kb),
+                    "NORA_ST_DATA_ROOT": str(raw_data_root),
+                },
+                clear=True,
+            ):
+                wiki_out2 = wiki_tool["handler"]({"query": "世界书"})
+                self.assertIn("st-kb/10-world-info.md", wiki_out2)
+                ov2 = json.loads(catalog_tool["handler"]({"mode": "overview"}))
+                self.assertEqual(ov2["totalRecommendable"], 88)
+                self.assertIs(plugin._probe_local_mvu_ready(), True)
+
+        # 2. Host parent mount symlink (host_mount_symlink / "opt-data") with real managed dirs beneath
+        real_mount = self.root / "real-host-mount"
+        real_opt_data = real_mount / "opt-data"
+        shutil.copytree(self.real_st_kb, real_opt_data / "st-kb")
+        real_opt_st_data = real_opt_data / "tavern-state" / "vanilla-st"
+        (real_opt_st_data / "default-user").mkdir(parents=True)
+        (real_opt_st_data / "default-user" / "settings.json").write_text(
+            json.dumps(mvu_settings),
+            encoding="utf-8",
+        )
+        host_mount_symlink = self.root / "host-mount-symlink"
+        host_mount_symlink.symlink_to(real_mount)
+        mounted_opt_data = host_mount_symlink / "opt-data"
+
+        with mock.patch.dict(os.environ, {**clean_env, "HERMES_HOME": str(mounted_opt_data)}, clear=True):
+            self.assertIn("st-kb/10-world-info.md", plugin.search_st_wiki(query="世界书"))
+            ov_home = json.loads(plugin.query_st_kb_catalog(mode="overview"))
+            self.assertEqual(ov_home["totalRecommendable"], 88)
+            self.assertIs(plugin._probe_local_mvu_ready(), True)
+
+        with mock.patch.dict(
+            os.environ,
+            {
+                **clean_env,
+                "NORA_ST_WIKI_DIR": str(mounted_opt_data / "st-kb"),
+                "NORA_ST_DATA_ROOT": str(mounted_opt_data / "tavern-state" / "vanilla-st"),
+            },
+            clear=True,
+        ):
+            self.assertIn("st-kb/10-world-info.md", plugin.search_st_wiki(query="世界书"))
+            ov_env = json.loads(plugin.query_st_kb_catalog(mode="overview"))
+            self.assertEqual(ov_env["totalRecommendable"], 88)
+            self.assertIs(plugin._probe_local_mvu_ready(), True)
+
+        # 3. Managed-root leaf symlink AND internal intermediate symlinks MUST be strictly blocked
+        sym_kb = self.root / "sym-root-kb"
+        sym_kb.symlink_to(real_opt_data / "st-kb")
+        with mock.patch.dict(os.environ, {**clean_env, "NORA_ST_WIKI_DIR": str(sym_kb)}, clear=True):
+            self.assertEqual(json.loads(plugin.query_st_kb_catalog(mode="overview"))["totalRecommendable"], 0)
+
+        # Internal intermediate symlink inside HERMES_HOME (sym-mid/st-kb and direct st-kb symlink)
+        sym_home = self.root / "sym-internal-home"
+        sym_home.mkdir()
+        (sym_home / "sym-mid").symlink_to(real_opt_data)
+        self.assertEqual(
+            plugin._inspect_non_symlink_chain(sym_home / "sym-mid" / "st-kb", anchor=sym_home),
+            ("unsafe", None),
+        )
+        (sym_home / "st-kb").symlink_to(real_opt_data / "st-kb")
+        with mock.patch.dict(os.environ, {**clean_env, "HERMES_HOME": str(sym_home)}, clear=True):
+            self.assertIsNone(plugin._resolve_kb_dir())
+            self.assertEqual(json.loads(plugin.query_st_kb_catalog(mode="overview"))["totalRecommendable"], 0)
+
+        # Internal tavern-state symlink inside HERMES_HOME
+        (sym_home / "tavern-state").symlink_to(real_opt_data / "tavern-state")
+        with mock.patch.dict(os.environ, {**clean_env, "HERMES_HOME": str(sym_home)}, clear=True):
+            self.assertIsNone(plugin._probe_local_mvu_ready())
+
+        # Internal catalog symlink and cards symlink inside kb_dir
+        kb_sym_cat = self.root / "kb-sym-cat"
+        kb_sym_cat.mkdir()
+        shutil.copy2(self.real_st_kb / "01-ui.md", kb_sym_cat / "01-ui.md")
+        (kb_sym_cat / "catalog").symlink_to(real_opt_data / "st-kb" / "catalog")
+        self.assertEqual(
+            json.loads(plugin.query_st_kb_catalog(mode="overview", kb_dir=kb_sym_cat))["totalRecommendable"],
+            0,
+        )
+
+        kb_sym_cards = self.root / "kb-sym-cards"
+        (kb_sym_cards / "catalog").mkdir(parents=True)
+        shutil.copy2(self.real_st_kb / "catalog" / "taxonomy.yaml", kb_sym_cards / "catalog" / "taxonomy.yaml")
+        (kb_sym_cards / "catalog" / "cards").symlink_to(real_opt_data / "st-kb" / "catalog" / "cards")
+        self.assertEqual(
+            json.loads(plugin.query_st_kb_catalog(mode="overview", kb_dir=kb_sym_cards))["totalRecommendable"],
+            0,
+        )
+
+        # Internal default-user symlink inside data_root
+        sym_du_root = self.root / "sym-default-user-root"
+        sym_du_root.mkdir()
+        (sym_du_root / "default-user").symlink_to(real_opt_st_data / "default-user")
+        self.assertIsNone(plugin._probe_local_mvu_ready(data_root=sym_du_root))
+
+        # 4. search_st_wiki(query="世界书", top_k=True) must fall back to default 3 sections (not 1)
+        bool_res = plugin.search_st_wiki(query="世界书", top_k=True, kb_dir=self.real_st_kb)
+        self.assertIn("### [1] st-kb/", bool_res)
+        self.assertIn("### [2] st-kb/", bool_res)
+        self.assertIn("### [3] st-kb/", bool_res)
+
+        # 5. Minimal nora-instance.json with no path keys falls through to Tier 2 & Tier 3,
+        #    while corrupt/symlink/broken explicit dataRoot still fail safely to None
+        min_t3_home = self.root / "minimal-inst-t3"
+        (min_t3_home / "tavern-state" / "vanilla-st" / "default-user").mkdir(parents=True)
+        (min_t3_home / "tavern-state" / "vanilla-st" / "default-user" / "settings.json").write_text(
+            json.dumps(mvu_settings),
+            encoding="utf-8",
+        )
+        (min_t3_home / "nora-instance.json").write_text(json.dumps({"schema": 1, "port": 8000}), encoding="utf-8")
+        with mock.patch.dict(os.environ, {**clean_env, "HERMES_HOME": str(min_t3_home)}, clear=True):
+            self.assertIs(plugin._probe_local_mvu_ready(), True)
+
+        # Tier 2 precedence when minimal nora-instance.json has no path keys
+        min_t2_home = self.root / "minimal-inst-t2"
+        (min_t2_home / "tavern-state").mkdir(parents=True)
+        t2_data = self.root / "minimal-t2-data"
+        (t2_data / "default-user").mkdir(parents=True)
+        (t2_data / "default-user" / "settings.json").write_text(json.dumps(mvu_settings), encoding="utf-8")
+        (min_t2_home / "nora-instance.json").write_text(json.dumps({"schema": 1, "label": "minimal"}), encoding="utf-8")
+        (min_t2_home / "tavern-state" / "vanilla-st-mode.json").write_text(
+            json.dumps({"vanillaDataRoot": str(t2_data)}),
+            encoding="utf-8",
+        )
+        with mock.patch.dict(os.environ, {**clean_env, "HERMES_HOME": str(min_t2_home)}, clear=True):
+            self.assertIs(plugin._probe_local_mvu_ready(), True)
+
+        # Corrupt JSON in nora-instance.json must NOT fall through -> None
+        (min_t3_home / "nora-instance.json").write_text("{broken json", encoding="utf-8")
+        with mock.patch.dict(os.environ, {**clean_env, "HERMES_HOME": str(min_t3_home)}, clear=True):
+            self.assertIsNone(plugin._probe_local_mvu_ready())
+
+        # Explicit missing dataRoot in nora-instance.json must NOT fall through -> None
+        (min_t3_home / "nora-instance.json").write_text(
+            json.dumps({"schema": 1, "dataRoot": str(self.root / "does-not-exist")}),
+            encoding="utf-8",
+        )
+        with mock.patch.dict(os.environ, {**clean_env, "HERMES_HOME": str(min_t3_home)}, clear=True):
+            self.assertIsNone(plugin._probe_local_mvu_ready())
 
 
 class NoraStWikiDeploymentIntegrationTests(unittest.TestCase):

@@ -11,10 +11,10 @@ reviewedVersion: "v8.2.0"
 updatedAt: "2026-12-31"
 l1Tagline: "模块化叙事记忆与状态表双轨引擎，维护三层记忆与状态表，但风控与分支隔离仍有短板"
 styleTags: ["结构化表格", "状态记忆", "依赖酒馆助手"]
-cautionFlags: ["与诺拉剧情账本同属长记忆层，建议单卡二选一", "遇到 400 内容风控时可能触发多通道回退扣费，且从历史楼层开分支时状态隔离不完整"]
+cautionFlags: ["与诺拉剧情账本同属长记忆层，启用本插件后诺拉剧情账本默认已自动避让暂停防冲突双扣费；若其他普通卡单独开启「对当前这张卡生效」交由诺拉接管，注意在本插件面板按卡停用避免双开", "遇到 400 内容风控时可能触发多通道回退扣费，且从历史楼层开分支时状态隔离不完整"]
 pluginCategory: "table_memory"
 compat: "ledger_overlap_choose_one"
-compatLabel: "与诺拉剧情账本同属长记忆层（建议二选一，重绑表卡单卡关账本）"
+compatLabel: "与诺拉剧情账本同属长记忆层（启用后诺拉账本默认自动避让，普通卡按需单卡接管）"
 repoUrl: "https://github.com/Melody-0321/NE-Memory"
 runtimeCarrier: "st_extension"
 gitBranch: "test"
@@ -36,7 +36,7 @@ gitBranch: "test"
 - safeJsonParse 的 Stage 5 截断修复被包裹在 if(balanced) 中成为死代码，且 stripThinking 漏剥 <think>
 - applyDialogWindowIgnore 与 trimDialogRounds 未过滤 quiet/dryRun 副请求，易误裁同台插件请求
 
-- **诺拉兼容提示**：与诺拉剧情账本同属长记忆层，建议单卡二选一
+- **诺拉兼容提示**：与诺拉剧情账本同属长记忆层，启用本插件后诺拉剧情账本默认已自动避让暂停防冲突双扣费；若其他普通卡单独开启「对当前这张卡生效」交由诺拉接管，注意在本插件面板按卡停用避免双开
 - **诺拉兼容提示**：遇到 400 内容风控时可能触发多通道回退扣费，且从历史楼层开分支时状态隔离不完整
 
 ## 诺拉入馆与调优建议

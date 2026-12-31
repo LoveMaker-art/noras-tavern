@@ -11,10 +11,10 @@ reviewedVersion: "72d75b7"
 updatedAt: "2026-12-31"
 l1Tagline: "聊天记录向量召回与自动总结组合扩展，适合自备 Embedding 接口精准回捞的老手"
 styleTags: ["向量检索", "长记忆召回"]
-cautionFlags: ["与诺拉剧情账本同属长记忆层，同时开启易重叠注入且消耗双份总结额度", "内置总结破限模板风格激进，建议自定义温和归档提示词并自备稳定 Embedding 接口"]
+cautionFlags: ["与诺拉剧情账本同属长记忆层，启用本插件后诺拉剧情账本默认已自动避让暂停防冲突双扣费；若其他普通卡单独开启「对当前这张卡生效」交由诺拉接管，注意在本插件面板按卡停用避免双开", "内置总结破限模板风格激进，建议自定义温和归档提示词并自备稳定 Embedding 接口"]
 pluginCategory: "rag_vector"
 compat: "ledger_overlap_choose_one"
-compatLabel: "与诺拉剧情账本同属长记忆层（建议二选一，重绑表卡单卡关账本）"
+compatLabel: "与诺拉剧情账本同属长记忆层（启用后诺拉账本默认自动避让，普通卡按需单卡接管）"
 repoUrl: "https://github.com/RaphllA/vectors-enhanced"
 runtimeCarrier: "st_extension"
 ---
@@ -34,7 +34,7 @@ runtimeCarrier: "st_extension"
 - isValidSummaryResponse 仅拦截 <50 字或含 HTTP 错误词的短文本，performAutoSummarize 甚至仅查 length<2 就推进指针并隐藏楼层，软拒答直接写进世界书并隐藏原对话（src/ui/components/MemoryUI.js:806-840,1726-1759）
 - 直接改写 chat[i].is_system=true 落盘且无归属标记，删楼/Swipe/分支无回退机制，分支共享世界书导致永久剧透（src/ui/components/MemoryUI.js:1828-1848）
 
-- **诺拉兼容提示**：与诺拉剧情账本同属长记忆层，同时开启易重叠注入且消耗双份总结额度
+- **诺拉兼容提示**：与诺拉剧情账本同属长记忆层，启用本插件后诺拉剧情账本默认已自动避让暂停防冲突双扣费；若其他普通卡单独开启「对当前这张卡生效」交由诺拉接管，注意在本插件面板按卡停用避免双开
 - **诺拉兼容提示**：内置总结破限模板风格激进，建议自定义温和归档提示词并自备稳定 Embedding 接口
 
 ## 诺拉入馆与调优建议

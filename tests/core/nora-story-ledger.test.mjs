@@ -5841,11 +5841,15 @@ test("US-002 store.getCharacterOverride + 3-plane active memory conflict detecti
       },
     });
 
-    // 0. store.getCharacterOverride 3-state semantics
+    // 0. store.getCharacterOverride 3-state semantics + ${stem}.png & case-insensitive symmetry with index.js
     assert.equal(typeof engine.store.getCharacterOverride, "function", "store must expose getCharacterOverride");
     assert.equal(engine.store.getCharacterOverride(engine.store.readConfig(), "Linlang.png"), null);
-    engine.updateConfig({ characterOverrides: { "Other.png": { enabled: false } } });
+    engine.updateConfig({ characterOverrides: { "Other.png": { enabled: false }, HeroCard: { enabled: true } } });
     assert.equal(engine.store.getCharacterOverride(engine.store.readConfig(), "Other.png"), false);
+    assert.equal(engine.store.getCharacterOverride(engine.store.readConfig(), "Other"), false, "stem must match ${stem}.png");
+    assert.equal(engine.store.getCharacterOverride(engine.store.readConfig(), "other.png"), false, "case-insensitive avatar must match");
+    assert.equal(engine.store.getCharacterOverride(engine.store.readConfig(), "OTHER"), false, "case-insensitive stem must match ${stem}.png");
+    assert.equal(engine.store.getCharacterOverride(engine.store.readConfig(), "herocard.png"), true, "case-insensitive avatar must match bare stem");
     assert.equal(engine.store.getCharacterOverride(engine.store.readConfig(), "Linlang.png"), null);
 
     // 1. Clean instance + static TavernDB-ACU-* worldbook residue + MagVarUpdate (global script & extension) -> ZERO conflict, NOT auto_yielded

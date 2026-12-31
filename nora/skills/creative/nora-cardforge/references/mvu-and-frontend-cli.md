@@ -31,5 +31,5 @@ node scripts/nora-cardforge.js build --project /创作目录/作品 --profile re
 ## 4. 校验、运行协同与导入原版 SillyTavern
 
 - 离线字段与结构诊断：`node scripts/nora-cardforge.js diagnose --input build/<slug>.png`。
-- **MVU 扩展与花瓣预设协同**：若作品含 `<UpdateVariable>` MVU 规则，先核对 `MagVarUpdate` 扩展已安装且处于启用态（缺失时按 `tavern` §2 经玩家同意后异步安装并启用）；若当前激活预设为 `AP · Petals Preset`，同步将花瓣切至 `plaintext` 通道并开启 `output-structure`，卡面自带状态栏或行动选项时按需收起花瓣默认 `status-bar`/`options`（对客只聊中文游玩体感，不外溢内部键名）。
+- **MVU 扩展与花瓣预设协同**：若作品含 `<UpdateVariable>` MVU 规则，先核对预装酒馆助手（`JS-Slash-Runner`）全局脚本中已写入并启用 `MagVarUpdate`（MVU）（缺失时按 `tavern` §2 经玩家同意后用 `st.extension.manage` 的 `scriptPatch` `upsert` 一步写入启用，无需后台异步安装扩展）；若当前激活预设为 `AP · Petals Preset`，同步将花瓣切至 `plaintext` 通道并开启 `output-structure`，卡面自带状态栏或行动选项时按需收起花瓣默认 `status-bar`/`options`（对客只聊中文游玩体感，不外溢内部键名）。
 - **导入与温软交房**：获玩家同意后，用 `st-mcp` 的 `st.character.import({ filePath })` 一步导入生成的 `.png` 或 `.v2.json`（自动提取绑定内嵌世界书并放行局部正则/脚本），`verified: true` 即完成交付；含 `tavern_helper` 脚本的卡刻意不预建首页第 0 楼存档，交房时温软指路进酒馆后点右上角名片抽屉首次点开，并在回复末行单独另起一行放 `livewareUrl`。

@@ -645,9 +645,11 @@ test('Gate 5: dynamic st-kb/catalog Frontmatter & packaging, st_kb_catalog syner
     /\bPR0[1-5]\b/i,
     /[（(]\s*PR0[1-5]/i,
     /[（(]\s*=\s*\d/,
-    /[（(]\s+|\s+[）)]/,
-    /:\s+[）)]/,
-    /P[012]/,
+    /[（(][ \t]+|[ \t]+[）)]/,
+    /:\s*[）)]/,
+    /\bP[012]\b/,
+    /单卡关(?:闭)?(?:诺拉)?剧情账本|单卡关账本|MVU）?变量扩展|MagVarUpdate[^。\n]{0,12}变量扩展/,
+    /[）)]\s+服内/,
   ];
   for (const rel of [taxonomyRel, ...allCatalogMdFiles]) {
     const raw = readText(rel);
@@ -655,7 +657,67 @@ test('Gate 5: dynamic st-kb/catalog Frontmatter & packaging, st_kb_catalog syner
       assert.equal(
         raw.match(forbidden),
         null,
-        `${rel} must not contain internal score/tier code matching ${forbidden}`,
+        `${rel} must not contain internal score/tier/legacy code matching ${forbidden}`,
+      );
+    }
+  }
+
+  // Class-wide Markdown AST & Frontmatter l1Tagline structural invariants across all 113 catalog entries
+  const DELIMITER_PAIRS = [
+    ['（', '）'],
+    ['(', ')'],
+    ['「', '」'],
+    ['『', '』'],
+    ['《', '》'],
+    ['【', '】'],
+  ];
+  const countChar = (str, ch) => {
+    let n = 0;
+    for (let i = 0; i < str.length; i += 1) {
+      if (str[i] === ch) n += 1;
+    }
+    return n;
+  };
+  for (const rel of allCatalogMdFiles) {
+    const raw = readText(rel);
+    const lines = raw.split(/\r?\n/);
+    let inCodeFence = false;
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i];
+      if (/^\s*```/.test(line)) {
+        inCodeFence = !inCodeFence;
+        continue;
+      }
+      if (!inCodeFence) {
+        const backticks = countChar(line, '`');
+        assert.equal(
+          backticks % 2,
+          0,
+          `${rel}:${i + 1} has unclosed inline backtick span (${backticks} backticks): ${line}`,
+        );
+      }
+    }
+
+    const fmMatch = raw.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+    assert.ok(fmMatch, `${rel} must have YAML Frontmatter`);
+    const taglineMatch = fmMatch[1].match(/^l1Tagline:\s*(.+)$/m);
+    assert.ok(taglineMatch, `${rel} Frontmatter must declare l1Tagline`);
+    const rawTaglineVal = taglineMatch[1].trim();
+    const l1Tagline = (rawTaglineVal.startsWith('"') && rawTaglineVal.endsWith('"'))
+      ? JSON.parse(rawTaglineVal)
+      : rawTaglineVal.replace(/^'(.*)'$/, '$1');
+    assert.equal(typeof l1Tagline, 'string', `${rel} l1Tagline must parse to string`);
+    assert.ok(!l1Tagline.includes('  '), `${rel} l1Tagline must not contain consecutive double spaces: ${l1Tagline}`);
+    assert.equal(
+      countChar(l1Tagline, '`') % 2,
+      0,
+      `${rel} l1Tagline must have even backtick count: ${l1Tagline}`,
+    );
+    for (const [openCh, closeCh] of DELIMITER_PAIRS) {
+      assert.equal(
+        countChar(l1Tagline, openCh),
+        countChar(l1Tagline, closeCh),
+        `${rel} l1Tagline has unbalanced ${openCh}${closeCh}: ${l1Tagline}`,
       );
     }
   }
@@ -783,29 +845,66 @@ test('Gate 6: v3.2.2 veteran ledger touchpoints in nora-updater §2.3, tavern §
     );
   }
 
-  // 2. tavern/SKILL.md §5 (API switch follow_main cheap side-model hint) & §6 (pendingCatchupChunks / autoYielded / slowMainModelHint)
+  // 2. tavern/SKILL.md §3 (auto-yield & single-card takeover), §5 (API switch ledgerModelHint 1-hop anchor) & §6 (companionHint / nativeSummarizeConflict + autoYielded: false)
   const tavernSkill = readText('nora/skills/creative/tavern/SKILL.md');
+  const section3 = tavernSkill.split('## 3.')[1]?.split('## 4.')[0] || '';
   const section5 = tavernSkill.split('## 5.')[1]?.split('## 6.')[0] || '';
   const section6 = tavernSkill.split('## 6.')[1]?.split('## 7.')[0] || '';
 
-  for (const token of ['st.connection.configure', 'st.connection.profile_manage', 'follow_main', '后台剧情账本']) {
+  assert.ok(
+    section3.includes('默认自动避让与按需单卡接管'),
+    'tavern/SKILL.md §3 must describe plugin boundary as 默认自动避让与按需单卡接管',
+  );
+  assert.ok(
+    !section3.includes('单卡让路'),
+    'tavern/SKILL.md §3 must not retain legacy 单卡让路 phrasing',
+  );
+
+  for (const token of ['st.connection.configure', 'st.connection.profile_manage', 'ledgerModelHint', 'follow_main', '后台剧情账本']) {
     assert.ok(section5.includes(token), `tavern/SKILL.md §5 must include API-switch ledger hint token: ${token}`);
   }
   for (const token of [
+    'companionHint',
     'pendingCatchupChunks',
     'autoYielded',
     'slowMainModelHint',
     'nativeSummarizeConflict',
+    'autoYielded: false',
     '最多温和轻提 1 次',
     'skip_history',
     'catchup',
   ]) {
     assert.ok(section6.includes(token), `tavern/SKILL.md §6 must include on-demand ledger touchpoint token: ${token}`);
   }
+  assert.match(
+    section6,
+    /nativeSummarizeConflict:\s*true[\s\S]{0,40}autoYielded:\s*false/,
+    'tavern/SKILL.md §6 must qualify nativeSummarizeConflict: true with autoYielded: false',
+  );
 
-  // 3. st-kb pure facts for wand menu static status suffix
+  // 3. CardForge MVU CLI reference & 18-extensions.md align on JS-Slash-Runner global script carrier
+  const cardforgeMvuRef = readText('nora/skills/creative/nora-cardforge/references/mvu-and-frontend-cli.md');
+  assert.ok(
+    !cardforgeMvuRef.includes('异步安装并启用'),
+    'mvu-and-frontend-cli.md must not instruct async installing MVU as a standalone extension',
+  );
+  assert.ok(
+    !cardforgeMvuRef.includes('`MagVarUpdate` 扩展已安装'),
+    'mvu-and-frontend-cli.md must not describe MagVarUpdate as an installed standalone extension',
+  );
+  for (const token of ['JS-Slash-Runner', '全局脚本', 'st.extension.manage', 'scriptPatch', 'upsert', '无需后台异步安装扩展']) {
+    assert.ok(cardforgeMvuRef.includes(token), `mvu-and-frontend-cli.md must include MVU global script token: ${token}`);
+  }
+
+  // 4. st-kb pure facts for wand menu static status suffix & MVU global script troubleshooting
   for (const rel of ['nora/st-kb/11-memory.md', 'nora/st-kb/18-extensions.md']) {
     const kb = readText(rel);
     assert.ok(kb.includes('（已避让）') && kb.includes('（已关闭）'), `${rel} must document wand menu static status suffixes`);
   }
+  const extKb = readText('nora/st-kb/18-extensions.md');
+  assert.ok(!extKb.includes('依次核对三者扩展启停状态'), '18-extensions.md must not call MVU a 3rd extension in troubleshooting');
+  assert.ok(
+    extKb.includes('依次核对两项预装基线扩展与酒馆助手全局脚本中 MVU 的启停状态'),
+    '18-extensions.md must distinguish the two preinstalled baseline extensions and JS-Slash-Runner global script MVU',
+  );
 });

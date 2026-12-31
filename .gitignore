@@ -2,6 +2,7 @@
 
 # Rebuildable local code index
 .codebase-memory/
+.playwright-mcp/
 
 # Reproducible dependencies and generated output
 **/node_modules/

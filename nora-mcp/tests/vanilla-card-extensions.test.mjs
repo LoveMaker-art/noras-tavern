@@ -1202,3 +1202,121 @@ test('v3.2.2 updateExtensionSettings enforces whole-payload secret guard on scri
     assert.equal(allowedRes.saved, true);
     assert.equal(JSON.stringify(allowedRes).includes(leakedKey), false, 'receipt must redact plaintext secret from scriptPatch');
 });
+
+test('v3.2.2 updateExtensionSettings expands $NORA_ACTIVE_API_* and $NORA_PROFILE_API_* placeholders in scriptPatch and redacts resolved secrets', async (t) => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'nora-ext-scriptpatch-placeholder-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const userDataRoot = path.join(root, 'default-user');
+    await fs.mkdir(userDataRoot, { recursive: true });
+
+    const activeSecret = 'sk-active-test-12345678';
+    const profileSecret = 'sk-profile-test-87654321';
+    await fs.writeFile(
+        path.join(userDataRoot, 'secrets.json'),
+        JSON.stringify({
+            api_key_custom: [
+                { id: 'sec-active', label: 'Active', value: activeSecret, active: true },
+                { id: 'sec-fast', label: 'Fast', value: profileSecret, active: false },
+            ],
+        }),
+    );
+
+    let savedSettings = {
+        main_api: 'openai',
+        oai_settings: {
+            chat_completion_source: 'custom',
+            custom_url: 'https://active.example.com/v1',
+            custom_model: 'active-main-model',
+        },
+        extension_settings: {
+            connectionManager: {
+                selectedProfile: 'prof-active',
+                profiles: [
+                    {
+                        id: 'prof-active',
+                        name: '主力档',
+                        mode: 'cc',
+                        api: 'custom',
+                        'api-url': 'https://active.example.com/v1',
+                        model: 'active-main-model',
+                        'secret-id': 'sec-active',
+                    },
+                    {
+                        id: 'prof-fast',
+                        name: '便宜副模型',
+                        mode: 'cc',
+                        api: 'custom',
+                        'api-url': 'https://fast.example.com/v1',
+                        model: 'fast-mini-model',
+                        'secret-id': 'sec-fast',
+                    },
+                ],
+            },
+            tavern_helper: {
+                script: {
+                    enabled: { global: true },
+                    scripts: [
+                        {
+                            id: 'script-placeholder-1',
+                            name: 'Placeholder Helper',
+                            enabled: true,
+                            content: '// init',
+                            info: 'init',
+                        },
+                    ],
+                },
+            },
+        },
+    };
+
+    const http = {
+        async post(endpoint, body) {
+            if (endpoint === '/api/settings/get') {
+                return { settings: JSON.stringify(savedSettings) };
+            }
+            if (endpoint === '/api/settings/save') {
+                savedSettings = structuredClone(body);
+                return { ok: true };
+            }
+            throw new Error(`Unexpected endpoint: ${endpoint}`);
+        },
+    };
+
+    const extPlane = new StExtensionPersonaPlane(
+        { stateRoot: root, stRoot: root, userDataRoot, gitTimeoutMs: 60000 },
+        http,
+    );
+
+    // Expand $NORA_ACTIVE_API_KEY and $NORA_PROFILE_API_URL:<profile> without allowSecretWrite
+    const res1 = await extPlane.updateExtensionSettings({
+        extensionKey: 'tavern_helper',
+        scriptPatch: [{
+            id: 'script-placeholder-1',
+            content: '$NORA_ACTIVE_API_KEY',
+            info: '$NORA_PROFILE_API_URL:便宜副模型',
+        }],
+        confirm: true,
+    });
+    assert.equal(res1.ok, true);
+    assert.equal(res1.saved, true);
+    const persisted1 = savedSettings.extension_settings.tavern_helper.script.scripts[0];
+    assert.equal(persisted1.content, activeSecret, 'scriptPatch content must expand $NORA_ACTIVE_API_KEY in saved settings');
+    assert.equal(persisted1.info, 'https://fast.example.com/v1', 'scriptPatch info must expand $NORA_PROFILE_API_URL:<profile>');
+    assert.equal(JSON.stringify(res1).includes(activeSecret), false, 'receipt must redact resolved $NORA_ACTIVE_API_KEY');
+
+    // Expand $NORA_PROFILE_API_KEY:<profile> and verify receipt redaction
+    const res2 = await extPlane.updateExtensionSettings({
+        extensionKey: 'tavern_helper',
+        scriptPatch: [{
+            id: 'script-placeholder-1',
+            content: '$NORA_PROFILE_API_KEY:便宜副模型',
+            info: '$NORA_ACTIVE_API_URL',
+        }],
+        confirm: true,
+    });
+    assert.equal(res2.ok, true);
+    const persisted2 = savedSettings.extension_settings.tavern_helper.script.scripts[0];
+    assert.equal(persisted2.content, profileSecret, 'scriptPatch content must expand $NORA_PROFILE_API_KEY:<profile>');
+    assert.equal(persisted2.info, 'https://active.example.com/v1', 'scriptPatch info must expand $NORA_ACTIVE_API_URL');
+    assert.equal(JSON.stringify(res2).includes(profileSecret), false, 'receipt must redact resolved $NORA_PROFILE_API_KEY');
+});

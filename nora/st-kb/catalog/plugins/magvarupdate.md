@@ -11,7 +11,7 @@ reviewedVersion: "008f155"
 updatedAt: "2026-12-31"
 l1Tagline: "中文复杂变量卡事实标准引擎，与诺拉剧情账本完全正交，按 Swipe 隔离数值与删楼重演"
 styleTags: ["变量引擎", "状态面板依赖", "依赖酒馆助手"]
-cautionFlags: ["与内置花瓣预设同用时需将花瓣切至纯文本结构输出模式以确保变量正常更新", "建议在扩展配置里避开自带高危越狱模板，优先配合温和归档提示词与副模型"]
+cautionFlags: ["与内置花瓣预设同用时需将花瓣切至纯文本结构输出模式以确保变量正常更新", "建议在脚本配置里避开自带高危越狱模板，优先配合温和归档提示词与副模型"]
 pluginCategory: "variable_engine"
 compat: "preinstalled_or_compatible"
 compatLabel: "与原版 ST 1.20.1 及诺拉剧情账本正交兼容"
@@ -37,7 +37,7 @@ scriptBundleUrl: "https://testingcf.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate@
 - 会向 chat[i].mes 拼接 <UpdateVariable> 与 <StatusPlaceHolderImpl/>，侵入聊天正文；且不清洗输入正文中的重前端 HTML/CSS 与候选菜单
 
 - **诺拉兼容提示**：与内置花瓣预设同用时需将花瓣切至纯文本结构输出模式以确保变量正常更新
-- **诺拉兼容提示**：建议在扩展配置里避开自带高危越狱模板，优先配合温和归档提示词与副模型
+- **诺拉兼容提示**：建议在脚本配置里避开自带高危越狱模板，优先配合温和归档提示词与副模型
 
 ## 诺拉入馆与调优建议
 - **真实运行载体为酒馆助手全局脚本（毫秒级一步写好）**：`MagVarUpdate` 官方并非带 `manifest.json` 的 SillyTavern 第三方扩展，而是挂载在预装 `JS-Slash-Runner`（酒馆助手）`全局脚本` 里的加载脚本（`import 'https://testingcf.jsdelivr.net/gh/MagicalAstrogy/MagVarUpdate@beta/artifact/bundle.js';`）。确认需要后可由诺拉一步写入酒馆助手全局脚本并启用，无需后台漫长克隆等待；与预装 `ST-Prompt-Template`（EJS）协同即可驱动绝大多数中文变量卡，且只负责数值状态，与内置 `nora-story-ledger`（诺拉剧情账本）完全正交，可以安心同开。

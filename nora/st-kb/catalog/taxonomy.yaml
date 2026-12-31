@@ -37,8 +37,8 @@ compatTiers:
     aliases: ["正交兼容", "可同开", "兼容账本", "不冲突"]
   - id: "ledger_overlap_choose_one"
     kind: "plugin"
-    label: "与诺拉剧情账本同属长记忆层（建议二选一，重绑表卡单卡关账本）"
-    aliases: ["二选一", "账本重叠", "长记忆重叠", "单卡关账本"]
+    label: "与诺拉剧情账本同属长记忆层（启用后诺拉账本默认自动避让，普通卡按需单卡接管）"
+    aliases: ["二选一", "账本重叠", "长记忆重叠", "自动避让", "单卡接管"]
   - id: "needs_server_plugin_unsupported"
     kind: "plugin"
     label: "依赖 ST 服务端 Node 插件（云端安全默认关闭，不建议安装）"

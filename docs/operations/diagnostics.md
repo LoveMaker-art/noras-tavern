@@ -14,7 +14,7 @@
 <a id="mvu-tracing"></a>
 ## MVU 与卡片脚本诊断
 
-- **v3.0 原版 ST 路径**：原版 ST `1.20.1` 预装 `JS-Slash-Runner`、`ST-Prompt-Template` 与 `Advanced Preset`（内置 `花瓣预设 Petals v7`）三条基线扩展运行 MVU 与卡片前端脚本。排查异常时优先通过 `st-mcp` 只读核验：
+- **v3.0 原版 ST 路径**：原版 ST `1.20.1` 预装 `JS-Slash-Runner`、`ST-Prompt-Template`、`Advanced Preset`（内置 `花瓣预设 Petals v7`）与 `nora-story-ledger` 四条受保护基线扩展，其中 `MagVarUpdate`（MVU）作为全局脚本运行于预装 `JS-Slash-Runner`（酒馆助手）全局脚本库中。排查异常时优先通过 `st-mcp` 只读核验：
   - `st.play.snapshot`：一步检查角色开局、组件运行态、世界书与当前激活预设；
   - `st.worldbook.settings`（`action="mvu_settings"` / `action="mvu_entries"`）：检查 MVU 配置与条目；
   - `st.regex.registry` / `st.extension.registry`：核对角色卡正则白名单与基线／第三方扩展启停状态（已启用重前端正则受 `HEAVY_FRONTEND_REGEX_PROTECTED` 双写保护）；
