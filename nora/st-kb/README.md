@@ -1,10 +1,13 @@
-# SillyTavern 1.20.1 与诺拉云端酒馆 20 篇功能百科总目录
+# SillyTavern 1.20.1 与诺拉云端酒馆动态知识库总览（`st-kb`）
 
-本目录为独立托管的 **SillyTavern 1.20.1 与诺拉云端酒馆 20 篇正交功能百科（`st-kb`）**，统一通过 `st_wiki_search` 进行 L1 精准小节检索与 L2 专篇/小节定向深读。
+本目录为诺拉自有双分区 **YAML Frontmatter + Markdown 动态知识库（`st-kb`）**，支持直接增删 `.md` 文件即时生效、零代码词表改动：
+
+1. **操作百科区（顶层 `*.md`）**：每篇顶部携带扁平 YAML Frontmatter（`id` / `title` / `summary` / `keywords`），由 `st_wiki_search` 动态扫描建索引并提供 L1 精准小节检索与 L2 专篇/小节定向深读；
+2. **多品类品鉴图鉴区（`catalog/`，含 `taxonomy.yaml`、`cards/*.md`、`presets/*.md`、`plugins/*.md`）**：由 `st_kb_catalog` 按 `overview / browse / lookup / detail` 渐进式提供中文角色卡、社区预设与扩展插件的受控分面选品与点名排雷（与 `st_wiki_search` 索引严格隔离）。
 
 ---
 
-## 1. 20 篇独立功能模块总目录表
+## 1. 操作百科核心功能模块目录表
 
 | 专篇文件 | 唯一承载的功能域与核心内容 | 关联领域 |
 | --- | --- | --- |

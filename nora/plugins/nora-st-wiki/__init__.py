@@ -1,15 +1,21 @@
-"""Zero-dependency Hermes plugin: L1/L2 progressive BM25 search over standalone SillyTavern 1.20.1 Wiki (st-kb)."""
+"""Zero-dependency Hermes plugin: Frontmatter-driven SillyTavern 1.20.1 Wiki (st_wiki_search) and progressive catalog (st_kb_catalog)."""
 from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
+import json
 import math
 import os
 from pathlib import Path
 import re
+import stat
 import threading
+from typing import Any
 
+# ---------------------------------------------------------------------------
+# Wiki (st_wiki_search) constants & schema
+# ---------------------------------------------------------------------------
 _MAX_OUTPUT_CHARS = 4500
 _MAX_L2_TOC_CHARS = 1500
 _MAX_QUERIES = 3
@@ -20,20 +26,24 @@ _MAX_TOP_K = 5
 _WEIGHT_TITLE = 3.0
 _WEIGHT_HIGHLIGHT = 2.5
 _WEIGHT_BODY = 1.0
+_FM_KEYWORD_BOOST = 1.35
+_FM_META_BOOST = 0.45
 _BM25_K1 = 1.5
 _BM25_B = 0.75
-_SYNONYM_TERM_WEIGHT = 0.72
+_SYNONYM_TERM_WEIGHT = 0.45
 _MIN_VALID_SCORE = 1.6
 
 _ST_KB_REL = Path("st-kb")
-_TOOL_DESCRIPTION = (
-    "检索 SillyTavern 1.20.1 与诺拉云端酒馆 20 篇权威百科（st-kb）的渐进式知识卡片。"
+_CATALOG_REL = Path("catalog")
+
+_WIKI_TOOL_DESCRIPTION = (
+    "检索 SillyTavern 1.20.1 与诺拉云端酒馆动态操作百科（st-kb/*.md）的渐进式知识卡片。"
     "L1 按 query/queries 搜索精准小节原文并附同篇其余小节目录脚标；"
     "L2 传 doc（可选 section）定向查看专篇目录树或指定小节完整原文。"
 )
-_TOOL_SCHEMA = {
+_WIKI_TOOL_SCHEMA = {
     "name": "st_wiki_search",
-    "description": _TOOL_DESCRIPTION,
+    "description": _WIKI_TOOL_DESCRIPTION,
     "parameters": {
         "type": "object",
         "properties": {
@@ -66,6 +76,115 @@ _TOOL_SCHEMA = {
     },
 }
 
+# ---------------------------------------------------------------------------
+# Catalog (st_kb_catalog) constants & poka-yoke schema (physically NO query!)
+# ---------------------------------------------------------------------------
+_MAX_OVERVIEW_CHARS = 3500
+_MAX_BROWSE_CHARS = 9000
+_DEFAULT_BROWSE_LIMIT = 35
+_MAX_BROWSE_LIMIT = 50
+_MAX_DETAIL_IDS = 5
+_AUTO_INLINE_THRESHOLD = 5
+
+_CATALOG_TOOL_DESCRIPTION = (
+    "渐进式检索诺拉本地多品类品鉴图鉴（st-kb/catalog/，覆盖中文角色卡、社区预设与记忆/变量扩展插件）。"
+    "严禁传自由文本搜索句：泛搜选品请用 mode='overview' 或 'browse' 传结构化受控分面过滤并再调 'detail' 取核验原帖链接；"
+    "点名核验某张卡/预设/插件或排雷请用 mode='lookup' 传 nameOrIp。"
+)
+_CATALOG_TOOL_SCHEMA = {
+    "name": "st_kb_catalog",
+    "description": _CATALOG_TOOL_DESCRIPTION,
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "mode": {
+                "type": "string",
+                "enum": ["overview", "browse", "lookup", "detail"],
+                "description": "检索模式：overview=L0 各品类与题材分布；browse=L1 受控分面交集选品（自动剔除排雷项，<=5条自动内联L2详情）；lookup=按作品名/别名/IP/作者精确核验含排雷池；detail=L2 按 ids 深读完整评语、核验链接与本机 MVU 就绪状态。",
+            },
+            "kind": {
+                "type": "string",
+                "description": "品类 ID（由 taxonomy.yaml 动态驱动，当前支持 card / preset / plugin；browse 默认 card，lookup 省略时全品类核验）。",
+            },
+            "contentRating": {
+                "type": "string",
+                "enum": ["SFW", "NSFW"],
+                "description": "内容分级过滤（SFW=清水全年龄，NSFW=成人向）。",
+            },
+            "origin": {
+                "type": "string",
+                "enum": ["原创", "同人"],
+                "description": "创作来源过滤（原创 / 同人）。",
+            },
+            "domain": {
+                "type": "string",
+                "description": "一级题材分面（支持 D01..D10 或 taxonomy.yaml 中的中文题材名/别名，如 '古风'、'西幻'、'现代都市'）。",
+            },
+            "focus": {
+                "type": "string",
+                "description": "二级细分侧重点（支持 taxonomy.yaml 中的受控 ID、标签或别名）。",
+            },
+            "compat": {
+                "type": "string",
+                "description": "运行兼容档（如角色卡 out_of_box / needs_mvu，插件 preinstalled_or_compatible / ledger_overlap_choose_one）。",
+            },
+            "sort": {
+                "type": "string",
+                "enum": ["curated", "recent"],
+                "default": "curated",
+                "description": "排序方式：curated=默认口碑精选序；recent=按更新时间倒序。",
+            },
+            "nameOrIp": {
+                "type": "string",
+                "description": "仅 mode='lookup' 使用：具体作品名、简称、别名、IP 名或作者名（如 'pjsk'、'红尘客栈'、'龙血'）。",
+            },
+            "ids": {
+                "type": "array",
+                "items": {"type": "string"},
+                "maxItems": _MAX_DETAIL_IDS,
+                "description": "仅 mode='detail' 使用：选定的条目 id 列表（最多 5 个）。",
+            },
+            "offset": {
+                "type": "integer",
+                "minimum": 0,
+                "default": 0,
+                "description": "仅 mode='browse' 使用：分页偏移量（默认 0）。",
+            },
+            "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": _MAX_BROWSE_LIMIT,
+                "default": _DEFAULT_BROWSE_LIMIT,
+                "description": "仅 mode='browse' 使用：每页条数（默认 35，上限 50）。",
+            },
+        },
+    },
+}
+
+_QUALITY_BAND_RANK = {
+    "top_pick": 0,
+    "solid": 1,
+    "niche_or_flawed": 2,
+    "avoid": 3,
+}
+_QUALITY_BAND_POSITIONING = {
+    "top_pick": "口碑代表作",
+    "solid": "稳定可玩",
+    "niche_or_flawed": "偏小众/有挑人点",
+    "avoid": "实测预警·不建议盲目入馆",
+}
+
+# Only ONE input-side discreet community alias rule (zero leakage into docs or outputs).
+_DISCREET_COMMUNITY_QUERY_RE = re.compile(
+    r"类脑卡?|odysseia|[oοΟ][δΔ][υΥ][σΣ][σΣ][εΕ][ιΙ][αΑ]",
+    re.I,
+)
+_DISCREET_COMMUNITY_QUERY_EXPANSION = "中文酒馆创作社区 答题制 复杂卡 找卡"
+
+_INTERNAL_RUBRIC_PARENS_RE = re.compile(r"[（(]\s*PR0[1-9](?:\s*[/、,]\s*PR0[1-9])*\s*[）)]", re.I)
+_INTERNAL_RUBRIC_TOKEN_RE = re.compile(r"\bPR0[1-9]\b", re.I)
+_HONEST_V_TOKEN_RE = re.compile(r"\bhonest-v\d+\b", re.I)
+
 _HEADING_RE = re.compile(r"^(#{1,3})\s+(.+?)\s*$")
 _FENCE_RE = re.compile(r"^\s*(?:```|~~~)")
 _BOLD_RE = re.compile(r"\*\*(.+?)\*\*")
@@ -77,6 +196,7 @@ _CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]+")
 _QUERY_CJK_SPLIT_RE = re.compile(
     r"(?:为什么|怎么办|在哪里|是什么|干嘛的|做什么|怎么样|有没有|是不是|点进去|点进|打开|怎么|如何|请问|帮我|一下|哪里|在哪|这个|那个|我的|你的|可以|应该|需要|的|了|吗|呢|啊|吧|呀|和|与|跟)+"
 )
+_IDENTITY_STRIP_RE = re.compile(r"""[《》「」『』【】"'“”‘’()（）\[\]\s·•\-_.:：/\\,，。、!！?？~～]+""")
 
 _ASCII_STOPWORDS = frozenset({
     "the", "and", "for", "with", "from", "this", "that", "how", "what",
@@ -90,238 +210,354 @@ _SINGLE_CJK_STOPWORDS = frozenset({
     "也", "都", "就", "还", "再", "又", "很", "太", "更", "最",
 })
 
-# Broad beginner / overview queries that should return 01-ui.md + README.md overview directly.
 _BROAD_OVERVIEW_PATTERNS = (
     re.compile(r"(?:顶上|顶部|上面|顶栏).{0,6}(?:一排|几个|全部|那些|这些).{0,6}(?:图标|按钮).{0,6}(?:干嘛|干什么|是什么|用途|作用|意思)?"),
     re.compile(r"^(?:新手|萌新|新人|第一次|刚开始)?(?:酒馆|界面|功能|菜单|设置)?(?:总览|概览|目录|大全|导航|新手入门|入门指南|怎么用|怎么玩|开始玩|开局|上手|有什么功能|有哪些功能|都有什么功能)$"),
     re.compile(r"^(?:help|overview|guide|menu|icons|ui)$", re.I),
 )
 
-# Colloquial player slang -> canonical ST 1.20.1 & Nora cloud terminology expansion table.
-_SYNONYM_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
-    (
-        ("马甲", "皮套", "玩家人设", "防串戏", "串戏", "绑定人设", "绑角色卡"),
-        "用户设定管理 用户设定 绑定 默认 角色 聊天 链接 防串戏",
-    ),
-    (
-        ("蓝灯", "绿灯", "紫灯", "灰灯", "蓝绿灯", "常驻条目", "常驻世界书"),
-        "世界书 触发策略 蓝 绿 紫 灰 常量 关键词 向量化",
-    ),
-    (
-        ("包含组", "互斥组", "inclusion"),
-        "世界书 包含组 优先级 权重 递归",
-    ),
-    (
-        ("重抽", "刷回复", "重写", "摇骰子", "换一条", "刷楼", "重摇", "多开场白"),
-        "备选回复 swipe 重新生成 自动生成备选回复 多开场白",
-    ),
-    (
-        ("状态栏", "变量卡", "类脑卡", "类脑", "前端卡", "渲染卡", "数值不更新", "状态栏空白", "mvu"),
-        "酒馆助手 提示词模板 mvu 变量管理器 启用渲染器 渲染深度 复杂卡",
-    ),
-    (
-        ("脚本按钮", "隐藏按钮", "输入框上方按钮", "重新处理变量", "重跑变量", "重试额外模型解析", "修复按钮", "额外模型解析", "关闭thinking", "api方案列表"),
-        "酒馆助手 脚本库 button 隐藏按钮 输入框上方 mvu 修复按钮 重新处理变量 重试额外模型解析 额外模型解析 api方案列表 关闭thinking",
-    ),
-    (
-        ("清垃圾", "删垃圾", "冗余图片", "多余图片", "清理图片", "占空间", "瘦身", "数据女仆"),
-        "数据女仆 data maid 清理 冗余 文件 帐户",
-    ),
-    (
-        ("思考过程", "折叠思考", "思维链", "推理块", "隐藏推理", "think"),
-        "推理块 推理强度 请求思维链 添加一个推理块 折叠 推理块解析",
-    ),
-    (
-        ("幽灵消息", "隐藏楼层", "隐藏消息", "对ai不可见", "屏蔽楼层"),
-        "消息操作 隐藏 隐藏楼层 幽灵 fa-eye-slash",
-    ),
-    (
-        ("存档点", "存个档", "开分支", "分支", "回主线", "回档", "检查点"),
-        "保存检查点 创建检查点 创建分支 返回到父级聊天 管理聊天文件",
-    ),
-    (
-        ("破限", "发油", "越狱", "积木", "预设"),
-        "对话补全预设 prompt manager 提示词管理器 ai响应配置 辅助提示词",
-    ),
-    (
-        ("完整提示词", "发给ai的提示词", "发给 ai 的完整提示词", "实际提示词", "看提示词", "发送的提示词", "刚才发给"),
-        "消息操作 三个点 提示词 fa-square-poll-horizontal 查看 完整提示词",
-    ),
-    (
-        ("亮绿灯", "中转站", "反代", "填key", "连不上", "接api", "400", "401", "403", "429", "502"),
-        "api连接 聊天补全 自定义 密钥 代理预设 提示词后处理 连接配置 绿灯",
-    ),
-    (
-        ("小记", "作者注", "剧情提示"),
-        "作者注释 插入位置 深度 频率",
-    ),
-    (
-        ("锚点", "outlet"),
-        "锚点 outlet 插入位置 世界书 prompt manager 预设",
-    ),
-    (
-        ("立绘", "差分", "表情包", "情绪"),
-        "角色表情 情绪槽位 立绘 画廊",
-    ),
-    (
-        ("快捷按钮", "快捷栏", "qr", "快捷指令"),
-        "快速回复 快速回复集 自动执行 上下文菜单",
-    ),
-    (
-        ("美化", "排版", "正则", "局部正则", "全局正则"),
-        "正则表达式 仅影响显示 仅影响后端提示词 全局正则 局部正则 预设正则 测试模式 调试工具",
-    ),
-    (
-        ("复读", "胡言乱语", "发散", "死板", "采样"),
-        "采样器 温度 top-p min-p dry 重复惩罚 推理强度",
-    ),
-    (
-        ("总结", "摘要", "立即总结", "summarize"),
-        "总结 总结来源 主要api 立即总结 总结提示词 总结设置",
-    ),
-    (
-        (
-            "剧情账本", "诺拉剧情账本", "故事账本", "nora-story-ledger", "幽灵窗口",
-            "后台整理模型", "后台总结", "后台整理", "副模型", "便宜模型", "换便宜",
-            "四基线扩展", "聊太长", "回档剧透", "未解伏笔",
-        ),
-        "诺拉剧情账本 nora-story-ledger 长剧情 18轮 10轮 8轮 6章 chat.jsonl 后台整理模型 跟随当前酒馆主模型 使用已存连接配置档 自定义独立副模型 对当前这张卡生效 全局开启 重新整理当前聊天 魔法棒 四基线扩展 回退 分支 零悬浮球 让路",
-    ),
-    (
-        ("失忆", "记不住", "忘剧情", "长剧情", "资料库", "向量"),
-        "诺拉剧情账本 总结 数据库 向量存储 长剧情 检索",
-    ),
-    (
-        ("壁纸", "换背景", "皮肤", "字号", "字体", "主题", "自定义css"),
-        "用户设置 ui主题 自定义css 更改背景图片 背景",
-    ),
-    (
-        ("群聊", "禁言", "发言顺序", "谁先说"),
-        "群聊 群聊发言顺序 临时禁言 群聊生成处理模式 自动模式",
-    ),
-    (
-        ("找卡", "导卡", "导入角色", "标签", "文件夹"),
-        "角色管理 外部url 导入 标签管理 高级定义 批量编辑角色",
-    ),
-    (
-        ("备份", "快照", "重置", "算token", "token计数"),
-        "token计数器 帐户 设置快照 下载备份 重置设置",
-    ),
-    (
-        ("翻译", "生图", "画图", "读图", "配音", "朗读", "语音", "tts"),
-        "聊天翻译 图像生成 图片描述 tts 文本转语音",
-    ),
-    (
-        ("快捷键", "热键", "手机竖屏", "收起抽屉"),
-        "快捷键 hotkeys 手机竖屏 抽屉 顶栏",
-    ),
-    # 0-card empty room, built-in cards, welcome Assistant & sample cards
-    (
-        ("内置卡", "内置角色卡", "自带角色卡", "自带卡", "没有卡", "没卡", "空馆", "首页是空的", "空的", "无最近聊天", "seraphina", "eldoria"),
-        "出厂 0 张内置角色卡 空馆基线 空酒馆 无最近聊天 空白欢迎首页 最近的聊天 seraphina eldoria",
-    ),
-    (
-        ("assistant", "欢迎页助理", "默认助手", "default_assistant", "示例角色", "下载扩展程序和资源"),
-        "空白欢迎首页 Assistant 默认占位助手 不是 ClawChat 里的诺拉 default_Assistant.png 欢迎页面助理 示例角色 下载扩展程序和资源 raw.githubusercontent.com",
-    ),
-    (
-        ("顶部状态栏", "双状态栏", "两条状态栏", "两个状态栏", "花瓣状态栏", "行动选项", "默认预设"),
-        "AP · Petals Preset Advanced Preset status-bar 顶部状态栏 双状态栏避让 options 行动选项 花瓣预设",
-    ),
-    # 19-nora-cloud-and-play.md cloud & real-play synonym rules
-    (
-        ("入口", "星芒", "打不开", "找不到", "首次加载", "转圈", "加载慢", "缓存", "网络加速", "开启魔法", "魔法", "刷新提示", "旧页面", "旧标签", "覆盖", "预热"),
-        "酒馆入口 星芒 首次冷加载 缓存 海外云端 开启魔法 网络加速 刷新胶囊 旧标签页 覆盖",
-    ),
-    (
-        ("安全区", "safe-area", "虚拟按键", "三键", "导航栏", "底部遮挡", "输入框遮挡", "垫高", "nora-safe-bottom-override"),
-        "手机端 底部安全区 safe-area 虚拟按键 三键导航栏 底部遮挡 nora-safe-bottom-override",
-    ),
-    (
-        ("默认模型", "csp", "平台点数", "扣费", "换模型", "推荐api", "国内api", "硅基", "百炼", "deepseek", "milo", "客服", "反馈群"),
-        "云端默认 csp 轻快体验档 双模型 独立 外部api deepseek 硅基流动 阿里云百炼 milo 904830926",
-    ),
-    (
-        ("发原图", "相册压缩", "损坏", "元数据", "小手机", "副api", "立绘不动", "画面静止", "跳时间", "快进", "外链前端"),
-        "发送文件 原图 相册压缩 元数据 五载体 小手机 副api 静态立绘 推进时间 快进 外链webapp",
-    ),
-    (
-        (
-            "去哪找卡", "哪里找卡", "在哪找", "去哪领", "怎么找卡", "找中文卡",
-            "中文卡", "中文角色卡", "找角色卡", "卡站", "类脑", "odysseia", "棱镜", "旅程",
-            "小红书", "贴吧", "b站", "闲鱼", "买卡", "卡贩子", "卡包", "chub", "risurealm",
-        ),
-        "中文玩家主流找卡渠道地图 防坑常识 小红书 B站 百度贴吧 闲鱼 倒卖 打包卡包 答题制 中文酒馆创作社区 严选 原帖直链 curated_cn Prism 棱镜 旅程 Discord 答题进服 Chub RisuRealm 原图 .png .json .charx 904830926",
-    ),
-    (
-        ("同名预设", "自动切预设", "自动切换", "autoselectpreset", "连接档绑预设", "选择一个回应", "选项框", "社区预设"),
-        "角色同名预设 autoSelectPreset 连接档 预设留空 模块化社区预设 选择一个回应 选项框",
-    ),
-    (
-        ("一直转圈", "伪流式", "整段蹦出", "function_calling", "dummy", "空回复", "0字", "八股", "凑字数", "cloudflare"),
-        "玩卡异常 伪流式 整段蹦出 function_calling dummy 429 401 400 cloudflare 空回复 0字 八股",
-    ),
-    (
-        ("悬浮窗", "悬浮球", "创意工坊", "工坊面板", "未知按钮", "主存档", "书签", "聊天记录没了", "聊天记录不见了", "记录丢失", "记录没了"),
-        "未知悬浮窗 工坊面板 三层来源 角色卡层 预设层 全局扩展 角色主存档书签 chat .jsonl 聊天记录 恢复",
-    ),
-    # 20-advanced-preset-and-petals.md Advanced Preset & Petals v7 synonym rules
-    (
-        ("花瓣", "花瓣预设", "petals", "ap预设", "ap · petals", "advanced preset", "小苍兰", "freesia", "互斥组", "显式置", "carrier"),
-        "advanced preset 花瓣预设 petals freesia carrier 四大互斥组 显式置 false diff.modules",
-    ),
-    (
-        ("复述我的话", "复述我说的话", "重复我的话", "扩写", "续写", "扩写后续写", "防抢话", "抢台词", "抢我台词", "替我说话", "允许抢话"),
-        "写作模式 mode-expansion 扩写 mode-continuation 续写 mode-expansion-continuation narrative-boundaries 防抢话 narrative-proactivity",
-    ),
-    (
-        ("张爱玲", "kryos", "kardia", "aisthesis", "antheia", "melos", "eros", "轻小说文风", "冰山理论", "防油腻", "去ai腔", "控制节奏", "推进剧情"),
-        "文风 style-kardia style-aisthesis style-antheia style-kryos 张爱玲 style-melos style-eros pacing-control plot-advancement banned-expressions",
-    ),
-    (
-        ("思维签名", "thoughtsignature", "sendthoughtsignature", "assumetoolsupport", "deepseek-tool", "deepseek-prefill", "claude-4-6-5", "claude-5-5-plus", "gemini-aistudio", "gemini-other", "skip-thought", "antifiltering", "原生推理"),
-        "推荐配置档 deepseek-tool deepseek-prefill claude-4-6-5 claude-5-5-plus gemini gemini-aistudio gemini-other assumeToolSupport sendThoughtSignature 400",
-    ),
-    (
-        ("五个快捷按钮", "5个快捷按钮", "快捷图标", "一排图标", "羽毛笔", "卷轴", "代写", "@freesia", "元指令", "支线", "故事线", "#if", "#@", "#!", "冻结变量", "freezevariables", "行内批注", "虚线下划线", "小苍兰评论"),
-        "输入框 五个快捷图标 @freesia 卷轴 羽毛笔 代写 支线 storylines #if #@ #! freezeVariables 冻结变量 freesia-comments always-reply",
-    ),
-    (
-        ("省token", "省 token", "tokensaving", "事件摘要", "synopsis", "粘性缓存", "我的模组", "usermodules", "插入锚点", "多模型", "multimodel", "字数策略", "叙述视角", "自定义禁词"),
-        "tokenSaving 省Token event-synopsis userInput cache 粘性缓存 userModules 我的模组 插入锚点 multiModel 多模型 params lengthMode narrativePerson",
-    ),
-    (
-        ("updatevariable", "jsonpatch", "变量不更新", "票数不更新"),
-        "advanced preset 花瓣预设 petals mvu magvarupdate updatevariable jsonpatch plaintext output-structure submit_workflow status-bar options",
-    ),
-    # ST 1.20.1 new feature synonym rules
-    (
-        ("三态过滤", "三态", "人设过滤", "马甲过滤", "角色过滤", "标签过滤", "characterfilter", "oneof"),
-        "世界书 三态 实体过滤 角色 标签 用户设定 玩家马甲 其中之一 oneOf 必需 required 排除 excluded 单向升级 1.19",
-    ),
-    (
-        (
-            "附加参数", "请求头", "请求标头", "include_headers", "include_body", "exclude_body",
-            "max_completion_tokens", "openai_token_limit_parameter", "token限制参数", "token 限制参数",
-            "custom-connection", "deepseek-flash",
-        ),
-        "附加参数 全聊天补全来源 include_body exclude_body include_headers 请求标头 计数徽标 Token 限制参数 openai_token_limit_parameter max_tokens max_completion_tokens 命名 Custom 提供商 模型分组 排序 连接配置 custom-connection openrouter-providers",
-    ),
-    (
-        ("启用自定义css", "启用自定义 css", "关掉自定义css", "关闭自定义css", "停用自定义css", "临时关掉自定义", "custom_css_enabled", "/custom-css", "/openrouter-providers"),
-        "启用自定义 CSS custom_css_enabled 无损 临时开关 排障 自定义CSS /custom-css /openrouter-providers",
-    ),
-    (
-        ("llamacpp_model", "llama.cpp"),
-        "向量存储 向量化源 llama.cpp 专用模型 llamacpp_model embedding",
-    ),
-    (
-        ("claude-fable", "fable", "opus 4.7", "opus 4.8"),
-        "花瓣预设 推荐配置档 claude-5-5-plus claude-4-6-5 Claude Fable Opus 4.7 4.8",
-    ),
-)
+_KIND_COMMON_ALIASES: dict[str, tuple[str, ...]] = {
+    "card": ("card", "cards", "卡", "角色卡", "中文卡", "中文角色卡", "酒馆卡"),
+    "preset": ("preset", "presets", "预设", "社区预设", "对话预设", "补全预设"),
+    "plugin": ("plugin", "plugins", "插件", "扩展", "扩展插件", "记忆插件", "变量插件"),
+}
 
 
+# ---------------------------------------------------------------------------
+# Pure-stdlib YAML subset & Markdown Frontmatter parser
+# ---------------------------------------------------------------------------
+def _strip_yaml_comment(raw: str) -> str:
+    in_single = False
+    in_double = False
+    escaped = False
+    for idx, ch in enumerate(raw):
+        if in_double:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_double = False
+        elif in_single:
+            if ch == "'":
+                in_single = False
+        else:
+            if ch == '"':
+                in_double = True
+            elif ch == "'":
+                in_single = True
+            elif ch == "#" and (idx == 0 or raw[idx - 1].isspace()):
+                return raw[:idx].rstrip()
+    return raw.rstrip()
+
+
+def _split_flow_items(inner: str) -> list[str]:
+    items: list[str] = []
+    buf: list[str] = []
+    in_single = False
+    in_double = False
+    escaped = False
+    depth = 0
+    for ch in inner:
+        if in_double:
+            buf.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_double = False
+        elif in_single:
+            buf.append(ch)
+            if ch == "'":
+                in_single = False
+        else:
+            if ch == '"':
+                in_double = True
+                buf.append(ch)
+            elif ch == "'":
+                in_single = True
+                buf.append(ch)
+            elif ch in "[{":
+                depth += 1
+                buf.append(ch)
+            elif ch in "]}":
+                depth = max(0, depth - 1)
+                buf.append(ch)
+            elif ch == "," and depth == 0:
+                part = "".join(buf).strip()
+                if part:
+                    items.append(part)
+                buf = []
+            else:
+                buf.append(ch)
+    tail = "".join(buf).strip()
+    if tail:
+        items.append(tail)
+    return items
+
+
+def _parse_yaml_scalar(raw: str) -> Any:
+    val = _strip_yaml_comment(raw).strip()
+    if not val:
+        return ""
+    if val.startswith("[") and val.endswith("]"):
+        try:
+            parsed = json.loads(val)
+            if isinstance(parsed, list):
+                return parsed
+        except ValueError:
+            pass
+        inner = val[1:-1].strip()
+        if not inner:
+            return []
+        return [_parse_yaml_scalar(part) for part in _split_flow_items(inner)]
+    if val.startswith("{") and val.endswith("}"):
+        try:
+            parsed = json.loads(val)
+            if isinstance(parsed, dict):
+                return parsed
+        except ValueError:
+            pass
+    if len(val) >= 2 and val[0] == '"' and val[-1] == '"':
+        try:
+            return json.loads(val)
+        except ValueError:
+            return val[1:-1]
+    if len(val) >= 2 and val[0] == "'" and val[-1] == "'":
+        return val[1:-1].replace("''", "'")
+    lower = val.lower()
+    if lower == "true":
+        return True
+    if lower == "false":
+        return False
+    if lower in ("null", "~"):
+        return None
+    if re.fullmatch(r"-?(?:0|[1-9]\d*)", val):
+        try:
+            return int(val)
+        except ValueError:
+            pass
+    if re.fullmatch(r"-?(?:0|[1-9]\d*)\.\d+", val):
+        try:
+            return float(val)
+        except ValueError:
+            pass
+    return val
+
+
+def _split_yaml_key_value(content: str) -> tuple[str, str] | None:
+    # Match key followed by ':' and either whitespace+value or end-of-line.
+    in_single = False
+    in_double = False
+    escaped = False
+    for idx, ch in enumerate(content):
+        if in_double:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_double = False
+        elif in_single:
+            if ch == "'":
+                in_single = False
+        else:
+            if ch == '"' and idx == 0:
+                in_double = True
+            elif ch == "'" and idx == 0:
+                in_single = True
+            elif ch == ":" and (idx + 1 == len(content) or content[idx + 1].isspace()):
+                raw_key = content[:idx].strip()
+                if not raw_key:
+                    return None
+                if (len(raw_key) >= 2 and raw_key[0] == '"' and raw_key[-1] == '"') or (
+                    len(raw_key) >= 2 and raw_key[0] == "'" and raw_key[-1] == "'"
+                ):
+                    key = str(_parse_yaml_scalar(raw_key))
+                else:
+                    key = raw_key
+                rest = content[idx + 1 :].strip()
+                return key, rest
+    return None
+
+
+def _tokenize_yaml_lines(text: str) -> list[tuple[int, str]]:
+    out: list[tuple[int, str]] = []
+    for raw_line in text.splitlines():
+        if not raw_line.strip():
+            continue
+        stripped_left = raw_line.lstrip(" ")
+        if stripped_left.startswith("#"):
+            continue
+        indent = len(raw_line) - len(stripped_left)
+        cleaned = _strip_yaml_comment(stripped_left).strip()
+        if cleaned:
+            out.append((indent, cleaned))
+    return out
+
+
+def _parse_yaml_block(lines: list[tuple[int, str]], pos: int, min_indent: int) -> tuple[Any, int]:
+    if pos >= len(lines):
+        return {}, pos
+    indent, first = lines[pos]
+    if indent < min_indent:
+        return {}, pos
+    if first == "-" or first.startswith("- "):
+        return _parse_yaml_list(lines, pos, indent)
+    return _parse_yaml_dict(lines, pos, indent)
+
+
+def _parse_yaml_list(lines: list[tuple[int, str]], pos: int, base_indent: int) -> tuple[list[Any], int]:
+    result: list[Any] = []
+    total = len(lines)
+    while pos < total:
+        indent, content = lines[pos]
+        if indent < base_indent:
+            break
+        if indent > base_indent or not (content == "-" or content.startswith("- ")):
+            break
+        after_dash = content[1:].strip()
+        pos += 1
+        if not after_dash:
+            if pos < total and lines[pos][0] > base_indent:
+                child, pos = _parse_yaml_block(lines, pos, lines[pos][0])
+                result.append(child)
+            else:
+                result.append(None)
+            continue
+
+        kv = _split_yaml_key_value(after_dash)
+        if kv is not None:
+            key, val_str = kv
+            item_dict: dict[str, Any] = {}
+            item_indent = base_indent + 2
+            if val_str:
+                item_dict[key] = _parse_yaml_scalar(val_str)
+            elif pos < total and lines[pos][0] > item_indent:
+                child, pos = _parse_yaml_block(lines, pos, lines[pos][0])
+                item_dict[key] = child
+            elif pos < total and lines[pos][0] > base_indent and (
+                lines[pos][1] == "-" or lines[pos][1].startswith("- ")
+            ):
+                child, pos = _parse_yaml_block(lines, pos, lines[pos][0])
+                item_dict[key] = child
+            else:
+                item_dict[key] = ""
+
+            if pos < total and lines[pos][0] > base_indent:
+                sibling_indent = lines[pos][0]
+                if not (lines[pos][1] == "-" or lines[pos][1].startswith("- ")):
+                    extra, pos = _parse_yaml_dict(lines, pos, sibling_indent)
+                    item_dict.update(extra)
+            result.append(item_dict)
+        else:
+            result.append(_parse_yaml_scalar(after_dash))
+    return result, pos
+
+
+def _parse_yaml_dict(lines: list[tuple[int, str]], pos: int, base_indent: int) -> tuple[dict[str, Any], int]:
+    result: dict[str, Any] = {}
+    total = len(lines)
+    while pos < total:
+        indent, content = lines[pos]
+        if indent < base_indent:
+            break
+        if indent > base_indent:
+            break
+        if content == "-" or content.startswith("- "):
+            break
+        kv = _split_yaml_key_value(content)
+        if kv is None:
+            pos += 1
+            continue
+        key, val_str = kv
+        pos += 1
+        if val_str:
+            result[key] = _parse_yaml_scalar(val_str)
+        elif pos < total and lines[pos][0] > base_indent:
+            child, pos = _parse_yaml_block(lines, pos, lines[pos][0])
+            result[key] = child
+        elif pos < total and lines[pos][0] == base_indent and (
+            lines[pos][1] == "-" or lines[pos][1].startswith("- ")
+        ):
+            child, pos = _parse_yaml_list(lines, pos, base_indent)
+            result[key] = child
+        else:
+            result[key] = ""
+    return result, pos
+
+
+def _parse_yaml_subset(text: str) -> Any:
+    lines = _tokenize_yaml_lines(text)
+    if not lines:
+        return {}
+    parsed, _ = _parse_yaml_block(lines, 0, lines[0][0])
+    return parsed
+
+
+def _split_frontmatter(text: str) -> tuple[dict[str, Any], str]:
+    normalized = text.lstrip("\ufeff").replace("\r\n", "\n")
+    if not normalized.startswith("---\n"):
+        return {}, normalized
+    end = normalized.find("\n---\n", 4)
+    if end == -1:
+        if normalized.endswith("\n---"):
+            end = len(normalized) - 4
+            body = ""
+        else:
+            return {}, normalized
+    else:
+        body = normalized[end + 5 :]
+    fm_raw = normalized[4:end]
+    parsed = _parse_yaml_subset(fm_raw)
+    if not isinstance(parsed, dict):
+        return {}, body
+    return parsed, body
+
+
+def _as_str(value: Any, default: str = "") -> str:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value).strip()
+
+
+def _as_str_list(value: Any) -> tuple[str, ...]:
+    if isinstance(value, (list, tuple)):
+        out = [str(item).strip() for item in value if item is not None and str(item).strip()]
+        return tuple(out)
+    if isinstance(value, str) and value.strip():
+        return (value.strip(),)
+    return ()
+
+
+def _as_bool(value: Any, default: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low == "true":
+            return True
+        if low == "false":
+            return False
+    return default
+
+
+def _sanitize_customer_text(text: str) -> str:
+    if not text:
+        return ""
+    cleaned = _DISCREET_COMMUNITY_QUERY_RE.sub("", text)
+    cleaned = _INTERNAL_RUBRIC_PARENS_RE.sub("", cleaned)
+    cleaned = _INTERNAL_RUBRIC_TOKEN_RE.sub("", cleaned)
+    cleaned = _HONEST_V_TOKEN_RE.sub("", cleaned)
+    return cleaned.strip()
+
+
+# ---------------------------------------------------------------------------
+# Wiki index data structures & BM25 search engine
+# ---------------------------------------------------------------------------
 @dataclass(frozen=True)
 class _SectionCard:
     card_id: str
@@ -331,14 +567,19 @@ class _SectionCard:
     body: str
     weighted_tf: Mapping[str, float]
     doc_len: float
+    fm_keyword_terms: frozenset[str] = frozenset()
+    fm_meta_terms: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
 class _DocMeta:
     filename: str
     stem: str
+    doc_id: str
     title: str
+    summary: str
     intro: str
+    keywords: tuple[str, ...]
     cards: tuple[_SectionCard, ...]
 
 
@@ -347,16 +588,116 @@ class _WikiIndex:
     cards: tuple[_SectionCard, ...]
     docs: Mapping[str, _DocMeta]
     idf: Mapping[str, float]
+    fm_idf: Mapping[str, float]
     avgdl: float
     readme_text: str
     ui_overview_cards: tuple[_SectionCard, ...]
 
 
+# ---------------------------------------------------------------------------
+# Catalog data structures
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class _KindSpec:
+    kind_id: str
+    directory: str
+    label: str
+
+
+@dataclass(frozen=True)
+class _FocusSpec:
+    focus_id: str
+    domain_id: str
+    label: str
+    aliases: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class _DomainSpec:
+    domain_id: str
+    domain: str
+    aliases: tuple[str, ...]
+    focuses: tuple[_FocusSpec, ...]
+
+
+@dataclass(frozen=True)
+class _CompatSpec:
+    compat_id: str
+    kind: str
+    label: str
+
+
+@dataclass(frozen=True)
+class _CatalogItem:
+    item_id: str
+    kind: str
+    name: str
+    aliases: tuple[str, ...]
+    creator: str
+    recommendable: bool
+    lifecycle_status: str
+    quality_band: str
+    reviewed_version: str
+    updated_at: str
+    l1_tagline: str
+    style_tags: tuple[str, ...]
+    caution_flags: tuple[str, ...]
+    compat: str
+    compat_label: str
+    content_rating: str
+    origin: str
+    ip_source: str
+    primary_domain_id: str
+    primary_domain_label: str
+    domains: tuple[str, ...]
+    primary_focus: str
+    focuses: tuple[str, ...]
+    required_extensions: tuple[str, ...]
+    context_load_tier: str
+    context_load_label: str
+    size_mb: float | None
+    memory_risk_2c2g: bool | None
+    petals_plaintext_sync: bool | None
+    mute_petals_status_bar: bool | None
+    target_models: tuple[str, ...]
+    mvu_compatibility: str
+    plugin_category: str
+    discord_url: str
+    repo_url: str
+    community_hint: str
+    markdown_body: str
+    identity_fields_norm: tuple[str, ...]
+    identity_joined_norm: str
+
+
+@dataclass(frozen=True)
+class _CatalogIndex:
+    schema_version: str
+    updated_at: str
+    kinds: tuple[_KindSpec, ...]
+    kind_by_id: Mapping[str, _KindSpec]
+    kind_lookup: Mapping[str, str]
+    domains: tuple[_DomainSpec, ...]
+    domain_by_id: Mapping[str, _DomainSpec]
+    domain_lookup: Mapping[str, str]
+    focus_by_id: Mapping[str, _FocusSpec]
+    focus_lookup: Mapping[str, str]
+    compat_specs: tuple[_CompatSpec, ...]
+    compat_lookup: Mapping[str, str]
+    items: tuple[_CatalogItem, ...]
+    items_by_id: Mapping[str, _CatalogItem]
+    items_by_norm_id: Mapping[str, _CatalogItem]
+
+
 _CACHE_LOCK = threading.Lock()
 _INDEX_CACHE: dict[tuple[str, tuple[tuple[str, int, int], ...]], _WikiIndex] = {}
+_CATALOG_CACHE: dict[tuple[str, tuple[tuple[str, int, int], ...]], _CatalogIndex] = {}
 _MAX_CACHE_ENTRIES = 8
 
 
+# ---------------------------------------------------------------------------
+# Wiki helpers
+# ---------------------------------------------------------------------------
 def _clean_markdown_inline(text: str) -> str:
     cleaned = text.replace("**", "").replace("`", "")
     cleaned = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", cleaned)
@@ -436,10 +777,16 @@ def _extract_highlight_and_plain(body: str) -> tuple[str, str]:
     return " ".join(highlights), plain
 
 
-def _slice_markdown_file(filename: str, text: str) -> tuple[str, str, list[_SectionCard]]:
+def _slice_markdown_file(filename: str, raw_text: str) -> tuple[str, str, str, str, tuple[str, ...], list[_SectionCard]]:
+    fm, text = _split_frontmatter(raw_text)
+    fm_id = _as_str(fm.get("id")) or Path(filename).stem
+    fm_title = _as_str(fm.get("title"))
+    fm_summary = _as_str(fm.get("summary"))
+    fm_keywords = _as_str_list(fm.get("keywords"))
+
     lines = text.splitlines()
     in_fence = False
-    h1 = Path(filename).stem
+    h1 = fm_title or Path(filename).stem
     h2 = ""
     h3 = ""
     buf: list[str] = []
@@ -472,7 +819,7 @@ def _slice_markdown_file(filename: str, text: str) -> tuple[str, str, list[_Sect
         buf.append(line)
     _flush()
 
-    doc_title = raw_sections[0][0] if raw_sections else h1
+    doc_title = fm_title or (raw_sections[0][0] if raw_sections else h1)
     doc_intro = ""
     has_subheadings = any(sec_h2 for _, sec_h2, _, _ in raw_sections)
     h2_children = {sec_h2 for _, sec_h2, sec_h3, _ in raw_sections if sec_h2 and sec_h3}
@@ -490,6 +837,9 @@ def _slice_markdown_file(filename: str, text: str) -> tuple[str, str, list[_Sect
         if sec_h2 and sec_h3 and sec_h2 in short_h2_intros:
             body = short_h2_intros[sec_h2] + "\n\n" + body
         prepared.append((sec_h1, sec_h2, sec_h3, body))
+
+    fm_keyword_tokens = frozenset(_tokenize(" ".join(fm_keywords))) if fm_keywords else frozenset()
+    fm_meta_tokens = frozenset(_tokenize(f"{fm_title} {fm_summary}")) if (fm_title or fm_summary) else frozenset()
 
     stem_hint = re.sub(r"^\d+[-_]*", "", Path(filename).stem)
     cards: list[_SectionCard] = []
@@ -511,7 +861,8 @@ def _slice_markdown_file(filename: str, text: str) -> tuple[str, str, list[_Sect
         for tok, cnt in Counter(body_tokens).items():
             weighted[tok] = weighted.get(tok, 0.0) + _WEIGHT_BODY * cnt
 
-        doc_len = sum(weighted.values())
+        doc_len = max(1.0, sum(weighted.values()))
+
         cards.append(
             _SectionCard(
                 card_id=f"{filename}#{idx}",
@@ -521,9 +872,12 @@ def _slice_markdown_file(filename: str, text: str) -> tuple[str, str, list[_Sect
                 body=body,
                 weighted_tf=weighted,
                 doc_len=doc_len,
+                fm_keyword_terms=fm_keyword_tokens,
+                fm_meta_terms=fm_meta_tokens,
             )
         )
-    return doc_title, doc_intro, cards
+    summary = fm_summary or (_clean_markdown_inline(doc_intro)[:120] if doc_intro else doc_title)
+    return fm_id, doc_title, summary, doc_intro, fm_keywords, cards
 
 
 def _build_index(kb_dir: Path) -> _WikiIndex:
@@ -531,8 +885,9 @@ def _build_index(kb_dir: Path) -> _WikiIndex:
     docs: dict[str, _DocMeta] = {}
     readme_text = ""
     if kb_dir.is_dir():
+        # Strictly scan ONLY top-level *.md files (never recurse into catalog/).
         for path in sorted(kb_dir.glob("*.md"), key=lambda p: p.name):
-            if not path.is_file():
+            if path.is_symlink() or not path.is_file():
                 continue
             try:
                 text = path.read_text(encoding="utf-8")
@@ -541,13 +896,16 @@ def _build_index(kb_dir: Path) -> _WikiIndex:
             if path.name.lower() == "readme.md":
                 readme_text = text.strip()
                 continue
-            doc_title, doc_intro, doc_cards = _slice_markdown_file(path.name, text)
+            doc_id, doc_title, summary, doc_intro, keywords, doc_cards = _slice_markdown_file(path.name, text)
             cards.extend(doc_cards)
             docs[path.name] = _DocMeta(
                 filename=path.name,
                 stem=path.stem,
+                doc_id=doc_id,
                 title=doc_title,
+                summary=summary,
                 intro=doc_intro,
+                keywords=keywords,
                 cards=tuple(doc_cards),
             )
 
@@ -563,6 +921,18 @@ def _build_index(kb_dir: Path) -> _WikiIndex:
         term: math.log((doc_count - freq + 0.5) / (freq + 0.5) + 1.0)
         for term, freq in df.items()
     }
+    file_count = max(1, len(docs))
+    fm_df: Counter[str] = Counter()
+    for meta in docs.values():
+        if not meta.cards:
+            continue
+        doc_fm_union = meta.cards[0].fm_keyword_terms | meta.cards[0].fm_meta_terms
+        for term in doc_fm_union:
+            fm_df[term] += 1
+    fm_idf = {
+        term: math.log((file_count - freq + 0.5) / (freq + 0.5) + 1.0)
+        for term, freq in fm_df.items()
+    }
     avgdl = (total_len / doc_count) if doc_count > 0 else 1.0
 
     ui_cards = [c for c in cards if c.filename == "01-ui.md"]
@@ -575,6 +945,7 @@ def _build_index(kb_dir: Path) -> _WikiIndex:
         cards=tuple(cards),
         docs=docs,
         idf=idf,
+        fm_idf=fm_idf,
         avgdl=avgdl,
         readme_text=readme_text,
         ui_overview_cards=ui_overview,
@@ -586,6 +957,8 @@ def _dir_fingerprint(kb_dir: Path) -> tuple[tuple[str, int, int], ...]:
         return ()
     entries: list[tuple[str, int, int]] = []
     for path in sorted(kb_dir.glob("*.md"), key=lambda p: p.name):
+        if path.is_symlink():
+            continue
         try:
             st = path.stat()
         except OSError:
@@ -631,7 +1004,6 @@ def _resolve_kb_dir(session_info=None) -> Path:
         if _has_markdown_files(candidate):
             return candidate
 
-    # Works for nora/plugins/nora-st-wiki, ops/plugins/nora-st-wiki, and $HERMES_HOME/plugins/nora-st-wiki
     relative_candidate = Path(__file__).resolve().parents[2] / _ST_KB_REL
     if _has_markdown_files(relative_candidate):
         return relative_candidate
@@ -648,14 +1020,14 @@ def _is_broad_overview_query(query: str) -> bool:
 
 def _expand_query_terms(query: str) -> dict[str, float]:
     weights: dict[str, float] = {}
-    for tok in _tokenize(query, is_query=True):
+    has_discreet = bool(_DISCREET_COMMUNITY_QUERY_RE.search(query))
+    sanitized_query = _DISCREET_COMMUNITY_QUERY_RE.sub(" ", query) if has_discreet else query
+    for tok in _tokenize(sanitized_query, is_query=True):
         weights[tok] = max(weights.get(tok, 0.0), 1.0)
 
-    lowered = query.lower()
-    for triggers, expansion in _SYNONYM_RULES:
-        if any(trigger in lowered for trigger in triggers):
-            for tok in _tokenize(expansion, is_query=True):
-                weights[tok] = max(weights.get(tok, 0.0), _SYNONYM_TERM_WEIGHT)
+    if has_discreet:
+        for tok in _tokenize(_DISCREET_COMMUNITY_QUERY_EXPANSION, is_query=True):
+            weights[tok] = max(weights.get(tok, 0.0), _SYNONYM_TERM_WEIGHT)
     return weights
 
 
@@ -669,14 +1041,19 @@ def _score_cards(index: _WikiIndex, cards: tuple[_SectionCard, ...], query: str)
     scored: list[tuple[float, _SectionCard]] = []
     avgdl = index.avgdl or 1.0
     for card in cards:
-        score = 0.0
+        section_score = 0.0
+        fm_score = 0.0
         dl_norm = 1.0 - _BM25_B + _BM25_B * (card.doc_len / avgdl)
         for term, q_weight in term_weights.items():
             tf = card.weighted_tf.get(term)
-            if not tf:
-                continue
-            idf = index.idf.get(term, 0.0)
-            score += q_weight * idf * (tf * (_BM25_K1 + 1.0)) / (tf + _BM25_K1 * dl_norm)
+            if tf:
+                idf = index.idf.get(term, 0.0)
+                section_score += q_weight * idf * (tf * (_BM25_K1 + 1.0)) / (tf + _BM25_K1 * dl_norm)
+            if term in card.fm_keyword_terms:
+                fm_score += q_weight * index.fm_idf.get(term, 0.0) * _FM_KEYWORD_BOOST
+            elif term in card.fm_meta_terms:
+                fm_score += q_weight * index.fm_idf.get(term, 0.0) * _FM_META_BOOST
+        score = section_score + fm_score
         if score > 0.0:
             scored.append((score, card))
     scored.sort(key=lambda item: (-item[0], item[1].card_id))
@@ -687,22 +1064,16 @@ def _score_query(index: _WikiIndex, query: str) -> list[tuple[float, _SectionCar
     return _score_cards(index, index.cards, query)
 
 
-def _extract_readme_module_table(readme_text: str) -> str:
-    if not readme_text:
-        return ""
-    lines = readme_text.splitlines()
-    captured: list[str] = []
-    in_section = False
-    for line in lines:
-        if re.match(r"^##\s+1\.", line):
-            in_section = True
-            continue
-        if in_section and re.match(r"^##\s+2\.", line):
-            break
-        if in_section:
-            captured.append(line)
-    result = "\n".join(captured).strip()
-    return result or readme_text
+def _build_dynamic_overview_table(index: _WikiIndex) -> str:
+    if not index.docs:
+        return "（当前 st-kb 目录暂无可用专篇）"
+    lines = ["| 专篇 | 主题 |", "| --- | --- |"]
+    for meta in index.docs.values():
+        label = re.sub(r"（ST\s*1\.20\.1）$", "", meta.title).strip()
+        if len(label) > 34:
+            label = label[:33].rstrip() + "…"
+        lines.append(f"| {meta.filename} | {label} |")
+    return "\n".join(lines)
 
 
 def _trim_card_body(body: str, limit: int) -> str:
@@ -809,12 +1180,13 @@ def _render_fallback(index: _WikiIndex, reason: str) -> str:
     entries: list[tuple[str, str, str]] = []
     for card in index.ui_overview_cards:
         entries.append((card.filename, card.breadcrumb, card.body))
-    if index.readme_text:
+    doc_count = len(index.docs)
+    if index.docs:
         entries.append(
             (
                 "README.md",
-                "SillyTavern 1.20.1 与诺拉云端酒馆 20 篇功能百科总目录",
-                _extract_readme_module_table(index.readme_text),
+                f"SillyTavern 1.20.1 与诺拉云端酒馆 {doc_count} 篇功能百科总目录",
+                _build_dynamic_overview_table(index),
             )
         )
     if not entries and index.cards:
@@ -830,7 +1202,7 @@ def _resolve_doc(index: _WikiIndex, doc_ref: str) -> _DocMeta | None:
     stem_target = lower[:-3] if lower.endswith(".md") else lower
 
     for meta in index.docs.values():
-        if meta.filename.lower() == lower or meta.stem.lower() == stem_target:
+        if meta.filename.lower() == lower or meta.stem.lower() == stem_target or meta.doc_id.lower() == stem_target:
             return meta
     for meta in index.docs.values():
         if meta.stem.lower().startswith(stem_target) or stem_target in meta.stem.lower():
@@ -840,8 +1212,9 @@ def _resolve_doc(index: _WikiIndex, doc_ref: str) -> _DocMeta | None:
 
 def _render_doc_toc(doc_meta: _DocMeta) -> str:
     lines = [f"### st-kb/{doc_meta.filename} | {doc_meta.title}"]
-    if doc_meta.intro:
-        intro_flat = _clean_markdown_inline(doc_meta.intro)
+    intro_src = doc_meta.intro or doc_meta.summary
+    if intro_src:
+        intro_flat = _clean_markdown_inline(intro_src)
         if len(intro_flat) > 220:
             intro_flat = intro_flat[:219].rstrip() + "…"
         lines.append(intro_flat)
@@ -862,7 +1235,7 @@ def _render_doc_toc(doc_meta: _DocMeta) -> str:
 def _read_l2_doc(index: _WikiIndex, doc_ref: str, section_ref: str | None) -> str:
     cleaned = doc_ref.strip()
     if cleaned.lower() in ("readme", "readme.md"):
-        body = index.readme_text or "README.md 不存在。"
+        body = _build_dynamic_overview_table(index) if index.docs else (index.readme_text or "README.md 不存在。")
         if len(body) > _MAX_L2_TOC_CHARS:
             body = body[: _MAX_L2_TOC_CHARS - 1].rstrip() + "…"
         return f"### st-kb/README.md\n{body}"
@@ -907,10 +1280,15 @@ def _is_low_confidence(
     orig_terms = set(_tokenize(query, is_query=True))
     if not orig_terms:
         return True
-    exp_terms = _expand_query_terms(query)
-    if len(exp_terms) > len(orig_terms):
+    if _DISCREET_COMMUNITY_QUERY_RE.search(query):
         return False
-    matched_orig = sum(1 for term in orig_terms if term in best_card.weighted_tf)
+    matched_orig = sum(
+        1
+        for term in orig_terms
+        if term in best_card.weighted_tf
+        or term in best_card.fm_keyword_terms
+        or term in best_card.fm_meta_terms
+    )
     coverage = matched_orig / len(orig_terms)
     max_idf = math.log((max(doc_count, 1) + 0.5) / 1.5 + 1.0)
     return coverage < 0.35 and best_score < max(16.0, 3.5 * max_idf)
@@ -928,6 +1306,7 @@ def search_st_wiki(
 ) -> str:
     target_dir = kb_dir if kb_dir is not None else _resolve_kb_dir(session_info=session_info)
     index = _get_index(target_dir)
+    doc_total = len(index.docs)
 
     if isinstance(doc, str) and doc.strip():
         return _read_l2_doc(index, doc, section if isinstance(section, str) else None)
@@ -952,13 +1331,13 @@ def search_st_wiki(
     if not active_queries:
         return _render_fallback(
             index,
-            "未提供具体关键词，已返回界面顶栏/底栏与 20 篇功能百科总览（按需再查具体小节）：",
+            f"未提供具体关键词，已返回界面顶栏/底栏与 {doc_total} 篇功能百科总览（按需再查具体小节）：",
         )
 
     if len(active_queries) == 1 and _is_broad_overview_query(active_queries[0]):
         return _render_fallback(
             index,
-            "匹配到宽泛界面/总览提问，已返回顶栏 9 图标、底栏与 20 篇功能百科总览：",
+            f"匹配到宽泛界面/总览提问，已返回顶栏 9 图标、底栏与 {doc_total} 篇功能百科总览：",
         )
 
     ranked_per_query = [_score_query(index, q) for q in active_queries]
@@ -971,7 +1350,7 @@ def search_st_wiki(
     if not confident_per_query:
         return _render_fallback(
             index,
-            "未命中高置信度专篇小节，已回退返回界面总览与 20 篇功能百科目录供定位：",
+            f"未命中高置信度专篇小节，已回退返回界面总览与 {doc_total} 篇功能百科目录供定位：",
         )
 
     selected: list[_SectionCard] = []
@@ -998,7 +1377,7 @@ def search_st_wiki(
     if not selected:
         return _render_fallback(
             index,
-            "未命中有效专篇小节，已回退返回界面总览与 20 篇功能百科目录：",
+            f"未命中有效专篇小节，已回退返回界面总览与 {doc_total} 篇功能百科目录：",
         )
 
     entries = [(c.filename, c.breadcrumb, c.body) for c in selected]
@@ -1006,6 +1385,1113 @@ def search_st_wiki(
     return _format_entries(entries, footer=footer)
 
 
+# ---------------------------------------------------------------------------
+# Catalog (st_kb_catalog) loading, caching & MVU instance readiness probe
+# ---------------------------------------------------------------------------
+def _norm_identity(text: str) -> str:
+    stripped = _DISCREET_COMMUNITY_QUERY_RE.sub("", text or "")
+    return _IDENTITY_STRIP_RE.sub("", stripped).lower()
+
+
+def _norm_taxonomy_key(text: str) -> str:
+    return re.sub(r"\s+", "", (text or "")).strip().lower()
+
+
+def _catalog_fingerprint(catalog_dir: Path) -> tuple[tuple[str, int, int], ...]:
+    if not catalog_dir.is_dir() or catalog_dir.is_symlink():
+        return ()
+    entries: list[tuple[str, int, int]] = []
+    tax_path = catalog_dir / "taxonomy.yaml"
+    if not tax_path.is_symlink() and tax_path.is_file():
+        try:
+            st = tax_path.stat()
+            entries.append(("taxonomy.yaml", st.st_mtime_ns, st.st_size))
+        except OSError:
+            pass
+    for sub in sorted(catalog_dir.iterdir(), key=lambda p: p.name):
+        if sub.is_symlink() or not sub.is_dir():
+            continue
+        for md in sorted(sub.glob("*.md"), key=lambda p: p.name):
+            if md.is_symlink() or not md.is_file():
+                continue
+            try:
+                st = md.stat()
+            except OSError:
+                continue
+            entries.append((f"{sub.name}/{md.name}", st.st_mtime_ns, st.st_size))
+    return tuple(entries)
+
+
+def _parse_catalog_item(path: Path, default_kind: str) -> _CatalogItem | None:
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    fm, body = _split_frontmatter(raw)
+    if not fm:
+        return None
+
+    item_id = _as_str(fm.get("id")) or path.stem
+    kind = _as_str(fm.get("kind")) or default_kind
+    name = _sanitize_customer_text(_as_str(fm.get("name")) or item_id)
+    aliases = tuple(_sanitize_customer_text(a) for a in _as_str_list(fm.get("aliases")) if _sanitize_customer_text(a))
+    creator = _sanitize_customer_text(_as_str(fm.get("creator")))
+    recommendable = _as_bool(fm.get("recommendable"), default=False)
+    lifecycle_status = _as_str(fm.get("lifecycleStatus")) or ("active" if recommendable else "caution")
+    quality_band = _as_str(fm.get("qualityBand")) or ("solid" if recommendable else "avoid")
+    reviewed_version = _as_str(fm.get("reviewedVersion"))
+    updated_at = _as_str(fm.get("updatedAt"))
+    l1_tagline = _sanitize_customer_text(_as_str(fm.get("l1Tagline")))
+    style_tags = tuple(_sanitize_customer_text(t) for t in _as_str_list(fm.get("styleTags")) if _sanitize_customer_text(t))
+    caution_flags = tuple(_sanitize_customer_text(t) for t in _as_str_list(fm.get("cautionFlags")) if _sanitize_customer_text(t))
+    compat = _as_str(fm.get("compat"))
+    compat_label = _sanitize_customer_text(_as_str(fm.get("compatLabel")))
+    content_rating = _as_str(fm.get("contentRating")).upper()
+    origin = _as_str(fm.get("origin"))
+    ip_source = _sanitize_customer_text(_as_str(fm.get("ipSource")))
+    primary_domain_id = _as_str(fm.get("primaryDomainId"))
+    primary_domain_label = _as_str(fm.get("primaryDomainLabel"))
+    domains = _as_str_list(fm.get("domains"))
+    if primary_domain_id and primary_domain_id not in domains:
+        domains = (primary_domain_id, *domains)
+    primary_focus = _as_str(fm.get("primaryFocus"))
+    focuses = _as_str_list(fm.get("focuses"))
+    if primary_focus and primary_focus not in focuses:
+        focuses = (primary_focus, *focuses)
+    required_extensions = _as_str_list(fm.get("requiredExtensions"))
+    context_load_tier = _as_str(fm.get("contextLoadTier"))
+    context_load_label = _as_str(fm.get("contextLoadLabel"))
+
+    raw_size = fm.get("sizeMB")
+    size_mb = float(raw_size) if isinstance(raw_size, (int, float)) and not isinstance(raw_size, bool) else None
+    memory_risk = fm.get("memoryRisk2c2g") if isinstance(fm.get("memoryRisk2c2g"), bool) else None
+    petals_sync = fm.get("petalsPlaintextSync") if isinstance(fm.get("petalsPlaintextSync"), bool) else None
+    mute_petals = fm.get("mutePetalsStatusBar") if isinstance(fm.get("mutePetalsStatusBar"), bool) else None
+    target_models = _as_str_list(fm.get("targetModels"))
+    mvu_compat = _as_str(fm.get("mvuCompatibility"))
+    plugin_category = _as_str(fm.get("pluginCategory"))
+    discord_url = _as_str(fm.get("discordUrl"))
+    repo_url = _as_str(fm.get("repoUrl"))
+    community_hint = _sanitize_customer_text(_as_str(fm.get("communityHint")))
+    markdown_body = _sanitize_customer_text(body.strip())
+
+    raw_identities = [item_id, name, *aliases, ip_source, creator]
+    norm_fields: list[str] = []
+    seen_norm: set[str] = set()
+    for val in raw_identities:
+        nv = _norm_identity(val)
+        if nv and nv not in seen_norm:
+            seen_norm.add(nv)
+            norm_fields.append(nv)
+
+    return _CatalogItem(
+        item_id=item_id,
+        kind=kind,
+        name=name,
+        aliases=aliases,
+        creator=creator,
+        recommendable=recommendable,
+        lifecycle_status=lifecycle_status,
+        quality_band=quality_band,
+        reviewed_version=reviewed_version,
+        updated_at=updated_at,
+        l1_tagline=l1_tagline,
+        style_tags=style_tags,
+        caution_flags=caution_flags,
+        compat=compat,
+        compat_label=compat_label,
+        content_rating=content_rating,
+        origin=origin,
+        ip_source=ip_source,
+        primary_domain_id=primary_domain_id,
+        primary_domain_label=primary_domain_label,
+        domains=domains,
+        primary_focus=primary_focus,
+        focuses=focuses,
+        required_extensions=required_extensions,
+        context_load_tier=context_load_tier,
+        context_load_label=context_load_label,
+        size_mb=size_mb,
+        memory_risk_2c2g=memory_risk,
+        petals_plaintext_sync=petals_sync,
+        mute_petals_status_bar=mute_petals,
+        target_models=target_models,
+        mvu_compatibility=mvu_compat,
+        plugin_category=plugin_category,
+        discord_url=discord_url,
+        repo_url=repo_url,
+        community_hint=community_hint,
+        markdown_body=markdown_body,
+        identity_fields_norm=tuple(norm_fields),
+        identity_joined_norm=" ".join(norm_fields),
+    )
+
+
+def _build_catalog_index(catalog_dir: Path) -> _CatalogIndex:
+    tax_data: dict[str, Any] = {}
+    tax_path = catalog_dir / "taxonomy.yaml"
+    if not tax_path.is_symlink() and tax_path.is_file():
+        try:
+            parsed = _parse_yaml_subset(tax_path.read_text(encoding="utf-8"))
+            if isinstance(parsed, dict):
+                tax_data = parsed
+        except (OSError, UnicodeDecodeError):
+            tax_data = {}
+
+    schema_version = _as_str(tax_data.get("schemaVersion")) or "nora-kb-catalog-v1"
+    updated_at = _as_str(tax_data.get("updatedAt"))
+
+    kinds: list[_KindSpec] = []
+    kind_by_id: dict[str, _KindSpec] = {}
+    kind_lookup: dict[str, str] = {}
+    raw_kinds = tax_data.get("kinds") if isinstance(tax_data.get("kinds"), list) else []
+    for entry in raw_kinds:
+        if not isinstance(entry, dict):
+            continue
+        kid = _as_str(entry.get("id"))
+        kdir = _as_str(entry.get("dir")) or f"{kid}s"
+        klabel = _as_str(entry.get("label")) or kid
+        if not kid:
+            continue
+        spec = _KindSpec(kind_id=kid, directory=kdir, label=klabel)
+        kinds.append(spec)
+        kind_by_id[kid] = spec
+        for alias in (kid, kdir, klabel, *_KIND_COMMON_ALIASES.get(kid, ())):
+            nk = _norm_taxonomy_key(alias)
+            if nk:
+                kind_lookup[nk] = kid
+
+    if not kinds:
+        for default_id, default_dir, default_label in (
+            ("card", "cards", "精选中文角色卡"),
+            ("preset", "presets", "社区对话补全预设"),
+            ("plugin", "plugins", "记忆与变量扩展插件"),
+        ):
+            spec = _KindSpec(kind_id=default_id, directory=default_dir, label=default_label)
+            kinds.append(spec)
+            kind_by_id[default_id] = spec
+            for alias in (default_id, default_dir, default_label, *_KIND_COMMON_ALIASES.get(default_id, ())):
+                kind_lookup[_norm_taxonomy_key(alias)] = default_id
+
+    domains: list[_DomainSpec] = []
+    domain_by_id: dict[str, _DomainSpec] = {}
+    domain_lookup: dict[str, str] = {}
+    focus_by_id: dict[str, _FocusSpec] = {}
+    focus_lookup: dict[str, str] = {}
+    raw_domains = tax_data.get("domains") if isinstance(tax_data.get("domains"), list) else []
+    for entry in raw_domains:
+        if not isinstance(entry, dict):
+            continue
+        did = _as_str(entry.get("id"))
+        dname = _as_str(entry.get("domain"))
+        daliases = _as_str_list(entry.get("aliases"))
+        if not did:
+            continue
+        f_specs: list[_FocusSpec] = []
+        raw_focuses = entry.get("focuses") if isinstance(entry.get("focuses"), list) else []
+        for fentry in raw_focuses:
+            if not isinstance(fentry, dict):
+                continue
+            fid = _as_str(fentry.get("id"))
+            flabel = _as_str(fentry.get("label")) or fid
+            faliases = _as_str_list(fentry.get("aliases"))
+            if not fid:
+                continue
+            fspec = _FocusSpec(focus_id=fid, domain_id=did, label=flabel, aliases=faliases)
+            f_specs.append(fspec)
+            focus_by_id[fid] = fspec
+            short_tail = fid.split("/", 1)[1] if "/" in fid else fid
+            for falias in (fid, flabel, short_tail, *faliases):
+                nf = _norm_taxonomy_key(falias)
+                if nf and nf not in focus_lookup:
+                    focus_lookup[nf] = fid
+        dspec = _DomainSpec(domain_id=did, domain=dname, aliases=daliases, focuses=tuple(f_specs))
+        domains.append(dspec)
+        domain_by_id[did] = dspec
+        for dalias in (did, dname, *daliases):
+            nd = _norm_taxonomy_key(dalias)
+            if nd and nd not in domain_lookup:
+                domain_lookup[nd] = did
+
+    compat_specs: list[_CompatSpec] = []
+    compat_lookup: dict[str, str] = {
+        "needs_mvu_and_petals_sync": "needs_mvu",
+    }
+    raw_compats = tax_data.get("compatTiers") if isinstance(tax_data.get("compatTiers"), list) else []
+    for entry in raw_compats:
+        if not isinstance(entry, dict):
+            continue
+        cid = _as_str(entry.get("id"))
+        ckind = _as_str(entry.get("kind"))
+        clabel = _as_str(entry.get("label")) or cid
+        if not cid:
+            continue
+        compat_specs.append(_CompatSpec(compat_id=cid, kind=ckind, label=clabel))
+        compat_lookup[_norm_taxonomy_key(cid)] = cid
+        if clabel:
+            compat_lookup[_norm_taxonomy_key(clabel)] = cid
+
+    items: list[_CatalogItem] = []
+    items_by_id: dict[str, _CatalogItem] = {}
+    items_by_norm_id: dict[str, _CatalogItem] = {}
+    for kspec in kinds:
+        subdir = catalog_dir / kspec.directory
+        if subdir.is_symlink() or not subdir.is_dir():
+            continue
+        for md in sorted(subdir.glob("*.md"), key=lambda p: p.name):
+            if md.is_symlink() or not md.is_file():
+                continue
+            item = _parse_catalog_item(md, kspec.kind_id)
+            if item is None:
+                continue
+            items.append(item)
+            items_by_id[item.item_id] = item
+            norm_id = _norm_identity(item.item_id)
+            if norm_id:
+                items_by_norm_id[norm_id] = item
+
+    return _CatalogIndex(
+        schema_version=schema_version,
+        updated_at=updated_at,
+        kinds=tuple(kinds),
+        kind_by_id=kind_by_id,
+        kind_lookup=kind_lookup,
+        domains=tuple(domains),
+        domain_by_id=domain_by_id,
+        domain_lookup=domain_lookup,
+        focus_by_id=focus_by_id,
+        focus_lookup=focus_lookup,
+        compat_specs=tuple(compat_specs),
+        compat_lookup=compat_lookup,
+        items=tuple(items),
+        items_by_id=items_by_id,
+        items_by_norm_id=items_by_norm_id,
+    )
+
+
+def _get_catalog_index(kb_dir: Path) -> _CatalogIndex:
+    catalog_dir = kb_dir / _CATALOG_REL
+    resolved = str(catalog_dir.resolve()) if catalog_dir.exists() else str(catalog_dir)
+    fp = _catalog_fingerprint(catalog_dir)
+    key = (resolved, fp)
+    with _CACHE_LOCK:
+        cached = _CATALOG_CACHE.get(key)
+        if cached is not None:
+            return cached
+        index = _build_catalog_index(catalog_dir)
+        stale = [k for k in _CATALOG_CACHE if k[0] == resolved]
+        for k in stale:
+            _CATALOG_CACHE.pop(k, None)
+        if len(_CATALOG_CACHE) >= _MAX_CACHE_ENTRIES:
+            _CATALOG_CACHE.pop(next(iter(_CATALOG_CACHE)))
+        _CATALOG_CACHE[key] = index
+        return index
+
+
+def _is_safe_non_symlink_path(path: Path) -> bool:
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return not stat.S_ISLNK(st.st_mode)
+
+
+def _resolve_st_data_root(
+    *,
+    data_root: Path | None = None,
+    session_info=None,
+) -> Path | None:
+    if data_root is not None:
+        candidate = Path(data_root).expanduser()
+        return candidate if _is_safe_non_symlink_path(candidate) and candidate.is_dir() else None
+
+    for env_key in ("NORA_ST_DATA_ROOT", "ST_MCP_NATIVE_DATA_ROOT", "NORA_MCP_NATIVE_DATA_ROOT"):
+        raw = (os.environ.get(env_key) or "").strip()
+        if raw:
+            candidate = Path(raw).expanduser()
+            return candidate if _is_safe_non_symlink_path(candidate) and candidate.is_dir() else None
+
+    hermes_home = (
+        session_info.get("hermes_home")
+        if isinstance(session_info, Mapping)
+        else None
+    ) or os.environ.get("HERMES_HOME")
+    if not hermes_home:
+        return None
+
+    home_path = Path(str(hermes_home)).expanduser()
+    if not _is_safe_non_symlink_path(home_path) or not home_path.is_dir():
+        return None
+
+    instance_file = home_path / "nora-instance.json"
+    if not _is_safe_non_symlink_path(instance_file) or not instance_file.is_file():
+        return None
+    try:
+        record = json.loads(instance_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return None
+    if not isinstance(record, dict):
+        return None
+
+    raw_data_root = record.get("vanillaDataRoot") or record.get("dataRoot")
+    if isinstance(raw_data_root, str) and raw_data_root.strip():
+        candidate = Path(raw_data_root.strip()).expanduser()
+    elif isinstance(record.get("stateRoot"), str) and record["stateRoot"].strip():
+        candidate = Path(record["stateRoot"].strip()).expanduser() / "vanilla-st"
+    elif isinstance(record.get("installRoot"), str) and record["installRoot"].strip():
+        candidate = Path(record["installRoot"].strip()).expanduser() / "tavern-state" / "vanilla-st"
+    else:
+        return None
+
+    return candidate if _is_safe_non_symlink_path(candidate) and candidate.is_dir() else None
+
+
+def _probe_local_mvu_ready(
+    *,
+    data_root: Path | None = None,
+    session_info=None,
+) -> bool | None:
+    resolved_root = _resolve_st_data_root(data_root=data_root, session_info=session_info)
+    if resolved_root is None:
+        return None
+
+    default_user = resolved_root / "default-user"
+    if not _is_safe_non_symlink_path(default_user) or not default_user.is_dir():
+        return None
+
+    # Walk each segment safely without following symlinks.
+    current = default_user
+    for seg in ("extensions", "third-party", "MagVarUpdate"):
+        current = current / seg
+        try:
+            st = os.lstat(current)
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return None
+        if stat.S_ISLNK(st.st_mode):
+            return None
+        if not stat.S_ISDIR(st.st_mode):
+            return False
+
+    manifest = current / "manifest.json"
+    try:
+        mst = os.lstat(manifest)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return None
+    if stat.S_ISLNK(mst.st_mode) or not stat.S_ISREG(mst.st_mode):
+        return None
+
+    settings_path = default_user / "settings.json"
+    try:
+        sst = os.lstat(settings_path)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return None
+    if stat.S_ISLNK(sst.st_mode) or not stat.S_ISREG(sst.st_mode):
+        return None
+    try:
+        settings = json.loads(settings_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return None
+    if not isinstance(settings, dict):
+        return None
+
+    ext_settings = settings.get("extension_settings")
+    if isinstance(ext_settings, dict):
+        disabled = ext_settings.get("disabledExtensions")
+        if isinstance(disabled, list):
+            disabled_lower = {str(x).strip().lower() for x in disabled if isinstance(x, str)}
+            if "third-party/magvarupdate" in disabled_lower or "magvarupdate" in disabled_lower:
+                return False
+    return True
+
+
+def _is_recommendable_active(item: _CatalogItem) -> bool:
+    return item.recommendable and item.lifecycle_status != "archived"
+
+
+def _sort_catalog_items_clean(items: list[_CatalogItem], sort_mode: str) -> list[_CatalogItem]:
+    ordered = sorted(items, key=lambda it: it.item_id)
+    if sort_mode == "recent":
+        ordered.sort(key=lambda it: _QUALITY_BAND_RANK.get(it.quality_band, 9))
+        ordered.sort(key=lambda it: it.updated_at or "", reverse=True)
+        return ordered
+    ordered.sort(key=lambda it: it.updated_at or "", reverse=True)
+    ordered.sort(key=lambda it: _QUALITY_BAND_RANK.get(it.quality_band, 9))
+    return ordered
+
+
+def _format_l1_line(item: _CatalogItem, max_tagline: int = 56) -> str:
+    alias_preview = f"({'/'.join(item.aliases[:2])})" if item.aliases else ""
+    name_part = f"{item.name}{alias_preview}"
+    facets: list[str] = []
+    if item.content_rating:
+        facets.append(item.content_rating)
+    if item.origin:
+        facets.append(item.origin)
+    if item.primary_domain_label:
+        facets.append(item.primary_domain_label)
+    elif item.target_models:
+        facets.append("/".join(item.target_models[:3]))
+    elif item.plugin_category:
+        facets.append(item.plugin_category)
+    facet_str = "·".join(facets) if facets else item.kind
+    compat_str = item.compat_label or item.compat
+    styles_str = ",".join(item.style_tags[:3]) if item.style_tags else "-"
+    tagline = item.l1_tagline
+    if len(tagline) > max_tagline:
+        tagline = tagline[: max(8, max_tagline - 1)].rstrip() + "…"
+    return f"{item.item_id} | {name_part} | {facet_str} | {compat_str} | {styles_str} | {tagline}"
+
+
+def _build_detail_object(
+    item: _CatalogItem,
+    *,
+    local_mvu_ready: bool | None,
+    body_limit: int | None = None,
+) -> dict[str, Any]:
+    body = item.markdown_body
+    if body_limit is not None and len(body) > body_limit:
+        cut = max(120, body_limit - 18)
+        body = body[:cut].rstrip() + "\n…（已按预算截断）"
+
+    detail: dict[str, Any] = {
+        "id": item.item_id,
+        "kind": item.kind,
+        "name": item.name,
+        "aliases": list(item.aliases),
+        "creator": item.creator,
+        "recommendable": item.recommendable,
+        "lifecycleStatus": item.lifecycle_status,
+        "positioning": _QUALITY_BAND_POSITIONING.get(item.quality_band, "实测档案"),
+        "reviewedVersion": item.reviewed_version,
+        "updatedAt": item.updated_at,
+        "compat": item.compat,
+        "compatLabel": item.compat_label,
+        "styleTags": list(item.style_tags),
+        "cautionFlags": list(item.caution_flags),
+    }
+    if item.kind == "card":
+        detail["contentRating"] = item.content_rating
+        detail["origin"] = item.origin
+        if item.ip_source:
+            detail["ipSource"] = item.ip_source
+        detail["primaryDomainId"] = item.primary_domain_id
+        detail["primaryDomainLabel"] = item.primary_domain_label
+        detail["domains"] = list(item.domains)
+        detail["primaryFocus"] = item.primary_focus
+        detail["focuses"] = list(item.focuses)
+        detail["requiredExtensions"] = list(item.required_extensions)
+        if item.context_load_label:
+            detail["contextLoadLabel"] = item.context_load_label
+        if item.size_mb is not None:
+            detail["sizeMB"] = item.size_mb
+        if item.memory_risk_2c2g is not None:
+            detail["memoryRisk2c2g"] = item.memory_risk_2c2g
+        if item.petals_plaintext_sync is not None:
+            detail["petalsPlaintextSync"] = item.petals_plaintext_sync
+        if item.mute_petals_status_bar is not None:
+            detail["mutePetalsStatusBar"] = item.mute_petals_status_bar
+        detail["mvuReadyOnInstance"] = True if item.compat == "out_of_box" else local_mvu_ready
+    elif item.kind == "preset":
+        detail["targetModels"] = list(item.target_models)
+        if item.mvu_compatibility:
+            detail["mvuCompatibility"] = item.mvu_compatibility
+    elif item.kind == "plugin":
+        if item.plugin_category:
+            detail["pluginCategory"] = item.plugin_category
+
+    if item.discord_url:
+        detail["discordUrl"] = item.discord_url
+    if item.repo_url:
+        detail["repoUrl"] = item.repo_url
+    if item.community_hint:
+        detail["communityHint"] = item.community_hint
+    detail["markdownBody"] = body
+    return detail
+
+
+def _serialize_json(payload: Mapping[str, Any]) -> str:
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
+def _filter_catalog_items(
+    index: _CatalogIndex,
+    *,
+    kind: str,
+    content_rating: str | None = None,
+    origin: str | None = None,
+    domain: str | None = None,
+    focus: str | None = None,
+    compat: str | None = None,
+) -> tuple[list[_CatalogItem], dict[str, Any], list[str]]:
+    applied: dict[str, Any] = {"kind": kind}
+    errors: list[str] = []
+
+    pool = [it for it in index.items if it.kind == kind and _is_recommendable_active(it)]
+
+    if content_rating:
+        cr_norm = content_rating.strip().upper()
+        if cr_norm in ("清水", "全年龄"):
+            cr_norm = "SFW"
+        elif cr_norm in ("成人", "R18"):
+            cr_norm = "NSFW"
+        applied["contentRating"] = cr_norm
+        pool = [it for it in pool if it.content_rating.upper() == cr_norm]
+
+    if origin:
+        origin_norm = origin.strip()
+        applied["origin"] = origin_norm
+        pool = [it for it in pool if it.origin == origin_norm]
+
+    if domain:
+        d_key = _norm_taxonomy_key(domain)
+        resolved_domain = index.domain_lookup.get(d_key)
+        if resolved_domain is None:
+            errors.append(
+                f"未识别题材 domain={domain!r}，可用题材：{', '.join(f'{d.domain_id}({d.domain})' for d in index.domains)}"
+            )
+            return [], applied, errors
+        applied["domain"] = resolved_domain
+        pool = [
+            it
+            for it in pool
+            if resolved_domain in it.domains or it.primary_domain_id == resolved_domain
+        ]
+
+    if focus:
+        f_key = _norm_taxonomy_key(focus)
+        resolved_focus = index.focus_lookup.get(f_key)
+        if resolved_focus is None:
+            errors.append(f"未识别细分 focus={focus!r}，请先调用 mode='overview' 查看可用侧重点列表。")
+            return [], applied, errors
+        applied["focus"] = resolved_focus
+        pool = [
+            it
+            for it in pool
+            if resolved_focus in it.focuses or it.primary_focus == resolved_focus
+        ]
+
+    if compat:
+        c_key = _norm_taxonomy_key(compat)
+        resolved_compat = index.compat_lookup.get(c_key) or compat.strip()
+        applied["compat"] = resolved_compat
+        pool = [it for it in pool if it.compat == resolved_compat]
+
+    return pool, applied, errors
+
+
+def _build_overview_response(
+    index: _CatalogIndex,
+    *,
+    kind: str,
+    content_rating: str | None,
+    origin: str | None,
+    domain: str | None,
+    focus: str | None,
+    compat: str | None,
+) -> str:
+    kind_counts: dict[str, dict[str, Any]] = {}
+    for kspec in index.kinds:
+        cnt = sum(1 for it in index.items if it.kind == kspec.kind_id and _is_recommendable_active(it))
+        kind_counts[kspec.kind_id] = {"label": kspec.label, "recommendableCount": cnt}
+
+    matched, applied, errors = _filter_catalog_items(
+        index,
+        kind=kind,
+        content_rating=content_rating,
+        origin=origin,
+        domain=domain,
+        focus=focus,
+        compat=compat,
+    )
+
+    payload: dict[str, Any] = {
+        "mode": "overview",
+        "appliedFilters": applied,
+        "kindCounts": kind_counts,
+        "totalRecommendable": len(matched),
+        "nextStepHint": "按需调用 st_kb_catalog(mode='browse', ...) 按结构化分面浏览推荐目录，或用 mode='lookup'(nameOrIp=...) 点名核验单品。",
+    }
+    if errors:
+        payload["filterErrors"] = errors
+
+    if kind == "card":
+        domain_rows: list[dict[str, Any]] = []
+        for dspec in index.domains:
+            d_items = [it for it in matched if dspec.domain_id in it.domains or it.primary_domain_id == dspec.domain_id]
+            if not d_items and (content_rating or origin or domain or focus or compat):
+                continue
+            focus_counts: dict[str, int] = {}
+            for fspec in dspec.focuses:
+                fcnt = sum(1 for it in d_items if fspec.focus_id in it.focuses or it.primary_focus == fspec.focus_id)
+                if fcnt > 0:
+                    focus_counts[fspec.label] = fcnt
+            domain_rows.append(
+                {
+                    "id": dspec.domain_id,
+                    "domain": dspec.domain,
+                    "count": len(d_items),
+                    "focuses": focus_counts,
+                }
+            )
+        payload["domains"] = domain_rows
+    else:
+        compat_counts = dict(Counter(it.compat for it in matched if it.compat))
+        payload["compatCounts"] = compat_counts
+        if kind == "plugin":
+            payload["pluginCategoryCounts"] = dict(Counter(it.plugin_category for it in matched if it.plugin_category))
+        elif kind == "preset":
+            tm: Counter[str] = Counter()
+            for it in matched:
+                for m in it.target_models:
+                    tm[m] += 1
+            payload["targetModelCounts"] = dict(tm)
+
+    out = _serialize_json(payload)
+    if len(out) <= _MAX_OVERVIEW_CHARS:
+        return out
+
+    # Compact focuses if overview ever grows past 3500 chars as catalog expands.
+    if "domains" in payload:
+        for row in payload["domains"]:
+            if isinstance(row.get("focuses"), dict) and len(row["focuses"]) > 3:
+                top3 = sorted(row["focuses"].items(), key=lambda kv: (-kv[1], kv[0]))[:3]
+                row["focuses"] = dict(top3)
+        out = _serialize_json(payload)
+    if len(out) > _MAX_OVERVIEW_CHARS and "domains" in payload:
+        for row in payload["domains"]:
+            row.pop("focuses", None)
+        out = _serialize_json(payload)
+    return out
+
+
+def _build_browse_response(
+    index: _CatalogIndex,
+    *,
+    kind: str,
+    content_rating: str | None,
+    origin: str | None,
+    domain: str | None,
+    focus: str | None,
+    compat: str | None,
+    sort_mode: str,
+    offset: int,
+    limit: int,
+    data_root: Path | None,
+    session_info=None,
+) -> str:
+    matched, applied, errors = _filter_catalog_items(
+        index,
+        kind=kind,
+        content_rating=content_rating,
+        origin=origin,
+        domain=domain,
+        focus=focus,
+        compat=compat,
+    )
+    if errors:
+        return _serialize_json(
+            {
+                "mode": "browse",
+                "appliedFilters": applied,
+                "totalMatched": 0,
+                "inlinedDetail": False,
+                "catalog": [],
+                "filterErrors": errors,
+            }
+        )
+
+    ordered = _sort_catalog_items_clean(matched, sort_mode)
+    total_matched = len(ordered)
+
+    if total_matched == 0:
+        return _serialize_json(
+            {
+                "mode": "browse",
+                "appliedFilters": applied,
+                "totalMatched": 0,
+                "inlinedDetail": False,
+                "catalog": [],
+                "hint": "当前分面组合下暂无可推荐条目，建议放宽 1 个过滤条件或调用 mode='overview' 查看分布。",
+            }
+        )
+
+    # Auto-inline L2 details when totalMatched <= 5 and offset == 0
+    if total_matched <= _AUTO_INLINE_THRESHOLD and offset == 0:
+        local_mvu = _probe_local_mvu_ready(data_root=data_root, session_info=session_info) if kind == "card" else None
+        out = ""
+        for attempt_limit in (None, 2200, 1400, 900, 500):
+            details = [
+                _build_detail_object(it, local_mvu_ready=local_mvu, body_limit=attempt_limit)
+                for it in ordered
+            ]
+            payload = {
+                "mode": "browse",
+                "appliedFilters": applied,
+                "sort": sort_mode,
+                "totalMatched": total_matched,
+                "inlinedDetail": True,
+                "details": details,
+                "presentationHint": "请转述为自然游玩体感人话，严禁编造外部链接或透露低调社区真名；仅原样使用工具返回的已核验 discordUrl / repoUrl。",
+            }
+            out = _serialize_json(payload)
+            if len(out) <= _MAX_BROWSE_CHARS:
+                return out
+        return out  # pragma: no cover
+
+    page_items = ordered[offset : offset + limit]
+    focus_breakdown: dict[str, int] = {}
+    domain_breakdown: dict[str, int] = {}
+    if total_matched > _MAX_BROWSE_LIMIT or (offset + len(page_items) < total_matched):
+        fc: Counter[str] = Counter()
+        dc: Counter[str] = Counter()
+        for it in ordered:
+            if it.primary_focus:
+                label = index.focus_by_id[it.primary_focus].label if it.primary_focus in index.focus_by_id else it.primary_focus
+                fc[label] += 1
+            if it.primary_domain_label:
+                dc[it.primary_domain_label] += 1
+        focus_breakdown = dict(fc.most_common(12))
+        if not domain:
+            domain_breakdown = dict(dc.most_common(10))
+
+    # Enforce <= 9000 char ceiling cleanly by shrinking tagline or page size if ever needed
+    current_items = list(page_items)
+    for max_tagline in (56, 36, 20):
+        while current_items:
+            lines = [_format_l1_line(it, max_tagline=max_tagline) for it in current_items]
+            returned = len(current_items)
+            has_more = (offset + returned) < total_matched
+            payload: dict[str, Any] = {
+                "mode": "browse",
+                "appliedFilters": applied,
+                "sort": sort_mode,
+                "totalMatched": total_matched,
+                "inlinedDetail": False,
+                "offset": offset,
+                "limit": limit,
+                "returnedCount": returned,
+                "hasMore": has_more,
+                "nextOffset": (offset + returned) if has_more else None,
+                "catalogFormat": "id | 名称(别名) | 分面 | 兼容档 | 风格标签 | 一句话速览",
+                "catalog": lines,
+                "nextStepHint": "从目录中按玩家口味挑出 2~3 项最贴切的条目，再调用 st_kb_catalog(mode='detail', ids=[...]) 获取完整品鉴正文与已核验原帖链接。",
+            }
+            if focus_breakdown:
+                payload["focusBreakdown"] = focus_breakdown
+            if domain_breakdown:
+                payload["domainBreakdown"] = domain_breakdown
+            out = _serialize_json(payload)
+            if len(out) <= _MAX_BROWSE_CHARS:
+                return out
+            if max_tagline > 20:
+                break
+            current_items = current_items[:-1]
+    return _serialize_json({"mode": "browse", "totalMatched": total_matched, "inlinedDetail": False, "catalog": []})
+
+
+def _check_taxonomy_redirect(index: _CatalogIndex, raw_query: str) -> dict[str, Any] | None:
+    cleaned = _DISCREET_COMMUNITY_QUERY_RE.sub("", raw_query or "").strip()
+    tkey = _norm_taxonomy_key(cleaned)
+    if not tkey:
+        return None
+    if tkey in index.kind_lookup:
+        target_kind = index.kind_lookup[tkey]
+        return {
+            "matchedAxis": "kind",
+            "matchedLabel": index.kind_by_id[target_kind].label,
+            "suggestedCall": {"mode": "browse", "kind": target_kind},
+        }
+    if tkey in index.domain_lookup:
+        target_domain = index.domain_lookup[tkey]
+        dspec = index.domain_by_id[target_domain]
+        return {
+            "matchedAxis": "domain",
+            "matchedLabel": f"{dspec.domain_id} {dspec.domain}",
+            "suggestedCall": {"mode": "browse", "kind": "card", "domain": target_domain},
+        }
+    if tkey in index.focus_lookup:
+        target_focus = index.focus_lookup[tkey]
+        fspec = index.focus_by_id[target_focus]
+        return {
+            "matchedAxis": "focus",
+            "matchedLabel": fspec.label,
+            "suggestedCall": {"mode": "browse", "kind": "card", "focus": target_focus},
+        }
+    if tkey in index.compat_lookup:
+        target_compat = index.compat_lookup[tkey]
+        return {
+            "matchedAxis": "compat",
+            "matchedLabel": target_compat,
+            "suggestedCall": {"mode": "browse", "kind": "card", "compat": target_compat},
+        }
+    return None
+
+
+def _build_lookup_response(
+    index: _CatalogIndex,
+    *,
+    name_or_ip: str,
+    explicit_kind: str | None,
+    data_root: Path | None,
+    session_info=None,
+) -> str:
+    cleaned_raw = _DISCREET_COMMUNITY_QUERY_RE.sub(" ", name_or_ip or "").strip()
+    norm_q = _norm_identity(cleaned_raw)
+    if not norm_q:
+        return _serialize_json(
+            {
+                "mode": "lookup",
+                "status": "not_in_curated_catalog",
+                "hint": "未提供有效作品名/别名/IP。请传具体名称点名核验，或改用 mode='browse' 按分面选品。",
+            }
+        )
+
+    pool = [it for it in index.items if explicit_kind is None or it.kind == explicit_kind]
+
+    # Step 1: Exact normalized identity match (highest priority)
+    exact_hits = [it for it in pool if norm_q in it.identity_fields_norm]
+
+    matched_items: list[_CatalogItem]
+    if exact_hits:
+        matched_items = exact_hits
+    else:
+        # Step 2: Check taxonomy redirect BEFORE broad substring matching so
+        # generic facet/kind words like "修仙", "预设", "插件" guide to browse().
+        redirect = _check_taxonomy_redirect(index, cleaned_raw)
+        if redirect is not None:
+            return _serialize_json(
+                {
+                    "mode": "lookup",
+                    "status": "taxonomy_redirect_hint",
+                    "queryEcho": _sanitize_customer_text(cleaned_raw),
+                    **redirect,
+                    "hint": "这是题材、品类或兼容档分类词而非具体单品名，请改调 suggestedCall 所示的 st_kb_catalog(mode='browse', ...) 获取推荐列表。",
+                }
+            )
+
+        # Step 3: Full substring OR whitespace multi-token AND on identity fields ONLY
+        raw_tokens = [_norm_identity(tok) for tok in re.split(r"\s+", cleaned_raw) if _norm_identity(tok)]
+        multi_tokens = [t for t in raw_tokens if len(t) >= 2]
+        sub_hits: list[_CatalogItem] = []
+        for it in pool:
+            if len(norm_q) >= 2 and any(norm_q in nf for nf in it.identity_fields_norm):
+                sub_hits.append(it)
+            elif any(len(nf) >= 4 and nf in norm_q for nf in it.identity_fields_norm):
+                sub_hits.append(it)
+            elif len(multi_tokens) >= 2 and all(tok in it.identity_joined_norm for tok in multi_tokens):
+                sub_hits.append(it)
+        matched_items = sub_hits
+
+    if not matched_items:
+        return _serialize_json(
+            {
+                "mode": "lookup",
+                "status": "not_in_curated_catalog",
+                "queryEcho": _sanitize_customer_text(cleaned_raw),
+                "hint": (
+                    "本地已实测图鉴未收录该作品。严禁凭印象编造评语，也严禁转去英文 Chub 盲搜中文社区卡；"
+                    "请诚实告知玩家目前未收进实测清单，并邀请其经「发送文件 / 原图」发来原文件，使用 st.card.preflight 现场体检兼容与常驻负荷。"
+                ),
+            }
+        )
+
+    matched_items = _sort_catalog_items_clean(matched_items, "curated")
+    rec_matches = [it for it in matched_items if _is_recommendable_active(it)]
+    caution_matches = [it for it in matched_items if not _is_recommendable_active(it)]
+
+    needs_mvu_probe = any(it.kind == "card" and it.compat != "out_of_box" for it in matched_items)
+    local_mvu = _probe_local_mvu_ready(data_root=data_root, session_info=session_info) if needs_mvu_probe else None
+
+    if rec_matches:
+        if len(matched_items) <= _AUTO_INLINE_THRESHOLD:
+            details = [_build_detail_object(it, local_mvu_ready=local_mvu) for it in rec_matches]
+            payload: dict[str, Any] = {
+                "mode": "lookup",
+                "status": "exact_match",
+                "totalMatched": len(rec_matches),
+                "inlinedDetail": True,
+                "details": details,
+            }
+            if caution_matches:
+                payload["cautionDetails"] = [_build_detail_object(it, local_mvu_ready=local_mvu) for it in caution_matches]
+            return _serialize_json(payload)
+        return _serialize_json(
+            {
+                "mode": "lookup",
+                "status": "exact_match",
+                "totalMatched": len(rec_matches),
+                "inlinedDetail": False,
+                "catalog": [_format_l1_line(it) for it in rec_matches[:_MAX_BROWSE_LIMIT]],
+                "nextStepHint": "命中多条相关作品，请确认玩家指代后调用 st_kb_catalog(mode='detail', ids=[...]) 查看完整详情。",
+            }
+        )
+
+    # Caution / archived match only
+    caution_details = [_build_detail_object(it, local_mvu_ready=local_mvu) for it in caution_matches[:_MAX_DETAIL_IDS]]
+    return _serialize_json(
+        {
+            "mode": "lookup",
+            "status": "caution_match",
+            "totalMatched": len(caution_matches),
+            "inlinedDetail": True,
+            "details": caution_details,
+            "hint": "命中实测预警/排雷条目：请温和客观说明真实兼容风险或缺陷并劝退盲目入馆，严禁报出内部评分或代号，并可顺手推荐同题材稳定可玩的替代方案。",
+        }
+    )
+
+
+def _build_detail_response(
+    index: _CatalogIndex,
+    *,
+    ids: list[str],
+    data_root: Path | None,
+    session_info=None,
+) -> str:
+    cleaned_ids = [str(x).strip() for x in ids if isinstance(x, str) and str(x).strip()]
+    truncated = max(0, len(cleaned_ids) - _MAX_DETAIL_IDS)
+    selected_ids = cleaned_ids[:_MAX_DETAIL_IDS]
+
+    found: list[_CatalogItem] = []
+    not_found: list[str] = []
+    seen: set[str] = set()
+    for raw_id in selected_ids:
+        item = index.items_by_id.get(raw_id) or index.items_by_norm_id.get(_norm_identity(raw_id))
+        if item is None:
+            not_found.append(raw_id)
+        elif item.item_id not in seen:
+            seen.add(item.item_id)
+            found.append(item)
+
+    needs_mvu_probe = any(it.kind == "card" and it.compat != "out_of_box" for it in found)
+    local_mvu = _probe_local_mvu_ready(data_root=data_root, session_info=session_info) if needs_mvu_probe else None
+
+    details = [_build_detail_object(it, local_mvu_ready=local_mvu) for it in found]
+    payload: dict[str, Any] = {
+        "mode": "detail",
+        "totalReturned": len(details),
+        "details": details,
+        "presentationHint": "请结合品鉴正文用自然人话介绍体验与注意事项；仅原样输出工具返回的已核验 discordUrl / repoUrl，严禁透露低调社区真名或评分黑话。",
+    }
+    if not_found:
+        payload["notFoundIds"] = not_found
+    if truncated:
+        payload["truncatedIdsCount"] = truncated
+    return _serialize_json(payload)
+
+
+def query_st_kb_catalog(
+    *,
+    mode: str | None = None,
+    kind: str | None = None,
+    contentRating: str | None = None,
+    origin: str | None = None,
+    domain: str | None = None,
+    focus: str | None = None,
+    compat: str | None = None,
+    sort: str = "curated",
+    nameOrIp: str | None = None,
+    ids: list[str] | None = None,
+    offset: int = 0,
+    limit: int = _DEFAULT_BROWSE_LIMIT,
+    kb_dir: Path | None = None,
+    data_root: Path | None = None,
+    session_info=None,
+) -> str:
+    target_kb = kb_dir if kb_dir is not None else _resolve_kb_dir(session_info=session_info)
+    index = _get_catalog_index(target_kb)
+
+    has_ids = isinstance(ids, (list, tuple)) and any(isinstance(x, str) and x.strip() for x in ids)
+    has_name = isinstance(nameOrIp, str) and bool(nameOrIp.strip())
+    has_filter = any(
+        val is not None and (not isinstance(val, str) or bool(val.strip()))
+        for val in (kind, contentRating, origin, domain, focus, compat)
+    )
+
+    resolved_mode = (mode or "").strip().lower()
+    if resolved_mode not in ("overview", "browse", "lookup", "detail"):
+        if has_ids:
+            resolved_mode = "detail"
+        elif has_name:
+            resolved_mode = "lookup"
+        elif has_filter:
+            resolved_mode = "browse"
+        else:
+            resolved_mode = "overview"
+
+    explicit_kind: str | None = None
+    if isinstance(kind, str) and kind.strip():
+        k_norm = _norm_taxonomy_key(kind)
+        explicit_kind = index.kind_lookup.get(k_norm)
+        if explicit_kind is None:
+            valid = ", ".join(k.kind_id for k in index.kinds)
+            return _serialize_json(
+                {
+                    "mode": resolved_mode,
+                    "error": f"未识别品类 kind={kind!r}，当前 taxonomy.yaml 支持：{valid}",
+                }
+            )
+    effective_kind = explicit_kind or (index.kinds[0].kind_id if index.kinds else "card")
+
+    if resolved_mode == "detail":
+        id_list = list(ids) if isinstance(ids, (list, tuple)) else []
+        return _build_detail_response(index, ids=id_list, data_root=data_root, session_info=session_info)
+
+    if resolved_mode == "lookup":
+        return _build_lookup_response(
+            index,
+            name_or_ip=nameOrIp or "",
+            explicit_kind=explicit_kind,
+            data_root=data_root,
+            session_info=session_info,
+        )
+
+    if resolved_mode == "overview":
+        return _build_overview_response(
+            index,
+            kind=effective_kind,
+            content_rating=contentRating if isinstance(contentRating, str) and contentRating.strip() else None,
+            origin=origin if isinstance(origin, str) and origin.strip() else None,
+            domain=domain if isinstance(domain, str) and domain.strip() else None,
+            focus=focus if isinstance(focus, str) and focus.strip() else None,
+            compat=compat if isinstance(compat, str) and compat.strip() else None,
+        )
+
+    # browse
+    try:
+        safe_offset = max(0, int(offset))
+    except (TypeError, ValueError):
+        safe_offset = 0
+    try:
+        safe_limit = max(1, min(_MAX_BROWSE_LIMIT, int(limit)))
+    except (TypeError, ValueError):
+        safe_limit = _DEFAULT_BROWSE_LIMIT
+    safe_sort = "recent" if (isinstance(sort, str) and sort.strip().lower() == "recent") else "curated"
+
+    return _build_browse_response(
+        index,
+        kind=effective_kind,
+        content_rating=contentRating if isinstance(contentRating, str) and contentRating.strip() else None,
+        origin=origin if isinstance(origin, str) and origin.strip() else None,
+        domain=domain if isinstance(domain, str) and domain.strip() else None,
+        focus=focus if isinstance(focus, str) and focus.strip() else None,
+        compat=compat if isinstance(compat, str) and compat.strip() else None,
+        sort_mode=safe_sort,
+        offset=safe_offset,
+        limit=safe_limit,
+        data_root=data_root,
+        session_info=session_info,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Plugin entrypoints
+# ---------------------------------------------------------------------------
 def _handle_st_wiki_search(args=None, **kwargs) -> str:
     payload = args if isinstance(args, Mapping) else {}
     return search_st_wiki(
@@ -1018,11 +2504,37 @@ def _handle_st_wiki_search(args=None, **kwargs) -> str:
     )
 
 
+def _handle_st_kb_catalog(args=None, **kwargs) -> str:
+    payload = args if isinstance(args, Mapping) else {}
+    return query_st_kb_catalog(
+        mode=payload.get("mode"),
+        kind=payload.get("kind"),
+        contentRating=payload.get("contentRating"),
+        origin=payload.get("origin"),
+        domain=payload.get("domain"),
+        focus=payload.get("focus"),
+        compat=payload.get("compat"),
+        sort=payload.get("sort", "curated"),
+        nameOrIp=payload.get("nameOrIp"),
+        ids=payload.get("ids"),
+        offset=payload.get("offset", 0),
+        limit=payload.get("limit", _DEFAULT_BROWSE_LIMIT),
+        session_info=kwargs.get("session_info"),
+    )
+
+
 def register(ctx) -> None:
     ctx.register_tool(
         name="st_wiki_search",
         toolset="project",
-        schema=_TOOL_SCHEMA,
+        schema=_WIKI_TOOL_SCHEMA,
         handler=_handle_st_wiki_search,
-        description=_TOOL_DESCRIPTION,
+        description=_WIKI_TOOL_DESCRIPTION,
+    )
+    ctx.register_tool(
+        name="st_kb_catalog",
+        toolset="project",
+        schema=_CATALOG_TOOL_SCHEMA,
+        handler=_handle_st_kb_catalog,
+        description=_CATALOG_TOOL_DESCRIPTION,
     )

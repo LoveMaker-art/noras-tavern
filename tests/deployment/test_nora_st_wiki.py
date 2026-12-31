@@ -178,8 +178,21 @@ class NoraStWikiPluginTests(unittest.TestCase):
         )
         ctx = _FakeToolContext()
         plugin.register(ctx)
-        self.assertEqual(len(ctx.tools), 1)
-        return plugin, ctx.tools[0], ctx
+        self.assertEqual(len(ctx.tools), 2, "nora-st-wiki must register exactly 2 tools (st_wiki_search + st_kb_catalog)")
+        wiki_tool = next(t for t in ctx.tools if t["name"] == "st_wiki_search")
+        return plugin, wiki_tool, ctx
+
+    def _register_both_tools(self, mod_name: str):
+        plugin = _load_module(
+            mod_name,
+            "nora/plugins/nora-st-wiki/__init__.py",
+            "ops/plugins/nora-st-wiki/__init__.py",
+        )
+        ctx = _FakeToolContext()
+        plugin.register(ctx)
+        by_name = {t["name"]: t for t in ctx.tools}
+        self.assertEqual(set(by_name.keys()), {"st_wiki_search", "st_kb_catalog"})
+        return plugin, by_name["st_wiki_search"], by_name["st_kb_catalog"], ctx
 
     def test_plugin_manifest_pure_python_zero_third_party_deps_and_zero_iron_gate_middleware(self):
         self.assertTrue(self.plugin_yaml.is_file(), f"Missing {self.plugin_yaml}")
@@ -698,6 +711,373 @@ class NoraStWikiPluginTests(unittest.TestCase):
             rewind_res = tool["handler"]({"query": "剧情账本 改楼 删楼 分支 会剧透吗", "top_k": 3})
             self.assertIn("回退", rewind_res)
             self.assertIn("分支", rewind_res)
+
+    def test_zero_hardcoded_business_synonym_table_and_frontmatter_dynamic_wiki(self):
+        source = self.plugin_py.read_text(encoding="utf-8")
+        self.assertNotIn("_SYNONYM_RULES", source, "Python source must remove hardcoded 40+ business _SYNONYM_RULES table")
+        for leaked_business_term in ("马甲", "蓝灯", "数据女仆", "张爱玲", "花瓣预设", "三态过滤", "剧情账本"):
+            self.assertNotIn(
+                leaked_business_term,
+                source,
+                f"Business synonym {leaked_business_term!r} must live in st-kb/*.md Frontmatter, not Python source",
+            )
+
+        # Every numbered st-kb/*.md must start with flat YAML Frontmatter (id/title/summary/keywords)
+        for md_path in sorted(self.real_st_kb.glob("*.md")):
+            if md_path.name.lower() == "readme.md":
+                continue
+            text = md_path.read_text(encoding="utf-8")
+            self.assertTrue(text.startswith("---\n"), f"{md_path.name} must start with YAML Frontmatter")
+            fm_end = text.find("\n---\n", 4)
+            self.assertGreater(fm_end, 4, f"{md_path.name} must close YAML Frontmatter")
+            fm_block = text[4:fm_end]
+            for req_key in ("id:", "title:", "summary:", "keywords:"):
+                self.assertIn(req_key, fm_block, f"{md_path.name} Frontmatter missing {req_key}")
+
+        # Verify universal practical facts added to 08/11/18/19.md (with zero explicit community names)
+        doc08 = (self.real_st_kb / "08-presets.md").read_text(encoding="utf-8")
+        self.assertIn("双开关", doc08)
+        self.assertIn("破限", doc08)
+        doc11 = (self.real_st_kb / "11-memory.md").read_text(encoding="utf-8")
+        self.assertIn("MagVarUpdate", doc11)
+        self.assertIn("enableServerPlugins", doc11)
+        self.assertIn("对当前这张卡生效", doc11)
+        doc18 = (self.real_st_kb / "18-extensions.md").read_text(encoding="utf-8")
+        self.assertIn("enableServerPlugins", doc18)
+        self.assertIn("二选一", doc18)
+        doc19 = (self.real_st_kb / "19-nora-cloud-and-play.md").read_text(encoding="utf-8")
+        for practical_token in ("无文本频道", ".zip", "TavernDB-ACU", "空壳", "20MB", "35k", "破限"):
+            self.assertIn(practical_token, doc19, f"19-nora-cloud-and-play.md must document {practical_token!r}")
+
+        # Dynamic add/delete of a new wiki doc via Frontmatter keywords + dynamic L0 overview + catalog isolation
+        _, wiki_tool, _ = self._register_handler("test_nora_st_wiki_dynamic_fm")
+        kb_dir = self.root / "dynamic-fm-kb"
+        shutil.copytree(self.real_st_kb, kb_dir)
+
+        new_doc = kb_dir / "21-custom-guide.md"
+        new_doc.write_text(
+            "---\n"
+            'id: "21-custom-guide"\n'
+            'title: "21：自定义动态测试专篇"\n'
+            'summary: "用于验证 Frontmatter 动态增删与关键词召回的测试专篇"\n'
+            'keywords: ["暗号测试词", "星海灯塔口令"]\n'
+            "---\n\n"
+            "# 21：自定义动态测试专篇\n\n"
+            "## 1. 动态热加载规则\n\n"
+            "只需把带有 Frontmatter 的 Markdown 放入目录即可即时生效。\n",
+            encoding="utf-8",
+        )
+        with mock.patch.dict(os.environ, {"NORA_ST_WIKI_DIR": str(kb_dir)}):
+            hit = wiki_tool["handler"]({"query": "暗号测试词", "top_k": 3})
+            self.assertIn("st-kb/21-custom-guide.md", hit)
+            l0_after_add = wiki_tool["handler"]({"query": ""})
+            self.assertIn("21 篇", l0_after_add)
+            self.assertIn("21-custom-guide.md", l0_after_add)
+            # Ensure st_wiki_search never mixes catalog/*.md reviews into wiki results
+            stone_wiki = wiki_tool["handler"]({"query": "宠物石头 复还 最短路径", "top_k": 3})
+            self.assertNotIn("catalog/", stone_wiki)
+            self.assertNotIn("宠物石头.md", stone_wiki)
+
+            new_doc.unlink()
+            after_del = wiki_tool["handler"]({"query": "暗号测试词", "top_k": 3})
+            self.assertNotIn("21-custom-guide.md", after_del)
+            l0_after_del = wiki_tool["handler"]({"query": ""})
+            self.assertIn("20 篇", l0_after_del)
+            self.assertNotIn("21-custom-guide.md", l0_after_del)
+
+    def test_st_kb_catalog_poka_yoke_schema_overview_browse_lookup_detail_and_hot_reload(self):
+        plugin, _, catalog_tool, _ = self._register_both_tools("test_nora_st_kb_catalog_full")
+        self.assertEqual(catalog_tool["toolset"], "project")
+        schema = catalog_tool["schema"]
+        props = schema.get("parameters", {}).get("properties", {})
+        # Poka-yoke: physically NO query parameter!
+        for forbidden_param in ("query", "queries", "q", "search", "keyword"):
+            self.assertNotIn(forbidden_param, props, f"st_kb_catalog schema must forbid {forbidden_param!r}")
+        for required_param in ("mode", "kind", "contentRating", "origin", "domain", "focus", "compat", "sort", "nameOrIp", "ids", "offset", "limit"):
+            self.assertIn(required_param, props, f"st_kb_catalog schema missing {required_param!r}")
+
+        catalog_dir = self.real_st_kb / "catalog"
+        self.assertTrue((catalog_dir / "taxonomy.yaml").is_file(), "nora/st-kb/catalog/taxonomy.yaml must exist")
+
+        # Prepare a fake ST dataRoot + hermes_home for MVU readiness tests
+        fake_hermes = self.root / "catalog-hermes"
+        fake_hermes.mkdir()
+        fake_data_root = self.root / "vanilla-st-data"
+        mvu_dir = fake_data_root / "default-user/extensions/third-party/MagVarUpdate"
+        mvu_dir.mkdir(parents=True)
+        (mvu_dir / "manifest.json").write_text('{"display_name":"MagVarUpdate"}', encoding="utf-8")
+        (fake_data_root / "default-user/settings.json").write_text(
+            json.dumps({"extension_settings": {"disabledExtensions": []}}),
+            encoding="utf-8",
+        )
+        (fake_hermes / "nora-instance.json").write_text(
+            json.dumps({"schema": 1, "vanillaDataRoot": str(fake_data_root)}),
+            encoding="utf-8",
+        )
+
+        env = {"NORA_ST_WIKI_DIR": str(self.real_st_kb), "HERMES_HOME": str(fake_hermes)}
+        with mock.patch.dict(os.environ, env):
+            # 1. Overview (L0 <= 3500 chars) + default empty call falls back to overview
+            ov_raw = catalog_tool["handler"]({})
+            self.assertLessEqual(len(ov_raw), 3500)
+            ov = json.loads(ov_raw)
+            self.assertEqual(ov["mode"], "overview")
+            self.assertGreaterEqual(ov["kindCounts"]["card"]["recommendableCount"], 80)
+            self.assertEqual(ov["kindCounts"]["preset"]["recommendableCount"], 3)
+            self.assertGreaterEqual(ov["kindCounts"]["plugin"]["recommendableCount"], 10)
+            self.assertIsNone(EXPLICIT_COMMUNITY_NAME_RE.search(ov_raw))
+
+            # 2. Browse presets (<= 5 hits -> auto-inline L2, excludes caution deepseek v4 破限 0.3)
+            preset_raw = catalog_tool["handler"]({"mode": "browse", "kind": "preset"})
+            self.assertLessEqual(len(preset_raw), 9000)
+            preset_res = json.loads(preset_raw)
+            self.assertEqual(preset_res["totalMatched"], 3)
+            self.assertTrue(preset_res["inlinedDetail"])
+            preset_ids = {item["id"] for item in preset_res["details"]}
+            self.assertNotIn("deepseek-v4-破限-0-3", preset_ids)
+            self.assertIn("创世回廊_v0-91", preset_ids)
+            for item in preset_res["details"]:
+                self.assertTrue(item["markdownBody"].strip())
+                self.assertTrue(item["discordUrl"].startswith("https://discord.com/"))
+                self.assertNotIn("qualityBand", item)
+
+            # 3. Browse SFW 古风 (alias -> D03) + out_of_box, excludes caution 红尘客栈, no discordUrl in L1 (if >5)
+            gufeng_raw = catalog_tool["handler"]({"mode": "browse", "contentRating": "SFW", "domain": "古风"})
+            self.assertLessEqual(len(gufeng_raw), 9000)
+            gufeng = json.loads(gufeng_raw)
+            self.assertGreater(gufeng["totalMatched"], 0)
+            self.assertNotIn("红尘客栈-ct102", gufeng_raw)
+            if not gufeng.get("inlinedDetail"):
+                self.assertNotIn("https://discord.com/", gufeng_raw)
+
+            # 4. Browse out_of_box cards (6..50 -> compact L1 without discordUrl)
+            oob_raw = catalog_tool["handler"]({"mode": "browse", "compat": "out_of_box", "limit": 35})
+            self.assertLessEqual(len(oob_raw), 9000)
+            oob = json.loads(oob_raw)
+            self.assertGreaterEqual(oob["totalMatched"], 20)
+            self.assertFalse(oob["inlinedDetail"])
+            self.assertNotIn("https://discord.com/", oob_raw)
+
+            # Browse all cards (> 50 hits) returns hasMore + nextOffset + focusBreakdown
+            all_cards_raw = catalog_tool["handler"]({"mode": "browse", "kind": "card", "limit": 50})
+            self.assertLessEqual(len(all_cards_raw), 9000)
+            all_cards = json.loads(all_cards_raw)
+            self.assertGreater(all_cards["totalMatched"], 50)
+            self.assertTrue(all_cards["hasMore"])
+            self.assertEqual(all_cards["nextOffset"], 50)
+            self.assertTrue(all_cards.get("focusBreakdown"))
+            page2 = json.loads(catalog_tool["handler"]({"mode": "browse", "kind": "card", "offset": 50, "limit": 50}))
+            self.assertEqual(page2["offset"], 50)
+            self.assertGreater(page2["returnedCount"], 0)
+            self.assertFalse(page2["hasMore"])
+
+            # 5. Lookup exact/alias/IP: pjsk, 龙血, 宠物石头
+            pjsk = json.loads(catalog_tool["handler"]({"mode": "lookup", "nameOrIp": "pjsk"}))
+            self.assertEqual(pjsk["status"], "exact_match")
+            self.assertTrue(any(d["id"] == "世界计划_pjsk" for d in pjsk["details"]))
+            pjsk_detail = next(d for d in pjsk["details"] if d["id"] == "世界计划_pjsk")
+            self.assertTrue(pjsk_detail["mvuReadyOnInstance"])
+
+            longxue = json.loads(catalog_tool["handler"]({"mode": "lookup", "nameOrIp": "龙血"}))
+            self.assertEqual(longxue["status"], "exact_match")
+            self.assertTrue(any(d["id"] == "shujuku" for d in longxue["details"]))
+
+            # 6. Lookup caution matches: 红尘客栈, deepseek v4 破限 0.3, Anima-Memory-System
+            for caution_q, expected_id in (
+                ("红尘客栈", "红尘客栈-ct102"),
+                ("deepseek v4 破限 0.3", "deepseek-v4-破限-0-3"),
+                ("Anima-Memory-System", "anima-memory-system"),
+            ):
+                with self.subTest(caution_q=caution_q):
+                    res = json.loads(catalog_tool["handler"]({"mode": "lookup", "nameOrIp": caution_q}))
+                    self.assertEqual(res["status"], "caution_match")
+                    self.assertTrue(any(d["id"] == expected_id for d in res["details"]))
+
+            # 7. Lookup taxonomy redirect hint: 修仙, 预设, 插件
+            for tax_q in ("修仙", "预设", "插件"):
+                with self.subTest(tax_q=tax_q):
+                    res = json.loads(catalog_tool["handler"]({"mode": "lookup", "nameOrIp": tax_q}))
+                    self.assertEqual(res["status"], "taxonomy_redirect_hint")
+                    self.assertIn("suggestedCall", res)
+
+            # 8. Lookup unknown card -> deterministic not_in_curated_catalog (0 false positives)
+            for missing_q in ("星海幻梦录", "不存在的卡"):
+                with self.subTest(missing_q=missing_q):
+                    res = json.loads(catalog_tool["handler"]({"mode": "lookup", "nameOrIp": missing_q}))
+                    self.assertEqual(res["status"], "not_in_curated_catalog")
+                    self.assertIn("st.card.preflight", res["hint"])
+
+            # 9. Detail mode + MVU readiness checks (ready -> disabled -> missing -> corrupt/null, out_of_box always True)
+            det_ready = json.loads(catalog_tool["handler"]({"mode": "detail", "ids": ["世界计划_pjsk", "宠物石头"]}))
+            by_id = {d["id"]: d for d in det_ready["details"]}
+            self.assertTrue(by_id["世界计划_pjsk"]["mvuReadyOnInstance"])
+            self.assertTrue(by_id["宠物石头"]["mvuReadyOnInstance"])
+            self.assertTrue(by_id["宠物石头"]["discordUrl"].startswith("https://discord.com/"))
+            self.assertNotIn("qualityBand", by_id["世界计划_pjsk"])
+            self.assertNotIn("top_pick", json.dumps(det_ready, ensure_ascii=False))
+
+            # Disable MagVarUpdate in settings.json -> needs_mvu becomes False, out_of_box stays True
+            (fake_data_root / "default-user/settings.json").write_text(
+                json.dumps({"extension_settings": {"disabledExtensions": ["third-party/MagVarUpdate"]}}),
+                encoding="utf-8",
+            )
+            det_disabled = json.loads(catalog_tool["handler"]({"mode": "detail", "ids": ["世界计划_pjsk", "宠物石头"]}))
+            by_id_dis = {d["id"]: d for d in det_disabled["details"]}
+            self.assertFalse(by_id_dis["世界计划_pjsk"]["mvuReadyOnInstance"])
+            self.assertTrue(by_id_dis["宠物石头"]["mvuReadyOnInstance"])
+
+            # Missing instance file -> needs_mvu becomes None, out_of_box stays True
+            (fake_hermes / "nora-instance.json").unlink()
+            det_null = json.loads(catalog_tool["handler"]({"mode": "detail", "ids": ["世界计划_pjsk", "宠物石头"]}))
+            by_id_null = {d["id"]: d for d in det_null["details"]}
+            self.assertIsNone(by_id_null["世界计划_pjsk"]["mvuReadyOnInstance"])
+            self.assertTrue(by_id_null["宠物石头"]["mvuReadyOnInstance"])
+
+        # 10. Dynamic add/delete of a hand-written YAML Frontmatter catalog .md file (multi-line list & unquoted scalars)
+        temp_kb = self.root / "dynamic-catalog-kb"
+        shutil.copytree(self.real_st_kb, temp_kb)
+        custom_card = temp_kb / "catalog/cards/test-new-card.md"
+        custom_card.write_text(
+            "---\n"
+            "id: test-new-card\n"
+            "kind: card\n"
+            "name: 量子茶馆测试卡\n"
+            "aliases:\n"
+            "  - 量子茶馆\n"
+            "  - test-new-card\n"
+            "creator: 单元测试作者\n"
+            "recommendable: true\n"
+            "lifecycleStatus: active\n"
+            "qualityBand: solid\n"
+            "reviewedVersion: v1.0\n"
+            "updatedAt: 2026-12-31\n"
+            "l1Tagline: 手写无引号 YAML 与多行列表热加载测试卡\n"
+            "styleTags:\n"
+            "  - 轻松日常\n"
+            "cautionFlags: []\n"
+            "contentRating: SFW\n"
+            "origin: 原创\n"
+            "primaryDomainId: D01\n"
+            "domains:\n"
+            "  - D01\n"
+            "primaryDomainLabel: 现代都市\n"
+            "primaryFocus: 现代都市/都市情感日常与公路旅行\n"
+            "focuses:\n"
+            "  - 现代都市/都市情感日常与公路旅行\n"
+            "compat: out_of_box\n"
+            "compatLabel: 开箱满血直玩（免装额外插件）\n"
+            "discordUrl: https://discord.com/channels/100/200\n"
+            "communityHint: 测试社区\n"
+            "---\n\n"
+            "# 量子茶馆测试卡\n\n"
+            "手写单文件动态入库测试正文。\n",
+            encoding="utf-8",
+        )
+        with mock.patch.dict(os.environ, {"NORA_ST_WIKI_DIR": str(temp_kb)}):
+            found = json.loads(catalog_tool["handler"]({"mode": "lookup", "nameOrIp": "test-new-card"}))
+            self.assertEqual(found["status"], "exact_match")
+            self.assertTrue(any(d["id"] == "test-new-card" and "手写单文件动态入库测试正文" in d["markdownBody"] for d in found["details"]))
+
+            custom_card.unlink()
+            gone = json.loads(catalog_tool["handler"]({"mode": "lookup", "nameOrIp": "test-new-card"}))
+            self.assertEqual(gone["status"], "not_in_curated_catalog")
+
+    def test_st_kb_catalog_edge_cases_archived_symlink_sort_and_smart_mode(self):
+        _, _, catalog_tool, _ = self._register_both_tools("test_nora_st_kb_catalog_edges")
+        temp_kb = self.root / "edge-catalog-kb"
+        shutil.copytree(self.real_st_kb, temp_kb)
+
+        # Add an archived card and a newer card to verify archived exclusion & sort="recent"
+        (temp_kb / "catalog/cards/archived-card.md").write_text(
+            "---\n"
+            "id: archived-card\n"
+            "kind: card\n"
+            "name: 归档老卡\n"
+            "aliases: [归档测试]\n"
+            "recommendable: true\n"
+            "lifecycleStatus: archived\n"
+            "qualityBand: top_pick\n"
+            "updatedAt: 2027-01-01\n"
+            "l1Tagline: 已归档不应出现在 browse\n"
+            "contentRating: SFW\n"
+            "origin: 原创\n"
+            "primaryDomainId: D01\n"
+            "domains: [D01]\n"
+            "primaryDomainLabel: 现代都市\n"
+            "primaryFocus: 现代都市/都市情感日常与公路旅行\n"
+            "focuses: [现代都市/都市情感日常与公路旅行]\n"
+            "compat: out_of_box\n"
+            "---\n\n归档卡正文。\n",
+            encoding="utf-8",
+        )
+        (temp_kb / "catalog/cards/newest-card.md").write_text(
+            "---\n"
+            "id: newest-card\n"
+            "kind: card\n"
+            "name: 最新上架测试卡\n"
+            "aliases: [最新卡]\n"
+            "recommendable: true\n"
+            "lifecycleStatus: active\n"
+            "qualityBand: niche_or_flawed\n"
+            "updatedAt: 2099-05-01\n"
+            "l1Tagline: 用于验证 sort=recent 优先\n"
+            "contentRating: SFW\n"
+            "origin: 原创\n"
+            "primaryDomainId: D01\n"
+            "domains: [D01]\n"
+            "primaryDomainLabel: 现代都市\n"
+            "primaryFocus: 现代都市/都市情感日常与公路旅行\n"
+            "focuses: [现代都市/都市情感日常与公路旅行]\n"
+            "compat: out_of_box\n"
+            "---\n\n最新卡正文。\n",
+            encoding="utf-8",
+        )
+
+        # Symlinked nora-instance.json must be rejected -> mvuReadyOnInstance: None
+        sym_hermes = self.root / "sym-hermes"
+        sym_hermes.mkdir()
+        real_inst = self.root / "real-instance.json"
+        real_data = self.root / "real-st-data"
+        (real_data / "default-user/extensions/third-party/MagVarUpdate").mkdir(parents=True)
+        (real_data / "default-user/extensions/third-party/MagVarUpdate/manifest.json").write_text("{}", encoding="utf-8")
+        real_inst.write_text(json.dumps({"schema": 1, "vanillaDataRoot": str(real_data)}), encoding="utf-8")
+        (sym_hermes / "nora-instance.json").symlink_to(real_inst)
+
+        with mock.patch.dict(os.environ, {"NORA_ST_WIKI_DIR": str(temp_kb), "HERMES_HOME": str(sym_hermes)}):
+            # Smart mode fallbacks (omitting mode)
+            auto_detail = json.loads(catalog_tool["handler"]({"ids": ["世界计划_pjsk", "a", "b", "c", "d", "e"]}))
+            self.assertEqual(auto_detail["mode"], "detail")
+            self.assertEqual(auto_detail["truncatedIdsCount"], 1)
+            self.assertIsNone(auto_detail["details"][0]["mvuReadyOnInstance"])
+
+            auto_lookup = json.loads(catalog_tool["handler"]({"nameOrIp": "类脑 红尘客栈"}))
+            self.assertEqual(auto_lookup["mode"], "lookup")
+            self.assertEqual(auto_lookup["status"], "caution_match")
+            self.assertIsNone(EXPLICIT_COMMUNITY_NAME_RE.search(json.dumps(auto_lookup, ensure_ascii=False)))
+
+            auto_browse = json.loads(catalog_tool["handler"]({"kind": "preset"}))
+            self.assertEqual(auto_browse["mode"], "browse")
+            self.assertEqual(auto_browse["totalMatched"], 3)
+
+            # Archived card excluded from browse, but visible as caution_match in lookup
+            d01_recent = json.loads(catalog_tool["handler"]({"mode": "browse", "domain": "D01", "sort": "recent", "limit": 50}))
+            self.assertNotIn("archived-card", json.dumps(d01_recent, ensure_ascii=False))
+            first_line = d01_recent["catalog"][0]
+            self.assertTrue(first_line.startswith("newest-card |"), f"Expected newest-card first on sort=recent, got {first_line}")
+
+            arch_lookup = json.loads(catalog_tool["handler"]({"mode": "lookup", "nameOrIp": "archived-card"}))
+            self.assertEqual(arch_lookup["status"], "caution_match")
+
+            # Cleanliness audit over entire real nora/st-kb/catalog/
+            for p in sorted((self.real_st_kb / "catalog").rglob("*")):
+                if not p.is_file():
+                    continue
+                txt = p.read_text(encoding="utf-8")
+                self.assertIsNone(EXPLICIT_COMMUNITY_NAME_RE.search(txt), f"Explicit community name in {p}")
+                self.assertIsNone(
+                    re.search(r"\bqualityRank\b|\bhonest-v\d+|\bPR0[1-9]\b|\barchetype\b", txt, re.I),
+                    f"Forbidden internal rubric token in {p}",
+                )
 
 
 class NoraStWikiDeploymentIntegrationTests(unittest.TestCase):

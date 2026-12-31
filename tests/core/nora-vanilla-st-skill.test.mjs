@@ -447,7 +447,7 @@ test('Gate 4: standalone 20-doc nora/st-kb, 4 orthogonal flat skills, zero-middl
     assert.ok(extKb.includes(fact), `nora/st-kb/18-extensions.md must document pure fact: ${fact}`);
   }
   for (const synonym of ['脚本按钮', '重新处理变量', '重试额外模型解析', 'api方案列表', '关闭thinking']) {
-    assert.ok(wikiSrc.includes(synonym), `nora-st-wiki/__init__.py must include synonym term: ${synonym}`);
+    assert.ok(extKb.includes(synonym), `nora/st-kb/18-extensions.md Frontmatter/body must include synonym term: ${synonym}`);
   }
   for (const skillRule of [
     'runtimeMeta',
@@ -490,7 +490,7 @@ test('Gate 4: standalone 20-doc nora/st-kb, 4 orthogonal flat skills, zero-middl
     assert.ok(cloudKb.includes(fact), `nora/st-kb/19-nora-cloud-and-play.md must document story ledger runtime fact: ${fact}`);
   }
   for (const synonym of ['剧情账本', '诺拉剧情账本', '后台整理模型', '幽灵窗口']) {
-    assert.ok(wikiSrc.includes(synonym), `nora-st-wiki/__init__.py must include story ledger synonym: ${synonym}`);
+    assert.ok(memKb.includes(synonym), `nora/st-kb/11-memory.md Frontmatter/body must include story ledger synonym: ${synonym}`);
   }
   for (const skillRule of [
     'st.ledger.read',
