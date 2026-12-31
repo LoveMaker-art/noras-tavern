@@ -14,27 +14,35 @@ compatTiers:
   - id: "out_of_box"
     kind: "card"
     label: "开箱满血直玩（免装额外插件）"
+    aliases: ["直玩", "开箱直玩", "开箱即玩", "免插件", "免装插件", "零插件"]
   - id: "needs_mvu"
     kind: "card"
     label: "需装 MVU 并联动花瓣通道"
+    aliases: ["mvu", "需装mvu", "变量卡", "needs_mvu_and_petals_sync"]
   - id: "caution"
     kind: "card"
     label: "宿主冲突或空壳预警"
+    aliases: ["排雷", "避坑", "宿主冲突"]
   - id: "out_of_box"
     kind: "preset"
     label: "原版 ST 直接导入可用"
+    aliases: ["直玩", "开箱直玩", "开箱即玩", "直接导入", "可用预设"]
   - id: "caution"
     kind: "preset"
     label: "低分过时破限预警"
+    aliases: ["排雷预设", "过时破限"]
   - id: "preinstalled_or_compatible"
     kind: "plugin"
     label: "与原版 ST 1.20.1 及诺拉剧情账本正交兼容"
+    aliases: ["正交兼容", "可同开", "兼容账本", "不冲突"]
   - id: "ledger_overlap_choose_one"
     kind: "plugin"
     label: "与诺拉剧情账本同属长记忆层（建议二选一，重绑表卡单卡关账本）"
+    aliases: ["二选一", "账本重叠", "长记忆重叠", "单卡关账本"]
   - id: "needs_server_plugin_unsupported"
     kind: "plugin"
     label: "依赖 ST 服务端 Node 插件（云端安全默认关闭，不建议安装）"
+    aliases: ["服务端插件", "不支持", "云端不支持"]
 domains:
   - id: "D01"
     domain: "现代都市"

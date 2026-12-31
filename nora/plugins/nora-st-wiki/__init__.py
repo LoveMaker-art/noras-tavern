@@ -221,6 +221,16 @@ _KIND_COMMON_ALIASES: dict[str, tuple[str, ...]] = {
     "preset": ("preset", "presets", "预设", "社区预设", "对话预设", "补全预设"),
     "plugin": ("plugin", "plugins", "插件", "扩展", "扩展插件", "记忆插件", "变量插件"),
 }
+_LOOKUP_DEMONSTRATIVE_SUFFIXES: tuple[str, ...] = (
+    "这张",
+    "这套",
+    "这个",
+    "那张",
+    "那套",
+    "那个",
+    "那款",
+    "这款",
+)
 
 
 # ---------------------------------------------------------------------------
@@ -625,6 +635,7 @@ class _CompatSpec:
     compat_id: str
     kind: str
     label: str
+    aliases: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -684,6 +695,8 @@ class _CatalogIndex:
     focus_lookup: Mapping[str, str]
     compat_specs: tuple[_CompatSpec, ...]
     compat_lookup: Mapping[str, str]
+    compat_lookup_by_kind: Mapping[str, Mapping[str, str]]
+    compat_spec_lookup: Mapping[str, _CompatSpec]
     items: tuple[_CatalogItem, ...]
     items_by_id: Mapping[str, _CatalogItem]
     items_by_norm_id: Mapping[str, _CatalogItem]
@@ -1614,9 +1627,9 @@ def _build_catalog_index(catalog_dir: Path) -> _CatalogIndex:
                 domain_lookup[nd] = did
 
     compat_specs: list[_CompatSpec] = []
-    compat_lookup: dict[str, str] = {
-        "needs_mvu_and_petals_sync": "needs_mvu",
-    }
+    compat_lookup: dict[str, str] = {}
+    compat_lookup_by_kind: dict[str, dict[str, str]] = {}
+    compat_spec_lookup: dict[str, _CompatSpec] = {}
     raw_compats = tax_data.get("compatTiers") if isinstance(tax_data.get("compatTiers"), list) else []
     for entry in raw_compats:
         if not isinstance(entry, dict):
@@ -1624,12 +1637,22 @@ def _build_catalog_index(catalog_dir: Path) -> _CatalogIndex:
         cid = _as_str(entry.get("id"))
         ckind = _as_str(entry.get("kind"))
         clabel = _as_str(entry.get("label")) or cid
+        caliases = _as_str_list(entry.get("aliases"))
         if not cid:
             continue
-        compat_specs.append(_CompatSpec(compat_id=cid, kind=ckind, label=clabel))
-        compat_lookup[_norm_taxonomy_key(cid)] = cid
-        if clabel:
-            compat_lookup[_norm_taxonomy_key(clabel)] = cid
+        cspec = _CompatSpec(compat_id=cid, kind=ckind, label=clabel, aliases=caliases)
+        compat_specs.append(cspec)
+        kind_map = compat_lookup_by_kind.setdefault(ckind, {}) if ckind else None
+        for token in (cid, clabel, *caliases):
+            nk = _norm_taxonomy_key(token)
+            if not nk:
+                continue
+            if kind_map is not None and nk not in kind_map:
+                kind_map[nk] = cid
+            if nk not in compat_lookup:
+                compat_lookup[nk] = cid
+            if nk not in compat_spec_lookup:
+                compat_spec_lookup[nk] = cspec
 
     items: list[_CatalogItem] = []
     items_by_id: dict[str, _CatalogItem] = {}
@@ -1663,6 +1686,8 @@ def _build_catalog_index(catalog_dir: Path) -> _CatalogIndex:
         focus_lookup=focus_lookup,
         compat_specs=tuple(compat_specs),
         compat_lookup=compat_lookup,
+        compat_lookup_by_kind=compat_lookup_by_kind,
+        compat_spec_lookup=compat_spec_lookup,
         items=tuple(items),
         items_by_id=items_by_id,
         items_by_norm_id=items_by_norm_id,
@@ -1978,7 +2003,17 @@ def _filter_catalog_items(
 
     if compat:
         c_key = _norm_taxonomy_key(compat)
-        resolved_compat = index.compat_lookup.get(c_key) or compat.strip()
+        kind_compat_map = index.compat_lookup_by_kind.get(kind, {})
+        resolved_compat = kind_compat_map.get(c_key)
+        if resolved_compat is None:
+            valid_specs = [c for c in index.compat_specs if not c.kind or c.kind == kind]
+            if valid_specs:
+                valid_desc = ", ".join(f"{c.compat_id}({c.label})" for c in valid_specs)
+                errors.append(
+                    f"未识别兼容档 compat={compat!r}（kind={kind!r}），可用兼容档：{valid_desc}"
+                )
+                return [], applied, errors
+            resolved_compat = index.compat_lookup.get(c_key) or compat.strip()
         applied["compat"] = resolved_compat
         pool = [it for it in pool if it.compat == resolved_compat]
 
@@ -2123,7 +2158,8 @@ def _build_browse_response(
 
     # Auto-inline L2 details when totalMatched <= 5 and offset == 0
     if total_matched <= _AUTO_INLINE_THRESHOLD and offset == 0:
-        local_mvu = _probe_local_mvu_ready(data_root=data_root, session_info=session_info) if kind == "card" else None
+        needs_mvu_probe = kind == "card" and any(it.compat != "out_of_box" for it in ordered)
+        local_mvu = _probe_local_mvu_ready(data_root=data_root, session_info=session_info) if needs_mvu_probe else None
         out = ""
         for attempt_limit in (None, 2200, 1400, 900, 500):
             details = [
@@ -2223,13 +2259,30 @@ def _check_taxonomy_redirect(index: _CatalogIndex, raw_query: str) -> dict[str, 
             "matchedLabel": fspec.label,
             "suggestedCall": {"mode": "browse", "kind": "card", "focus": target_focus},
         }
-    if tkey in index.compat_lookup:
-        target_compat = index.compat_lookup[tkey]
+    if tkey in index.compat_spec_lookup:
+        cspec = index.compat_spec_lookup[tkey]
+        target_kind = cspec.kind or "card"
         return {
             "matchedAxis": "compat",
-            "matchedLabel": target_compat,
-            "suggestedCall": {"mode": "browse", "kind": "card", "compat": target_compat},
+            "matchedLabel": cspec.label or cspec.compat_id,
+            "suggestedCall": {"mode": "browse", "kind": target_kind, "compat": cspec.compat_id},
         }
+    return None
+
+
+def _strip_kind_suffix(index: _CatalogIndex, norm_q: str) -> tuple[str, str | None] | None:
+    if not norm_q:
+        return None
+    for suffix_key, target_kind in sorted(index.kind_lookup.items(), key=lambda kv: len(kv[0]), reverse=True):
+        if not suffix_key or not norm_q.endswith(suffix_key):
+            continue
+        stem = norm_q[: -len(suffix_key)]
+        for demo in _LOOKUP_DEMONSTRATIVE_SUFFIXES:
+            if stem.endswith(demo):
+                stem = stem[: -len(demo)]
+                break
+        if len(stem) >= 2:
+            return stem, target_kind
     return None
 
 
@@ -2286,6 +2339,31 @@ def _build_lookup_response(
                 sub_hits.append(it)
             elif len(multi_tokens) >= 2 and all(tok in it.identity_joined_norm for tok in multi_tokens):
                 sub_hits.append(it)
+
+        # Step 4: Strip trailing kind/demonstrative suffix (e.g. "龙血插件" -> "龙血", "卿卿这张卡" -> "卿卿")
+        if not sub_hits:
+            stripped = _strip_kind_suffix(index, norm_q)
+            if stripped is not None:
+                stem, inferred_kind = stripped
+                candidate_pools = (
+                    [[it for it in pool if it.kind == inferred_kind], pool]
+                    if explicit_kind is None and inferred_kind
+                    else [pool]
+                )
+                for cpool in candidate_pools:
+                    stem_exact = [it for it in cpool if stem in it.identity_fields_norm]
+                    if stem_exact:
+                        sub_hits = stem_exact
+                        break
+                    stem_sub = [
+                        it
+                        for it in cpool
+                        if any(stem in nf for nf in it.identity_fields_norm)
+                        or any(len(nf) >= 4 and nf in stem for nf in it.identity_fields_norm)
+                    ]
+                    if stem_sub:
+                        sub_hits = stem_sub
+                        break
         matched_items = sub_hits
 
     if not matched_items:

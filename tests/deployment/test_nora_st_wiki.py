@@ -252,8 +252,10 @@ class NoraStWikiPluginTests(unittest.TestCase):
         # 20 orthogonal docs slice into 100+ section cards; README.md stays out of regular cards
         self.assertGreaterEqual(len(index.cards), 100)
         files_indexed = {card.filename for card in index.cards}
+        real_doc_files = {p.name for p in self.real_st_kb.glob("*.md") if p.name.lower() != "readme.md"}
         self.assertNotIn("README.md", files_indexed)
-        self.assertEqual(len(files_indexed), 20)
+        self.assertEqual(files_indexed, real_doc_files)
+        self.assertGreaterEqual(len(files_indexed), 20)
         self.assertIn("19-nora-cloud-and-play.md", files_indexed)
         self.assertIn("20-advanced-preset-and-petals.md", files_indexed)
         for card in index.cards:
@@ -501,11 +503,12 @@ class NoraStWikiPluginTests(unittest.TestCase):
             self.assertIn("st-kb/20-advanced-preset-and-petals.md", sb_res, f"Expected 20-advanced-preset-and-petals.md for status bar query, got:\n{sb_res[:500]}")
             self.assertIn("status-bar", sb_res)
 
+            real_doc_files = {p.name for p in self.real_st_kb.glob("*.md") if p.name.lower() != "readme.md"}
             beginner_res = tool["handler"]({"query": "新手怎么玩", "top_k": 3})
             self.assertIn("st-kb/01-ui.md", beginner_res)
             self.assertIn("空白欢迎首页", beginner_res)
             self.assertIn("st-kb/README.md", beginner_res)
-            self.assertIn("20 篇", beginner_res)
+            self.assertIn(f"{len(real_doc_files)} 篇", beginner_res)
             self.assertNotIn("19 篇", beginner_res)
 
     def test_l1_sibling_section_footer_and_l2_doc_section_progressive_disclosure(self):
@@ -754,6 +757,7 @@ class NoraStWikiPluginTests(unittest.TestCase):
         kb_dir = self.root / "dynamic-fm-kb"
         shutil.copytree(self.real_st_kb, kb_dir)
 
+        base_doc_count = len([p for p in self.real_st_kb.glob("*.md") if p.name.lower() != "readme.md"])
         new_doc = kb_dir / "21-custom-guide.md"
         new_doc.write_text(
             "---\n"
@@ -771,7 +775,7 @@ class NoraStWikiPluginTests(unittest.TestCase):
             hit = wiki_tool["handler"]({"query": "暗号测试词", "top_k": 3})
             self.assertIn("st-kb/21-custom-guide.md", hit)
             l0_after_add = wiki_tool["handler"]({"query": ""})
-            self.assertIn("21 篇", l0_after_add)
+            self.assertIn(f"{base_doc_count + 1} 篇", l0_after_add)
             self.assertIn("21-custom-guide.md", l0_after_add)
             # Ensure st_wiki_search never mixes catalog/*.md reviews into wiki results
             stone_wiki = wiki_tool["handler"]({"query": "宠物石头 复还 最短路径", "top_k": 3})
@@ -782,7 +786,7 @@ class NoraStWikiPluginTests(unittest.TestCase):
             after_del = wiki_tool["handler"]({"query": "暗号测试词", "top_k": 3})
             self.assertNotIn("21-custom-guide.md", after_del)
             l0_after_del = wiki_tool["handler"]({"query": ""})
-            self.assertIn("20 篇", l0_after_del)
+            self.assertIn(f"{base_doc_count} 篇", l0_after_del)
             self.assertNotIn("21-custom-guide.md", l0_after_del)
 
     def test_st_kb_catalog_poka_yoke_schema_overview_browse_lookup_detail_and_hot_reload(self):
@@ -1078,6 +1082,78 @@ class NoraStWikiPluginTests(unittest.TestCase):
                     re.search(r"\bqualityRank\b|\bhonest-v\d+|\bPR0[1-9]\b|\barchetype\b", txt, re.I),
                     f"Forbidden internal rubric token in {p}",
                 )
+
+    def test_st_kb_catalog_compat_aliases_filter_errors_redirect_kind_and_short_suffix_lookup(self):
+        plugin, _, catalog_tool, _ = self._register_both_tools("test_nora_st_kb_catalog_probe_fixes")
+        with mock.patch.dict(os.environ, {"NORA_ST_WIKI_DIR": str(self.real_st_kb)}):
+            # 1) Data-driven compat aliases from taxonomy.yaml
+            for alias in ("开箱直玩", "免插件", "免装插件", "零插件", "直玩"):
+                with self.subTest(card_compat_alias=alias):
+                    res = json.loads(catalog_tool["handler"]({"mode": "browse", "kind": "card", "compat": alias}))
+                    self.assertNotIn("filterErrors", res)
+                    self.assertEqual(res["appliedFilters"]["compat"], "out_of_box")
+                    self.assertGreater(res["totalMatched"], 0)
+
+            for mvu_alias in ("mvu", "需装mvu", "变量卡", "needs_mvu_and_petals_sync"):
+                with self.subTest(mvu_compat_alias=mvu_alias):
+                    res = json.loads(catalog_tool["handler"]({"mode": "browse", "kind": "card", "compat": mvu_alias}))
+                    self.assertNotIn("filterErrors", res)
+                    self.assertEqual(res["appliedFilters"]["compat"], "needs_mvu")
+                    self.assertGreater(res["totalMatched"], 0)
+
+            plugin_alias_res = json.loads(catalog_tool["handler"]({"mode": "browse", "kind": "plugin", "compat": "二选一"}))
+            self.assertNotIn("filterErrors", plugin_alias_res)
+            self.assertEqual(plugin_alias_res["appliedFilters"]["compat"], "ledger_overlap_choose_one")
+            self.assertGreater(plugin_alias_res["totalMatched"], 0)
+
+            # Unknown or wrong-kind compat must emit filterErrors instead of silently returning 0 items
+            bad_compat = json.loads(catalog_tool["handler"]({"mode": "browse", "kind": "card", "compat": "不存在的兼容档"}))
+            self.assertEqual(bad_compat["totalMatched"], 0)
+            self.assertIn("filterErrors", bad_compat)
+            self.assertTrue(any("out_of_box" in err and "needs_mvu" in err for err in bad_compat["filterErrors"]))
+
+            cross_kind_compat = json.loads(catalog_tool["handler"]({"mode": "browse", "kind": "card", "compat": "ledger_overlap_choose_one"}))
+            self.assertEqual(cross_kind_compat["totalMatched"], 0)
+            self.assertIn("filterErrors", cross_kind_compat)
+            self.assertTrue(any("out_of_box" in err for err in cross_kind_compat["filterErrors"]))
+
+            # 2) Plugin compat taxonomy redirect must resolve suggestedCall.kind == "plugin" (not hardcoded "card")
+            for plugin_compat_query in ("ledger_overlap_choose_one", "二选一", "preinstalled_or_compatible"):
+                with self.subTest(plugin_compat_redirect=plugin_compat_query):
+                    redir = json.loads(catalog_tool["handler"]({"mode": "lookup", "nameOrIp": plugin_compat_query}))
+                    self.assertEqual(redir["status"], "taxonomy_redirect_hint")
+                    self.assertEqual(redir["matchedAxis"], "compat")
+                    self.assertEqual(redir["suggestedCall"]["mode"], "browse")
+                    self.assertEqual(redir["suggestedCall"]["kind"], "plugin")
+
+            # 3) <=5 browse auto-inline skips local MVU disk probe when all matched cards are out_of_box
+            with mock.patch.object(plugin, "_probe_local_mvu_ready", wraps=plugin._probe_local_mvu_ready) as probe_spy:
+                d08_oob = json.loads(
+                    catalog_tool["handler"]({"mode": "browse", "kind": "card", "domain": "D08", "compat": "out_of_box"})
+                )
+                self.assertTrue(d08_oob["inlinedDetail"])
+                self.assertGreater(d08_oob["totalMatched"], 0)
+                self.assertLessEqual(d08_oob["totalMatched"], 5)
+                probe_spy.assert_not_called()
+                for item in d08_oob["details"]:
+                    self.assertIs(item["mvuReadyOnInstance"], True)
+
+            # 4) Short 2-3 char names with trailing kind/demonstrative suffix recall via lookup
+            for query, expected_id in (
+                ("龙血插件", "shujuku"),
+                ("喵赛亚预设", "gemini-小猫之神_喵赛亚_1-5"),
+                ("鱼忆插件", "fish-memory"),
+                ("卿卿这张卡", "卿卿"),
+            ):
+                with self.subTest(short_suffix_lookup=query):
+                    res = json.loads(catalog_tool["handler"]({"mode": "lookup", "nameOrIp": query}))
+                    self.assertEqual(res["status"], "exact_match", f"Expected exact_match for {query!r}, got {res}")
+                    ids = [d["id"] for d in res.get("details", [])]
+                    self.assertIn(expected_id, ids, f"Expected {expected_id!r} in {ids} for {query!r}")
+
+            # Unlisted name with kind suffix must still strictly return not_in_curated_catalog (0 false hits)
+            unlisted = json.loads(catalog_tool["handler"]({"mode": "lookup", "nameOrIp": "星海幻梦录角色卡"}))
+            self.assertEqual(unlisted["status"], "not_in_curated_catalog")
 
 
 class NoraStWikiDeploymentIntegrationTests(unittest.TestCase):
